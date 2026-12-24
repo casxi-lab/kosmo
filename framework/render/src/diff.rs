@@ -299,7 +299,9 @@ impl Item<'_> {
 ///
 /// The pixel is for the rasterizer, which flattens curves within a
 /// tolerance and may leave the box of the control points by a small part of
-/// a pixel. The tolerance holds only up to a size.
+/// a pixel. The tolerance holds only up to a size. The pixel also keeps one
+/// in which the outline and the edge of the clip lie beside each other: both
+/// cover a part of it, and the product of the two coverages gives it color.
 fn outline(points: Edges, reach: i64, clip: Edges) -> Edges {
     let drawn = points.grown(reach + PIXEL);
     let longest = max(drawn.right - drawn.left, drawn.bottom - drawn.top);

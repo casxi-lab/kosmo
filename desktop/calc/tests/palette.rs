@@ -2,7 +2,8 @@
 //! `command_states`, menus, and palette under Host and Device profiles,
 //! inclusion and exclusion predicates, opener target capture and focus return,
 //! disabled-entry refusal, the reasons of disabled commands and the languages of
-//! all these texts, and appearance command transitions.
+//! all these texts, appearance command transitions, and the pixels that a typed
+//! key and a blink of the caret draw again.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,28 +12,35 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CLEAR_LINE, Calculator, Jobs, OP_DIFF, OP_EVAL, REUSE_INPUT, REUSE_RESULT,
-    SWITCH_OPERATION, headless_backend, main_surface,
+    BINDINGS, CLEAR_LINE, CalcProgressAnimation, Calculator, Jobs, OP_DIFF, OP_EVAL, REUSE_INPUT,
+    REUSE_RESULT, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, SWITCH_OPERATION,
+    headless_backend, main_surface, resources, step_animated_round,
 };
-use kosmo_sdk::kosmo_controls::{CommandPalette, State as ControlState, TextEdit, TextInput};
+use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
+use kosmo_sdk::kosmo_controls::{
+    CARET_BLINK_PERIOD_NS, CommandPalette, State as ControlState, TextEdit, TextInput,
+};
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Plan};
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
 };
-use kosmo_sdk::kosmo_platform::SurfacePort as _;
+use kosmo_sdk::kosmo_platform::{
+    Clock as _, PixelSize, PlatformCaps, PlatformEvent, SurfacePort as _, WaitEnd,
+};
 use kosmo_sdk::kosmo_types::{
-    Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
+    Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
+    PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
     App, Appearance, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog, Command, CommandId,
     CommandState, Context, ContrastMode, Control, DEVICE_KEY_MAP, DISMISS_OVERLAY, DrawContext,
-    EVALUATE_SELECTION, Effect, Event, FontTier, HOST_KEY_MAP, Handling, Input, JobPort as _, Key,
-    KeyMapProfile, Kind, Locale, MENU_ACTIVATE, MENU_NEXT, MENU_PREV, MIME_TEXT_PLAIN,
-    MenuExecError, MenuItem, MenuModel, MenuTarget, Message, MessageId, Node, OPEN_COMMAND_PALETTE,
-    OPEN_CONTEXT_MENU, OpenPalette, Out, PASTE, PaletteNavOutcome, Phase, REDO, Runtime,
-    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId,
-    TOGGLE_HIGH_CONTRAST, TextModel, TextRunA11y, TimerLabel, UNDO, View, check_table, execute,
-    shortcut_for_profile,
+    EVALUATE_SELECTION, Effect, Event, FontSize, FontTier, HOST_KEY_MAP, Handling, Input,
+    JobPort as _, Key, KeyMapProfile, Kind, LayoutTree, Locale, MENU_ACTIVATE, MENU_NEXT,
+    MENU_PREV, MIME_TEXT_PLAIN, MenuExecError, MenuItem, MenuModel, MenuTarget, Message, MessageId,
+    Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OpenPalette, Out, PASTE, PaletteNavOutcome,
+    Phase, REDO, RoundEnd, Runtime, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP,
+    Shell, SizeToken, Space, Stamp, SurfaceId, TOGGLE_HIGH_CONTRAST, TOKENS, TextModel,
+    TextRunA11y, TimerLabel, UNDO, View, check_table, execute, shortcut_for_profile,
 };
 
 struct ZeroClock;
@@ -1331,5 +1339,232 @@ fn palette_query_local_undo_does_not_mutate_calculator_scratchpad() {
         );
         assert_eq!(host.calc.scratchpad().can_undo(), can_undo_before);
         assert_eq!(host.calc.scratchpad().can_redo(), can_redo_before);
+    }
+}
+
+/// The left, top, right and bottom edge of a rectangle of whole pixels.
+type Edges = [u32; 4];
+
+/// The calculator on the headless backend, driven as `kosmo calc` drives it.
+struct Driven {
+    shell: Shell<Calculator<ControllableBackend>>,
+    backend: HeadlessBackend,
+    progress: CalcProgressAnimation,
+    main: SurfaceId,
+}
+
+impl Driven {
+    fn new() -> Driven {
+        let output = PixelSize::new(SURFACE_WIDTH, SURFACE_HEIGHT).unwrap();
+        // The palette's window is translucent.
+        let caps = PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output);
+        let mut backend = HeadlessBackend::new(caps, resources());
+        let main = backend.create_surface(main_surface().unwrap()).unwrap();
+        let layer = JobLayer::new(ControllableBackend::new(), Box::new(ZeroClock));
+        let jobs = Jobs::new(layer).unwrap();
+        Driven {
+            shell: Shell::new(Calculator::new(jobs.session()), jobs),
+            backend,
+            progress: CalcProgressAnimation::new(),
+            main,
+        }
+    }
+
+    /// Runs rounds up to one that finds nothing to do, and returns their
+    /// ends.
+    fn settle(&mut self) -> Vec<RoundEnd> {
+        let mut ends = Vec::new();
+        loop {
+            let deadline = self.shell.next_deadline();
+            let end = step_animated_round(
+                &mut self.shell,
+                &mut self.backend,
+                self.main,
+                deadline,
+                &mut self.progress,
+            )
+            .unwrap();
+            let idle = end.wait == WaitEnd::Idle
+                && end.output.frames.is_empty()
+                && !self.shell.has_receipts();
+            ends.push(end);
+            if idle {
+                return ends;
+            }
+            assert!(ends.len() < 16, "the calculator does not become idle");
+        }
+    }
+
+    /// Presses the key with `usage` in the main window, and settles.
+    fn press(&mut self, usage: u16, meaning: char, mods: ModSet) -> Vec<RoundEnd> {
+        let (stamp, holds) = self.shell.runtime().focus(self.main).unwrap();
+        assert!(holds);
+        let event = KeyEvent {
+            usage: HidUsage::new(0x07, usage),
+            meaning: KeyMeaning::Char(meaning),
+            mods,
+            action: KeyAction::Press,
+            time: self.backend.now(),
+            synthetic: false,
+        };
+        self.backend
+            .inject(PlatformEvent::Key {
+                surface: self.main,
+                stamp,
+                event,
+            })
+            .unwrap();
+        self.settle()
+    }
+
+    /// The layout tree of `surface` and the index of its only box of `kind`.
+    fn only(&self, surface: SurfaceId, kind: &str) -> (&LayoutTree, usize) {
+        let tree = self.shell.runtime().layout(surface).unwrap();
+        let mut found = (0..tree.boxes().len()).filter(|&at| tree.boxes()[at].kind.name() == kind);
+        let index = found.next().unwrap();
+        assert_eq!(found.next(), None);
+        (tree, index)
+    }
+}
+
+/// Where the top-left corner of the box `index` lies on its surface.
+fn corner(tree: &LayoutTree, mut index: usize) -> (Fx, Fx) {
+    let boxes = tree.boxes();
+    let (mut x, mut y) = (0, 0);
+    loop {
+        x += boxes[index].position.x.units();
+        y += boxes[index].position.y.units();
+        let Some(parent) = boxes[index].parent else {
+            return (Fx::from_units(x), Fx::from_units(y));
+        };
+        x -= boxes[parent].scroll.x.units();
+        y -= boxes[parent].scroll.y.units();
+        index = parent;
+    }
+}
+
+/// The pixels that a rectangle touches.
+fn touched((x, y): (Fx, Fx), width: Fx, height: Fx) -> Edges {
+    let first = |start: Fx| u32::try_from(start.units().div_euclid(64)).unwrap();
+    let end = |start: Fx, length: Fx| {
+        u32::try_from((start.units() + length.units() + 63).div_euclid(64)).unwrap()
+    };
+    [first(x), first(y), end(x, width), end(y, height)]
+}
+
+fn area([left, top, right, bottom]: Edges) -> u32 {
+    (right - left) * (bottom - top)
+}
+
+/// The number of pixels that the frames of `ends` draw. All of them are
+/// frames of `surface` and draw nothing outside `bounds`.
+fn drawn_inside(ends: &[RoundEnd], surface: SurfaceId, bounds: Edges) -> u32 {
+    let [left, top, right, bottom] = bounds;
+    let mut pixels = 0;
+    for (drawn, _, damage) in ends.iter().flat_map(|end| &end.output.frames) {
+        assert_eq!(*drawn, surface);
+        for rect in damage.rects() {
+            assert!(
+                left <= rect.x()
+                    && top <= rect.y()
+                    && rect.x() + rect.width() <= right
+                    && rect.y() + rect.height() <= bottom,
+                "{rect:?} reaches out of {bounds:?}"
+            );
+            pixels += rect.width() * rect.height();
+        }
+    }
+    pixels
+}
+
+#[test]
+fn a_key_in_the_input_line_draws_no_more_than_the_line() {
+    let mut calc = Driven::new();
+    calc.settle();
+    let line = |calc: &Driven| {
+        let (tree, index) = calc.only(calc.main, "formula");
+        let size = tree.boxes()[index].size;
+        touched(corner(tree, index), size.width(), size.height())
+    };
+
+    for (usage, digit) in [(0x1e, '1'), (0x1f, '2')] {
+        let before = line(&calc);
+        let ends = calc.press(usage, digit, ModSet::EMPTY);
+        let after = line(&calc);
+        // The line keeps its height, so nothing below it moves. The first
+        // digit takes the place of the box of the empty line, and the second
+        // makes the line wider.
+        let [left, top, right, bottom] = before;
+        assert_eq!([left, top, bottom], [after[0], after[1], after[3]]);
+        let both = [left, top, right.max(after[2]), bottom];
+
+        let pixels = drawn_inside(&ends, calc.main, both);
+        assert!(pixels > 0);
+        assert!(pixels <= area(both));
+    }
+}
+
+#[test]
+fn a_blink_of_the_caret_in_the_palette_draws_no_more_than_the_caret() {
+    let mut calc = Driven::new();
+    calc.settle();
+    calc.press(0x13, 'p', ModSet::from_bits(0x01));
+    let palette = calc.shell.app().active_palette().unwrap().surface();
+    let (stamp, _) = calc.shell.runtime().focus(calc.main).unwrap();
+    calc.backend
+        .inject(PlatformEvent::FocusIn {
+            surface: palette,
+            stamp: Stamp::new(stamp.epoch, FocusGen::new(stamp.generation.get() + 1)),
+        })
+        .unwrap();
+    calc.settle();
+
+    // The caret stands before the placeholder of the empty query.
+    let caret = {
+        let (tree, index) = calc.only(palette, "text-input");
+        let text = tree.boxes()[index].text.as_ref().unwrap();
+        assert_eq!(text.selection_x, Some((Fx::ZERO, Fx::ZERO)));
+        let (x, y) = corner(tree, index);
+        let pad = TOKENS.space(Space::S);
+        let height = TOKENS
+            .line_height(FontSize::Body)
+            .unwrap()
+            .max(text.paragraph.height());
+        touched(
+            (x.checked_add(pad).unwrap(), y.checked_add(pad).unwrap()),
+            TOKENS.size(SizeToken::FocusRingWidth),
+            height,
+        )
+    };
+    let [left, top, right, bottom] = caret;
+    let grown = [left - 1, top - 1, right + 1, bottom + 1];
+
+    // It goes, and it comes back.
+    for _ in 0..2 {
+        let next = calc
+            .backend
+            .now()
+            .saturating_add_nanos(CARET_BLINK_PERIOD_NS);
+        calc.backend.advance_to(next).unwrap();
+        let ends = calc.settle();
+
+        let frames: usize = ends.iter().map(|end| end.output.frames.len()).sum();
+        assert_eq!(frames, 1);
+        let pixels = drawn_inside(&ends, palette, grown);
+        assert!(pixels > 0);
+        assert!(pixels <= area(grown));
+
+        let layouts: Vec<&String> = ends
+            .iter()
+            .flat_map(|end| end.output.record.lines())
+            .filter(|line| line.starts_with("layout surface "))
+            .collect();
+        for surface in [calc.main, palette] {
+            let start = format!("layout surface {} ", surface.get());
+            assert!(layouts.iter().any(|line| line.starts_with(&start)));
+        }
+        for line in layouts {
+            assert!(line.ends_with(" laid 0 texts 0"), "{line}");
+        }
     }
 }

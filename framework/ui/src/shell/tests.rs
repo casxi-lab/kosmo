@@ -5,8 +5,8 @@ use std::rc::Rc;
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use kosmo_platform::{
     AccessibilitySink, Capabilities, ClipboardData, ClipboardPort, ClipboardSnapshot, Clock,
-    EventSource, PixelBufferMut, PlatformCaps, ResourceProvider, SurfacePort, SurfaceRequest,
-    SurfaceRole,
+    EventSource, FrameHint, PixelBufferMut, PlatformCaps, ResourceProvider, SurfacePort,
+    SurfaceRequest, SurfaceRole,
 };
 use kosmo_render::{Color, Command, FontId, Glyph, GlyphId, ListBuilder, RenderError};
 use kosmo_text::{GlyphError, MATH, MONO, SANS};
@@ -15,6 +15,7 @@ use kosmo_types::{DamageRect, Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect, 
 use super::*;
 use crate::app::{Context, Control, DrawContext, Handling, Message, Out, Phase};
 use crate::command::{EVALUATE_SELECTION, INSERT_TEXT, MOVE_LEFT};
+use crate::frame_clock::FrameClockConfig;
 use crate::layout::{self, Column, Constraint, Font, Row, Text};
 use crate::measure::{Leaf, Measure, MeasureContext, Measured};
 use crate::testing::{SURFACE, TestApp, TestPort, Widget, key_event, node, stamp};
@@ -654,22 +655,6 @@ fn a_frame_for_a_presented_buffer_is_drawn_again_after_the_release() {
     release(&mut shell, &mut fake);
     assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 17x1"]);
     assert!(shell.surfaces[&SURFACE].pending.is_none());
-
-    // A round whose view changes while the buffer is presented gives a
-    // whole frame, which waits: the round returns no error.
-    fake.batches.push_back(vec![execute_key()]);
-    let busy = shell.run_round(&mut fake, None).unwrap();
-    assert_eq!(busy.output.frames.len(), 1);
-    assert!(presentations(&log).is_empty());
-    // A driver that presents directly is still refused.
-    let list = DisplayList::default();
-    let whole = damage(&fake, &[(0, 0, 32, 2)]);
-    assert_eq!(
-        shell.present(&mut fake, SURFACE, &list, &whole),
-        Err(ShellError::Platform(PlatformError::Busy))
-    );
-    release(&mut shell, &mut fake);
-    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
     // Then nothing is pending, and nothing is presented.
     release(&mut shell, &mut fake);
     assert!(presentations(&log).is_empty());
@@ -677,8 +662,8 @@ fn a_frame_for_a_presented_buffer_is_drawn_again_after_the_release() {
 
 /// A control of the tiles: a row, or a leaf of 8 by 2 pixels that counts
 /// the `MoveLeft` commands it handles in its presentation state, fills
-/// its box in the accent before the first and in the colour of errors
-/// after it, and has the count as the value of its accessibility node.
+/// its box in the accent while the count is even and in the colour of errors
+/// while it is odd, and has the count as the value of its accessibility node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tile {
     Row,
@@ -725,7 +710,7 @@ impl Control<Tiles> for Tile {
 
     fn draw(&self, cx: &mut DrawContext<'_, u32>) {
         if *self == Tile::Leaf {
-            let token = match cx.state() {
+            let token = match cx.state() % 2 {
                 0 => ColorToken::Accent,
                 _ => ColorToken::Error,
             };
@@ -771,6 +756,12 @@ fn tile(token: ColorToken) -> [u8; 4] {
 fn is_whole(damage: &Damage, width: u32) -> bool {
     let whole = DamageRect::new(0, 0, width, 2).unwrap();
     !damage.is_empty() && damage.rects().iter().all(|rect| *rect == whole)
+}
+
+/// Whether `damage` holds rectangles, each the box of the first tile.
+fn is_first_tile(damage: &Damage) -> bool {
+    let tile = DamageRect::new(0, 0, 8, 2).unwrap();
+    !damage.is_empty() && damage.rects().iter().all(|rect| *rect == tile)
 }
 
 /// A `Configure` while the buffer is presented, and a second one to the
@@ -830,6 +821,284 @@ fn a_size_and_back_while_the_buffer_is_presented_draws_the_change() {
     assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
 }
 
+/// A control that changes while the buffer is presented gives a frame of its
+/// box, which waits for the release: the round returns no error, and a
+/// driver that presents directly meanwhile is refused and leaves no trace.
+/// The next change then draws its box again.
+#[test]
+fn a_change_while_the_buffer_is_presented_draws_its_box_after_the_release() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 32, 2, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Tiles, TestPort::default());
+    fake.batches.push_back(vec![configure(32, 2), focus_in()]);
+    shell.run_round(&mut fake, None).unwrap();
+    taken(&log);
+    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+    let busy = shell.run_round(&mut fake, None).unwrap();
+    assert!(is_first_tile(&busy.output.frames[0].2));
+    let whole = damage(&fake, &[(0, 0, 32, 2)]);
+    assert_eq!(
+        shell.present(&mut fake, SURFACE, &DisplayList::default(), &whole),
+        Err(ShellError::Platform(PlatformError::Busy))
+    );
+    assert!(presentations(&log).is_empty());
+    release(&mut shell, &mut fake);
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
+    assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
+    assert_eq!(&fake.bytes[80..84], &tile(ColorToken::Accent));
+    // Then nothing is pending, and nothing is presented.
+    release(&mut shell, &mut fake);
+    assert!(presentations(&log).is_empty());
+    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
+    assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Accent));
+}
+
+/// A frame that the platform discarded is drawn again whole, though nothing
+/// changed, since the shell does not know what the surface shows.
+#[test]
+fn a_discarded_frame_is_drawn_again_whole() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 32, 2, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Tiles, TestPort::default());
+    fake.batches.push_back(vec![configure(32, 2), focus_in()]);
+    shell.run_round(&mut fake, None).unwrap();
+    release(&mut shell, &mut fake);
+    taken(&log);
+    fake.batches
+        .push_back(vec![PlatformEvent::PresentationFeedback {
+            surface: SURFACE,
+            commit_seq: 1,
+            outcome: PresentationOutcome::Discarded,
+        }]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
+}
+
+/// A surface configured larger than its buffer is drawn as far as the
+/// buffer reaches: a change that ends beyond the buffer, a whole redraw, and
+/// a change that lies beyond it, which still ends in one presentation.
+#[test]
+fn a_surface_larger_than_its_buffer_is_drawn_inside_the_buffer() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 32, 1, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Tiles, TestPort::default());
+    fake.batches.push_back(vec![configure(32, 2), focus_in()]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x1"]);
+    release(&mut shell, &mut fake);
+
+    // The tiles are 2 pixels high, the buffer 1.
+    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+    let changed = shell.run_round(&mut fake, None).unwrap();
+    assert!(is_first_tile(&changed.output.frames[0].2));
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x1"]);
+    assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
+    assert_eq!(&fake.bytes[80..84], &tile(ColorToken::Accent));
+    let partial = fake.bytes.clone();
+    release(&mut shell, &mut fake);
+
+    fake.batches
+        .push_back(vec![PlatformEvent::PresentationFeedback {
+            surface: SURFACE,
+            commit_seq: 2,
+            outcome: PresentationOutcome::Discarded,
+        }]);
+    let whole = shell.run_round(&mut fake, None).unwrap();
+    assert!(is_whole(&whole.output.frames[0].2, 32));
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x1"]);
+    assert_eq!(fake.bytes, partial);
+    release(&mut shell, &mut fake);
+
+    let mut below = whole.output.clone();
+    let surface = BufferDesc::new(32, 2, 128, PixelFormat::Rgba8Premul).unwrap();
+    below.frames[0].2 = Damage::new(surface);
+    below.frames[0].2.add(20, 1, 8, 1);
+    shell.deliver(&mut fake, &below).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 1x1"]);
+    assert_eq!(fake.bytes, partial);
+}
+
+/// A driver that presents a picture of its own gets no frame over it from
+/// the next round; the first frame that something else asks for is whole,
+/// since the surface does not show the latest frame of a round, and the
+/// frame after that holds only what changed again.
+#[test]
+fn the_first_frame_after_a_direct_presentation_is_whole() {
+    let log = Log::default();
+    let mut fake = Fake::new(&log, 32, 2, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Tiles, TestPort::default());
+    fake.batches.push_back(vec![configure(32, 2), focus_in()]);
+    shell.run_round(&mut fake, None).unwrap();
+    release(&mut shell, &mut fake);
+    let red = fill(0, 0, 32, 2, Color::opaque(200, 0, 0));
+    let whole = damage(&fake, &[(0, 0, 32, 2)]);
+    shell.present(&mut fake, SURFACE, &red, &whole).unwrap();
+    taken(&log);
+    release(&mut shell, &mut fake);
+    assert!(presentations(&log).is_empty());
+    assert_eq!(&fake.bytes[80..84], &[200, 0, 0, 255]);
+
+    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
+    assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
+    assert_eq!(&fake.bytes[80..84], &tile(ColorToken::Accent));
+
+    release(&mut shell, &mut fake);
+    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
+}
+
+/// The `number`th tick of the surface's frame clock, 16 milliseconds after
+/// the one before.
+fn tick(number: u64) -> PlatformEvent {
+    PlatformEvent::Frame {
+        surface: SURFACE,
+        hint: FrameHint {
+            target_time: MonoTime::from_nanos(number * 16_000_000),
+            interval_ns: 16_000_000,
+        },
+    }
+}
+
+/// The tiles, focused and presented once, with an animation that runs
+/// through the test.
+fn animated_tiles(log: &Log) -> (Fake, Shell<Tiles>) {
+    let mut fake = Fake::new(log, 32, 2, PixelFormat::Rgba8Premul);
+    let mut shell = Shell::new(Tiles, TestPort::default());
+    fake.batches.push_back(vec![configure(32, 2), focus_in()]);
+    shell.run_round(&mut fake, None).unwrap();
+    release(&mut shell, &mut fake);
+    shell
+        .frame_clock_mut()
+        .start(
+            SURFACE,
+            AnimationSpec::repeating(MonoTime::ZERO, 1_000_000_000),
+        )
+        .unwrap();
+    taken(log);
+    (fake, shell)
+}
+
+/// Each tick that draws ends in one presentation: of one pixel when nothing
+/// changed, and of what changed otherwise, without a pixel more. Ticks while
+/// the buffer is presented end in one presentation after the release.
+#[test]
+fn a_tick_presents_once_and_only_one_pixel_when_nothing_changed() {
+    let log = Log::default();
+    let (mut fake, mut shell) = animated_tiles(&log);
+    fake.batches.push_back(vec![tick(1)]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 1x1"]);
+
+    for number in [2, 3] {
+        fake.batches.push_back(vec![tick(number)]);
+        shell.run_round(&mut fake, None).unwrap();
+        assert!(presentations(&log).is_empty());
+    }
+    release(&mut shell, &mut fake);
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 1x1"]);
+    release(&mut shell, &mut fake);
+    assert!(presentations(&log).is_empty());
+
+    fake.batches.push_back(vec![tick(4), key(NamedKey::LEFT)]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
+    fake.batches.push_back(vec![tick(5), key(NamedKey::LEFT)]);
+    shell.run_round(&mut fake, None).unwrap();
+    assert!(presentations(&log).is_empty());
+    release(&mut shell, &mut fake);
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
+    assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Accent));
+    release(&mut shell, &mut fake);
+    assert!(presentations(&log).is_empty());
+    assert_eq!(shell.frame_clock().metrics().ticks_drawn, 5);
+}
+
+/// A tick that the throttled clock skips ends in one presentation too, since
+/// the platform gives ticks for presentations. The application does not see
+/// the tick, and the feedback of its frame does not count as an animated frame
+/// on time, of which one ends the throttling here.
+#[test]
+fn a_skipped_tick_presents_once_and_does_not_end_the_throttling() {
+    let log = Log::default();
+    let (mut fake, mut shell) = animated_tiles(&log);
+    *shell.frame_clock_mut() = FrameClock::new(FrameClockConfig {
+        recovery_frames: 1,
+        ..FrameClockConfig::default()
+    });
+    let spec = AnimationSpec::repeating(MonoTime::ZERO, 1_000_000_000);
+    shell.frame_clock_mut().start(SURFACE, spec).unwrap();
+    let feedback = |commit_seq, outcome| PlatformEvent::PresentationFeedback {
+        surface: SURFACE,
+        commit_seq,
+        outcome,
+    };
+    // Runs a round with `events` and returns how many ticks the application
+    // got and what was presented.
+    let mut round = |shell: &mut Shell<Tiles>, events: Vec<PlatformEvent>| {
+        if events.contains(&PlatformEvent::Released { surface: SURFACE }) {
+            fake.in_flight = false;
+        }
+        fake.batches.push_back(events);
+        let mut ticks = 0;
+        shell
+            .step_frame_round(&mut fake, None, |_, drawn| ticks += drawn.len())
+            .unwrap();
+        (ticks, presentations(&log))
+    };
+    let released = || PlatformEvent::Released { surface: SURFACE };
+    let on_time = PresentationOutcome::Presented {
+        time: MonoTime::ZERO,
+    };
+    let one_pixel = ["buffer 1", "present 1 0,0 1x1"].map(String::from).to_vec();
+
+    // Commit 1 is discarded, and commit 2 draws the surface whole.
+    round(
+        &mut shell,
+        vec![feedback(1, PresentationOutcome::Discarded)],
+    );
+    assert_eq!(shell.frame_clock().throttle_stride(SURFACE), 2);
+    // Commit 3 is that of a skipped tick.
+    assert_eq!(
+        round(&mut shell, vec![released(), tick(1)]),
+        (0, one_pixel.clone())
+    );
+    assert_eq!(shell.frame_clock().metrics().ticks_skipped, 1);
+    round(&mut shell, vec![released(), feedback(3, on_time)]);
+    assert_eq!(shell.frame_clock().throttle_stride(SURFACE), 2);
+
+    // Commit 4 is that of a drawn tick. The next one is skipped while the
+    // buffer is presented, and waits for the release.
+    assert_eq!(round(&mut shell, vec![tick(2)]), (1, one_pixel.clone()));
+    assert_eq!(round(&mut shell, vec![tick(3)]), (0, Vec::new()));
+    assert_eq!(shell.frame_clock().metrics().ticks_skipped, 2);
+    assert_eq!(round(&mut shell, vec![released()]), (0, one_pixel));
+    assert_eq!(round(&mut shell, vec![released()]), (0, Vec::new()));
+    round(&mut shell, vec![feedback(4, on_time)]);
+    assert_eq!(shell.frame_clock().throttle_stride(SURFACE), 1);
+}
+
+/// A surface whose platform paces no frames gets its ticks from the clock of
+/// the platform, and each of them ends in one presentation too.
+#[test]
+fn a_tick_of_an_unpaced_surface_presents_one_pixel_when_nothing_changed() {
+    let log = Log::default();
+    let (mut fake, mut shell) = animated_tiles(&log);
+    shell
+        .frame_clock_mut()
+        .mark_unpaced(SURFACE, MonoTime::ZERO);
+    fake.clock = MonoTime::from_nanos(1_000_000_000);
+    shell.run_round(&mut fake, None).unwrap();
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 1x1"]);
+    // The next one is not due yet.
+    release(&mut shell, &mut fake);
+    assert!(presentations(&log).is_empty());
+}
+
 /// A frame that fails to present, here because the platform still holds a
 /// buffer that the shell saw released, waits in the pending region of its
 /// surface, and the next round, in which nothing else changed, draws it
@@ -852,11 +1121,11 @@ fn frames_that_fail_to_present_are_drawn_again_by_the_next_round() {
         ShellError::Platform(PlatformError::Busy)
     );
     assert_eq!(presentations(&log), ["buffer 1"]);
-    assert!(is_whole(&shell.surfaces[&SURFACE].pending.unwrap(), 32));
+    assert!(is_first_tile(&shell.surfaces[&SURFACE].pending.unwrap()));
     fake.in_flight = false;
     let next = shell.run_round(&mut fake, None).unwrap();
-    assert!(is_whole(&next.output.frames[0].2, 32));
-    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
+    assert!(is_first_tile(&next.output.frames[0].2));
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
     assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
     assert!(shell.surfaces[&SURFACE].pending.is_none());
 
@@ -918,7 +1187,7 @@ fn a_push_that_fails_keeps_the_frames_and_the_next_push_is_whole() {
         ShellError::Platform(PlatformError::Busy)
     );
     assert_eq!(presentations(&log), Vec::<String>::new());
-    assert!(is_whole(&shell.surfaces[&SURFACE].pending.unwrap(), 32));
+    assert!(is_first_tile(&shell.surfaces[&SURFACE].pending.unwrap()));
     fake.refuse_updates = false;
     let next = shell.run_round(&mut fake, None).unwrap();
     let [(surface, whole)] = fake.updates.as_slice() else {
@@ -930,8 +1199,8 @@ fn a_push_that_fails_keeps_the_frames_and_the_next_push_is_whole() {
     let focused = NodeId(shell.runtime().tree().focused().unwrap().to_bits());
     let (_, node) = whole.nodes.iter().find(|(id, _)| *id == focused).unwrap();
     assert_eq!(node.value(), Some("1"));
-    assert!(is_whole(&next.output.frames[0].2, 32));
-    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
+    assert!(is_first_tile(&next.output.frames[0].2));
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
     assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
     assert!(shell.surfaces[&SURFACE].pending.is_none());
 }
@@ -984,7 +1253,7 @@ fn a_push_that_fails_resets_its_surface_and_those_after_it_and_keeps_every_frame
     assert_eq!(surfaces, [SURFACE]);
     assert_eq!(presentations(&log), Vec::<String>::new());
     for surface in [SURFACE, second, third] {
-        assert!(is_whole(&shell.surfaces[&surface].pending.unwrap(), 32));
+        assert!(is_first_tile(&shell.surfaces[&surface].pending.unwrap()));
     }
     fake.updates.clear();
     fake.refuse_surface = None;
@@ -1017,26 +1286,27 @@ fn a_push_while_the_buffer_is_presented_is_made_and_a_failed_one_keeps_the_frame
     assert_eq!(*surface, SURFACE);
     assert_eq!(update.tree, None);
     assert_eq!(presentations(&log), Vec::<String>::new());
-    assert!(is_whole(&shell.surfaces[&SURFACE].pending.unwrap(), 32));
-    fake.updates.clear();
+    assert!(is_first_tile(&shell.surfaces[&SURFACE].pending.unwrap()));
+    // Forgotten, so that only the next round can bring it back.
     shell.surfaces.get_mut(&SURFACE).unwrap().pending = None;
+    fake.updates.clear();
     // Still not released: the platform refuses the next update, and the
-    // frame joins the pending region before the error returns.
+    // frame becomes the pending region before the error returns.
     fake.refuse_updates = true;
     fake.batches.push_back(vec![key(NamedKey::LEFT)]);
     assert_eq!(
         shell.run_round(&mut fake, None).unwrap_err(),
         ShellError::Platform(PlatformError::Busy)
     );
-    assert!(is_whole(&shell.surfaces[&SURFACE].pending.unwrap(), 32));
+    assert!(is_first_tile(&shell.surfaces[&SURFACE].pending.unwrap()));
     fake.refuse_updates = false;
     let after = release(&mut shell, &mut fake);
     let [(_, whole)] = fake.updates.as_slice() else {
         panic!("not one update: {:?}", fake.updates);
     };
     assert!(whole.tree.is_some());
-    assert!(is_whole(&after.output.frames[0].2, 32));
-    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
+    assert!(is_first_tile(&after.output.frames[0].2));
+    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
 }
 
 /// A frame presented before the one that fails stays out of the pending
@@ -1920,8 +2190,8 @@ fn run_rebuilds_main_surface_on_surface_lost_and_redraws_whole_frame() {
         .expect("old lost surface destroyed");
     let p2 = calls
         .iter()
-        .position(|c| c.starts_with("present 2 "))
-        .expect("rebuilt surface 2 presented");
+        .position(|c| c == "present 2 0,0 64x8")
+        .expect("rebuilt surface 2 presented whole");
     let d2 = calls
         .iter()
         .position(|c| c == "destroy_surface 2")
@@ -1947,16 +2217,31 @@ fn present_projects_clamped_configure_damage_and_rejects_oversized_damage() {
 
     // Round 2: Subsequent damage at clamped 64x20 projects cleanly onto the
     // 64x32 buffer without returning Render(DamageMismatch).
-    shell.runtime_mut().mark_view_dirty();
+    fake.batches
+        .push_back(vec![PlatformEvent::PresentationFeedback {
+            surface: SURFACE,
+            commit_seq: 1,
+            outcome: PresentationOutcome::Discarded,
+        }]);
     let r2 = shell.run_round(&mut fake, None).unwrap();
-    assert_eq!(r2.output.frames.len(), 1);
+    assert_eq!(
+        r2.output.frames[0].2.rects(),
+        [DamageRect::new(0, 0, 64, 20).unwrap()]
+    );
+    let _ = release(&mut shell, &mut fake);
+
+    // A driver's region of the clamped size is projected too.
+    let empty_list = kosmo_render::ListBuilder::new().finish().unwrap();
+    let clamped_damage = r2.output.frames[0].2;
+    shell
+        .present(&mut fake, SURFACE, &empty_list, &clamped_damage)
+        .unwrap();
     let _ = release(&mut shell, &mut fake);
 
     // Oversized damage exceeding the 64x32 buffer must still fail with DamageMismatch.
     let big_desc = BufferDesc::new(80, 40, 320, PixelFormat::Rgba8Premul).unwrap();
     let mut big_damage = Damage::new(big_desc);
     big_damage.add(0, 0, 80, 40);
-    let empty_list = kosmo_render::ListBuilder::new().finish().unwrap();
     let err = shell
         .present(&mut fake, SURFACE, &empty_list, &big_damage)
         .unwrap_err();

@@ -357,39 +357,58 @@ error, `LayoutError::InputOutOfRange` for an input beyond its range and
 `Overflow` for a sum of lengths, or a position that the text layout gives,
 that does not fit.
 
-After the layout pass, the drawing pass draws each surface that has a
-layout, in the order of the surfaces, with the tokens of the
-`LayoutInput`, and `Output::frames` holds a `(surface, display list,
-damage region)` for each surface that it drew. The damage region of a
-surface's frame, as of a buffer of the surface's size, is its update
-region together with its region in `LayoutInput::pending`, which the
-shell fills with the regions of frames that it could not present, because
-the buffer was presented or the presentation failed, and with the whole of
-a surface after a new size or a dropped frame. The
-update region is the whole surface:
+After the layout pass, the drawing pass goes through the surfaces that have
+a layout, in the order of the surfaces. When the picture of a surface may
+have changed, it builds the display list of the whole surface, with the
+tokens of the `LayoutInput`, and compares it with the list of the surface's
+latest drawing, which the runtime keeps. `Output::frames` holds a
+`(surface, display list, damage region)` for each surface with something to
+show: the whole new list, and as the region, of a buffer of the surface's
+size, the update region joined with the surface's region in
+`LayoutInput::pending`. The shell fills that with the regions of frames that
+it could not present, because the buffer was presented or the presentation
+failed, and with the whole of a surface after a new size or a dropped frame.
+The next round takes each frame as shown, so a driver without the shell that
+does not show a frame hands its region in as pending later, or shows a later
+frame whole.
 
-- on the surface's first frame;
-- when its layout tree differs from the one of its latest frame, which a
-  new size, a change of the layout or a changed scroll offset always
-  gives, so what `Control::scrolled` writes back counts through the layout
-  tree;
-- when a view rebuilt the tree since the drawing pass before, which may
-  have changed the value of any control;
-- when a handler of a control, `handle`, `focus` or `timer`, took its
+The picture of a surface may have changed when:
+
+- it has no latest drawing, or that has another size, other tokens or
+  another font set;
+- its layout tree differs from the one of its latest drawing, which a change
+  of the layout or a changed scroll offset always gives, so what
+  `Control::scrolled` writes back counts through the layout tree;
+- a view rebuilt the tree since the drawing pass before, which may have
+  changed the value of any control;
+- a handler of a control, `handle`, `focus` or `timer`, took its
   presentation state through `Context::state_mut` since the drawing pass
-  before, also when it left the value as it was.
+  before;
+- it has a pending region, or `LayoutInput::present` names it.
 
-Otherwise it is empty, and a surface whose update and pending regions are
-both empty has no frame. Controls and their presentation states are not
-compared, so a handler that only reads its state with `Context::state`,
-or declines a command without taking it, counts as no change of its
-presentation state: on a surface that has a frame, keeps its size and has
-no pending region, a round with only a key whose command neither a
-control of the focus chain nor the application handles rebuilds no view,
-leaves the layout tree as it was and gives no frame. The controls draw
-through `paint`, with the text of each text leaf that the layout pass laid
-out with the round's font set and the boxes that it keeps of each measured
-leaf, so drawing measures nothing again.
+Otherwise nothing is built or compared. A handler that only reads its state
+with `Context::state`, or declines a command without taking it, counts as no
+change.
+
+The update region is what
+[`update_region`](rendering.md#the-update-region-of-two-display-lists) gives
+for the two lists: the boxes of the commands that changed, at most 16
+rectangles that share no pixel. It is empty when the lists are equal, so a
+view that was rebuilt or a handler that took its state without a visible
+effect gives no frame. It is the whole surface when there is no latest
+drawing to compare with: on the surface's first frame, after another size,
+other tokens or another font set, after a drawing pass that failed, and
+after a driver showed a picture of its own through `Shell::present`.
+
+A surface whose update and pending regions are both empty has no frame,
+unless `LayoutInput::present` names it: then the region is the pixel at
+(0, 0). The shell names there each surface with a tick of the frame clock to
+present: a tick that draws ends in one presentation, and so does a tick of
+the platform that the clock skips, since a server that paces frames gives a
+tick for each presentation and would give no more without it. The controls
+draw through `paint`, with the text of each text leaf that the layout pass
+laid out with the round's font set and the boxes that it keeps of each
+measured leaf, so drawing measures nothing again.
 A drawing pass that fails gives the surface no frame, never a panic: the
 record names the error and `Output::paint_errors` holds the surface with
 its `PaintError`, and the surface's next frame is whole. A surface whose
@@ -400,7 +419,7 @@ The groups of the drawing pass count toward the limit of the display list,
 `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree of the
 layout pass only text, measured and fixed-size leaves, bands and frames
 draw, so a frame in which `n` of them draw `c` commands in all and `m` boxes
-have a child visible in the damage holds `c + 2n + 2m` commands. A control
+have a child visible on the surface holds `c + 2n + 2m` commands. A control
 tree within `MAX_WIDGETS` and `MAX_DEPTH` can exceed the limit: below a row,
 56 chains of 63 levels, each a leaf below 62 columns, are 3,529 controls and
 64 levels with `n = 56` and `m = 3,473`, so leaves that draw 166 rectangles
@@ -968,16 +987,22 @@ fonts again. Then each round:
    to the runtime, and `SurfaceClosed`, which drops the closed surface from
    layout and presentation and forwards `Event::SurfaceClosed` to the runtime
    so focus, held keys, layouts, drawn frames, and pushed accessibility state
-   are cleared and focus returns along the parent chain; `Frame`,
-   `PresentationFeedback`, `CapsChanged` and
-   other platform event variants are ignored;
+   are cleared and focus returns along the parent chain. `Frame` advances
+   the `FrameClock` and, while the surface has an animation, has the surface
+   presented and, on a tick that the clock does not skip, the view built
+   again; of a skipped tick the application learns nothing.
+   `PresentationFeedback` updates the
+   throttling of the `FrameClock`, except for commit 0, and makes the whole
+   surface its pending region when the frame was discarded. `CapsChanged`
+   and other platform event variants are ignored;
 5. hands the effects to the execution port, which keeps the receipts for
    the next round;
 6. runs `Round::finish_with` with a `LayoutInput` of its own font set, the
    table `TOKENS`, the size of each surface whose `Configure` it took, so
    that each such surface is laid out under its latest size, drawn and
-   given its accessibility tree, and the pending region of each such
-   surface whose buffer is not presented; the round builds no font set of
+   given its accessibility tree, and, of each such surface whose buffer is
+   not presented, the pending region and whether a tick of the frame clock
+   waits to be presented; the round builds no font set of
    its own, and a surface without a `Configure` is neither laid out nor
    drawn and gets no tree update;
 7. pushes the tree updates of the output's `accessibility` through
@@ -987,13 +1012,16 @@ fonts again. Then each round:
    that their next updates hold the whole tree, presents no frame of the
    round, makes every frame join the pending region of its surface, as a
    frame that fails to present does, and returns the error;
-8. presents each of the output's `frames` with `Shell::present`, in their
+8. presents each of the output's `frames` as `Shell::present` does, in their
    order, except a frame for a surface whose buffer is presented and not
    released: its damage region joins the surface's pending region, a
    `Damage` of at most 16 rectangles, beyond which they merge into their
    bounding rectangle, and its display list is dropped. The first round
    after the `Released` draws the pending region together with its own
-   update region, and a presented frame empties the pending region. A
+   update region, and a presented frame empties the pending region. Of a
+   surface that is configured larger than its buffer, only the part inside
+   the buffer is drawn and presented, 1 pixel when a frame holds nothing
+   there; the rest is not shown until the surface has a larger buffer. A
    frame that fails to present, and the frames after it, join their
    surfaces' pending regions before `run_round` returns the error, so
    that the next round draws them again.
@@ -1041,6 +1069,10 @@ example a display list that `paint` built from a layout result: a glyph
 run of such a frame matches the glyph cache only when its text was laid
 out with the shell's font set, or with one that holds the same three fonts
 in the same places.
+
+A round does not know what a driver presented through `Shell::present`. So
+the next frame that a round gives for the surface, once something asks for
+one, is whole; the call itself asks for none.
 
 With the feature `call-probes`, which is off by default and only the
 command line turns on, as `--features kosmo-ui/call-probes`, `kosmo-ui`
@@ -1207,14 +1239,12 @@ time; review checks these, as the
 - A frame of a surface holds at most 16,384 commands, its groups
   included, and a surface whose frame would hold more is not drawn, as
   [rounds](#rounds) state; the drawing pass leaves out no group.
-- The update region of a surface is the whole surface or nothing: rounds
-  do not work out which part of a surface changed. Every view that a round
-  rebuilds and every handler of a control that takes its presentation
-  state through `Context::state_mut` counts as a change of what the
-  controls show, also when nothing changed, since controls and their
-  presentation states are not compared, and so does every change of the
-  layout tree, while what `Control::scrolled` writes counts only through
-  the layout tree.
+- A surface whose picture may have changed is drawn into a display list
+  whole, and the runtime keeps the list of each surface's latest drawing, up
+  to 16,384 commands, until the next one. The lists are compared by their
+  commands, so a changed run of glyphs draws again the group of its control,
+  whose box the list holds, and not only the glyphs that changed. How long
+  the comparison takes is not measured.
 - A control that changes its presentation state through interior
   mutability, such as a `Cell` in its value or its state, without taking
   the state through `Context::state_mut` gives no frame: the change shows
@@ -1231,10 +1261,11 @@ time; review checks these, as the
   with it; so a driver runs no round after it destroys a surface, which
   the shell still lays out and draws.
 - A frame of a round for a surface whose buffer is presented and not
-  released is not presented: the shell keeps only its damage region, and
-  the first round after the release draws that region again from the
-  controls as they are then. A driver that calls `Shell::present` for such
-  a surface still gets `ShellError::Platform(PlatformError::Busy)`.
+  released is not presented: the shell keeps only its damage region, and the
+  first round after the release draws that region again from the controls as
+  they are then, together with what changed meanwhile. A driver that calls
+  `Shell::present` for such a surface still gets
+  `ShellError::Platform(PlatformError::Busy)`.
 - Rounds lay text out and draw it with the shell's own font set, so the
   glyph runs of their frames come from the font set whose glyph cache
   presents them. A frame that a driver hands straight to `Shell::present`
@@ -1603,27 +1634,34 @@ wall clock.
     `a_measured_leaf_that_draws_glyphs_at_its_reduced_sizes_gives_a_frame`,
     `a_control_that_is_no_measured_leaf_is_refused_at_a_reduced_size`,
     `a_measured_leaf_is_refused_at_a_size_of_no_token`.
-22. The drawing pass of a round draws each surface with a layout, in the
+22. The drawing pass of a round draws the surfaces with a layout, in the
     order of the surfaces: the first frame of each surface is whole, and
     its controls draw from the layout of their surface, the text leaf with
     the paragraph that the layout pass laid out with the round's font set;
-    a round in which nothing changed draws nothing; after a handler of a
-    control took its presentation state through `Context::state_mut`, or
-    a view was rebuilt, each surface is drawn whole, also where only a
-    control's value changed and its layout stayed; a new size draws only
-    the surface that has it, whole; a pending region alone draws only that
+    a round in which nothing changed draws nothing; each later frame holds
+    the whole display list, and its region is the boxes of what changed,
+    after a handler of a control changed its presentation state as after a
+    view was rebuilt, also where only a control's value changed and its
+    layout stayed; of two surfaces with views of their own only the one that
+    changed has a frame; a new size draws only the surface that has it,
+    whole, and other tokens and another font set draw a surface whole, also
+    when its list stays equal; a pending region alone draws only that
     region; a surface without a layout is not drawn. A
     drawing pass that fails, for a colour outside the tokens or for a
     surface whose frame would exceed the buffer limits, gives no frame,
     names the error in the record and in `Output::paint_errors`, and the
-    surface is drawn whole again in the next round. On the headless
+    next frame of the surface is whole, also when it is equal to the latest
+    before the failure. On the headless
     backend, the frame that the first round draws is presented and read
     back as drawn, and the round that takes its release draws nothing;
     text that a round lays out and draws with the fonts that the shell
     fetched has the coverage of the pixel golden of `kosmo-text` byte for
     byte, in the colour of text. Tests: `round::tests::draw::`
-    `each_surface_is_drawn_whole_when_its_layout_or_its_controls_changed`,
-    `a_drawing_pass_that_fails_gives_no_frame_and_is_recorded`;
+    `a_frame_holds_the_whole_list_and_the_region_that_changed`,
+    `only_the_surface_that_changed_has_a_frame`,
+    `other_tokens_and_another_font_set_draw_the_surface_whole`,
+    `a_drawing_pass_that_fails_gives_no_frame_and_is_recorded`,
+    `the_frame_after_a_failed_drawing_is_whole`;
     `framework/backend-headless/tests/shell.rs`:
     `the_frame_that_a_round_draws_is_what_the_backend_reads_back`,
     `text_that_a_round_draws_has_the_coverage_of_the_golden_of_kosmo_text`.
@@ -1636,14 +1674,23 @@ wall clock.
     presented frame emptied the pending region, nothing more is presented;
     a new size while the buffer is presented makes the next frame whole;
     a frame that fails to present, and the frames after it, join the
-    pending regions of their surfaces, and the next round draws them again.
+    pending regions of their surfaces, and the next round draws them again;
+    a frame that the platform discarded is drawn again whole; a surface
+    configured larger than its buffer is drawn as far as the buffer
+    reaches; and the first frame after a driver presented a picture of its
+    own is whole, while no round draws over that picture before something
+    changes.
     Tests: `shell::tests::`
     `a_frame_for_a_presented_buffer_is_drawn_again_after_the_release`,
+    `a_change_while_the_buffer_is_presented_draws_its_box_after_the_release`,
     `a_second_size_while_the_buffer_is_presented_draws_the_next_frame_whole`,
     `a_size_and_back_while_the_buffer_is_presented_draws_the_change`,
     `frames_that_fail_to_present_are_drawn_again_by_the_next_round`,
     `a_frame_presented_before_one_that_fails_is_not_pending`,
-    `a_frame_for_a_presented_buffer_after_one_that_fails_is_pending`.
+    `a_frame_for_a_presented_buffer_after_one_that_fails_is_pending`,
+    `a_discarded_frame_is_drawn_again_whole`,
+    `a_surface_larger_than_its_buffer_is_drawn_inside_the_buffer`,
+    `the_first_frame_after_a_direct_presentation_is_whole`.
 24. The groups of the drawing pass count toward the command limit of a
     round's frame: below a row, 56 chains of 63 levels, 3,529 controls and
     64 deep, whose 56 leaves draw 166 rectangles each, give one frame of
@@ -1651,28 +1698,24 @@ wall clock.
     give no frame, `PaintError::List(ListError::TooManyCommands)` in
     `Output::paint_errors` and `too-many-commands` in the record. Test:
     `round::tests::draw::a_frame_beyond_the_command_limit_gives_no_frame_and_is_recorded`.
-25. Besides a surface's first frame, a new size and its pending region, a
-    round draws a surface only when its layout tree changed, a view was
-    rebuilt, which counts as a change of the controls' values, or a
-    handler took its presentation state through `Context::state_mut`,
-    which counts as a change of that state. On a surface that has a
-    frame, keeps its size and has no pending region, a round with only a
-    key whose command the controls of the focus chain decline and the
-    application does not handle rebuilds no view, leaves the layout tree
-    as it was and gives no frame; handlers that do not take their
-    presentation states, the region's root on a focus change and the
-    focused control on a command that it handles by reading its state,
-    give no frame either; a handler that takes its presentation state
-    through `Context::state_mut` draws the surface whole, also when it
-    leaves the value as it was, also when it then declines the command,
-    also when a later handler of the round only reads its own, and so do a
-    control on a command that bubbles to it, a control on a due timer and
-    the region's root on a focus change, while a due timer whose handler
-    only reads its state gives no frame.
+25. A round gives a surface a frame only when its picture changed, it has a
+    pending region or it must have one. On a surface that has a frame, keeps
+    its size and has no pending region, a round with only a key whose
+    command the controls of the focus chain decline and the application does
+    not handle rebuilds no view, leaves the layout tree as it was and gives
+    no frame. Neither does a view that is rebuilt and draws the same, a
+    handler that only reads its presentation state, or one that takes it
+    through `Context::state_mut` and leaves it as it was. A handler that
+    changes what its control draws gives a frame of what changed, also when
+    it then declines the command, also when a later handler of the round
+    only reads its own state, and so do a control on a command that bubbles
+    to it, a control on a due timer and the region's root on a focus change,
+    while a due timer whose handler only reads its state gives no frame.
     Tests: `round::tests::draw::`
     `a_key_that_no_control_handles_gives_no_frame`,
-    `only_a_handler_that_takes_its_state_mutably_draws_the_surface_again`,
-    `every_kind_of_handler_that_takes_its_state_draws_the_surface_again`.
+    `a_rebuilt_view_with_the_same_picture_gives_no_frame`,
+    `a_handler_that_changes_no_picture_gives_no_frame`,
+    `every_kind_of_handler_that_changes_the_picture_draws_what_changed`.
 26. When the platform refuses a tree update, the round presents no frame:
     every frame waits in the pending region of its surface, and the next
     round pushes the whole tree with the tree information and presents
@@ -1761,15 +1804,23 @@ wall clock.
     frame requests and zero frames when idle, advances animations strictly on
     injected `MonoTime` (byte-identical across repeated runs), coalesces
     multiple animations and pending frame requests on a surface into a single
-    `Presenter::request_frame` and a single `present` per tick, throttles by
-    skipping intermediate ticks on `PresentationOutcome::Discarded` or target
-    overruns and recovers after consecutive on-time frames, falls back cleanly
+    `Presenter::request_frame` and a single `present` per tick, skipped ones
+    of the platform too, of the pixel
+    at (0, 0) when nothing changed and of what changed otherwise, together
+    with a region that waited, has a surface drawn whole when the clock takes
+    no more animations and the pulse that would draw a change does not start,
+    throttles by
+    skipping intermediate ticks on `PresentationOutcome::Discarded` of a commit
+    or target overruns and recovers after consecutive on-time frames that the
+    application drew, never stops an animation however few ticks draw, falls back cleanly
     to unpaced virtual-clock deadlines when `Presenter::request_frame` returns
     `PlatformError::Unsupported` (such as on v1 peers), preserves byte-identical
     pixels (zero tolerance) between multi-step partial-damage retained redraws
     and fresh full-frame redraws, and records `kosmo-ui::frame_clock` and
     `kosmo-ui::request_frame` only when `call-probes` is enabled and animations
     are active. Tests: `framework/ui/src/frame_clock.rs`,
+    `framework/ui/tests/frame_clock.rs`,
+    `framework/ui/src/round/tests/draw.rs`,
     `framework/ui/src/shell/tests.rs`,
     `framework/backend-headless/tests/shell.rs`,
     `framework/backend-display/tests/conformance.rs`,

@@ -774,6 +774,9 @@ fn an_unchanged_leaf_is_not_measured_again() -> Checked {
     stage.runtime.mark_view_dirty();
     let output = stage.round(60, 100)?;
     assert_eq!(output.view, ViewPass::Rebuilt);
+    // The display list is the one before, so there is nothing to show.
+    assert!(output.frames.is_empty());
+    let output = stage.redraw(60, 100)?;
     assert_eq!(calls.measured(), 1);
     let laid = stage.laid()?;
     assert_eq!(laid, tree);

@@ -229,9 +229,8 @@ earlier frames left undrawn, which the result holds too, and `buffer`
 describes the buffer of the surface. Both lists must be for a surface of that
 size and be drawn with the same glyph masks, since neither shows in a list;
 after a new size, or with another set of fonts, the caller draws the whole
-surface. No frame uses the function yet: the drawing pass still draws a
-surface whole or not at all, as the
-[limits of the runtime](runtime.md#limits) state.
+surface. The [drawing pass of a round](runtime.md#rounds) compares each
+surface with its latest drawing this way.
 
 The function writes each list as the commands that draw, each with the offsets
 of its groups added together and with its effective clip, the clips of its
