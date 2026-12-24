@@ -16,7 +16,8 @@
 //! - [`RequestLines`] holds the lines of a request that has operands beside
 //!   its input, such as the bindings of a substitution: it converts each of
 //!   them into the request, reads the output line of that request and maps an
-//!   error in any of them back to its line.
+//!   error in any of them back to its line. [`input_start`] says from which
+//!   start symbol the input of an operation is read.
 //! - [`read_back`] reads the display text of a kalyx value back into a
 //!   separate line, from which a copy can be inserted into the line being
 //!   edited, or says why the value cannot be reused; [`read_back_as`] does so
@@ -128,6 +129,6 @@ pub use conversion::{NotConverted, convert, convert_from};
 pub use kosmo_math_model::Place;
 pub use output::read_output_line;
 pub use read_back::{NotReusable, read_back, read_back_as};
-pub use request_lines::{LineNotConverted, OperandRole, OutsideRequest, RequestLines};
+pub use request_lines::{LineNotConverted, OperandRole, OutsideRequest, RequestLines, input_start};
 pub use runner::{JobFlag, KalyxPreparer, KalyxRunner};
 pub use span::{SpanOutside, map_span};

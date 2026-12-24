@@ -38,6 +38,77 @@ fn each_line_is_converted_from_the_start_symbol_of_its_role() {
 }
 
 #[test]
+fn the_input_is_read_from_the_start_symbol_of_its_operation() {
+    let operations = [
+        Operation::Eval,
+        Operation::Expand,
+        Operation::Diff,
+        Operation::Simplify,
+        Operation::Subs,
+        Operation::At,
+        Operation::Roots,
+        Operation::Factor,
+        Operation::Fexpr,
+        Operation::Ask,
+        Operation::Refine,
+    ];
+    for operation in operations {
+        assert_eq!(input_start(operation), Start::Input, "{operation:?}");
+    }
+    assert_eq!(input_start(Operation::Ineq), Start::Condition);
+
+    let request = |text: &str, operation| RequestLines::new(line(text)).request(operation, "x");
+    let condition = "and(x>.5, not(x == 1))";
+    assert_eq!(
+        request(condition, Operation::Ineq),
+        Ok(Request::new(
+            Operation::Ineq,
+            "x",
+            "and(x>0.5, not(x == 1))"
+        ))
+    );
+    // A condition is no value, and a value no condition.
+    let refused = request("x > 0", Operation::Roots).unwrap_err();
+    let NotConverted::Invalid(invalid) = &refused.reason else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        (refused.operand, invalid.kind, invalid.fragment.range()),
+        (0, InvalidKind::MisplacedCondition, 2..3)
+    );
+    let refused = request("x^2", Operation::Ineq).unwrap_err();
+    let NotConverted::Incomplete(holes) = &refused.reason else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        (refused.operand, holes[0].kind, holes[0].position.index),
+        (0, HoleKind::MissingRelation, 3)
+    );
+}
+
+#[test]
+fn a_property_and_a_width_are_operands_that_are_read_as_values() {
+    for (operation, role, name, typed, text) in [
+        (
+            Operation::Ask,
+            OperandRole::Property,
+            "property",
+            " positive",
+            " positive",
+        ),
+        (Operation::Refine, OperandRole::Width, "width", ".5", "0.5"),
+    ] {
+        let lines = RequestLines::new(line("x+1")).with_operand(role, line(typed));
+        let request = lines.request(operation, "x").unwrap();
+        assert_eq!(request.operands(), [Operand::new(name, text)]);
+        let missing = RequestLines::new(line("x+1"))
+            .with_operand(role, line(" "))
+            .request(operation, "x");
+        assert_eq!(missing.unwrap_err().operand, 1);
+    }
+}
+
+#[test]
 fn lines_without_operands_give_the_request_of_the_input() {
     for operation in [Operation::Eval, Operation::Diff, Operation::Simplify] {
         assert_eq!(

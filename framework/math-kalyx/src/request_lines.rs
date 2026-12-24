@@ -11,7 +11,34 @@ use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Place, Snapshot, Start};
 
 use crate::span::{SpanOutside, map_span};
-use crate::{NotConverted, convert, convert_from, read_output_line};
+use crate::{NotConverted, convert_from, read_output_line};
+
+/// The start symbol from which the input of `operation` is read: a condition
+/// for [`Operation::Ineq`], which solves one, and a value for every other
+/// operation.
+///
+/// A line can be submitted when it is complete from this start symbol, and
+/// its holes and its first invalid part are those that `parse` finds from it.
+///
+/// ```
+/// use kosmo_jobs::Operation;
+/// use kosmo_math_kalyx::input_start;
+/// use kosmo_math_model::{Completeness, EditBuffer, parse};
+///
+/// let mut line = EditBuffer::new();
+/// line.insert_text("x^2 > 2")?;
+/// let snapshot = line.snapshot();
+/// let read = |operation| parse(&snapshot.content(), input_start(operation));
+/// assert_eq!(read(Operation::Ineq).completeness(), Completeness::Complete);
+/// assert!(matches!(read(Operation::Eval).completeness(), Completeness::Invalid(_)));
+/// # Ok::<(), kosmo_math_model::Rejected>(())
+/// ```
+pub const fn input_start(operation: Operation) -> Start {
+    match operation {
+        Operation::Ineq => Start::Condition,
+        _ => Start::Input,
+    }
+}
 
 /// What an operand is to its operation. kalyx knows it by its name.
 #[non_exhaustive]
@@ -24,6 +51,13 @@ pub enum OperandRole {
     /// The value of the variable, read from [`Start::Input`]: the one operand
     /// of [`Operation::At`].
     Point,
+    /// The name of a property, such as `positive`, read from
+    /// [`Start::Input`]: the one operand of [`Operation::Ask`]. kalyx knows
+    /// which properties there are.
+    Property,
+    /// How wide the interval of a root may be, read from [`Start::Input`]: the
+    /// one operand of [`Operation::Refine`].
+    Width,
 }
 
 impl OperandRole {
@@ -32,6 +66,8 @@ impl OperandRole {
         match self {
             OperandRole::Binding => "binding",
             OperandRole::Point => "point",
+            OperandRole::Property => "property",
+            OperandRole::Width => "width",
         }
     }
 
@@ -41,7 +77,7 @@ impl OperandRole {
     const fn start(self) -> Start {
         match self {
             OperandRole::Binding => Start::Binding,
-            OperandRole::Point => Start::Input,
+            OperandRole::Point | OperandRole::Property | OperandRole::Width => Start::Input,
         }
     }
 }
@@ -172,19 +208,19 @@ impl RequestLines {
 
     /// The request of `operation` with `variable` on the linear text of
     /// these lines, or the first of them that is not complete. The input is
-    /// read from [`Start::Input`] and each operand from the start symbol of
-    /// its role.
+    /// read from the start symbol that [`input_start`] gives and each operand
+    /// from that of its role.
     ///
     /// Whether the operation takes these operands is left to kalyx. The
     /// request of lines without operands is that of
-    /// [`Request::new`] on the text that [`convert`] writes.
+    /// [`Request::new`] on the text that [`convert_from`] writes.
     pub fn request(
         &self,
         operation: Operation,
         variable: impl Into<String>,
     ) -> Result<Request, LineNotConverted> {
         let failed = |operand| move |reason| LineNotConverted { operand, reason };
-        let input = convert(&self.input).map_err(failed(0))?;
+        let input = convert_from(&self.input, input_start(operation)).map_err(failed(0))?;
         let mut request = Request::new(operation, variable, input);
         for (index, (role, line)) in self.operands.iter().enumerate() {
             let text = convert_from(line, role.start()).map_err(failed(index + 1))?;
