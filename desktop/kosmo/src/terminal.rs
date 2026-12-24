@@ -226,7 +226,7 @@ impl<B: JobBackend> Terminal<'_, B> {
             self.time_limit,
         );
         let Prepared { group, pending } = prepared.map_err(|not| output::not_prepared(&not))?;
-        let (answer, jobs) = match group.submit(&mut self.layer) {
+        let (answer, jobs) = match group.submit(self.layer) {
             Ok(submitted) => (Ok(submitted.group), submitted.jobs),
             Err(rejected) => (Err(rejected), Vec::new()),
         };

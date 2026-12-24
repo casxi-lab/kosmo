@@ -1,5 +1,5 @@
 math-boxes 1
-size 1085 1265 baseline 1009
+size 1142 1265 baseline 1009
 0 parent - kind SquareRoot origin items 0 0 7 level 0 display at 0 1009 width 1085 ink 1009 0
 1 parent 0 kind Number origin items 0 5 6 level 0 display cramped at 512 1009 width 573 ink 717 0
 glyph 0:31 size 1024 at 0 753 text

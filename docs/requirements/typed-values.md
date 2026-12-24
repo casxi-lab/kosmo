@@ -198,16 +198,18 @@ requirements rest on.
      `output::tests::a_later_kind_is_kept_by_name_without_reading_its_limit_fields`.
 5. **Scratchpad history entries.** The record of each submission of the
    Scratchpad with its result.
-   - Representation: an entry is one accepted submission: the identity of its
-     job, a 64-bit number that is never reused; the snapshots of the input
-     and of the operands beside it as they were submitted (requirement 1);
-     its three versions (requirement 2); its operation; its variable, if the
-     operation reads one; and its result, written at most once: the terminal
-     state, the stop reason, whether the job failed with an internal error,
-     and the display item (requirements 3 and 4). An entry is a snapshot of
-     its own: editing the current line, reusing the entry and later results
-     change none of its input, operands, versions, operation and variable,
-     and its result is written once, as the
+   - Representation: an entry is one accepted submission, a group of one or two
+     jobs: the identity of its group, which is that of its first job, a 64-bit
+     number that is never reused; the snapshots of the input and of the operands
+     beside it as they were submitted (requirement 1); its three versions
+     (requirement 2); its operation; its variable, if the operation reads one;
+     and a column for the result of its exact job and one for that of its
+     approximate job. A column is absent, pending or a result, written at most
+     once: the terminal state, the stop reason, whether the job failed with an
+     internal error, and the display item (requirements 3 and 4). An entry is a
+     snapshot of its own: editing the current line, reusing the entry and later
+     results change none of its input, operands, versions, operation and
+     variable, and each result is written once, as the
      [history](../features/framework/scratchpad.md#history) describes.
    - Version marks: the three versions at which it was submitted. A late
      result goes only into the entry of its own versions.
@@ -222,8 +224,8 @@ requirements rest on.
      nothing; the first release cannot build such content, so no test covers
      it.
    - Now: entries are in memory only.
-   - Types and tests: in `kosmo-scratchpad`, `Entry`, `Outcome`,
-     `MAX_HISTORY_ENTRIES` and `MAX_VARIABLE_BYTES`; in `kosmo-jobs`,
+   - Types and tests: in `kosmo-scratchpad`, `Entry`, `GroupId`, `Column`,
+     `Outcome`, `MAX_HISTORY_ENTRIES` and `MAX_VARIABLE_BYTES`; in `kosmo-jobs`,
      `Operation`. Tests in `kosmo-scratchpad`: `tests/history.rs`:
      `the_oldest_entry_is_evicted_past_the_bound` and
      `a_late_result_goes_only_into_the_entry_of_its_own_version`,

@@ -1,5 +1,5 @@
 math-boxes 1
-size 3026 1318 baseline 1062
+size 3083 1318 baseline 1062
 0 parent - kind NthRoot origin items 0 0 12 level 0 display at 0 1062 width 3026 ink 1045 0
 1 parent 0 kind Number origin items 0 10 11 level 2 compact cramped at 287 422 width 338 ink 405 0
 2 parent 0 kind Row origin items 0 6 9 level 0 display cramped at 799 1062 width 2227 ink 717 0
