@@ -45,7 +45,7 @@ impl std::error::Error for NotReusable {}
 ///
 /// The text is typed into a new editing buffer as one insertion, under the
 /// limits of the editing structure, and the line must be complete. kalyx
-/// 0.2.0 writes every value of an expression as text of its own grammar, so
+/// 0.2.0 writes the value of an expression as text of its own grammar, so
 /// kosmo reads the value of every line that it converts as a complete line,
 /// and only a text that the editing structure rejects, such as one longer
 /// than one insertion or nested deeper than a line may be, is not reusable;

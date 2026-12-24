@@ -199,7 +199,24 @@ last column of each names the test that checks the row, in
 | `state` | 5 | `state` and the name of a mathematical state, such as `NotApplicable` | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 | `error` | 11 | `error`, the kind of the error and its place in the line that you typed | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 | `answer` | 8 | the kind of the value and its text, then its condition and its assumptions | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
-| `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in. An error in the text of an operand has its place in the line of that operand, as in `DivisionByZero at items 5..9 of operand 2` | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+| `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+
+The text of an error ends with its place. In the line that you typed that is
+` at items a..b`, ` at position i` or ` on the whole line`. In the line of an
+[operand](#operands-of-a-request) ` of operand k` follows, as in
+`DivisionByZero at items 5..9 of operand 2`. When the error is in a text that
+has no line, or in another calculation inside the request, a location follows,
+as in these two:
+
+```text
+OutsideDomain at items 0..6 (location 0>ineq#0)
+ContradictoryAssumptions at bytes 13..24 (location 1)
+```
+
+The first number of a location says which text the error is in: `0` is the
+line, `1` the first operand beside it, and so on. ` at bytes a..b` counts in
+the text of an operand whose line is not known. `>ineq#0` adds that the error
+is in the first text of the calculation `ineq` inside the request.
 
 ### Display items
 
@@ -227,7 +244,7 @@ kinds can only be viewed and copied.
 | `squarefree` | a factorization into squarefree parts | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
 | `roots` | real roots with their multiplicities | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
 | `root-count` | the number of real roots | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
-| `function-value` | an expression, with the condition under which it is defined | `input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `function-value` | an expression, with the condition under which it equals the input | `input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
 | `factorization` | a factorization into irreducible factors | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
 | `partial-fractions` | a partial fraction decomposition | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
 | `rational-function` | a quotient of two polynomials | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
@@ -255,9 +272,9 @@ translated, shows the name of the kind alone, as both do for every other kind.
 | --- | --- | --- | --- |
 | `OutsideDomain` | A function or the operation is not defined for this input | Eine Funktion oder die Operation ist für diese Eingabe nicht definiert | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
 | `VariableMismatch` | The operands do not belong together, such as elements of two fields | Die Operanden passen nicht zusammen, etwa Elemente zweier Körper | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
-| `InvalidInterval` | The ends of an interval are in the wrong order, or a width is not positive | Die Enden eines Intervalls sind vertauscht, oder eine Breite ist nicht positiv | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
+| `InvalidInterval` | The operation cannot use this interval or width, for example because the ends are in the wrong order | Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
 | `ContradictoryAssumptions` | The assumptions contradict each other | Die Annahmen widersprechen einander | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
-| `InvalidBinding` | A name is given a value twice, or cannot be given one | Ein Name erhält zweimal einen Wert oder kann keinen erhalten | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
+| `InvalidBinding` | A name is given a value twice or cannot have one, or the value is not written as name = value | Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
 
 ## Reading back
 
@@ -539,13 +556,12 @@ are in `xtask/src/layout/tests.rs`.
     `the_table_of_explained_errors_is_that_of_the_catalogs`.
 
 The random lines of `tests/random_lines.rs` start from a fixed seed: 1,000
-complete lines written from
-the grammar, with numbers that start or end with a point, spaces, calls and
-reserved names, and 1,000 incomplete lines made from such lines by deleting,
-inserting or cutting off characters. The constant `LINES` in
-`tests/random_lines.rs` sets the number of cases. The lines of
-`tests/typed_lines.rs` have every function, operator, comparison and binding
-too: 10,000 lines that are submitted, and 9,000 with one or two characters
-changed, of which those with a number that starts or ends with a point are left
-out: kosmo reads such a number and kalyx does not. When a check fails, the test
-reports the seed of the line and how many random values it had drawn.
+complete lines written from the grammar, with numbers that start or end with a
+point, spaces, calls and reserved names, and 1,000 incomplete lines made from
+such lines by deleting, inserting or cutting off characters. The constant
+`LINES` there sets the number of cases. The lines of `tests/typed_lines.rs`
+have every function, operator, comparison and binding too: 10,000 lines that
+are submitted, and 9,000 with one or two characters changed, of which those
+with a number that starts or ends with a point are left out: kosmo reads such a
+number and kalyx does not. When a check fails, the test reports the seed of the
+line and how many random values it had drawn.

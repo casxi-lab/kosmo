@@ -263,12 +263,14 @@ takes the value with its condition:
 - The copied text is the display text of the value. When the value has a
   condition or assumptions, the lines `condition: ...` and `assumptions: ...`
   follow it.
-- A value without either whose kind [can be read
-  back](../math/formula-conversion.md#reading-back) is offered as mathematics
-  and as plain text, and any other copy as plain text only, so a condition is
-  never lost in a formula line.
-- An entry without a value gives its input, and so does one whose
-  value is an expression too long to be read back.
+- A value without either is offered as mathematics and as plain text when its
+  kind and its text [read back into a
+  line](../math/formula-conversion.md#reading-back). Any other copy is offered
+  as plain text only, so a condition is never lost in a formula line.
+- An entry without a value gives its input, and so does one whose value, of
+  the kind `term`, does not read back, such as a very long one.
+- A text longer than 4,096 bytes is not copied: the clipboard keeps what it
+  holds.
 
 ## The history list
 
@@ -523,6 +525,11 @@ records do not depend on the host that runs the check.
   result in the line and no history-level or document-level undo (local
   one-line input undo works), although the Scratchpad can reuse entries;
   the history is in memory only and is lost when the calculator ends.
+- The result does not scroll. What is taller than the window is cut off at its
+  bottom edge: a value of several hundred characters at the standard font
+  size, and a shorter one at the largest, can leave no room for its condition
+  and for the history. A copy of the result has the whole value with its
+  condition.
 - The place of an error appears only in the text of the result view and of
   the entry; the input line does not mark it.
 - The tests reach the script runner, the query and the test hooks only in
@@ -579,8 +586,8 @@ subprocess startup and shutdown timeouts.
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
 7. The history list shows the newest eight entries, newest first; a job
    that ended without a result reads as in the terminal, one whose value does
-   not fit its limits included; a condition and assumptions are shown in the
-   result and in the history, however long the value is; and the text of an
+   not fit its limits included; a condition and assumptions are lines of the
+   result and of its entry, however long the value is; and the text of an
    entry is cut on a character boundary and escaped. Tests:
    `app::tests::the_list_shows_the_newest_entries_newest_first`,
    `app::tests::jobs_that_end_without_a_result_read_as_in_the_terminal`,

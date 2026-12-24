@@ -1036,8 +1036,8 @@ mod tests {
             ),
             (
                 MessageId::ErrorInvalidInterval,
-                "The ends of an interval are in the wrong order, or a width is not positive",
-                "Die Enden eines Intervalls sind vertauscht, oder eine Breite ist nicht positiv",
+                "The operation cannot use this interval or width, for example because the ends are in the wrong order",
+                "Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind",
             ),
             (
                 MessageId::ErrorContradictoryAssumptions,
@@ -1046,8 +1046,8 @@ mod tests {
             ),
             (
                 MessageId::ErrorInvalidBinding,
-                "A name is given a value twice, or cannot be given one",
-                "Ein Name erhält zweimal einen Wert oder kann keinen erhalten",
+                "A name is given a value twice or cannot have one, or the value is not written as name = value",
+                "Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert",
             ),
             (MessageId::MenuCalculator, "Calculator menu", "Rechnermenü"),
             (MessageId::MenuClipboard, "Clipboard", "Zwischenablage"),
