@@ -8,12 +8,13 @@ use kosmo_math_kalyx::RequestLines;
 use kosmo_math_model::display::{Content, LimitId};
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_math_model::{EditBuffer, Snapshot};
-use kosmo_ui::{ResultSlot, Shown, Tagged};
+use kosmo_ui::{ResultSlot, Shown, Tagged, UndoOutcome};
 
 use super::*;
 use crate::test_jobs::{Checked, Jobs, report, value};
 use crate::{
-    CancelTarget, Column, Delivery, Destination, GroupRequest, NotAccepted, Prepared, Scratchpad,
+    CancelTarget, Column, Delivery, Destination, GroupRequest, MAX_HISTORY_ENTRIES, NotAccepted,
+    Prepared, Scratchpad,
 };
 
 use BackColumn::{Approximate, Polar};
@@ -505,7 +506,7 @@ fn an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along() 
     assert_eq!(delivery.destination, Destination::Entry);
     assert_eq!(delivery.entry, Some(newer));
     // It says nothing about the approximation, and counts as no attempt.
-    assert_eq!(bench.pad.restore_entries(), 1);
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(bench.pad.entry(newer), whole.as_ref());
     assert_eq!(bench.state(newer), None);
     assert!(bench.pad.want(newer, Approximate, 6));
@@ -514,7 +515,7 @@ fn an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along() 
     // One that waits leaves the queue, and the one that runs goes on.
     assert!(bench.pad.delete_entry(newer));
     assert!(bench.cancels().is_empty());
-    assert_eq!(bench.pad.restore_entries(), 1);
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(bench.state(newer), None);
     Ok(())
 }
@@ -533,7 +534,7 @@ fn clearing_the_history_withdraws_every_back_computation() -> Checked {
     let delivery = bench.ended(back)?;
     assert_eq!(delivery.entry, Some(newer));
     assert!(bench.hand()?.is_none());
-    assert_eq!(bench.pad.restore_entries(), 2);
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     for id in [older, newer] {
         assert_eq!(bench.state(id), None);
         assert_eq!(bench.approximation(id), None);
@@ -556,6 +557,46 @@ fn an_evicted_entry_loses_its_back_computation() -> Checked {
     assert_eq!(delivery.destination, Destination::Discarded);
     assert_eq!(delivery.entry, None);
     assert_eq!(bench.pad.discarded(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_entry_that_makes_room_for_a_result_loses_only_its_own_back_computation() -> Checked {
+    let mut bench = Bench::new()?;
+    let [oldest, newer] = bench.entries()?;
+    let newest = bench.running()?;
+    bench.pad.ask(newer, Approximate, 12)?;
+    bench.pad.ask(oldest, Approximate, 12)?;
+    let back = bench.start((oldest, Approximate, 12))?;
+    // The entries are at the bound, and the result of the newest one takes
+    // them beyond it.
+    let bytes = bench.pad.history().iter().map(Entry::bytes).sum();
+    bench.pad = bench.pad.with_history_byte_limit(bytes);
+    bench.end(newest)?;
+    assert_eq!(bench.pad.entry(oldest), None);
+    assert_eq!(bench.pad.history().len(), 2);
+    assert_eq!(bench.cancels(), [back]);
+    assert_eq!(bench.ended(back)?.destination, Destination::Discarded);
+    // The one that waited goes next.
+    bench.start((newer, Approximate, 12))?;
+    Ok(())
+}
+
+#[test]
+fn an_undone_deletion_that_is_made_again_cancels_the_back_computation() -> Checked {
+    let mut bench = Bench::new()?;
+    let [older, newer] = bench.entries()?;
+    assert!(bench.pad.delete_entry(newer));
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
+    // To ask for digits is no change that leaves nothing to redo.
+    bench.pad.ask(older, Approximate, 12)?;
+    bench.pad.ask(newer, Approximate, 12)?;
+    let back = bench.start((newer, Approximate, 12))?;
+    assert_eq!(bench.pad.redo()?, UndoOutcome::Applied);
+    assert_eq!(bench.pad.entry(newer), None);
+    assert_eq!(bench.cancels(), [back]);
+    bench.end(back)?;
+    bench.start((older, Approximate, 12))?;
     Ok(())
 }
 
@@ -617,6 +658,24 @@ fn what_the_user_asks_for_goes_first_and_then_the_newest_entry() -> Checked {
     let order = [(b, 20), (a, 10), (d, 4), (c, 3)];
     let order = order.map(|(id, digits)| (id, Approximate, digits));
     assert_eq!(run_all(&mut bench)?, order);
+    Ok(())
+}
+
+#[test]
+fn the_queue_holds_each_column_of_each_entry_once() -> Checked {
+    let mut bench = Bench::new()?;
+    let ids: [GroupId; MAX_HISTORY_ENTRIES] = bench.entries()?;
+    for id in ids {
+        for column in [Approximate, Polar] {
+            bench.pad.ask(id, column, 12)?;
+        }
+    }
+    bench.pad.ask(ids[5], Polar, 12)?;
+    let ran = run_all(&mut bench)?;
+    assert_eq!(ran.len(), 2 * MAX_HISTORY_ENTRIES);
+    assert_eq!(ran[0], (ids[5], Polar, 12));
+    // Nothing is left of any job.
+    assert_eq!(bench.jobs.layer.live_jobs(), 0);
     Ok(())
 }
 
