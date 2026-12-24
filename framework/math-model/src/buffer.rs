@@ -237,15 +237,15 @@ impl EditBuffer {
     /// a bracketed expression) and a value is missing where it goes, the copy
     /// is put in brackets, so that it stays one operand: the line `x+1`
     /// inserted after `2*` gives `2*(x+1)`. Where a whole line, condition,
-    /// binding or name is missing, the copy is inserted as it is. A fragment
-    /// with a comparison, an equals sign or a comma outside its brackets is
-    /// inserted as it is everywhere, since brackets hold one value: `x > 0`
-    /// inserted after `2*` gives `2*x > 0`. A fragment whose brackets do not
-    /// pair is put in brackets too, but the added brackets can then pair with
-    /// brackets of the copy or of the line, so the copy need not stay one
-    /// operand: `x)*2` inserted after `(3-` gives `(3-(x)*2)`, which is
-    /// complete but groups differently from typing the same characters,
-    /// `(3-x)*2`.
+    /// binding or name is missing, or an argument that the call has no comma
+    /// for yet, the copy is inserted as it is. A fragment with a comparison,
+    /// an equals sign or a comma outside its brackets is inserted as it is
+    /// everywhere, since brackets hold one value: `x > 0` inserted after `2*`
+    /// gives `2*x > 0`. A fragment whose brackets do not pair is put in
+    /// brackets too, but the added brackets can then pair with brackets of the
+    /// copy or of the line, so the copy need not stay one operand: `x)*2`
+    /// inserted after `(3-` gives `(3-(x)*2)`, which is complete but groups
+    /// differently from typing the same characters, `(3-x)*2`.
     ///
     /// The fragment must come from `snapshot`, such as its
     /// [`line`](Snapshot::line) or the range of an error about it: only a

@@ -274,6 +274,7 @@ fn an_operand_is_needed_between_the_tokens_around_a_missing_one() {
     assert!(!needs("2*x", 2));
     assert!(!needs("", 0));
     assert!(!needs("2x", 1));
+    assert!(!needs("rootn(8)", 7));
     // The gap starts at the end of the token before it.
     assert!(!needs("1++2", 1));
     assert!(needs("1++2", 2));

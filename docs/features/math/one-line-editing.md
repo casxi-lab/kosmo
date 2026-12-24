@@ -104,11 +104,14 @@ items, the cursor, the selection or the source version.
 `insert_fragment` puts the copy in brackets when the fragment is not a single
 operand (a number, a name, a call or a bracketed expression) and a value is
 missing where it goes, so that the copy stays one operand: the line `x+1`
-inserted after `2*` gives `2*(x+1)`, and before `*2` gives `(x+1)*2`. A copy
-that goes where no value is missing, and a fragment without a token, are
-inserted as they are. That a whole line, condition, binding or name is missing
-does not count: `x+1` inserted as the first argument of `piecewise(, 1, 2)`
-gives `piecewise(x+1, 1, 2)`, where a comparison can follow it.
+inserted after `2*` gives `2*(x+1)`, and before `*2` gives `(x+1)*2`. A value
+is missing between the tokens around a `MissingOperand` [hole](#holes) whose
+[place](#what-can-stand-where) asks for a value. A copy that goes where no
+value is missing, and a fragment without a token, are inserted as they are.
+That a whole line, condition, binding or name is missing does not count: `x+1`
+inserted as the first argument of `piecewise(, 1, 2)` gives
+`piecewise(x+1, 1, 2)`, where a comparison can follow it. Nor does a hole of
+another kind, such as the `MissingArgument` of `rootn(8)`.
 
 A fragment with a comparison, an equals sign or a comma outside its brackets,
 such as `x > 0` or `x, y`, is inserted as it is everywhere: brackets hold one
@@ -281,11 +284,13 @@ this table fit the same token, the row that stands first counts.
 An `OperationTree` has a node for each operation and each operand, and for each
 operand, argument, operator and comparison that is missing. A missing right
 bracket has none: the `brackets(node)` of its left one then have no right one.
-`root()` is the node of the whole line; `kind(node)` says what
-a node is, `children(node)` gives its operands in the order of the arguments,
-and `name(node)` the name of a name, a call or a binding. `origin(node)` gives
-its items, and `sign(node)`, `brackets(node)` and `commas(node)` those of its
-parts. `holes()` and `completeness()` are the ones above.
+Nor have the missing name and the missing equals sign of a binding: the node
+of the binding then has no `name(node)` or no `sign(node)`. `root()` is the
+node of the whole line; `kind(node)` says what a node is, `children(node)`
+gives its operands in the order of the arguments, and `name(node)` the name of
+a name, a call or a binding. `origin(node)` gives its items, and `sign(node)`,
+`brackets(node)` and `commas(node)` those of its parts. `holes()` and
+`completeness()` are the ones above.
 
 | Node | Children | Example |
 | --- | --- | --- |

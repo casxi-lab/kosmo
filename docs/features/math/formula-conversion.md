@@ -361,11 +361,12 @@ are in `xtask/src/layout/tests.rs`.
     such name; and every line that kosmo holds back is a syntax error for
     kalyx, apart from one with a reserved name in the place of a variable,
     which kalyx reports first and as unsupported. The same holds for a
-    condition and a binding that are read from their start symbols. Where a
-    line is invalid, nothing is missing before the invalid part and no unknown
-    name is called there, kalyx reports the error at that part, with two
-    exceptions: for a surplus argument it gives the range of the whole call,
-    and in a run that forms no number the first character that does not fit.
+    condition and a binding that are read from their start symbols. In the
+    lines of the last test below the invalid part is the only fault, and kalyx
+    reports the error at that part, or, in three of them, at the whole call
+    `sin(x, y)`, at the second point of `1.2.3` and at `2b` in
+    `derivative(x, 2b, 1)`. In other lines that kosmo holds back it can report
+    the error elsewhere: in `sin(x, y` at the end.
     Tests: `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
     `each_head_takes_the_arguments_that_kalyx_takes`,
     `a_head_stands_only_where_kalyx_takes_it`,
