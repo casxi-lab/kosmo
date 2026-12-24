@@ -4,6 +4,7 @@
 
 mod constants;
 mod font;
+mod heights;
 mod limits;
 mod rules;
 mod sums;
@@ -48,6 +49,30 @@ fn fraction(numerator: Node, denominator: Node) -> Node {
         numerator,
         denominator,
     })
+}
+
+fn root(radicand: Node) -> Node {
+    node(NodeKind::SquareRoot(radicand))
+}
+
+fn root_of(radicand: Node, degree: Node) -> Node {
+    node(NodeKind::NthRoot { radicand, degree })
+}
+
+/// `inside` in a pair of signs that grow, brackets or bars.
+fn pair(left: Symbol, right: Symbol, inside: Vec<Node>) -> Node {
+    let mut nodes = vec![sign(Operator::opening(left))];
+    nodes.extend(inside);
+    nodes.push(sign(Operator::closing(right)));
+    row(nodes)
+}
+
+fn brackets(inside: Vec<Node>) -> Node {
+    pair(Symbol::LeftBracket, Symbol::RightBracket, inside)
+}
+
+fn bars(inside: Vec<Node>) -> Node {
+    pair(Symbol::Bar, Symbol::Bar, inside)
 }
 
 fn power(base: Node, exponent: Node) -> Node {
@@ -135,6 +160,21 @@ fn glyphs(boxes: &MathBoxes) -> Vec<(u16, i32, i32)> {
         _ => None,
     };
     boxes.draws().iter().filter_map(glyph).collect()
+}
+
+/// The assembled signs: the number of parts of each, the left end, and the
+/// top and the bottom above the baseline of the formula.
+fn assemblies(boxes: &MathBoxes) -> Vec<(usize, [i32; 3])> {
+    let above = |height: Fx| boxes.baseline().units() - height.units();
+    let assembly = |draw: &MathDraw| match draw {
+        MathDraw::Assembly { pieces, .. } => {
+            let (first, last) = (pieces.first()?, pieces.last()?);
+            let place = [first.origin.x.units(), above(last.top), above(first.bottom)];
+            Some((pieces.len(), place))
+        }
+        _ => None,
+    };
+    boxes.draws().iter().filter_map(assembly).collect()
 }
 
 /// The rules: the left end, the top above the baseline of the formula, the

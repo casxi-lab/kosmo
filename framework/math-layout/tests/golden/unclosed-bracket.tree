@@ -1,0 +1,13 @@
+math-boxes 1
+size 2976 1024 baseline 768
+0 parent - kind Row origin items 0 0 3 level 0 display at 0 768 width 2976 ink 768 154
+1 parent 0 kind Operator origin items 0 0 1 level 0 display at 0 768 width 348 ink 768 154
+2 parent 0 kind Identifier origin items 0 1 2 level 0 display at 348 768 width 553 ink 512 0
+3 parent 0 kind Operator origin items 0 2 3 level 0 display at 1160 768 width 614 ink 512 0
+4 parent 0 kind Hole origin items 0 3 3 level 0 display at 2002 768 width 626 ink 576 0
+5 parent 0 kind Hole origin items 0 3 3 level 0 display at 2628 768 width 348 ink 768 154
+glyph 0:23 size 1024 at 0 768 text
+glyph 0:223 size 1024 at 348 768 text
+glyph 0:4 size 1024 at 1160 768 text
+hole at 2059 192 size 512 576
+glyph 0:24 size 1024 at 2628 768 secondary

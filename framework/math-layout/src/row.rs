@@ -4,7 +4,7 @@ use kosmo_math_model::HoleKind;
 use kosmo_math_model::presentation::{Form, NodeKind, Operator, Symbol};
 
 use crate::sizes::{bound, fx};
-use crate::tree::{Engine, Reach, Shape, item_from};
+use crate::tree::{Engine, Reach, Shape, TooLarge, growing, item_from};
 
 /// The space beside a multiplication sign that is not drawn next to a name
 /// of two or more letters, in 1/18 em.
@@ -83,7 +83,8 @@ struct Placed {
 impl Engine<'_> {
     /// The row `index`, which is not loose: its items side by side, those of
     /// loose rows among them.
-    pub(crate) fn row(&mut self, index: usize) -> Shape {
+    pub(crate) fn row(&mut self, index: usize) -> Result<Shape, TooLarge> {
+        self.grow(index)?;
         let end = self.cells[index].end;
         let size = self.size(index);
         let level = self.cells[index].style.level;
@@ -155,7 +156,30 @@ impl Engine<'_> {
             self.place(blank, shape.width, 0);
         }
         self.fold_loose(index);
-        shape
+        Ok(shape)
+    }
+
+    /// Gives the signs of the row `index` that grow their shapes, after the
+    /// height of everything else in it.
+    fn grow(&mut self, index: usize) -> Result<(), TooLarge> {
+        let end = self.cells[index].end;
+        let mut signs = Vec::new();
+        let mut content = None;
+        let mut next = item_from(&self.cells, index + 1, end);
+        while let Some(item) = next {
+            let cell = &self.cells[item];
+            next = item_from(&self.cells, cell.end, end);
+            match growing(cell) {
+                Some(sign) => signs.push((item, *sign)),
+                None => content = Reach::joined(content, cell.shape.reach),
+            }
+        }
+        for (item, sign) in signs {
+            let from = self.drawn();
+            let shape = self.grown(item, sign, content)?;
+            self.finish(item, from, shape);
+        }
+        Ok(())
     }
 
     /// Gives the loose rows whose nodes stand in the row `index` their shapes,
