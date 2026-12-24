@@ -1,0 +1,25 @@
+math-boxes 1
+size 3477 2682 baseline 1658
+0 parent - kind Row origin items 0 0 1 level 0 display at 0 1658 width 3477 ink 1658 768
+1 parent 0 kind NthRoot origin template 1 level 0 display at 0 1658 width 3477 ink 1658 768
+2 parent 1 kind Identifier origin items 2 0 1 level 2 compact cramped at 287 890 width 327 ink 293 0
+3 parent 1 kind Row origin items 3 0 1 level 0 display cramped at 1004 1658 width 2473 ink 1421 768
+4 parent 3 kind Fraction origin template 4 level 0 display cramped at 1004 1658 width 2473 ink 1421 768
+5 parent 4 kind Row origin items 5 0 3 level 0 compact cramped at 1127 954 width 2227 ink 717 0
+6 parent 5 kind Identifier origin items 5 0 1 level 0 compact cramped at 1127 954 width 553 ink 512 0
+7 parent 5 kind Operator origin items 5 1 2 level 0 compact cramped at 1939 954 width 614 ink 512 0
+8 parent 5 kind Number origin items 5 2 3 level 0 compact cramped at 2781 954 width 573 ink 717 0
+9 parent 4 kind Number origin items 6 0 1 level 0 compact cramped at 1954 2426 width 573 ink 717 0
+assembly size 1024 text
+piece 0:342 at 287 2426 from 1212 to 2426
+piece 0:343 at 287 1227 from 986 to 1212
+piece 0:343 at 287 1001 from 759 to 986
+piece 0:343 at 287 774 from 533 to 759
+piece 0:344 at 287 568 from 36 to 533
+rule at 988 36 size 2489 41 text
+glyph 0:2213 size 563 at 287 890 text
+rule at 1127 1376 size 2227 52 text
+glyph 0:223 size 1024 at 1127 954 text
+glyph 0:4 size 1024 at 1939 954 text
+glyph 0:51 size 1024 at 2781 954 text
+glyph 0:52 size 1024 at 1954 2426 text

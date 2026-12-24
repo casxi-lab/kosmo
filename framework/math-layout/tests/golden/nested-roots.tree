@@ -1,0 +1,23 @@
+math-boxes 1
+size 5590 1930 baseline 1674
+0 parent - kind SquareRoot origin items 0 0 23 level 0 display at 0 1674 width 5590 ink 1674 205
+1 parent 0 kind Row origin items 0 5 22 level 0 display cramped at 635 1674 width 4955 ink 1214 77
+2 parent 1 kind Number origin items 0 5 6 level 0 display cramped at 635 1674 width 573 ink 717 0
+3 parent 1 kind Operator origin items 0 6 7 level 0 display cramped at 1436 1674 width 614 ink 512 0
+4 parent 1 kind SquareRoot origin items 0 7 22 level 0 display cramped at 2278 1674 width 3312 ink 1214 77
+5 parent 4 kind Row origin items 0 12 21 level 0 display cramped at 2851 1674 width 2739 ink 881 77
+6 parent 5 kind Number origin items 0 12 13 level 0 display cramped at 2851 1674 width 573 ink 717 0
+7 parent 5 kind Operator origin items 0 13 14 level 0 display cramped at 3652 1674 width 614 ink 512 0
+8 parent 5 kind SquareRoot origin items 0 14 21 level 0 display cramped at 4494 1674 width 1096 ink 881 77
+9 parent 8 kind Identifier origin items 0 19 20 level 0 display cramped at 5006 1674 width 553 ink 512 0
+glyph 0:341 size 1024 at 0 1162 text
+rule at 619 36 size 4971 41 text
+glyph 0:51 size 1024 at 635 1674 text
+glyph 0:4 size 1024 at 1436 1674 text
+glyph 0:340 size 1024 at 2278 1418 text
+rule at 2835 496 size 2755 41 text
+glyph 0:51 size 1024 at 2851 1674 text
+glyph 0:4 size 1024 at 3652 1674 text
+glyph 0:31 size 1024 at 4494 1546 text
+rule at 4990 829 size 600 41 text
+glyph 0:223 size 1024 at 5006 1674 text

@@ -38,6 +38,11 @@ impl Style {
             (NodeKind::Subscript { .. } | NodeKind::SubSuperscript { .. }, 1) => {
                 self.smaller(1, true)
             }
+            (NodeKind::NthRoot { .. }, 0) => self.smaller(2, true),
+            (NodeKind::SquareRoot(_) | NodeKind::NthRoot { .. }, _) => Style {
+                cramped: true,
+                ..self
+            },
             // A row keeps the style, and so does the base of a script.
             _ => self,
         }
@@ -55,10 +60,11 @@ impl Style {
 }
 
 /// How many levels deeper than a node of `kind` its child `slot` nests: one
-/// in a fraction and in a script, none in a row and in the base of a script.
+/// in a fraction, a root and a script, none in a row and in the base of a
+/// script.
 pub(crate) fn nested(kind: &NodeKind, slot: usize) -> usize {
     let deeper = match kind {
-        NodeKind::Fraction { .. } => true,
+        NodeKind::Fraction { .. } | NodeKind::SquareRoot(_) | NodeKind::NthRoot { .. } => true,
         NodeKind::Superscript { .. }
         | NodeKind::Subscript { .. }
         | NodeKind::SubSuperscript { .. } => slot > 0,
