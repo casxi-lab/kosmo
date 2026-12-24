@@ -538,8 +538,7 @@ impl MathBoxes {
         };
         let own = &self.boxes[token];
         let items = self.steps(stop) + 1;
-        let (from, to) = own.cell.shape.lefts;
-        let lefts = &self.lists.lefts[from..to];
+        let lefts = self.lefts_of(own);
         let left = if lefts.len() == items {
             lefts[step + 1]
         } else {

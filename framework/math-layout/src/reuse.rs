@@ -280,7 +280,8 @@ impl Pairs<'_> {
         let mut found = Vec::new();
         let mut index = 0;
         while let Some(own) = self.new.get(index) {
-            // Loose nodes and signs that grow get their shapes from their row.
+            // Loose nodes and signs that grow get their shapes from their row. A
+            // sign that stands alone here can have had one before.
             let is_apart = !own.loose && growing(own).is_none();
             match self.partners[index] {
                 Some(old) if same[index] && is_apart => {

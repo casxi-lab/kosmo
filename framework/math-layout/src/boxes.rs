@@ -13,7 +13,7 @@ use crate::reuse::Lists;
 use crate::reuse::MathWork;
 use crate::sizes::{MathSizes, bound, fx};
 use crate::stretch::PlacedPiece;
-use crate::tree::{Area, Cell, Drawn};
+use crate::tree::{Area, Cell, Drawn, Reach, Shape};
 
 /// Something to draw of a formula, measured from its top left corner with
 /// `y` growing down.
@@ -380,17 +380,29 @@ impl MathBoxes {
     }
 }
 
+impl MathBoxes {
+    /// Where the characters of the node `own` start, if it is a token.
+    pub(crate) fn lefts_of(&self, own: &NodeBox) -> &[i32] {
+        let (from, to) = own.cell.shape.lefts;
+        &self.lists.lefts[from..to]
+    }
+
+    /// Where the node `own` and its characters are, and what it takes up.
+    fn place_of(&self, own: &NodeBox) -> (Point, i32, Option<Reach>, &[i32]) {
+        let Shape { width, reach, .. } = own.cell.shape;
+        (point(own.x, own.y), width, reach, self.lefts_of(own))
+    }
+}
+
 impl PartialEq for MathBoxes {
     fn eq(&self, other: &MathBoxes) -> bool {
         let root = |boxes: &MathBoxes| boxes.boxes.first().map(|own| own.cell.node.clone());
-        let place = |own: &NodeBox| (own.x, own.y, own.cell.shape.width, own.cell.shape.reach);
-        let places = self.boxes.iter().map(place);
+        let places = self.boxes.iter().map(|own| self.place_of(own));
         // The other parts of the boxes, such as the size of the formula and
         // the places for a cursor, follow from these.
         self.sizes == other.sizes
             && root(self) == root(other)
-            && places.eq(other.boxes.iter().map(place))
-            && self.lists.lefts == other.lists.lefts
+            && places.eq(other.boxes.iter().map(|own| other.place_of(own)))
             && self.draws == other.draws
     }
 }

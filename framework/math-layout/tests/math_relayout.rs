@@ -27,7 +27,9 @@ use kosmo_math_layout::{
     MAX_DEPTH, MAX_GLYPHS, MathBoxes, MathConstant, MathDraw, MathSizes, TooLarge, layout,
 };
 use kosmo_math_model::Origin;
-use kosmo_math_model::presentation::{Elided, Node, NodeKind, PresentationTree, Symbol, Table};
+use kosmo_math_model::presentation::{
+    Elided, Node, NodeKind, Operator, PresentationTree, Symbol, Table,
+};
 use kosmo_types::Fx;
 use trees::{Binary, Expr, binary, up_to, write};
 
@@ -229,6 +231,10 @@ fn what_is_put_in_or_taken_out_moves_the_rest() {
         // The row alone.
         check(after, &before, 1);
     }
+    // Another fraction is not taken for the first one. It is new with its two
+    // slots.
+    let upside_down = binary(Binary::Divide, &Expr::X, &Expr::One);
+    check(&before, &with(0, [upside_down, plus()]), 5);
     // An assembled sign is the same in its new place.
     let bars = |parts: Vec<Expr>| line([parts, vec![tall()]].concat());
     let boxes = check(&bars(vec![]), &bars(vec![Expr::X, plus()]), 3);
@@ -266,6 +272,47 @@ fn one_node_and_a_row_with_it_share_the_node() {
     let inside = |part: Expr| write(&Expr::Root(Box::new(part))).root;
     let sum = binary(Binary::Plus, &bars, &Expr::X);
     check(&inside(bars), &inside(sum), 5);
+    // So is a pair of brackets, whose row is the slot when it stands alone.
+    let bracket = |sign| formulas::node(NodeKind::Operator(sign), Origin::Frame);
+    let row = |nodes| formulas::node(NodeKind::Row(nodes), Origin::Frame);
+    let brackets = row(vec![
+        bracket(Operator::opening(Symbol::LeftBracket)),
+        write(&half()).root,
+        bracket(Operator::closing(Symbol::RightBracket)),
+    ]);
+    let nodes = [plus(), Expr::X].map(|part| write(&part).root);
+    let sum = row([vec![brackets.clone()], nodes.to_vec()].concat());
+    check(&brackets, &sum, 3);
+    check(&sum, &brackets, 0);
+    // A row draws the signs in it that grow, so one that is alone after that
+    // is new.
+    let alone = bracket(Operator::opening(Symbol::LeftBracket));
+    let over = |numerator| {
+        let kind = NodeKind::Fraction {
+            numerator,
+            denominator: write(&Expr::X).root,
+        };
+        formulas::node(kind, Origin::Frame)
+    };
+    let open = row(vec![alone.clone(), write(&Expr::One).root]);
+    check(&over(open), &over(alone), 2);
+}
+
+#[test]
+fn a_row_in_a_row_does_not_change_what_is_compared() {
+    // From both ends as far as they are the same: only the 1 is, since there
+    // is one more node at the end. That the x stands in the same row of three
+    // does not count.
+    let row = |nodes| formulas::node(NodeKind::Row(nodes), Origin::Frame);
+    let part = |expr: Expr| write(&expr).root;
+    let sum = |sign| {
+        let parts = [Expr::One, Expr::Sign(sign), Expr::X];
+        row(parts.map(part).to_vec())
+    };
+    let before = row(vec![sum(Symbol::Plus), part(Expr::Token("37"))]);
+    let last = ["ln", "xy"].map(|name| part(Expr::Token(name)));
+    let after = row([vec![sum(Symbol::Minus)], last.to_vec()].concat());
+    check(&before, &after, 5);
 }
 
 #[test]
