@@ -444,10 +444,12 @@ name = "kosmo-math-controls"
 version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-controls",
+ "kosmo-math-layout",
  "kosmo-math-model",
  "kosmo-platform",
  "kosmo-render",
  "kosmo-testkit",
+ "kosmo-text",
  "kosmo-types",
  "kosmo-ui",
 ]
@@ -460,6 +462,14 @@ dependencies = [
  "kosmo-jobs",
  "kosmo-math-model",
  "kosmo-testkit",
+]
+
+[[package]]
+name = "kosmo-math-layout"
+version = "0.3.0-dev.1"
+dependencies = [
+ "kosmo-math-model",
+ "kosmo-types",
 ]
 
 [[package]]

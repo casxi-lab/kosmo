@@ -779,7 +779,9 @@ of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
 way on a surface of 160 by 24 pixels, and the drawings, named
 `result-<case>`, of scenes of the result view over a current value, a
-current error and a stale value, on a surface of 440 by 24 pixels. Those of
+current error and a stale value, on a surface of 440 by 24 pixels, and the
+drawings, named `math-<case>`, of twelve formulas in the read-only formula
+control, in both contrasts and at the four font sizes. Those of
 `kosmo-math-layout` hold the boxes of its formulas, each set at 16 pixels with
 the made-up font of its tests. Those of `kosmo-compositor` hold the pixel
 goldens of eight software compositing scenes, named `compose-<case>`, and five
