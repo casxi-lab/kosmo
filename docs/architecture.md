@@ -1554,7 +1554,7 @@ impl Operand {
 }
 impl Request {
     pub fn with_operand(self, operand: Operand) -> Request;
-    pub fn operands(&self) -> &[Operand];                            // empty for the first three operations
+    pub fn operands(&self) -> &[Operand];                            // empty for an operation on the input alone
     pub fn restore(steps: Vec<Request>) -> Request;                  // the operation `Restore`
     pub fn steps(&self) -> &[Request];                               // empty for every other operation
 }

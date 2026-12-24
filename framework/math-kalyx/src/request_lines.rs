@@ -1,0 +1,207 @@
+//! The lines of a request: that of its input and those of its operands, each
+//! with the snapshot from which its text is converted and into which its
+//! errors are mapped.
+
+use std::fmt;
+use std::ops::Range;
+
+use kosmo_jobs::{Operand, Operation, Request};
+use kosmo_math_model::{Place, Snapshot, Start};
+
+use crate::span::{SpanOutside, map_span};
+use crate::{NotConverted, convert, convert_from};
+
+/// What an operand is to its operation. kalyx knows it by its name.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OperandRole {
+    /// A name and the value that takes its place, such as `x = 2`: the
+    /// operands of [`Operation::Subs`], of which there is at least one.
+    Binding,
+    /// The value of the variable: the one operand of [`Operation::At`].
+    Point,
+}
+
+impl OperandRole {
+    /// The name that kalyx gives the role.
+    pub const fn name(self) -> &'static str {
+        match self {
+            OperandRole::Binding => "binding",
+            OperandRole::Point => "point",
+        }
+    }
+
+    /// The start symbol from which an operand with this role is read.
+    pub const fn start(self) -> Start {
+        match self {
+            OperandRole::Binding => Start::Binding,
+            OperandRole::Point => Start::Input,
+        }
+    }
+}
+
+/// A line of a request that is not complete, so that there is no request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineNotConverted {
+    /// The operand of the line: 0 for the input, 1 for the first operand
+    /// beside it.
+    pub operand: usize,
+    /// Why it was not converted.
+    pub reason: NotConverted,
+}
+
+impl fmt::Display for LineNotConverted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.operand {
+            0 => write!(f, "input: {}", self.reason),
+            operand => write!(f, "operand {operand}: {}", self.reason),
+        }
+    }
+}
+
+impl std::error::Error for LineNotConverted {}
+
+/// A place that the lines of a request do not have.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutsideRequest {
+    /// The request has no such operand.
+    Operand {
+        /// The operand, as given.
+        operand: usize,
+        /// The number of operands beside the input.
+        operands: usize,
+    },
+    /// The span does not lie in the text of the operand.
+    Span(SpanOutside),
+}
+
+impl fmt::Display for OutsideRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OutsideRequest::Operand { operand, operands } => write!(
+                f,
+                "there is no operand {operand}: the request has {operands} beside its input"
+            ),
+            OutsideRequest::Span(outside) => outside.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for OutsideRequest {}
+
+/// The lines of a request, in the order of its operands: that of the input,
+/// operand 0, and those of the operands beside it, from 1 on.
+///
+/// Each line is a snapshot. The request has the texts of these snapshots,
+/// and an error is mapped into the same snapshot whose text kalyx read,
+/// whatever has become of the edited line since.
+///
+/// ```
+/// use kosmo_jobs::Operation;
+/// use kosmo_math_kalyx::{OperandRole, Place, RequestLines};
+/// use kosmo_math_model::{EditBuffer, Fragment, Snapshot};
+///
+/// fn line(text: &str) -> Result<Snapshot, kosmo_math_model::Rejected> {
+///     let mut line = EditBuffer::new();
+///     line.insert_text(text)?;
+///     Ok(line.snapshot())
+/// }
+///
+/// let value = line("x = .5/0")?;
+/// let lines = RequestLines::new(line("x+1")?)
+///     .with_operand(OperandRole::Binding, value.clone());
+/// let request = lines.request(Operation::Subs, "")?;
+/// assert_eq!(request.operands()[0].text(), "x = 0.5/0");
+///
+/// // kalyx reports the division by zero at the bytes 4..9 of operand 1.
+/// let division = Fragment::new(value.root(), 4..8).ok_or("a forward range")?;
+/// assert_eq!(lines.map_span(1, Some(4..9))?, Place::Fragment(division));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestLines {
+    input: Snapshot,
+    operands: Vec<(OperandRole, Snapshot)>,
+}
+
+impl RequestLines {
+    /// The lines of a request with the input `input` and no operand beside
+    /// it.
+    pub const fn new(input: Snapshot) -> RequestLines {
+        RequestLines {
+            input,
+            operands: Vec::new(),
+        }
+    }
+
+    /// These lines with the line `line` of an operand with the role `role`
+    /// after them.
+    #[must_use]
+    pub fn with_operand(mut self, role: OperandRole, line: Snapshot) -> RequestLines {
+        self.operands.push((role, line));
+        self
+    }
+
+    /// The line of the input. Its source version is that of the request:
+    /// the operands belong to one request only, so theirs are not used.
+    pub const fn input(&self) -> &Snapshot {
+        &self.input
+    }
+
+    /// The lines of the operands beside the input with their roles, in
+    /// order.
+    pub fn operands(&self) -> &[(OperandRole, Snapshot)] {
+        &self.operands
+    }
+
+    /// The line of operand `operand`, which is 0 for the input.
+    pub fn line(&self, operand: usize) -> Option<&Snapshot> {
+        match operand.checked_sub(1) {
+            None => Some(&self.input),
+            Some(index) => self.operands.get(index).map(|(_, line)| line),
+        }
+    }
+
+    /// The request of `operation` with `variable` on the linear text of
+    /// these lines, or the first of them that is not complete. The input is
+    /// read from [`Start::Input`] and each operand from the start symbol of
+    /// its role.
+    ///
+    /// Whether the operation takes these operands is left to kalyx. The
+    /// request of lines without operands is that of
+    /// [`Request::new`] on the text that [`convert`] writes.
+    pub fn request(
+        &self,
+        operation: Operation,
+        variable: impl Into<String>,
+    ) -> Result<Request, LineNotConverted> {
+        let failed = |operand| move |reason| LineNotConverted { operand, reason };
+        let input = convert(&self.input).map_err(failed(0))?;
+        let mut request = Request::new(operation, variable, input);
+        for (index, (role, line)) in self.operands.iter().enumerate() {
+            let text = convert_from(line, role.start()).map_err(failed(index + 1))?;
+            request = request.with_operand(Operand::new(role.name(), text));
+        }
+        Ok(request)
+    }
+
+    /// Maps the span of a kalyx error in operand `operand`, 0 for the input,
+    /// back into the line of that operand, as [`map_span`]
+    /// maps it into a single line. An error without a span is about the
+    /// whole line of the operand.
+    pub fn map_span(
+        &self,
+        operand: usize,
+        span: Option<Range<usize>>,
+    ) -> Result<Place, OutsideRequest> {
+        let line = self.line(operand).ok_or(OutsideRequest::Operand {
+            operand,
+            operands: self.operands.len(),
+        })?;
+        map_span(line, span).map_err(OutsideRequest::Span)
+    }
+}
+
+#[cfg(test)]
+mod tests;

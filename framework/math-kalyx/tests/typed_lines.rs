@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use kalyx::syntax::{parse_binding, parse_condition};
-use kalyx::{ErrorKind, FaultKind, Limits, parse};
-use kosmo_math_kalyx::convert;
+use kalyx::{ErrorKind, FaultKind, Limits, Request, execute, parse};
+use kosmo_math_kalyx::{convert, convert_from};
 use kosmo_math_model::{Completeness, InvalidKind, Start};
 use support::random::SplitMix64;
 use support::{Checked, context, line};
@@ -344,15 +344,19 @@ fn reading(text: &str, form: Form) -> Result<(), (ErrorKind, Option<Range<usize>
 
 const SYNTAX: ErrorKind = ErrorKind::Fault(FaultKind::Syntax);
 
-/// The state of `line` as `form`.
-fn state(typed: &str, form: Form) -> Checked<Completeness> {
-    let start = match form {
+/// The start symbol of a line that is a `form`.
+fn start(form: Form) -> Start {
+    match form {
         Condition => Start::Condition,
         Binding => Start::Binding,
         _ => Start::Input,
-    };
+    }
+}
+
+/// The state of `line` as `form`.
+fn state(typed: &str, form: Form) -> Checked<Completeness> {
     let snapshot = line(typed)?.snapshot();
-    Ok(kosmo_math_model::parse(&snapshot.content(), start).completeness())
+    Ok(kosmo_math_model::parse(&snapshot.content(), start(form)).completeness())
 }
 
 #[test]
@@ -410,9 +414,27 @@ fn conditions_and_bindings_are_no_syntax_errors_from_their_start_symbols() -> Ch
             let written = Generator::new(&mut rng).line(form);
             let (typed, text) = (&written.line, &written.text);
             assert_eq!(state(typed, form)?, Completeness::Complete, "{typed:?}");
+            let converted = convert_from(&line(typed)?.snapshot(), start(form))?;
+            assert_eq!(converted, *text, "{typed:?}");
             let kind = reading(text, form).err().map(|(kind, _)| kind);
             assert_ne!(kind, Some(SYNTAX), "{text:?}");
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_submitted_binding_is_one_for_a_substitution_too() -> Checked {
+    // kalyx does not read this operand as it reads the bindings of a call.
+    for n in 0..OTHERS {
+        let mut rng = SplitMix64::new(SEED + n);
+        let text = Generator::new(&mut rng).line(Binding).text;
+        let request = Request::new("subs", "", "1").with_operand("binding", &text);
+        let outcome = execute(&request, &mut context(Limits::new()));
+        let kind = outcome.result.err().map(|error| error.kind());
+        assert_ne!(kind, Some(SYNTAX), "{text:?}");
+        let invalid = ErrorKind::Fault(FaultKind::InvalidBinding);
+        assert_ne!(kind, Some(invalid), "{text:?}");
     }
     Ok(())
 }

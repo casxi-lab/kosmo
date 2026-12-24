@@ -4,7 +4,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use kosmo_math_model::{Completeness, Hole, Invalid, Item, Snapshot, TokenKind};
+use kosmo_math_model::{Completeness, Hole, Invalid, Item, Snapshot, Start, TokenKind, parse};
 
 /// Why a line was not converted: it is not complete, so no text is
 /// written for it and nothing is computed from it.
@@ -65,9 +65,20 @@ impl std::error::Error for NotConverted {}
 /// each call records the call probe `kosmo-math-kalyx::convert` of
 /// `kosmo-testkit`; without it no probe code is compiled.
 pub fn convert(snapshot: &Snapshot) -> Result<String, NotConverted> {
+    convert_from(snapshot, Start::Input)
+}
+
+/// The linear text of a line that is complete from the start symbol `start`,
+/// by the rules of [`convert`], which reads a line from [`Start::Input`]:
+/// `x > 0` is a complete condition and `x = 2` a complete binding, and
+/// neither is a complete input.
+///
+/// With the feature `call-probes`, which only the command line turns on,
+/// each call records the call probe of [`convert`].
+pub fn convert_from(snapshot: &Snapshot, start: Start) -> Result<String, NotConverted> {
     #[cfg(feature = "call-probes")]
     kosmo_testkit::probe!("kosmo-math-kalyx::convert");
-    match snapshot.completeness() {
+    match parse(&snapshot.content(), start).completeness() {
         Completeness::Complete => Ok(Linear::of(snapshot).text),
         Completeness::Incomplete(holes) => Err(NotConverted::Incomplete(holes)),
         Completeness::Invalid(invalid) => Err(NotConverted::Invalid(invalid)),

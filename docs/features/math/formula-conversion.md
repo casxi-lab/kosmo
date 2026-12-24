@@ -26,8 +26,9 @@ snapshot of a line and gives its linear text, or the reason why there is
 none. `map_span` takes the same snapshot and the span of a kalyx error and
 gives the place in the line that the error is about. `read_back` takes the
 display text of a value and gives a snapshot of a separate line, or the
-reason why the value cannot be reused. The crate documentation has an
-example, which `cargo test` runs.
+reason why the value cannot be reused. `RequestLines` does the work of the
+first two for a request that has [operands](#operands-of-a-request) beside its
+input. The crate documentation has an example, which `cargo test` runs.
 Run the library's tests from the repository root with:
 
 ```sh
@@ -76,6 +77,9 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | --- | --- | --- |
 | Applicable version | kalyx 0.2.0, the version that `framework/Cargo.lock` locks. A later version is checked against every row of this table, and its functions against the heads that kosmo knows | `tests/replay.rs`: `each_input_gives_the_frozen_output_or_a_listed_difference`; `tests/typed_lines.rs`: `the_heads_were_checked_against_the_locked_kalyx` |
 | Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name itself, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
+| Operand table and start symbols | A request has its input and an ordered table of operands, each with the name of its role. `simplify` has none; `subs` has one or more with the role `binding`, one for each name; `at` has one with the role `point`. The input and a `point` are read from `Start::Input`, a `binding` such as `x = 2` from `Start::Binding`. kalyx takes the bindings of a `subs` at once, so `x = y` and `y = x` exchange the two names, and it reports a name that two of them bind as an invalid binding, at the name in the later one | `tests/job_requests.rs`: `an_operation_computes_with_its_operands`; `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role` |
+| Base of positions | An error names an operand, 0 for the input and $k$ for the $k$-th entry of the table, and a half-open range of bytes of the text of that operand, counted from 0, or no range. It maps back into the line of that operand by the rules of [error ranges](#error-ranges). An error that names no operand is about the input | `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `an_error_about_a_whole_operand_maps_to_its_line` |
+| Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range. kalyx checks this, not kosmo | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
 
 kalyx reads more than an expression in some places: an operation can take a
@@ -125,6 +129,37 @@ of `1+` to the position of the missing operand; the error of `2(x+1)` to its
 `(`, which starts at the position of the missing operator; and the error of
 `1)` to the surplus `)`.
 
+## Operands of a request
+
+Some operations need more than one formula: a substitution has its bindings,
+and the value at a point has the point. Each of them is a line of its own, with
+its own snapshot, and `RequestLines` holds these lines in order: the input,
+operand 0, and then the operands from 1 on, each with its role. It has two
+uses:
+
+- `request` converts each line and gives the request for the
+  [job layer](../framework/job-layer.md), or names the first line that is not
+  complete, by its operand, with the reason. The input is read from
+  `Start::Input` and each operand from the start symbol of its role, so
+  `x = 2` is a complete binding and no complete point. Without operands the
+  request is the one that the text of `convert` gives.
+- `map_span` takes the operand and the span of an error and gives the place in
+  the line of that operand, in the snapshot from which its text was converted.
+  An operand that the request does not have is refused.
+
+In this table, the lines of the substitution are given in order:
+
+| Input and bindings | Error | Operand and span | Items of that line |
+| --- | --- | --- | --- |
+| `.5+x/0`; `x = 1`; `y = 2` | division by zero | 0, `4..7` | `3..6`, `x/0` |
+| `x+y`; `x = .5/0`; `y = 2` | division by zero | 1, `4..9` | `4..8`, `.5/0` |
+| `x+y`; `x = .5`; <code>&nbsp;&nbsp;x = 2</code> | invalid binding | 2, `2..3` | `2..3`, `x` |
+
+kosmo does not check whether an operation takes the operands that it is given,
+nor whether two bindings have the same name: kalyx reports both. A request has
+the source version of its input. The operands belong to that request alone and
+have no version of their own in it.
+
 ## Reading back
 
 The display text of a value is read back by typing it into a new line as one
@@ -157,7 +192,8 @@ minus signs nest more than 64 deep. Nothing is inserted anywhere.
   the value of a deeply nested line can be nested too deep to be reused.
 - Conversion adds one byte for each number that starts with a point, so the
   text of a full line of 4,096 items has at most 5,461 bytes, far within
-  kalyx's default limit of 65,536 input bytes. kalyx counts exponents and
+  kalyx's default limit of 65,536 input bytes. The operands of a request count
+  towards the same limit, so twelve lines always fit. kalyx counts exponents and
   operator chains in its depth limit, which the editing structure does not,
   so a complete line such as `2` followed by 128 times `^2` is reported by
   kalyx as a resource limit, at the `^` that opens the level past the limit.
@@ -332,6 +368,31 @@ are in `xtask/src/layout/tests.rs`.
     `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`,
     `a_line_that_is_held_back_is_a_syntax_error`,
     `an_invalid_part_is_where_kalyx_reports_the_error`.
+14. Each line of a request with operands is converted from the start symbol of
+    its role, and the first that is not complete is named by its operand.
+    kalyx gets the operands unchanged and in their order, computes with them,
+    and takes every binding that kosmo submits as one. A request without
+    operands has the text of `convert` and an empty table. Tests:
+    `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`,
+    `request_lines::tests::the_first_line_that_is_not_complete_is_named_by_its_operand`,
+    `request_lines::tests::lines_without_operands_give_the_request_of_the_input`,
+    `runner::tests::a_kalyx_request_has_the_operands_of_the_job_in_their_order`,
+    `runner::tests::a_kalyx_request_carries_the_operation_text_and_versions_of_the_job`;
+    `tests/job_requests.rs`: `an_operation_computes_with_its_operands`;
+    `tests/typed_lines.rs`:
+    `a_submitted_binding_is_one_for_a_substitution_too`.
+15. An error in any operand maps back into the line of that operand: in the
+    input, in the first and in the second operand, before the spaces at the end
+    of a line and at its end. An error without a range maps to the whole line
+    of its operand, and an operand or a span that the request does not have is
+    refused. Tests: `tests/error_spans.rs`:
+    `an_error_in_any_line_of_a_request_maps_back_into_that_line`,
+    `an_error_about_a_whole_operand_maps_to_its_line`;
+    `request_lines::tests::a_span_maps_into_the_line_of_its_operand`,
+    `request_lines::tests::a_place_outside_the_request_is_refused`.
+16. A request whose texts have exactly 65,536 bytes together is computed, and
+    one with a byte more is a resource limit. Test: `tests/job_requests.rs`:
+    `the_texts_of_a_request_have_the_limit_of_its_input_together`.
 
 The random lines start from a fixed seed: 1,000 complete lines written from
 the grammar, with numbers that start or end with a point, spaces, calls and

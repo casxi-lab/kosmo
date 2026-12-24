@@ -64,37 +64,94 @@ pub enum Operation {
     Expand,
     /// Differentiates the text with respect to the variable.
     Diff,
+    /// Simplifies the text.
+    Simplify,
+    /// Replaces names in the text by the values of its operands, one
+    /// [`Operand`] such as `x = 2` with the role `binding` for each name.
+    Subs,
+    /// Gives the value of the text where the variable has the value of its
+    /// one operand, with the role `point`.
+    At,
 }
 
 impl Operation {
-    /// The name of the operation in kalyx's command entry: `eval`, `expand`
-    /// or `diff`. No other name can be submitted.
+    /// The name of the operation in kalyx's command entry: `eval`,
+    /// `expand`, `diff`, `simplify`, `subs` or `at`. No other name can be
+    /// submitted.
     pub const fn name(self) -> &'static str {
         match self {
             Operation::Eval => "eval",
             Operation::Expand => "expand",
             Operation::Diff => "diff",
+            Operation::Simplify => "simplify",
+            Operation::Subs => "subs",
+            Operation::At => "at",
         }
     }
 }
 
-/// One request of a job: an operation, its variable and the linear text.
+/// An operand of a request beside its input: the name that the computation
+/// library gives its role, and its linear text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Operand {
+    role: String,
+    text: String,
+}
+
+impl Operand {
+    /// The operand with the role `role` and the linear text `text`.
+    pub fn new(role: impl Into<String>, text: impl Into<String>) -> Operand {
+        Operand {
+            role: role.into(),
+            text: text.into(),
+        }
+    }
+
+    /// The role, by the computation library's name of it.
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    /// The linear text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// One request of a job: an operation, its variable, the linear text and the
+/// operands beside it.
 ///
-/// The linear text is what formula conversion produced from a snapshot of
-/// the editing structure; the job layer passes it on unchanged, and mapping
-/// ranges of it back to the snapshot stays with the submitter. The
-/// variable is passed on unchanged too, and the computation library judges
-/// it; `eval` does not read it.
+/// The linear text and those of the operands are what formula conversion
+/// produced from snapshots of the editing structure; the job layer passes
+/// them on unchanged, and mapping ranges of them back to the snapshots stays
+/// with the submitter. The operands keep the order in which they were added:
+/// the input counts as operand 0, and the one that was added first is
+/// operand 1.
+/// The variable is passed on unchanged too, and the computation library
+/// judges it, as it judges the roles; `eval`, `simplify` and `subs` do not
+/// read the variable.
+///
+/// ```
+/// use kosmo_jobs::{Operand, Operation, Request};
+///
+/// let request = Request::new(Operation::Subs, "", "x^2+y")
+///     .with_operand(Operand::new("binding", "x = 3"))
+///     .with_operand(Operand::new("binding", "y = 1/2"));
+/// assert_eq!(request.operands().len(), 2);
+/// assert_eq!(request.operands()[1].text(), "y = 1/2");
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Request {
     operation: Operation,
     variable: String,
     input: String,
+    operands: Vec<Operand>,
 }
 
 impl Request {
-    /// A request of `operation` with `variable` on the linear text `input`.
+    /// A request of `operation` with `variable` on the linear text `input`,
+    /// without operands beside it.
     pub fn new(
         operation: Operation,
         variable: impl Into<String>,
@@ -104,7 +161,15 @@ impl Request {
             operation,
             variable: variable.into(),
             input: input.into(),
+            operands: Vec::new(),
         }
+    }
+
+    /// This request with `operand` after those that it has.
+    #[must_use]
+    pub fn with_operand(mut self, operand: Operand) -> Request {
+        self.operands.push(operand);
+        self
     }
 
     /// The operation.
@@ -120,6 +185,11 @@ impl Request {
     /// The linear text.
     pub fn input(&self) -> &str {
         &self.input
+    }
+
+    /// The operands beside the input, in the order in which they were added.
+    pub fn operands(&self) -> &[Operand] {
+        &self.operands
     }
 }
 
@@ -413,8 +483,36 @@ mod tests {
 
     #[test]
     fn the_operations_have_the_names_of_the_command_entry() {
-        let names = [Operation::Eval, Operation::Expand, Operation::Diff].map(Operation::name);
-        assert_eq!(names, ["eval", "expand", "diff"]);
+        let names = [
+            Operation::Eval,
+            Operation::Expand,
+            Operation::Diff,
+            Operation::Simplify,
+            Operation::Subs,
+            Operation::At,
+        ];
+        assert_eq!(
+            names.map(Operation::name),
+            ["eval", "expand", "diff", "simplify", "subs", "at"]
+        );
+    }
+
+    #[test]
+    fn a_request_keeps_its_operands_in_the_order_in_which_they_were_added() {
+        let plain = Request::new(Operation::Subs, "", "x+y");
+        assert!(plain.operands().is_empty());
+        let request = plain
+            .clone()
+            .with_operand(Operand::new("binding", "y = 2"))
+            .with_operand(Operand::new("binding", "x = 1"));
+        let texts: Vec<&str> = request.operands().iter().map(Operand::text).collect();
+        assert_eq!(texts, ["y = 2", "x = 1"]);
+        assert_eq!(request.operands()[0].role(), "binding");
+        assert_eq!(
+            (request.operation(), request.input()),
+            (Operation::Subs, "x+y")
+        );
+        assert_ne!(request, plain);
     }
 
     #[test]

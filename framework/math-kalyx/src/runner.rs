@@ -60,8 +60,9 @@ impl CancelTarget for FlagTarget {
 /// [`StopReason::Deadline`] and runs no further request.
 ///
 /// Each request runs on a kalyx `Request` built from the job: its operation
-/// by name, its variable and linear text unchanged, the three versions of
-/// the job and the default `Settings`. Its context is
+/// by name, its variable and linear text unchanged, its operands unchanged
+/// and in their order as the operand table, the three versions of the job
+/// and the default `Settings`. Its context is
 /// `Context::with_observers(limits, clock, flag)`, with the job's limits, a
 /// fork of the runner's clock and a clone of the job's flag, and with the
 /// job's deadline when it has one. After the request the runner writes the
@@ -274,15 +275,19 @@ fn serialize_failure(kind: kalyx::ErrorKind) -> SerializeFailure {
 
 /// The kalyx request of `request` with the versions `versions`.
 fn kalyx_request(request: &Request, versions: Versions) -> kalyx::Request {
-    kalyx::Request::new(
+    let plain = kalyx::Request::new(
         request.operation().name(),
         request.variable(),
         request.input(),
-    )
-    .with_input_version(versions.source.get())
-    .with_context_version(versions.context.get())
-    .with_settings(Settings::new())
-    .with_settings_version(versions.settings.get())
+    );
+    let with_operands = request.operands().iter().fold(plain, |with, operand| {
+        with.with_operand(operand.role(), operand.text())
+    });
+    with_operands
+        .with_input_version(versions.source.get())
+        .with_context_version(versions.context.get())
+        .with_settings(Settings::new())
+        .with_settings_version(versions.settings.get())
 }
 
 /// The kalyx limits of `limits`, field by field.

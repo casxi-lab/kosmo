@@ -290,6 +290,25 @@ impl KalyxJobs {
         })
     }
 
+    /// The output line of `request`, run as a job of its own under the
+    /// source version of its input `input`, without its line feed.
+    pub fn line_of(&mut self, request: Request, input: &Snapshot) -> Checked<String> {
+        let versions = Versions {
+            source: input.version(),
+            ..Versions::default()
+        };
+        let session = self.layer.open_session()?;
+        let id = self
+            .layer
+            .submit(Submission::new(session, versions, request))?;
+        let terminal = self.layer.wait(id).ok_or("no terminal state")?;
+        let [line] = terminal.record().lines() else {
+            return Err("not one line".into());
+        };
+        let line = std::str::from_utf8(line)?;
+        Ok(line.strip_suffix('\n').ok_or("no line feed")?.to_string())
+    }
+
     /// The `Finished` of job `id` as the runner reported it, once the job
     /// layer took it.
     pub fn finished(&self, id: JobId) -> Checked<&Finished> {

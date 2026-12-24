@@ -11,6 +11,9 @@
 //! - [`map_span`] maps the span of a kalyx error, a range of bytes of that
 //!   text, back to the items of the line, to a position between them or to
 //!   the whole line.
+//! - [`RequestLines`] holds the lines of a request that has operands beside
+//!   its input, such as the bindings of a substitution: it converts each of
+//!   them into the request and maps an error in any of them back to its line.
 //! - [`read_back`] reads the display text of a kalyx value back into a
 //!   separate line, from which a copy can be inserted into the line being
 //!   edited, or says why the value cannot be reused.
@@ -112,12 +115,14 @@
 mod conversion;
 mod output;
 mod read_back;
+mod request_lines;
 mod runner;
 mod span;
 
-pub use conversion::{NotConverted, convert};
+pub use conversion::{NotConverted, convert, convert_from};
 pub use kosmo_math_model::Place;
 pub use output::read_output_line;
 pub use read_back::{NotReusable, read_back};
+pub use request_lines::{LineNotConverted, OperandRole, OutsideRequest, RequestLines};
 pub use runner::{JobFlag, KalyxPreparer, KalyxRunner};
 pub use span::{SpanOutside, map_span};

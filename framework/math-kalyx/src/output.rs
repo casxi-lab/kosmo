@@ -26,9 +26,10 @@ const ERROR_FIELDS: usize = 11;
 /// fields separated by tabs and one final line feed, with no other ASCII
 /// control character; decimal numbers without a sign or leading zeros; and
 /// the versions of the request echoed in the second to fourth fields. Three
-/// of its five kinds of lines are read. The operations that kosmo submits,
-/// `eval`, `expand` and `diff`, write no line of the other two, `answer` and
-/// `error-at`.
+/// of its five kinds of lines are read. `eval`, `expand`, `diff` and
+/// `simplify` write no line of the other two, `answer` and `error-at`; `subs`
+/// and `at` write an `error-at` line for an error in an operand beside the
+/// input.
 ///
 /// - A value line gives its display text, which is printable ASCII, and a
 ///   state line the name of its state, which may be a state that kalyx
