@@ -71,9 +71,9 @@ with kalyx 0.2.0.
    of the node around them, one after the other, and no two nodes have the
    same. The root shows the whole line, and every character belongs to a node.
    Tests: `tests/presentation_tree.rs`:
-   `every_formula_of_three_levels_is_written_back_from_its_origins`;
-   `from_tree::tests::spaces_belong_to_the_node_around_them`,
-   `from_tree::tests::a_line_with_a_block_of_its_own_names_it`.
+   `every_formula_of_three_levels_is_written_back_from_its_origins`,
+   `calls_and_conditions_are_written_back_from_their_origins`;
+   `from_tree::tests::spaces_belong_to_the_node_around_them`.
 3. Only `/`, `^`, `sqrt`, `rootn`, `abs` and `piecewise` are drawn as shapes.
    What looks like one of them keeps its sign or its name. Tests in
    `from_tree::tests`: `a_fraction_is_drawn_for_a_division_only`,
@@ -136,6 +136,7 @@ with kalyx 0.2.0.
     `cells::tests::a_typed_sign_is_drawn_as_it_is_typed`,
     `cells::tests::signs_are_parted_from_what_stands_beside_them_only`,
     `cells::tests::a_bracket_is_as_tall_as_what_it_encloses`,
+    `cells::tests::what_follows_a_piecewise_value_stands_beside_no_condition`,
     `cells::tests::a_degree_stands_beside_the_hook_and_reaches_above_the_root`.
 12. Every row of a grid has as many characters as the grid has columns, and a
     grid in ASCII has only printable characters of ASCII. A tree that needs more

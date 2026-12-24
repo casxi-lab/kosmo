@@ -1,0 +1,15 @@
+[package]
+name = "kosmo-math-layout"
+description = "Math typesetting: the layout of a formula in two dimensions from its presentation tree and the metrics of a math font"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kosmo-math-model.workspace = true
+kosmo-types.workspace = true
+
+[lints]
+workspace = true

@@ -219,7 +219,7 @@ fn a_session_writes_no_character_that_acts_on_the_terminal() {
         // not equal, the lines of fractions and roots and a brace.
         let signs = match charset {
             Charset::Ascii => "",
-            Charset::Unicode => "\u{2212}\u{221a}\u{2260}\u{23a7}\u{23a9}\u{2500}\u{250c}",
+            Charset::Unicode => "\u{2212}\u{221a}\u{2260}\u{23a7}\u{23a8}\u{23a9}\u{2500}\u{250c}",
         };
         assert_eq!(others, signs.chars().collect::<Vec<char>>());
         assert!(expected.lines().all(|line| !line.ends_with(' ')));

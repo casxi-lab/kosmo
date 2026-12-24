@@ -267,8 +267,10 @@ value (source 7, settings 0): sqrt(2)
 
 ```text
 { x   x > 0
+{
 { -x  otherwise
 function-value (source 23, settings 0): piecewise(x > 0, x, -x)
+condition (source 23, settings 0): or(x > 0, not(x > 0))
 ```
 
 ```text
@@ -285,6 +287,7 @@ and with `kosmo --unicode` the formulas are
 √2
 
 ⎧ x   x > 0
+⎨
 ⎩ −x  otherwise
 
 x ≠ 0

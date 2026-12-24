@@ -33,13 +33,14 @@ const LOWERING: [&str; 3] = ["allow", "expect", "warn"];
 
 /// The crates that the architecture puts on the deterministic path by
 /// name; each of them that the table lists is marked `deterministic`.
-pub const DETERMINISTIC: [&str; 7] = [
+pub const DETERMINISTIC: [&str; 8] = [
     "kosmo-types",
     "kosmo-ui",
     "kosmo-render",
     "kosmo-text",
     "kosmo-controls",
     "kosmo-math-controls",
+    "kosmo-math-layout",
     "kosmo-compositor",
 ];
 

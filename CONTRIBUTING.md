@@ -27,9 +27,9 @@ pure cores `kosmo-scene`, `kosmo-focus`, `kosmo-surface`, `kosmo-clipboard`,
 compositing `kosmo-compositor`, the window policy module `kosmo-wm`, the
 display server assembly `kosmo-server`, its headless backend
 `kosmo-server-headless` and its nested host backend `kosmo-server-host`;
-`framework/`, with the libraries `kosmo-math-model`, `kosmo-jobs`,
-`kosmo-render`, `kosmo-platform`, `kosmo-testkit`, `kosmo-text`, the exported
-client library `kosmo-client`, `kosmo-math-kalyx`, `kosmo-ui`,
+`framework/`, with the libraries `kosmo-math-model`, `kosmo-math-layout`,
+`kosmo-jobs`, `kosmo-render`, `kosmo-platform`, `kosmo-testkit`, `kosmo-text`,
+the exported client library `kosmo-client`, `kosmo-math-kalyx`, `kosmo-ui`,
 `kosmo-backend-headless`, `kosmo-backend-display`, `kosmo-controls`,
 `kosmo-math-controls` and `kosmo-scratchpad` and the facade `kosmo-sdk`; and
 `desktop/`, with the graphical shell `kosmo-shell`, the one-line calculator
@@ -348,14 +348,14 @@ checks:
   package whose name starts with `kosmo-math-`, found by its name as the
   kalyx rule finds kalyx, in any dependency table, `[target.*]` forms, dev
   and optional dependencies included; and the math controls
-  `kosmo-math-controls` reach neither `kosmo-jobs`, nor `kosmo-math-kalyx`,
-  nor the package `kalyx`: not through an entry of their own in any
-  dependency table, nor through the entries of `[dependencies]` and
-  `[build-dependencies]` and their `[target.*]` forms, optional ones
-  included, of the crates of the table that those reach in turn. The
-  dev-dependencies of a dependency are not followed, since Cargo does not
-  build them. Each entry of the math controls through which one of the
-  three is reached is reported with the shortest path to it;
+  `kosmo-math-controls` and the layout engine `kosmo-math-layout` reach
+  neither `kosmo-jobs`, nor `kosmo-math-kalyx`, nor the package `kalyx`: not
+  through an entry of their own in any dependency table, nor through the
+  entries of `[dependencies]` and `[build-dependencies]` and their
+  `[target.*]` forms, optional ones included, of the crates of the table that
+  those reach in turn. The dev-dependencies of a dependency are not followed,
+  since Cargo does not build them. Each entry of the two crates through which
+  one of the three is reached is reported with the shortest path to it;
 - the repository boundary: no package or dependency is named `krepi` or starts
   with `krepi-` or `krepi_`; no `path` and no symbolic link leaves the
   repository (symbolic links also without a table); there is no submodule
@@ -459,12 +459,12 @@ checks:
   row, are in ascending order; and each crate of a row writes the path;
 - the deterministic path: the crates that the architecture names on the
   path, `kosmo-types`, `kosmo-ui`, `kosmo-render`, `kosmo-text`,
-  `kosmo-controls`, `kosmo-math-controls` and `kosmo-compositor`, are marked
-  `deterministic` when the table lists them. In every Rust file in the
-  directory of a crate that the table marks `deterministic`, in any of its
-  targets, no lint attribute `allow`, `expect` or `warn`, also inside
-  `cfg_attr`, in the bodies of macros and when written with raw identifiers
-  such as `r#allow`, names `clippy::disallowed_methods` or
+  `kosmo-controls`, `kosmo-math-controls`, `kosmo-math-layout` and
+  `kosmo-compositor`, are marked `deterministic` when the table lists them. In
+  every Rust file in the directory of a crate that the table marks
+  `deterministic`, in any of its targets, no lint attribute `allow`, `expect`
+  or `warn`, also inside `cfg_attr`, in the bodies of macros and when written
+  with raw identifiers such as `r#allow`, names `clippy::disallowed_methods` or
   `clippy::disallowed_types`, their former names `clippy::disallowed_method`
   and `clippy::disallowed_type`, or the groups `clippy::style` and
   `clippy::all` that hold them. The one
@@ -742,29 +742,27 @@ The first crate of a workspace also adds the workspace's root manifest,
 ### The goldens step and `cargo xtask golden`
 
 A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui`,
-`kosmo-controls`, `kosmo-math-controls`, `kosmo-compositor`, and
-`kosmo-server`, as `SETS` in `xtask/src/golden.rs` lists them, keeps them in
-its directory
-`tests/golden/`: one file for each golden, `<name>.px` for a pixel golden,
-which holds a drawn buffer as the [digests
-rule](docs/architecture.md#determinism-rules) encodes it, or `<name>.tree`
-for a layout tree golden, which holds a layout tree as text, and
-`MANIFEST`, with one line `<digest>  <name>` for each golden of either
-kind: the SHA-256 of the file in 64 lowercase hexadecimal digits, two
-spaces and the name, sorted by name. The goldens of `kosmo-render` hold a
-scene of each kind of command. Those of `kosmo-text` hold the strings whose
-glyphs its tests pin, each laid out by the font set and drawn by vello_cpu
-from the coverage masks of the glyph cache, in opaque black on transparent
-black, on a canvas of its layout box rounded outwards to whole pixels with
-a margin of 2 pixels on each side, and the characters of formulas, drawn in
-the same way in a grid with stretched characters below it; the line breaks
-of `kosmo-text` are pinned as text in
-its tests and have no goldens. Those of `kosmo-ui` hold the layout trees
-of its layout cases, each a control tree of rows, columns, scroll
-containers, text leaves and fixed-size leaves laid out under the
-constraint of its root with the table of design tokens and the font set of
-the bundled fonts, and the layout tree and the drawing of a scene of the
-design tokens, which a round lays out and draws on a surface of
+`kosmo-controls`, `kosmo-math-controls`, `kosmo-math-layout`,
+`kosmo-compositor`, and `kosmo-server`, as `SETS` in `xtask/src/golden.rs`
+lists them, keeps them in its directory `tests/golden/`: one file for each
+golden, `<name>.px` for a pixel golden, which holds a drawn buffer as the
+[digests rule](docs/architecture.md#determinism-rules) encodes it, or
+`<name>.tree` for a layout tree golden, which holds a layout tree or the boxes
+of a formula as text, and `MANIFEST`, with one line `<digest>  <name>` for each
+golden of either kind: the SHA-256 of the file in 64 lowercase hexadecimal
+digits, two spaces and the name, sorted by name. The goldens of `kosmo-render`
+hold a scene of each kind of command. Those of `kosmo-text` hold the strings
+whose glyphs its tests pin, each laid out by the font set and drawn by
+vello_cpu from the coverage masks of the glyph cache, in opaque black on
+transparent black, on a canvas of its layout box rounded outwards to whole
+pixels with a margin of 2 pixels on each side, and the characters of formulas,
+drawn in the same way in a grid with stretched characters below it; the line
+breaks of `kosmo-text` are pinned as text in its tests and have no goldens.
+Those of `kosmo-ui` hold the layout trees of its layout cases, each a control
+tree of rows, columns, scroll containers, text leaves and fixed-size leaves
+laid out under the constraint of its root with the table of design tokens and
+the font set of the bundled fonts, and the layout tree and the drawing of a
+scene of the design tokens, which a round lays out and draws on a surface of
 240 by 160 pixels and vello_cpu draws from the coverage masks of the glyph
 cache over the background colour of the tokens. Those of `kosmo-controls`
 hold the layout tree, named `layout-<scene>`, and the drawing, named
@@ -777,20 +775,27 @@ the cursor between two items, which a round lays out and draws in the same
 way on a surface of 160 by 24 pixels, and the drawings, named
 `result-<case>`, of scenes of the result view over a current value, a
 current error and a stale value, on a surface of 440 by 24 pixels. Those of
-`kosmo-compositor` hold the pixel goldens of eight software compositing scenes,
-named `compose-<case>`, and five scan-out format conversions, named
-`format-<format>` and `convert-<case>`, on a surface of 64 by 48 pixels, and of
-eight outputs, named `output-matrix-<size>-<rotation>-<scale>`, each drawn at
-the logical size of its name, rotated and scaled. Those of `kosmo-server` hold
-nine `320x96` `Rgba8Premul` pixel goldens: six of the trusted presentation and
-of test captures (`tp-*`) and three of translucent popups, dialogs and overlays
+`kosmo-math-layout` hold the boxes of its formulas, each set at 16 pixels with
+the made-up font of its tests. Those of `kosmo-compositor` hold the pixel
+goldens of eight software compositing scenes, named `compose-<case>`, and five
+scan-out format conversions, named `format-<format>` and `convert-<case>`, on a
+surface of 64 by 48 pixels, and of eight outputs, named
+`output-matrix-<size>-<rotation>-<scale>`, each drawn at the logical size of
+its name, rotated and scaled. Those of `kosmo-server` hold nine `320x96`
+`Rgba8Premul` pixel goldens: six of the trusted presentation and of test
+captures (`tp-*`) and three of translucent popups, dialogs and overlays
 (`server-alpha-*`). A layout tree is UTF-8 text as `LayoutTree::text` writes
 it: the line `layout-tree 1`, the format and its version, and then one line for
 each box in preorder, with its index, its parent's index, the kind and key of
 its control, the smallest and largest size of its constraint, its position, its
 size, its baseline, its scroll offset, the axes along which it overflows and
 whether it draws, every number an integer, a count, a key or a value in 1/64
-pixel.
+pixel. The boxes of a formula are UTF-8 text as `MathBoxes::text` writes it:
+the line `math-boxes 1`, the format and its version, the size and the baseline
+of the formula, one line for each node in reading order, with its index, its
+parent's index, its kind, its origin, its script level and style, its position,
+its width and the reach of its ink, and then one line for each thing that is
+drawn, every length in 1/64 pixel.
 Names are lowercase letters, digits and `-`, and one name has one file. A
 test refers to a golden by calling `matches_golden` with the name as a
 string literal; the call draws the golden's scene and encodes it in

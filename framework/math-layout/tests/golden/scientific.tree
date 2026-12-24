@@ -1,0 +1,15 @@
+math-boxes 1
+size 3956 1178 baseline 922
+0 parent - kind Row origin items 0 0 8 level 0 display at 0 922 width 3956 ink 893 0
+1 parent 0 kind Number origin items 0 0 3 level 0 display at 0 922 width 1392 ink 717 0
+2 parent 0 kind Operator origin items 0 3 4 level 0 display at 1563 922 width 614 ink 481 -31
+3 parent 0 kind Superscript origin items 0 4 8 level 0 display at 2348 922 width 1608 ink 893 0
+4 parent 3 kind Number origin items 0 4 6 level 0 display at 2348 922 width 1146 ink 717 0
+5 parent 3 kind Number origin items 0 7 8 level 1 compact at 3494 538 width 416 ink 509 0
+glyph 0:51 size 1024 at 0 922 text
+glyph 0:2 size 1024 at 573 922 text
+glyph 0:55 size 1024 at 819 922 text
+glyph 0:8 size 1024 at 1563 922 text
+glyph 0:51 size 1024 at 2348 922 text
+glyph 0:50 size 1024 at 2921 922 text
+glyph 0:1054 size 717 at 3494 538 text

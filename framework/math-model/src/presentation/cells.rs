@@ -62,7 +62,7 @@ struct Strokes {
     /// In one row.
     alone: char,
     top: char,
-    /// In the row in the middle, the upper one of two.
+    /// In the row of the baseline, when that is neither the first nor the last.
     middle: char,
     bottom: char,
     /// In every other row.
@@ -77,7 +77,7 @@ impl Strokes {
             _ if last == 0 => self.alone,
             0 => self.top,
             _ if row == last => self.bottom,
-            _ if row == last / 2 => self.middle,
+            _ if row == above => self.middle,
             _ => self.other,
         };
         Drawn {
@@ -294,7 +294,7 @@ impl Pen {
             NodeKind::Table(table) => self.table(children, table.columns()),
             NodeKind::Hole(_) => self.characters(self.charset.pick("[]", "□")),
             NodeKind::Ellipsis(_) => self.characters(self.charset.pick("...", "⋯")),
-            NodeKind::ConditionList(_) => self.stack(children, 1),
+            NodeKind::ConditionList(_) => self.conditions(children),
             NodeKind::Badge(text) => self.badge(text),
             NodeKind::ErrorMark(_) => {
                 let [marked] = exactly(children)?;
@@ -458,19 +458,38 @@ impl Pen {
         self.place(width, height, baseline, parts)
     }
 
+    /// A blank row parts the rows. The baseline is the one in the middle, so
+    /// that what follows a piecewise value never stands beside a condition; a
+    /// table with an odd number of rows has that of its middle row.
     fn table(&self, cells: Vec<Drawn>, columns: usize) -> Option<Drawn> {
-        let mut drawn = self.stack(cells, columns)?;
-        drawn.baseline = drawn.height().saturating_sub(1) / 2;
+        let (mut drawn, rows) = self.stack(cells, columns, 1)?;
+        let (top, baseline) = *rows.get(rows.len() / 2)?;
+        drawn.baseline = match rows.len() % 2 {
+            0 => top - 1,
+            _ => baseline,
+        };
         Some(drawn)
     }
 
-    /// `cells` in rows of `columns`, two spaces between two columns, each cell
-    /// at the left of its column and on the baseline of its row. A blank row
-    /// parts the rows when one of them is taller than one character. The
-    /// baseline is that of the first row.
-    fn stack(&self, cells: Vec<Drawn>, columns: usize) -> Option<Drawn> {
+    /// A blank row parts the conditions when one of them is taller than one
+    /// character.
+    fn conditions(&self, conditions: Vec<Drawn>) -> Option<Drawn> {
+        let is_tall = conditions.iter().any(|condition| condition.height() > 1);
+        let (drawn, _) = self.stack(conditions, 1, usize::from(is_tall))?;
+        Some(drawn)
+    }
+
+    /// `cells` in rows of `columns` with `blank` rows between two of them, two
+    /// spaces between two columns, each cell at the left of its column and on
+    /// the baseline of its row, and the top and the baseline of each row. The
+    /// baseline of the whole is that of the first row.
+    fn stack(
+        &self,
+        cells: Vec<Drawn>,
+        columns: usize,
+        blank: usize,
+    ) -> Option<(Drawn, Vec<(usize, usize)>)> {
         let gaps = 2 * (columns - 1);
-        let blank = usize::from(cells.iter().any(|cell| cell.height() > 1));
         let mut widths = vec![0; columns];
         for row in cells.chunks(columns) {
             for (width, cell) in widths.iter_mut().zip(row) {
@@ -478,25 +497,26 @@ impl Pen {
             }
         }
         let mut placed: Vec<Placed> = Vec::new();
-        let (mut top, mut baseline) = (0, 0);
+        let mut rows = Vec::new();
+        let mut height = 0;
         let mut cells = cells.into_iter();
         while cells.len() > 0 {
             let row: Vec<Drawn> = cells.by_ref().take(columns).collect();
             let above = row.iter().map(|cell| cell.baseline).max().unwrap_or(0);
             let below = row.iter().map(Drawn::below).max().unwrap_or(0);
-            if placed.is_empty() {
-                baseline = above;
-            } else {
-                top += blank;
-            }
+            let top = if rows.is_empty() { 0 } else { height + blank };
+            let baseline = top + above;
+            rows.push((top, baseline));
             let mut left = 0;
             for (cell, width) in row.into_iter().zip(&widths) {
-                placed.push((left, top + above - cell.baseline, cell));
+                placed.push((left, baseline - cell.baseline, cell));
                 left += width + 2;
             }
-            top += above + 1 + below;
+            height = baseline + 1 + below;
         }
-        self.place(widths.iter().sum::<usize>() + gaps, top, baseline, placed)
+        let &(_, first) = rows.first()?;
+        let width = widths.iter().sum::<usize>() + gaps;
+        Some((self.place(width, height, first, placed)?, rows))
     }
 
     /// The marked part above a row of `^` as long as it is.
