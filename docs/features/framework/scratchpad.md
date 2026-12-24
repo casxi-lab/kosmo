@@ -231,8 +231,8 @@ number can, the roots of a polynomial or its factors cannot. The condition
 and the assumptions of a value are no part of its text and do not come along.
 Any
 range of either line can be reused, not only one that forms an operand. The
-copy gets brackets when it is not a single operand and an operand is missing
-where it goes, as fragment insertion does.
+copy gets brackets where [fragment
+insertion](../math/one-line-editing.md#editing-operations) gives them.
 
 | Entry | Reused | Line before | Line after | Linear text |
 | --- | --- | --- | --- | --- |
@@ -372,8 +372,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    `the_job_of_an_evicted_entry_runs_on_and_its_result_is_discarded`;
    `scratchpad::tests::a_terminal_state_without_an_entry_counts_toward_the_discard_count`.
 7. Reuse inserts a copy of any range of an entry's input or of its value
-   read back, with brackets where an operand is missing and the copy is not
-   one, and the line converts to the linear text of the table in
+   read back, with brackets where a value is missing and the copy is not
+   one operand, and the line converts to the linear text of the table in
    [Reuse](#reuse). A copy replaces the selection; an empty range changes
    nothing without a selection and deletes the selection with one. Tests:
    `tests/reuse.rs`: `a_whole_input_is_reused_in_an_empty_line`,

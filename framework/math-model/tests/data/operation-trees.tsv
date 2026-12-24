@@ -82,6 +82,8 @@ condition	and(x > 0)	incomplete	MissingArgument@9	and[(> x 0) _]
 condition	not(	incomplete	MissingOperand@4 MissingRightBracket@4	not[_]
 binding	x	incomplete	MissingRelation@1	(= x _)
 set	Icc(0)	incomplete	MissingArgument@5	Icc[0 _]
+field	field(x^2-2)	incomplete	MissingArgument@11	field[(- (^ x 2) 2) _]
+element	field_element(field(x^2-2, 1))	incomplete	MissingArgument@29	field_element[field[(- (^ x 2) 2) 1] _]
 input	2x	incomplete	MissingOperator@1	(_ 2 x)
 input	2(x+1)	incomplete	MissingOperator@1	(_ 2 (group (+ x 1)))
 input	1+2 x^3	incomplete	MissingOperator@4	(+ 1 (_ 2 (^ x 3)))
@@ -113,6 +115,7 @@ input	x = 2	invalid	MisplacedEquals@2..3	(_ x 2) ?2..3
 input	f(x = 1)	invalid	MisplacedEquals@4..5	f[(_ x 1)] ?4..5
 condition	x = 2	invalid	MisplacedEquals@2..3	(_ (_ x 2) _) ?2..3
 binding	x = 1 = 2	invalid	MisplacedEquals@6..7	(= x (_ 1 2)) ?6..7
+binding	x = 1, 2	invalid	SurplusComma@5..6	(= x (_ 1 2)) ?5..6
 input	derivative(x, 2, 1)	invalid	NotAName@14..15	derivative[x 2 1]
 input	derivative(x, x+1, 1)	invalid	NotAName@15..16	derivative[x (+ x 1) 1]
 input	derivative(x, f(x), 1)	invalid	NotAName@15..16	derivative[x f[x] 1]
@@ -133,3 +136,4 @@ set	1	invalid	UnexpectedToken@0..1	1
 set	x	invalid	UnexpectedToken@0..1	x
 set	union(reals())	invalid	UnexpectedToken@6..11	union[reals[_]]
 field	sin(x)	invalid	UnexpectedToken@0..3	sin[x]
+element	field_element(x, a)	invalid	UnexpectedToken@14..15	field_element[x a]

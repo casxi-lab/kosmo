@@ -66,9 +66,11 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
   below says what kalyx reads and what kosmo judges itself before it submits
   a line.
 - A complete line holds no juxtaposition such as `2x`, no unary plus and only
-  ASCII characters, so apart from the calls of names that kalyx does not know
-  its text uses only the grammar of kalyx 0.2.0, and kalyx reads it with the
-  precedence and associativity that the editing structure reads: `1+2*3` is
+  ASCII characters. So its text uses only the grammar of kalyx 0.2.0, apart
+  from a call of a name that kalyx does not know and a reserved name in the
+  place of a variable, as in `derivative(x, pi, 1)`, which kalyx reports as
+  unsupported. kalyx reads the text with the precedence and associativity that
+  the editing structure reads: `1+2*3` is
   7, `2^3^2` is 512, `-2^2` is $-4$, `2^-1^2` is $1/2$ and `-2^2 + 2^3^2` is
   508.
 
@@ -77,11 +79,14 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | Subject | Rule | Tests |
 | --- | --- | --- |
 | Applicable version | kalyx 0.2.0, the version that `framework/Cargo.lock` locks. A later version is checked against every row of this table, and its functions against the heads that kosmo knows | `tests/replay.rs`: `each_input_gives_the_frozen_output_or_a_listed_difference`; `tests/typed_lines.rs`: `the_heads_were_checked_against_the_locked_kalyx` |
-| Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name itself, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
+| Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo itself finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `each_head_takes_the_arguments_that_kalyx_takes`, `a_head_stands_only_where_kalyx_takes_it`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
 | Operand table and start symbols | A request has its input and an ordered table of operands, each with the name of its role. `simplify` has none; `subs` has one or more with the role `binding`, one for each name; `at` has one with the role `point`. The input and a `point` are read from `Start::Input`, a `binding` such as `x = 2` from `Start::Binding`. kalyx takes the bindings of a `subs` at once, so `x = y` and `y = x` exchange the two names, and it reports a name that two of them bind as an invalid binding, at the name in the later one | `tests/job_requests.rs`: `an_operation_computes_with_its_operands`; `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role` |
 | Base of positions | An error names an operand, 0 for the input and $k$ for the $k$-th entry of the table, and a half-open range of bytes of the text of that operand, counted from 0, or no range. It maps back into the line of that operand by the rules of [error ranges](#error-ranges). An error that names no operand is about the input | `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `an_error_about_a_whole_operand_maps_to_its_line` |
 | Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range. kalyx checks this, not kosmo | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
+| Reading back by kind of value | The text of a value is read back from the start symbol of its kind: `term`, `function-value`, `real-algebraic` and `complex-algebraic` from `Start::Input`, so that a copy can go into a line, and `real-set`, `number-field` and `field-element` from the start symbol of the same name. The other 16 kinds are not read back, also when their text happens to be an expression. The condition and the assumptions of a value are not part of its text | `tests/read_back.rs`: `a_value_is_read_back_from_the_start_symbol_of_its_kind`, `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is` |
+| Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its slots in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | Come with the templates, first with fractions and superscripts and then with the other four |
+| Static tables of functions and operations | kalyx has no list of its functions and operations that a program can ask for, so the catalogue of kosmo is a table for the locked version. An entry too many or too few fails a test, and every new version is checked against it | Come with the catalogue of functions |
 
 kalyx reads more than an expression in some places: an operation can take a
 condition as its input, and the names `true` and `false` are truth values there.
@@ -194,7 +199,7 @@ last column of each names the test that checks the row, in
 | `state` | 5 | `state` and the name of a mathematical state, such as `NotApplicable` | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 | `error` | 11 | `error`, the kind of the error and its place in the line that you typed | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 | `answer` | 8 | the kind of the value and its text, then its condition and its assumptions | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
-| `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+| `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in. An error in the text of an operand has its place in the line of that operand, as in `DivisionByZero at items 5..9 of operand 2` | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 
 ### Display items
 
@@ -256,23 +261,24 @@ translated, shows the name of the kind alone, as both do for every other kind.
 
 ## Reading back
 
-A copy of a value can be put back into a line when its kind is read from the
-start symbol `input`: `term`, `function-value`, `real-algebraic` and
-`complex-algebraic`. The kind decides, not the text, so a factorization is
-never put back although its text could be read. Only the text of the value is
-put back: a condition or an assumption of the value does not come along.
-
 The display text of a value is read back by typing it into a new line as one
-insertion. When that line is complete, its snapshot is returned, and a copy
-of it can be inserted into the line you are editing, with brackets where
-fragment insertion adds them. Its linear text is the display text itself, and
-kalyx 0.2.0 reads it as the same term.
+insertion. The line must be complete from the start symbol of the [kind of the
+value](#value-kinds). Its snapshot is then returned, and its linear text is the
+display text itself, which kalyx 0.2.0 reads as the same value. `read_back_as`
+takes the kind and the text; `read_back` takes the text of an expression.
+
+The kind decides, not the text. A copy of a value can be inserted into the line
+you are editing when its kind is read from `input`: `term`, `function-value`,
+`real-algebraic` and `complex-algebraic`. A set, a number field and an element
+of one are read back too, but they are no line of input. A factorization is
+never read back although its text could be read as an expression. Only the text
+of the value is read back: a condition or an assumption of the value does not
+come along.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text
-longer than the 4,096 bytes of one insertion, one that holds a comma, as
-`root(-1 - 2*x + x^2, 1)` does, or one whose brackets and unary minus signs
-nest more than 64 deep. Nothing is inserted anywhere.
+longer than the 4,096 bytes of one insertion, or one whose brackets and unary
+minus signs nest more than 64 deep. Nothing is inserted anywhere.
 
 ## Limits
 
@@ -411,7 +417,13 @@ are in `xtask/src/layout/tests.rs`.
    `the_answer_vectors_hold_forty_nine_ok_answers`,
    `answers_within_one_insertion_read_back_and_convert_to_the_same_terms`,
    `the_display_text_of_each_value_reads_back`;
-   `read_back::tests::display_text_reads_back_into_a_complete_line`.
+   `read_back::tests::display_text_reads_back_into_a_complete_line`. Two
+   values of each of the seven kinds that are read back give their display
+   text again from the start symbol of the kind, and one of each of the other
+   16 is not read back. Tests: `tests/read_back.rs`:
+   `a_value_is_read_back_from_the_start_symbol_of_its_kind`,
+   `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is`,
+   `the_values_are_two_of_each_kind_that_is_read_back_and_one_of_each_other`.
 10. A value that does not read back into a complete line is not reusable,
     with the reason, and nothing is inserted. Tests: `tests/read_back.rs`:
     `answers_longer_than_one_insertion_are_not_reusable`,
@@ -458,13 +470,16 @@ are in `xtask/src/layout/tests.rs`.
 13. No line that kosmo submits is a syntax error for kalyx 0.2.0, except for a
     call of a name that kosmo does not know, whose range is that of the first
     such name; and every line that kosmo holds back is a syntax error for
-    kalyx, apart from a number such as `.5`, which kosmo reads, and a reserved
-    name in the place of a variable, which kalyx reports first and as
-    unsupported. The same holds for a
+    kalyx, apart from one with a reserved name in the place of a variable,
+    which kalyx reports first and as unsupported. The same holds for a
     condition and a binding that are read from their start symbols. Where a
-    line is invalid, kalyx reports the error at the invalid part, except for a
-    surplus argument, for which it gives the range of the whole call. Tests:
-    `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
+    line is invalid, nothing is missing before the invalid part and no unknown
+    name is called there, kalyx reports the error at that part, with two
+    exceptions: for a surplus argument it gives the range of the whole call,
+    and in a run that forms no number the first character that does not fit.
+    Tests: `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
+    `each_head_takes_the_arguments_that_kalyx_takes`,
+    `a_head_stands_only_where_kalyx_takes_it`,
     `conditions_and_bindings_are_no_syntax_errors_from_their_start_symbols`,
     `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`,
     `a_line_that_is_held_back_is_a_syntax_error`,
@@ -490,7 +505,8 @@ are in `xtask/src/layout/tests.rs`.
     `an_error_in_any_line_of_a_request_maps_back_into_that_line`,
     `an_error_about_a_whole_operand_maps_to_its_line`;
     `request_lines::tests::a_span_maps_into_the_line_of_its_operand`,
-    `request_lines::tests::a_place_outside_the_request_is_refused`.
+    `request_lines::tests::a_place_outside_the_request_is_refused`,
+    `request_lines::tests::an_error_line_is_read_against_the_line_of_its_operand`.
 16. A request whose texts have exactly 65,536 bytes together is computed, and
     one with a byte more is a resource limit. Test: `tests/job_requests.rs`:
     `the_texts_of_a_request_have_the_limit_of_its_input_together`.

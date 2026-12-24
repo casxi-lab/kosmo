@@ -8,6 +8,7 @@
     reason = "a helper that cannot read or write a line of the table fails its test"
 )]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -19,7 +20,11 @@ use kosmo_math_model::{
 const TABLE: &str = include_str!("data/operation-trees.tsv");
 
 /// The number of lines in the table.
-const LINES: usize = 134;
+const LINES: usize = 138;
+
+/// The most parts of a line whose ranges are checked, of all lines of so
+/// many parts.
+const MAX_PARTS: usize = 4;
 
 struct Case {
     start: Start,
@@ -175,14 +180,22 @@ fn every_line_of_the_table_reads_as_it_says() {
 }
 
 /// The table has a complete line for each function and constant that kosmo
-/// knows, for each comparison and for each start symbol.
+/// knows and for each comparison, and for each start symbol a complete line
+/// and one that is not.
 #[test]
 fn the_table_covers_the_grammar() {
     let complete: Vec<Case> = cases()
         .into_iter()
         .filter(|case| case.state == "complete")
         .collect();
-    let has = |part: &str| complete.iter().any(|case| case.tree.contains(part));
+    let calls: BTreeSet<&str> = complete
+        .iter()
+        .flat_map(|case| {
+            let tree = case.tree;
+            tree.match_indices('[').map(move |(at, _)| &tree[..at])
+        })
+        .filter_map(|before| before.rsplit([' ', '(', '[']).next())
+        .collect();
     for call in [
         "sin",
         "cos",
@@ -204,13 +217,16 @@ fn the_table_covers_the_grammar() {
         "or",
         "not",
     ] {
-        assert!(has(&format!("{call}[")), "{call}");
+        assert!(calls.contains(call), "{call}: {calls:?}");
     }
     for constant in ["pi", "i"] {
         assert!(complete.iter().any(|case| case.tree == constant));
     }
     for comparison in ["(== ", "(!= ", "(< ", "(<= ", "(> ", "(>= "] {
-        assert!(has(comparison), "{comparison}");
+        assert!(
+            complete.iter().any(|case| case.tree.contains(comparison)),
+            "{comparison}"
+        );
     }
     for start in [
         Start::Input,
@@ -220,7 +236,12 @@ fn the_table_covers_the_grammar() {
         Start::NumberField,
         Start::FieldElement,
     ] {
-        assert!(complete.iter().any(|case| case.start == start), "{start:?}");
+        let has = |state: bool| {
+            cases()
+                .iter()
+                .any(|case| case.start == start && (case.state == "complete") == state)
+        };
+        assert!(has(true) && has(false), "{start:?}");
     }
 }
 
@@ -348,7 +369,7 @@ fn every_item_belongs_to_one_part_of_the_tree() {
         let line = typed(case.line);
         check_ranges(&line, &parse(&line.content(), case.start));
     }
-    // Every sequence of at most four of these parts.
+    // Every sequence of at most `MAX_PARTS` of these parts.
     let parts = [
         "x",
         "2",
@@ -372,7 +393,7 @@ fn every_item_belongs_to_one_part_of_the_tree() {
     ];
     let mut lines = vec![String::new()];
     let mut from = 0;
-    for _ in 0..4 {
+    for _ in 0..MAX_PARTS {
         let to = lines.len();
         for index in from..to {
             for part in parts {

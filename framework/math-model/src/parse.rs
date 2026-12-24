@@ -482,7 +482,7 @@ impl<'a> Parser<'a> {
 
     fn relation(&mut self, token: Token, op: RelationOp) {
         self.admit(token, Role::Relation);
-        if self.frame.place == Place::Condition && self.frame.held != Held::Whole {
+        if self.frame.place == Place::Condition {
             self.frame.held = Held::Compared;
         } else {
             self.hold();

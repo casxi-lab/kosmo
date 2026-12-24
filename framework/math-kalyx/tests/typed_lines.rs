@@ -6,7 +6,8 @@
 //! way round, a line that kosmo holds back is a syntax error for kalyx, so
 //! kosmo holds back nothing that kalyx would compute. The lines of that test
 //! have no reserved names: kalyx reports one in the place of a variable
-//! first, as unsupported.
+//! first, as unsupported. For each head that kosmo knows, a call with an
+//! argument more or fewer is held back and a syntax error too.
 //!
 //! The generator reports its seed and how many values it had drawn when a
 //! check fails, which identifies the failing line.
@@ -16,10 +17,10 @@ mod support;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use kalyx::syntax::{parse_binding, parse_condition};
+use kalyx::syntax::{parse_binding, parse_condition, parse_real_set};
 use kalyx::{ErrorKind, FaultKind, Limits, Request, execute, parse};
 use kosmo_math_kalyx::{convert, convert_from};
-use kosmo_math_model::{Completeness, InvalidKind, Start};
+use kosmo_math_model::{Completeness, HoleKind, InvalidKind, Start};
 use support::random::SplitMix64;
 use support::{Checked, context, line};
 
@@ -47,11 +48,13 @@ enum Form {
     /// A bare name.
     Name,
     Binding,
+    /// A set of real numbers, only as a whole line.
+    Set,
 }
-use Form::{Binding, Condition, Name, Value};
+use Form::{Binding, Condition, Name, Set, Value};
 
 /// The version of kalyx against whose grammar the heads of
-/// `kosmo-math-model` and the two tables below were checked last.
+/// `kosmo-math-model` and the three tables below were checked last.
 const CHECKED_VERSION: &str = "0.2.0";
 
 /// The functions and operators of kalyx 0.2.0 that stand in a value, with
@@ -93,6 +96,18 @@ const CONDITION_HEADS: [(&str, &[Form]); 15] = [
     ("is_nonpositive", &[Value]),
     ("is_zero", &[Value]),
     ("is_nonzero", &[Value]),
+];
+
+/// The intervals, which stand in a set.
+const INTERVAL_HEADS: [(&str, &[Form]); 8] = [
+    ("Icc", &[Value, Value]),
+    ("Ico", &[Value, Value]),
+    ("Ioc", &[Value, Value]),
+    ("Ioo", &[Value, Value]),
+    ("Ici", &[Value]),
+    ("Iic", &[Value]),
+    ("Ioi", &[Value]),
+    ("Iio", &[Value]),
 ];
 
 const COMPARISONS: [&str; 6] = ["==", "!=", "<", "<=", ">", ">="];
@@ -185,7 +200,8 @@ impl Generator<'_> {
     /// Something of `form`; `index` is its place among the arguments.
     fn form(&mut self, form: Form, nesting: usize, index: usize) {
         match form {
-            Value => self.value(nesting),
+            // No line of these tests has a set inside.
+            Value | Set => self.value(nesting),
             Condition => self.condition(nesting),
             Name => self.name(),
             Binding => {
@@ -335,6 +351,7 @@ fn reading(text: &str, form: Form) -> Result<(), (ErrorKind, Option<Range<usize>
         Value | Name => parse(text, &mut context).map(drop),
         Condition => parse_condition(text, &mut context).map(drop),
         Binding => parse_binding(text, &mut context).map(drop),
+        Set => parse_real_set(text, &mut context).map(drop),
     };
     read.map_err(|error| {
         let span = error.span().map(|span| span.start()..span.end());
@@ -349,7 +366,8 @@ fn start(form: Form) -> Start {
     match form {
         Condition => Start::Condition,
         Binding => Start::Binding,
-        _ => Start::Input,
+        Set => Start::RealSet,
+        Value | Name => Start::Input,
     }
 }
 
@@ -371,6 +389,98 @@ fn the_heads_were_checked_against_the_locked_kalyx() -> Checked {
         locked.contains(&version),
         "check the heads in kosmo-math-model against the grammar of{locked}"
     );
+    Ok(())
+}
+
+/// A call of `head` with an argument of each of `forms`, which has a comma
+/// only between two of them.
+fn call(head: &str, forms: &[Form]) -> String {
+    let argument = |(index, form): (usize, &Form)| match form {
+        Condition => "1 > 0".to_string(),
+        Name => "x".to_string(),
+        Binding => format!("x_{index} = 1"),
+        Value | Set => "1".to_string(),
+    };
+    let arguments: Vec<String> = forms.iter().enumerate().map(argument).collect();
+    format!("{head}({})", arguments.join(", "))
+}
+
+/// Checks that `typed` has the state `expected` and is a syntax error for
+/// kalyx exactly when kosmo holds it back.
+fn judged_alike(typed: &str, form: Form, expected: &str) -> Checked {
+    let state = state(typed, form)?;
+    let read = match &state {
+        Completeness::Complete => "complete".to_string(),
+        Completeness::Incomplete(holes) => {
+            let holes: Vec<String> = holes
+                .iter()
+                .map(|hole| format!("{:?}@{}", hole.kind, hole.position.index))
+                .collect();
+            holes.join(" ")
+        }
+        Completeness::Invalid(part) => format!("{:?}@{}", part.kind, part.fragment.start()),
+    };
+    assert_eq!(read, expected, "{typed:?} as {form:?}");
+    let kind = reading(typed, form).err().map(|(kind, _)| kind);
+    let held_back = state != Completeness::Complete;
+    assert_eq!(kind == Some(SYNTAX), held_back, "{typed:?} as {form:?}");
+    Ok(())
+}
+
+/// A name that kosmo does not know is complete with any number of values, so
+/// only a wrong number of arguments shows that it knows a head.
+#[test]
+fn each_head_takes_the_arguments_that_kalyx_takes() -> Checked {
+    for (heads, form) in [
+        (&VALUE_HEADS[..], Value),
+        (&CONDITION_HEADS[..], Condition),
+        (&INTERVAL_HEADS[..], Set),
+    ] {
+        for &(head, forms) in heads {
+            let counts: Vec<usize> = heads
+                .iter()
+                .filter(|(other, _)| *other == head)
+                .map(|(_, forms)| forms.len())
+                .collect();
+            judged_alike(&call(head, forms), form, "complete")?;
+
+            // The last argument of a head with two rows repeats.
+            let mut more = forms.to_vec();
+            more.extend(forms.last());
+            let typed = call(head, &more);
+            let last = typed.rfind(',').ok_or("a comma")?;
+            let expected = if counts.len() > 1 {
+                "complete".to_string()
+            } else {
+                format!("{:?}@{last}", InvalidKind::SurplusComma)
+            };
+            judged_alike(&typed, form, &expected)?;
+
+            if counts.iter().min() == Some(&forms.len()) {
+                let typed = call(head, &forms[..forms.len() - 1]);
+                let missing = if forms.len() == 1 {
+                    HoleKind::MissingOperand
+                } else {
+                    HoleKind::MissingArgument
+                };
+                judged_alike(&typed, form, &format!("{missing:?}@{}", typed.len() - 1))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_head_stands_only_where_kalyx_takes_it() -> Checked {
+    for (head, forms) in CONDITION_HEADS {
+        let expected = format!("{:?}@0", InvalidKind::MisplacedCondition);
+        judged_alike(&call(head, forms), Value, &expected)?;
+    }
+    for (head, forms) in VALUE_HEADS {
+        let typed = call(head, forms);
+        let expected = format!("{:?}@{}", HoleKind::MissingRelation, typed.len());
+        judged_alike(&typed, Condition, &expected)?;
+    }
     Ok(())
 }
 
@@ -492,8 +602,11 @@ fn spoiled(rng: &mut SplitMix64, form: Form) -> String {
     chars.into_iter().collect()
 }
 
+/// The other way round holds too: a changed line that is still complete is no
+/// syntax error, except at a name that kosmo does not know.
 #[test]
 fn a_line_that_is_held_back_is_a_syntax_error() -> Checked {
+    let mut complete = 0;
     let mut incomplete = 0;
     let mut invalid: BTreeMap<String, u64> = BTreeMap::new();
     for form in [Value, Condition, Binding] {
@@ -504,7 +617,20 @@ fn a_line_that_is_held_back_is_a_syntax_error() -> Checked {
                 continue;
             }
             match state(&typed, form)? {
-                Completeness::Complete => continue,
+                Completeness::Complete => {
+                    complete += 1;
+                    if let Err((SYNTAX, span)) = reading(&typed, form) {
+                        let name = typed.get(span.ok_or("a syntax error has a range")?);
+                        let heads = VALUE_HEADS.iter().chain(&CONDITION_HEADS);
+                        let known = heads.map(|(head, _)| *head).any(|head| name == Some(head));
+                        let is_name = |name: &str| {
+                            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        };
+                        assert!(name.is_some_and(is_name) && !known, "{typed:?} as {form:?}");
+                    }
+                    continue;
+                }
                 Completeness::Incomplete(_) => incomplete += 1,
                 Completeness::Invalid(part) => {
                     *invalid.entry(format!("{:?}", part.kind)).or_default() += 1;
@@ -515,6 +641,7 @@ fn a_line_that_is_held_back_is_a_syntax_error() -> Checked {
         }
     }
     assert!(incomplete > OTHERS, "{incomplete}");
+    assert!(complete > OTHERS, "{complete}");
     for kind in [
         InvalidKind::SurplusRightBracket,
         InvalidKind::SurplusComma,
@@ -530,9 +657,11 @@ fn a_line_that_is_held_back_is_a_syntax_error() -> Checked {
     Ok(())
 }
 
+/// Where nothing is missing before the invalid part and no unknown name is
+/// called there. For two kinds kalyx reports another range.
 #[test]
 fn an_invalid_part_is_where_kalyx_reports_the_error() -> Checked {
-    for (typed, form, part) in [
+    let same = [
         ("x > 0", Value, 2..3),
         ("(x > 0)", Value, 3..4),
         ("sin(x > 0)", Value, 6..7),
@@ -552,12 +681,20 @@ fn an_invalid_part_is_where_kalyx_reports_the_error() -> Checked {
         ("derivative(x, sin(x), 1)", Value, 17..18),
         ("substitute(x, x+1 = 2)", Value, 15..16),
         ("substitute(x, x = 1, x = 2)", Value, 21..22),
-    ] {
+    ];
+    let same = same.map(|(typed, form, part)| (typed, form, part.clone(), part));
+    // The whole call, and the first character that does not fit.
+    let other = [
+        ("sin(x, y)", Value, 5..6, 0..9),
+        ("1.2.3", Value, 0..5, 3..4),
+    ];
+    for (typed, form, part, reported) in same.into_iter().chain(other) {
         let Completeness::Invalid(invalid) = state(typed, form)? else {
             return Err(format!("{typed:?} is not invalid").into());
         };
         assert_eq!(invalid.fragment.range(), part, "{typed:?}");
-        assert_eq!(reading(typed, form), Err((SYNTAX, Some(part))), "{typed:?}");
+        let error = Err((SYNTAX, Some(reported)));
+        assert_eq!(reading(typed, form), error, "{typed:?}");
     }
     Ok(())
 }

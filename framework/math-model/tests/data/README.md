@@ -1,7 +1,7 @@
 # Test data of the editing structure
 
-`operation-trees.tsv` holds lines with their state, their first problem and
-their operation tree, written by hand from the rules in
+`operation-trees.tsv` holds lines with their state, their holes or their first
+invalid part, and their operation tree, written by hand from the rules in
 [one-line editing](../../../../docs/features/math/one-line-editing.md).
 `tests/operation_trees.rs` reads it. Its columns:
 

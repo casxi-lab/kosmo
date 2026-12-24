@@ -145,8 +145,9 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   `input error: MalformedNumber at items 0..5` for `1.2.3` and
   `input error: SurplusComma at items 5..6` for `sin(x, y)`. The kinds are
   those of the [holes](../math/one-line-editing.md#holes) and of the [invalid
-  parts](../math/one-line-editing.md#invalid-parts) of a line. An empty line and a line of spaces are expressions with the hole `EmptyLine`,
-  at position 0 and at the end of the spaces.
+  parts](../math/one-line-editing.md#invalid-parts) of a line. An empty line
+  and a line of spaces are expressions with the hole `EmptyLine`, at position 0
+  and at the end of the spaces.
 - Each operand of `:subs` and `:at` is entered in the same way into a line of
   its own, not into the current line, once the expression is entered whole. A
   binding is read as a name, `=` and a value, and the value of `:at` as an
@@ -154,7 +155,10 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   `<k>` counts the operands from 1 and the position counts from the first
   byte after its `;`: `:subs x; x = ` writes
   `input error: MissingOperand at position 5 of operand 1`. The expression is
-  checked first, and then the operands in their order.
+  checked first, and then the operands in their order. An error that kalyx
+  finds in an operand is placed in its line in the same way: `:at x 1/x; 1/0`
+  writes `error (source 3, settings 0): DivisionByZero at items 1..4 of
+  operand 1`.
 - A complete line is submitted on the job layer with kosmo's [default
   limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
   the terminal waits until the job has reached its terminal state before it
@@ -464,12 +468,13 @@ that always reads 0, so no test sleeps or reads the wall clock.
 8. Results and errors are written as the display model writes them, with
    their source and settings versions and the place of an error, and with the
    condition and the assumptions of a value on lines of their own, also in
-   the history; and a job
-   whose deadline passed before its request ran writes `DeadlineExceeded`
-   on the whole line; any other job without an output line writes an
-   internal error with its versions and the reason; a job without a
+   the history; an error in an operand is written with its place in the line
+   of that operand; a job whose deadline passed before its request ran writes
+   `DeadlineExceeded` on the whole line; any other job without an output line
+   writes an internal error with its versions and the reason; a job without a
    terminal state writes an internal error without versions, and the same
-   in the history. Tests: `tests/terminal.rs`:
+   in the history. Tests: `tests/typed_functions.rs`:
+   `an_error_in_an_operand_is_placed_in_its_line`; `tests/terminal.rs`:
    `an_error_with_a_span_is_written_with_its_items`,
    `a_condition_and_assumptions_are_written_on_lines_of_their_own`,
    `a_job_past_its_deadline_writes_deadline_exceeded`,
