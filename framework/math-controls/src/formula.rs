@@ -4,7 +4,7 @@
 use std::fmt;
 
 use kosmo_controls::State;
-use kosmo_math_model::{Completeness, EditBuffer, Hole, HoleKind, Item, Rejected};
+use kosmo_math_model::{EditBuffer, HoleKind, PartKind, Rejected, Start, Writing, linear_text};
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_render::{Cap, Command, Glyph, Join, Path};
 use kosmo_types::{Fx, Point, Rect, Size, round};
@@ -82,24 +82,21 @@ impl Edit {
     }
 }
 
-/// The character that holds the place of a hole, of an item without a
-/// character and of the end of the line in the laid-out text: U+25A1,
+/// The character that holds the place of a hole and of the end of the line
+/// in the laid-out text: U+25A1,
 /// which Fira Mono has. The control draws its own marks there and never
 /// the character's glyph.
 const PLACE: char = '\u{25a1}';
-
-/// The character of the accessibility value for an item without a
-/// character of its own.
-const NO_CHARACTER: char = '\u{fffd}';
 
 /// What the control draws in a cell of the laid-out text: one character of
 /// Fira Mono, which every cell is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Mark {
-    /// A character of the line, drawn as its glyph in `ColorToken::Text`.
+    /// A character of the linear text of the line, drawn as its glyph in
+    /// `ColorToken::Text`.
     Char,
-    /// A missing operand, argument or comparison, an empty line or an item
-    /// without a character, drawn as the outline of a rectangle in
+    /// A missing operand, argument or comparison, an empty slot or an empty
+    /// line, drawn as the outline of a rectangle in
     /// `ColorToken::TextSecondary`.
     Box,
     /// A missing operator, drawn as a thin vertical line in
@@ -111,14 +108,6 @@ enum Mark {
     /// The end of the line, which takes the place of the cursor there and
     /// draws nothing.
     End,
-}
-
-/// A cell of the laid-out text: the place in the line before which it
-/// stands, from 0 to the number of items, and what it draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Cell {
-    at: usize,
-    mark: Mark,
 }
 
 /// The one-line formula editing control: the items, the holes and the
@@ -140,15 +129,16 @@ struct Cell {
 /// state, `kosmo_controls::State`, which it shares with the basic
 /// controls so that one control enum of an application holds both.
 ///
-/// The laid-out text has one cell for each item, one for each hole, in
-/// front of the item before which the hole lies, and one for the end of
-/// the line; every cell is one character of Fira Mono, whose characters
-/// all have one advance. A character draws as its glyph in
+/// The laid-out text is the linear text of the line, which
+/// [`linear_text`] writes: it has one cell for each character, one for each
+/// hole, in front of the item before which the hole lies, and one for the end
+/// of the line; every cell is one character of Fira Mono, whose characters
+/// all have one advance. A two-dimensional template is written as the
+/// characters that it stands for. A character draws as its glyph in
 /// `ColorToken::Text`. A missing operand, argument or comparison and an
 /// empty line draw as the outline of a rectangle, a missing operator as a
 /// thin vertical line and a missing right bracket as the glyph of `)`, all in
-/// `ColorToken::TextSecondary`. An item without a character, which the
-/// first release cannot build, draws as a missing operand does. The
+/// `ColorToken::TextSecondary`. The
 /// cursor is a filled rectangle in `ColorToken::Accent`, as wide as
 /// `Space::Xs` in `TOKENS` and as high as the line, centred on the left
 /// edge of the first cell at its place, so in front of the holes there,
@@ -157,8 +147,7 @@ struct Cell {
 /// the layout pass gives the text.
 ///
 /// Its accessibility node is a `Role::TextInput` named by its name, whose
-/// value is the text of the line with U+25A1 for each hole and U+FFFD for
-/// an item without a character.
+/// value is the linear text of the line with U+25A1 for each hole.
 ///
 /// ```
 /// use kosmo_math_controls::{Edit, Formula};
@@ -175,7 +164,7 @@ pub struct Formula<M> {
     name: String,
     /// The laid-out text, one character for each cell.
     text: String,
-    cells: Vec<Cell>,
+    cells: Vec<Mark>,
     /// The index of the cell at whose left edge the cursor stands.
     cursor: usize,
     value: String,
@@ -186,64 +175,40 @@ impl<M> Formula<M> {
     /// The control named `name` over `line`, whose edits `message` turns
     /// into messages of the application.
     pub fn new(name: impl Into<String>, line: &EditBuffer, message: fn(Edit) -> M) -> Formula<M> {
-        let items = line.items();
-        let mut holes = match line.completeness() {
-            Completeness::Incomplete(holes) => holes,
-            Completeness::Complete | Completeness::Invalid(_) => Vec::new(),
-        };
-        // Holes come in reading order; a stable sort by place keeps that
-        // order among the holes of one place.
-        holes.sort_by_key(|hole| hole.position.index);
-        let mut holes = holes.iter().peekable();
-        let mut cells = Vec::with_capacity(items.len() + holes.len() + 1);
-        let mut text = String::new();
-        let mut value = String::new();
-        for at in 0..=items.len() {
-            while let Some(hole) = holes.next_if(|hole| hole.position.index <= at) {
-                let (mark, shown) = hole_mark(hole);
-                cells.push(Cell { at, mark });
+        let written = linear_text(&line.snapshot().content(), Start::Input, Writing::Shown);
+        let place = written
+            .offset(line.cursor())
+            .unwrap_or(written.text().len());
+        let mut cells = Vec::with_capacity(written.text().len() + 1);
+        let mut text = String::with_capacity(written.text().len() + 1);
+        let mut cursor = None;
+        for part in written.parts() {
+            for (at, c) in written
+                .text()
+                .get(part.bytes.clone())
+                .unwrap_or_default()
+                .char_indices()
+            {
+                if part.bytes.start + at >= place {
+                    cursor.get_or_insert(cells.len());
+                }
+                let (mark, shown) = match part.kind {
+                    PartKind::Hole(kind) => hole_mark(kind),
+                    _ => (Mark::Char, c),
+                };
+                cells.push(mark);
                 text.push(shown);
-                value.push(PLACE);
-            }
-            match items.get(at) {
-                Some(Item::Char(c)) => {
-                    cells.push(Cell {
-                        at,
-                        mark: Mark::Char,
-                    });
-                    text.push(*c);
-                    value.push(*c);
-                }
-                // An item without a character: a template, which the first
-                // release cannot build.
-                Some(_) => {
-                    cells.push(Cell {
-                        at,
-                        mark: Mark::Box,
-                    });
-                    text.push(PLACE);
-                    value.push(NO_CHARACTER);
-                }
-                None => {
-                    cells.push(Cell {
-                        at,
-                        mark: Mark::End,
-                    });
-                    text.push(PLACE);
-                }
             }
         }
-        let place = line.cursor().index.min(items.len());
-        let cursor = cells
-            .iter()
-            .position(|cell| cell.at == place)
-            .unwrap_or(cells.len().saturating_sub(1));
+        let cursor = cursor.unwrap_or(cells.len());
+        cells.push(Mark::End);
+        text.push(PLACE);
         Formula {
             name: name.into(),
             text,
             cells,
             cursor,
-            value,
+            value: written.into_text(),
             message,
         }
     }
@@ -253,16 +218,16 @@ impl<M> Formula<M> {
         &self.name
     }
 
-    /// The value of its accessibility node: the text of the line with
-    /// U+25A1 for each hole and U+FFFD for an item without a character.
+    /// The value of its accessibility node: the linear text of the line with
+    /// U+25A1 for each hole.
     pub fn value(&self) -> &str {
         &self.value
     }
 }
 
-/// The mark of `hole` and the character that holds its place.
-fn hole_mark(hole: &Hole) -> (Mark, char) {
-    match hole.kind {
+/// The mark of a hole and the character that holds its place.
+const fn hole_mark(kind: HoleKind) -> (Mark, char) {
+    match kind {
         HoleKind::MissingOperator => (Mark::Bar, PLACE),
         HoleKind::MissingRightBracket => (Mark::Bracket, ')'),
         // An empty line, a missing operand, argument or comparison, and a
@@ -352,7 +317,7 @@ impl<A: App> Control<A> for Formula<A::Message> {
             let chosen: Vec<Glyph> = glyphs
                 .iter()
                 .zip(&self.cells)
-                .filter(|(_, cell)| marks.contains(&cell.mark))
+                .filter(|(_, mark)| marks.contains(mark))
                 .map(|(glyph, _)| *glyph)
                 .collect();
             (!chosen.is_empty()).then_some(Command::Glyphs {
@@ -381,8 +346,8 @@ impl<A: App> Control<A> for Formula<A::Message> {
                 .flatten()
                 .collect();
         let cells = Cells::new(text, &glyphs);
-        for (index, cell) in self.cells.iter().enumerate() {
-            let shape = match cell.mark {
+        for (index, mark) in self.cells.iter().enumerate() {
+            let shape = match mark {
                 Mark::Box => cells.outline(index).map(|path| Command::StrokePath {
                     path,
                     width: px(1),

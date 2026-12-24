@@ -93,10 +93,7 @@ impl DisplayBlock {
 
     /// The characters as [`parse`](crate::parse) reads them.
     pub fn items(&self) -> Items<'_> {
-        Items {
-            block: NodeId::ROOT,
-            items: &self.items,
-        }
+        Items::of_characters(NodeId::ROOT, &self.items)
     }
 
     /// The characters of `fragment` as they are in the text, or `None` when

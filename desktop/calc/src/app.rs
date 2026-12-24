@@ -13,7 +13,7 @@ use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_kalyx::{convert, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_math_model::version::SourceVersion;
-use kosmo_sdk::kosmo_math_model::{Fragment, Item, Position};
+use kosmo_sdk::kosmo_math_model::{Fragment, Items, Position, Start, Writing, linear_text};
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
 };
@@ -1267,7 +1267,7 @@ impl<B: JobBackend> Calculator<B> {
         {
             return Some((text, types));
         }
-        let input_text = formula_items_text(entry.input().items());
+        let input_text = formula_items_text(&entry.input().content());
         if input_text.is_empty() {
             return None;
         }
@@ -1389,7 +1389,9 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(sel) = self.pad.line().selection()
             && !sel.fragment().is_empty()
         {
-            let text = formula_items_text(&self.pad.line().items()[sel.fragment().range()]);
+            let line = self.pad.line().snapshot();
+            let selected = line.content_of(sel.fragment());
+            let text = selected.map_or_else(String::new, |items| formula_items_text(&items));
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, cut, guard, time);
         }
@@ -1413,7 +1415,7 @@ impl<B: JobBackend> Calculator<B> {
             });
         }
         if !self.pad.line().items().is_empty() {
-            let text = formula_items_text(self.pad.line().items());
+            let text = formula_items_text(&self.pad.line().snapshot().content());
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, cut, guard, time);
         }
@@ -2760,14 +2762,10 @@ fn build_dialog_view(dlg: &ActiveDialog) -> View<Part> {
         .region()
 }
 
-fn formula_items_text(items: &[Item]) -> String {
-    items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Char(ch) => Some(*ch),
-            _ => None,
-        })
-        .collect()
+/// The text that a part of a formula is copied as: its characters, with its
+/// templates as the characters that they stand for.
+fn formula_items_text(items: &Items<'_>) -> String {
+    linear_text(items, Start::Input, Writing::Copied).into_text()
 }
 
 fn build_formula_write_request(

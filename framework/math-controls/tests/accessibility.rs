@@ -4,8 +4,9 @@
 
 mod support;
 
+use kosmo_math_model::{Snapshot, Start};
 use kosmo_platform::accesskit::{NodeId, Role};
-use support::{Calc, Checked, Names, Ran, font_set, typed};
+use support::{Calc, Checked, Names, Ran, failed, font_set, typed};
 
 /// The role, the name and the value of the control's node in the first
 /// round over the line `text`.
@@ -71,9 +72,25 @@ fn each_hole_is_written_as_a_white_square_in_the_value() -> Checked {
         ("rootn(8)", "rootn(8\u{25a1})"),
         ("piecewise(x,1,2)", "piecewise(x\u{25a1},1,2)"),
         ("", "\u{25a1}"),
+        // An invalid line shows its holes too.
+        ("1)+", "1)+\u{25a1}"),
     ] {
         let (_, _, found) = node_over(text)?;
         assert_eq!(found.as_deref(), Some(value), "{text:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_template_is_written_as_the_characters_that_it_stands_for() -> Checked {
+    let fraction = Snapshot::read_templates("(x+1)/2", Start::Input)
+        .map_err(failed)?
+        .ok_or("the text is complete")?;
+    let mut line = typed("2")?;
+    line.insert_fragment(&fraction, fraction.line())
+        .map_err(failed)?;
+    let (_, _, value) = node_of(Calc::over(line))?;
+    // The operator between 2 and the fraction is missing.
+    assert_eq!(value.as_deref(), Some("2\u{25a1}((x+1)/2)"));
     Ok(())
 }
