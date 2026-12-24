@@ -185,6 +185,7 @@ fn the_terms_of_a_sum_and_the_factors_of_a_product_stand_in_one_row() {
             // Beside a sign, a minus sign and a function keep a node of their
             // own.
             ("-x*y", "row:0..4[row:0..2[−:0..1 x:1..2] ⋅:2..3 y:3..4]"),
+            ("1--x", "row:0..4[1:0..1 −:1..2 row:2..4[−:2..3 x:3..4]]"),
             (
                 "f(x)+1",
                 "row:0..6[row:0..4[f:0..1 row:1..4[(:1..2 x:2..3 ):3..4]] +:4..5 1:5..6]",
@@ -224,6 +225,8 @@ fn a_fraction_and_a_superscript_drop_one_pair_of_brackets() {
                 "x^((y))",
                 "sup:0..7[x:0..1 row:2..7[row:3..6[(:3..4 y:4..5 ):5..6]]]",
             ),
+            // None are added where the line has none.
+            ("1/-x", "frac:0..4[1:0..1 row:2..4[−:2..3 x:3..4]]"),
             // A single node keeps its own items, and the row has the brackets.
             ("(x)/2", "frac:0..5[row:0..3[x:1..2] 2:4..5]"),
             ("2^(x)", "sup:0..5[2:0..1 row:2..5[x:3..4]]"),
@@ -260,6 +263,15 @@ fn a_piecewise_base_gets_brackets_that_have_its_origin() {
                  x:20..21 \"otherwise\"]] ):22..23] 2:24..25]",
             ),
             ("abs(x)^2", "sup:0..8[row:0..6[| x:4..5 |] 2:7..8]"),
+            // A fraction and a superscript have the brackets that are typed.
+            (
+                "(1/2)^x",
+                "sup:0..7[row:0..5[(:0..1 frac:1..4[1:1..2 2:3..4] ):4..5] x:6..7]",
+            ),
+            (
+                "(x^2)^3",
+                "sup:0..7[row:0..5[(:0..1 sup:1..4[x:1..2 2:3..4] ):4..5] 3:6..7]",
+            ),
         ],
     );
 }
