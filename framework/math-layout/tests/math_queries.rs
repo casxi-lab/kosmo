@@ -844,6 +844,18 @@ fn a_cursor_beside_a_hole_is_on_the_line_of_the_hole() {
     assert_eq!(lefts(&boxes, 0, 4), [0, 671, 1724, 1749, 2455].map(Some));
     assert_eq!(tops(&boxes, 4), [704, 704, 0, 1408, 704]);
     assert_eq!(moves(&boxes, (0, 2)), [None, Some((0, 3))]);
+    // Nor is it beside a fraction that ends there: down goes to the denominator
+    // below the hole, however close to `x` that of the first one is.
+    let first = quotient(one(items(0, 0..1)), one(items(0, 2..3)), 0..3);
+    let second = quotient(hole(3), two(4..5), 3..5);
+    let row = NodeKind::Row(vec![first, second]);
+    let boxes = set(&shown(row, 0..5), Font::default());
+    let expected = [0, 680, 120, 920, 945, 1651].map(Some);
+    assert_eq!(lefts(&boxes, 0, 5), expected);
+    assert_eq!(tops(&boxes, 5), [704, 0, 1408, 0, 1408, 704]);
+    let block = NodeId::new(0);
+    let down = boxes.vertical(at(block, 3), Fx::ZERO, false);
+    assert_eq!(down, Some(at(block, 4)));
     // In the denominator of `1/^2` it is not beside the exponent.
     let power = NodeKind::Superscript {
         base: quotient(one(items(0, 0..1)), hole(2), 0..2),
