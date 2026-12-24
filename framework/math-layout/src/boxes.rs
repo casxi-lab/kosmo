@@ -2,11 +2,12 @@
 
 use core::fmt::{self, Write as _};
 
-use kosmo_math_model::Origin;
 use kosmo_math_model::presentation::NodeKind;
+use kosmo_math_model::{Fragment, Origin};
 use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::metrics::MathGlyph;
+use crate::queries::{Stop, stops_of};
 use crate::sizes::{MathSizes, bound, fx};
 use crate::stretch::PlacedPiece;
 use crate::tree::{Area, Cell, Drawn};
@@ -101,24 +102,34 @@ impl Ink {
 pub struct MathBoxes {
     size: Size,
     baseline: Fx,
-    boxes: Vec<NodeBox>,
+    pub(crate) sizes: MathSizes,
+    pub(crate) boxes: Vec<NodeBox>,
+    /// Where the characters of the tokens start, from the left end of each.
+    pub(crate) lefts: Vec<i32>,
+    /// The places for a cursor, in reading order.
+    pub(crate) stops: Vec<Stop>,
     draws: Vec<MathDraw>,
     missing: usize,
 }
 
 /// The box of one node: its cell, and the left end of its baseline.
-struct NodeBox {
-    cell: Cell,
-    x: i32,
-    y: i32,
+pub(crate) struct NodeBox {
+    pub(crate) cell: Cell,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
     ink: Ink,
+    /// The number of the first node on the line that it is on.
+    pub(crate) line: usize,
+    /// The items that it covers, when it has a source.
+    pub(crate) items: Option<Fragment>,
 }
 
 impl MathBoxes {
     /// The nodes `cells` with the shapes and places that they were given,
-    /// which draw `parts`.
+    /// which draw `parts` and whose characters start at `lefts`.
     pub(crate) fn placed(
         cells: Vec<Cell>,
+        lefts: Vec<i32>,
         parts: &[Drawn],
         pieces: &[PlacedPiece],
         sizes: MathSizes,
@@ -156,6 +167,8 @@ impl MathBoxes {
                 x,
                 y: rise,
                 ink,
+                line: 0,
+                items: None,
             });
         }
         // Up to here `y` was the height above the baseline of the formula.
@@ -201,13 +214,19 @@ impl MathBoxes {
                 });
             }
         }
+        let stops = stops_of(&mut boxes, sizes);
+        // A cursor after a root can be behind it.
         let width = boxes
             .first()
             .map_or(0, |root| root.cell.shape.leaning_width());
+        let width = stops.iter().fold(width, |width, stop| width.max(stop.x));
         MathBoxes {
             size: size_of(width, bound(baseline + below)),
             baseline: Fx::from_units(baseline),
+            sizes,
             boxes,
+            lefts,
+            stops,
             draws,
             missing,
         }
@@ -215,8 +234,8 @@ impl MathBoxes {
 
     /// The size of the formula. It holds the box of every node, the line below
     /// each marked error, and on each line one em of its size, three quarters
-    /// of it above the baseline. Ink may reach beyond it to the left and to
-    /// the right.
+    /// of it above the baseline, so also every cursor. Ink may reach beyond it
+    /// to the left and to the right.
     pub fn size(&self) -> Size {
         self.size
     }
@@ -390,12 +409,12 @@ impl NodeBox {
     }
 }
 
-fn point(x: i32, y: i32) -> Point {
+pub(crate) fn point(x: i32, y: i32) -> Point {
     Point::new(Fx::from_units(x), Fx::from_units(y))
 }
 
 /// The size `width` by `height`, neither of them below 0.
-fn size_of(width: i32, height: i32) -> Size {
+pub(crate) fn size_of(width: i32, height: i32) -> Size {
     let side = |length: i32| Fx::from_units(length.max(0));
     // Neither side is negative, so there is a size.
     Size::new(side(width), side(height)).unwrap_or(Size::ZERO)

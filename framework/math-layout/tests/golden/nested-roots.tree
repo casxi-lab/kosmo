@@ -1,5 +1,5 @@
 math-boxes 1
-size 5590 1930 baseline 1674
+size 5730 1930 baseline 1674
 0 parent - kind SquareRoot origin items 0 0 23 level 0 display at 0 1674 width 5590 ink 1674 205
 1 parent 0 kind Row origin items 0 5 22 level 0 display cramped at 635 1674 width 4955 ink 1214 77
 2 parent 1 kind Number origin items 0 5 6 level 0 display cramped at 635 1674 width 573 ink 717 0

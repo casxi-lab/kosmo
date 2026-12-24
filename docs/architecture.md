@@ -1038,8 +1038,9 @@ same formula with the denominator as $u$.
 - Sums of boxes saturate at the largest layout coordinate, $2^{18}$ pixels, and
   never panic; a larger box is cut to it.
 - Each line of a formula has room for one em of its size, three quarters of it
-  above its baseline, so that a cursor of that height is inside the formula.
-  This makes the size of the formula larger and moves nothing in it.
+  above its baseline, so that a cursor of that height is inside the formula,
+  and the formula is as wide as its cursors need it. This makes the size of the
+  formula larger and moves nothing in it.
 
 ### Rules
 
@@ -1338,6 +1339,53 @@ pub trait MathMetrics {
   brackets; a left bracket without a partner holds nothing together. The parts
   of an assembled sign are glyphs too. Such a tree is drawn as one line of the
   linear text, cut at the width.
+
+### Cursors, selections and points
+
+A line of a formula is what stands side by side on one baseline: the items of a
+row, those of the rows in it, and the base of a script. A numerator, an
+exponent, a radicand and a cell each have a line of their own.
+
+- **`caret`.** A cursor has no width. It is one em of the size of its line high,
+  from fx(3, $s$, 4) above the baseline on. Between two items it stands in the
+  middle between the right end of the outermost node that ends there and the
+  left end of the outermost one that starts there; at the ends of a line it
+  stands at its ends. Beside a hole it stands to the left of the first one.
+  Between a base and its exponent it stands at the right end of the base,
+  without the italic correction. Inside a number, a name or a sign of several
+  items it stands between two glyphs when there is one for each item, and
+  otherwise at an equal part of the width.
+- After a root, and after typed spaces that follow it, a cursor stands at least
+  $1/18$ em to the right of the one at the end of the radicand. Otherwise the
+  two would be the same line, and nobody could see whether a character goes into
+  the root.
+- In a tree that was read from a line of text, a position between two characters
+  that are not drawn, such as inside `sqrt(`, has no cursor.
+- **`hit`** answers the cursor with the shortest distance to the point, as a
+  line of its height. Of two that are as close it takes the one whose middle is
+  closer in height, and then the first in reading order. So the middle of a
+  cursor leads back to its position, or to the first one that has this cursor:
+  typed spaces take no width where no gap is.
+- **`vertical`** first enters what is right beside the cursor: a fraction, a
+  root, a script or a table with a slot whose baseline is on that side. If there
+  is none, it goes outwards from the slot of the cursor. At each level it takes
+  another slot of the same template on that side, and then the line around the
+  template if this is on that side. A degree and its radicand are not above each
+  other. Of several lines the one with the closest baseline counts, and of its
+  positions the one closest to `x`, the left one of two. The formula is never
+  searched for the closest line as a whole: from the end of $1/2 + x$ the cursor
+  would jump far into the numerator, and would hardly ever leave the formula.
+- **`selection`** gives one rectangle for each line with some of the items. It
+  reaches from the cursor at one end to that at the other, or as far as the
+  nodes do, and is as high as the nodes and a cursor. The items of one block are
+  always on one line; only a tree that was read from a line of text gives more
+  than one rectangle.
+- **`boxes_of`** gives the boxes of the nodes with this origin, as wide as the
+  node and as high as its ink. Where a row and a node in it have the same
+  origin, it is that of the row; every hole at one position has its own box.
+- **`origin_at`** answers the innermost node at the point, and of two that lie
+  over each other, as an exponent with a negative kern does over its base, the
+  one that is drawn later. On a part without a source it is the node around it.
 
 ## Completion and cancellation
 
