@@ -442,9 +442,9 @@ fn a_value_that_draws_more_commands_than_the_bound_is_text() -> Checked {
 #[test]
 fn a_value_that_nests_deeper_than_64_levels_is_text() -> Checked {
     let mut fonts = font_set()?;
-    // Each division is a fraction with the one before it as its numerator,
-    // and the first number is on the last level.
-    let levels = |count: usize| "1".to_string() + &"/2".repeat(count - 1);
+    // Each division is a fraction one level deeper than the next, which has
+    // it as its numerator.
+    let levels = |count: usize| "1".to_string() + &"/2".repeat(count);
     assert!(drawn(&levels(64), &mut fonts)?.formulas);
     assert!(!drawn(&levels(65), &mut fonts)?.formulas);
     Ok(())
