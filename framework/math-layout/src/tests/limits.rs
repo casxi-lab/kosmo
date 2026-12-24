@@ -1,5 +1,6 @@
 //! The limits on a tree, and lengths that are cut.
 
+use kosmo_math_model::presentation::Table;
 use kosmo_math_model::{Fragment, HoleKind, NodeId};
 use kosmo_types::{Point, Rect, Size};
 
@@ -210,6 +211,38 @@ fn the_operand_of_a_prefix_sign_ends_where_the_model_ends_it() {
         let line = row([first, flat(), last].concat());
         assert_eq!(after(64, vec![line.clone()]), None, "{line:?}");
     }
+    // A brace is one with the table after it, and nothing else is.
+    let table = node(NodeKind::Table(Table::new(1, vec![number("1")]).unwrap()));
+    let brace = sign(Operator::opening(Symbol::LeftBrace));
+    let bracket = sign(Operator::opening(Symbol::LeftBracket));
+    for (first, inside) in [(brace, number("1")), (bracket, table)] {
+        let line = row(vec![first, inside, infix(Symbol::Plus), half()]);
+        assert_eq!(after(64, vec![line.clone()]), None, "{line:?}");
+    }
+}
+
+#[test]
+fn a_bracket_without_a_partner_is_no_level() {
+    let deepest = || nested(64, number("1"), |node| fraction(node, number("1")));
+    // With a source, as one that is typed.
+    let typed = |sign| {
+        let items = Fragment::new(NodeId::new(0), 0..1).unwrap();
+        Node::new(NodeKind::Operator(sign), Origin::Fragment(items)).unwrap()
+    };
+    let open = || typed(Operator::opening(Symbol::LeftBracket));
+    let close = || typed(Operator::closing(Symbol::RightBracket));
+    // One that stays as high as it is, one that grows, one in a row of its
+    // own, and a pair that ends before the fraction.
+    let alone = typed(Operator::prefix(Symbol::LeftBracket));
+    assert_eq!(refusal(row(vec![alone, deepest()])), None);
+    assert_eq!(refusal(row(vec![open(), deepest()])), None);
+    let inner = row(vec![open(), number("1")]);
+    let sum = vec![inner, infix(Symbol::Plus), deepest()];
+    assert_eq!(refusal(row(sum)), None);
+    let sum = vec![open(), number("1"), close(), infix(Symbol::Plus), deepest()];
+    assert_eq!(refusal(row(sum)), None);
+    let pair = row(vec![open(), deepest(), close()]);
+    assert_eq!(refusal(pair), Some(TooLarge::Depth));
 }
 
 #[test]
@@ -226,7 +259,8 @@ fn each_limit_says_what_it_is() {
 }
 
 /// A font whose every length is `length`, with ink from there on, but for
-/// the advance width of its glyphs. Each glyph has a taller one and parts.
+/// the advance width of its glyphs. Each glyph has a taller one and parts,
+/// which touch and do not overlap.
 struct Extreme {
     length: i32,
     advance: i32,
@@ -274,8 +308,8 @@ impl MathMetrics for Extreme {
         out.clear();
         out.extend([false, true].map(|extender| Part {
             glyph,
-            start: self.length,
-            end: self.length,
+            start: 0,
+            end: 0,
             advance: self.length,
             extender,
         }));
@@ -304,6 +338,7 @@ fn every_coordinate_is_cut_to_the_largest() {
         both(power(inside, name("ab")), name("a"), name("b"))
     };
     let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
+    let mut assembled = 0;
     for (length, advance) in lengths
         .into_iter()
         .flat_map(|length| [(length, length), (length, 1)])
@@ -312,6 +347,7 @@ fn every_coordinate_is_cut_to_the_largest() {
             let sizes = MathSizes::new([size; 3]);
             let mut font = Extreme { length, advance };
             let boxes = lay_out(formula(), sizes, &mut font).unwrap();
+            assembled += assemblies(&boxes).len();
             let text = boxes.text();
             for word in text.split_whitespace() {
                 let Ok(number) = word.parse::<i64>() else {
@@ -330,6 +366,8 @@ fn every_coordinate_is_cut_to_the_largest() {
             }
         }
     }
+    // Signs that are made of parts are among them.
+    assert!(assembled >= 40, "{assembled}");
     // The sizes are cut as well.
     let sizes = MathSizes::new([Fx::MIN, Fx::ZERO, Fx::MAX]);
     let units = |sizes: MathSizes| [0, 1, 2].map(|level| sizes.at(level).units());

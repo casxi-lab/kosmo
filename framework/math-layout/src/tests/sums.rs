@@ -438,6 +438,20 @@ fn a_root_puts_a_line_over_its_radicand_from_the_radical_sign_on() {
     assert_eq!(rules_of(&boxes)[0], [684, 1602, 816, 40]);
     assert_eq!(place(&boxes, 1).x, 700);
     assert_eq!(place(&boxes, 0).ink, [1637, 704]);
+    // A line that is thinner than nothing is one without height, also where
+    // it is added to the gap: 700 + 155 and 22 of the 45 more are less than
+    // the 892 that the sign has.
+    let line = |thickness| {
+        let mut font = Font {
+            changed: Some((MathConstant::RadicalRuleThickness, thickness)),
+            ..Font::default()
+        };
+        rules_of(&set_in(root(number("2")), &mut font))
+    };
+    assert_eq!(
+        [-100, 0].map(line),
+        [[[484, 892, 576, 0]], [[484, 892, 576, 0]]]
+    );
 }
 
 #[test]
@@ -476,6 +490,23 @@ fn a_degree_stands_in_the_corner_of_the_radical_sign() {
     let boxes = set_in(root_of(number("2"), text(" ")), &mut font);
     assert_eq!(place(&boxes, 1).rise, 1152);
     assert_eq!(place(&boxes, 0).ink, [956 + 35, 0]);
+    // 62 of 100 parts are taken to the nearest: 301 of the 485 of this sign,
+    // which ends 20 above the baseline, are one more than five pixels.
+    let sizes = MathSizes::scaled(Fx::from_units(538), &Font::default());
+    let boxes = lay_out(
+        root_of(number("2"), number("3")),
+        sizes,
+        &mut Font::default(),
+    );
+    assert_eq!(place(&boxes.unwrap(), 1).rise, 384);
+    // One that reaches beyond the radicand is still in the box of the root.
+    let mut font = Font {
+        changed: Some((MathConstant::RadicalKernAfterDegree, -600)),
+        ..Font::default()
+    };
+    let boxes = set_in(root_of(text(" "), number("333")), &mut font);
+    assert_eq!(place(&boxes, 2).x, 280 + 990 - 600 + 500);
+    assert_eq!(place(&boxes, 0).width, 280 + 990);
 }
 
 #[test]
@@ -485,7 +516,11 @@ fn a_script_beside_a_root_has_no_kern_of_the_sign() {
     let exponent = place(&boxes, 3);
     assert_eq!((exponent.x, exponent.rise), (1060, 768));
     // Its bottom is 384 - 12 high, where the f has 20, and at its top 90.
-    let boxes = set(power(name("f"), root(number("2"))));
+    let mut font = Font {
+        kerned: true,
+        ..Font::default()
+    };
+    let boxes = set_in(power(name("f"), root(number("2"))), &mut font);
     assert_eq!(place(&boxes, 2).x, 570 + 20);
 }
 

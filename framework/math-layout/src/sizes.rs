@@ -63,7 +63,7 @@ impl MathSizes {
 
 /// `length` of which `units` make an em, at the size `size` in 1/64 pixel:
 /// rounded to the nearest 1/64 pixel, with ties towards positive infinity,
-/// and cut to [`MOST`]. `units` is positive and below 2^22, so a length for
+/// and cut to [`MOST`]. `units` is positive and below 2^25, so a length for
 /// which `i64` is too small is one that is cut.
 pub(crate) fn fx(length: i64, size: i32, units: i64) -> i32 {
     let length = length.saturating_mul(2 * i64::from(size));

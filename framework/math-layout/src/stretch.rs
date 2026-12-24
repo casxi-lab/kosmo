@@ -166,9 +166,11 @@ impl Engine<'_> {
         let units = self.units(0);
         let own = self.metrics.glyph(c, 0);
         let reach = self.edges(own, size);
-        let enough =
-            i64::from(reach.top - reach.bottom) * units >= need.saturating_mul(size.into());
-        if enough {
+        // Whether the sign itself is at least `height` design units high.
+        let is_own = |height: i64| {
+            i64::from(reach.top - reach.bottom) * units >= height.saturating_mul(size.into())
+        };
+        if is_own(need) {
             return Tall::Glyph {
                 glyph: own,
                 reach,
@@ -181,7 +183,7 @@ impl Engine<'_> {
             .iter()
             .find(|variant| i64::from(variant.advance) >= need);
         if let Some(variant) = variant {
-            return self.variant(variant.glyph, size);
+            return self.variant(own, variant.glyph, size);
         }
         let largest = variants.last().copied();
         let mut parts = Vec::new();
@@ -190,8 +192,11 @@ impl Engine<'_> {
         // Parts that do not reach the height must at least be higher than the
         // largest glyph.
         let stack = stack.filter(|stack| {
-            let largest = largest.map_or(0, |largest| largest.advance.into());
-            !stack.short || stack.height > largest
+            let is_lower = largest.map_or_else(
+                || is_own(stack.height),
+                |largest| stack.height <= largest.advance.into(),
+            );
+            !stack.short || !is_lower
         });
         match (stack, largest) {
             (Some(stack), _) => {
@@ -201,7 +206,7 @@ impl Engine<'_> {
                 };
                 Tall::Stack { stack, reach }
             }
-            (None, Some(largest)) => self.variant(largest.glyph, size),
+            (None, Some(largest)) => self.variant(own, largest.glyph, size),
             (None, None) => Tall::Glyph {
                 glyph: own,
                 reach,
@@ -210,11 +215,13 @@ impl Engine<'_> {
         }
     }
 
-    fn variant(&mut self, glyph: MathGlyph, size: i32) -> Tall {
+    /// The glyph `glyph` for the sign `own`, which can be the first of its own
+    /// variants.
+    fn variant(&mut self, own: MathGlyph, glyph: MathGlyph, size: i32) -> Tall {
         Tall::Glyph {
             glyph,
             reach: self.edges(glyph, size),
-            taller: true,
+            taller: glyph != own,
         }
     }
 
