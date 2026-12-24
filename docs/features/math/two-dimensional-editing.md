@@ -149,11 +149,11 @@ one, and from the last to behind the template.
 
 `move_to_next_hole` goes to the nearest hole after the cursor in reading order,
 in whichever block it is, and `move_to_previous_hole` to the nearest before it.
-A hole at the cursor does not count, and neither goes on from the other end of
-the line. `move_to_first_hole` goes to the first hole that the line has when it
-is read from the start symbol that you give it. All three end the selection,
-also work in an invalid line, and answer `false` when there is no such hole;
-then nothing changes, and the selection stays too.
+Both read the line as an input. A hole at the cursor does not count, and neither
+goes on from the other end of the line. `move_to_first_hole` goes to the first
+hole that the line has when it is read from the start symbol that you give it.
+All three end the selection, also work in an invalid line, and answer `false`
+when there is no such hole; then nothing changes, and the selection stays too.
 
 A selection always lies in one block, so it can be copied and inserted as it
 is. `extend_left` and `extend_right` move its active end by these rules:
@@ -370,4 +370,6 @@ formula at each place, which its
     comes of these rows is what was selected. Tests:
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::a_selection_of_the_table_can_be_copied_alone`,
+    `buffer::templates::tests::extending_a_selection_keeps_superscripts_with_their_bases`,
+    `buffer::templates::tests::the_next_and_the_previous_hole_are_the_nearest_ones`,
     `buffer::templates::tests::the_first_hole_is_that_of_the_start_symbol`.

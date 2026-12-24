@@ -164,10 +164,7 @@ impl RequestLines {
 
     /// The line of operand `operand`, which is 0 for the input.
     pub fn line(&self, operand: usize) -> Option<&Snapshot> {
-        match operand.checked_sub(1) {
-            None => Some(&self.input),
-            Some(index) => self.operands.get(index).map(|(_, line)| line),
-        }
+        self.read_line(operand).map(|(_, line)| line)
     }
 
     /// The line of operand `operand` with the start symbol that it is read

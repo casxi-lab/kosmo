@@ -160,6 +160,11 @@ fn a_text_that_is_not_complete_is_not_reusable_with_templates() {
         read(ValueKind::Term, "1/2)"),
         Err(NotReusable::NotComplete(NotConverted::Invalid(_)))
     ));
+    // The start symbol is that of the kind: a fraction is no set.
+    assert!(matches!(
+        read(ValueKind::RealSet, "1/2"),
+        Err(NotReusable::NotComplete(NotConverted::Invalid(_)))
+    ));
     // 65 fractions, one in the other, nest too deep, whatever is in brackets.
     let nested = format!("{}1{}", "1/(".repeat(65), ")".repeat(65));
     assert_eq!(
