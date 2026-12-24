@@ -178,14 +178,14 @@ pub(crate) fn history_entry(entry: &Entry) -> Vec<String> {
 }
 
 /// The line as it was typed: the expression alone for an evaluation, and
-/// otherwise the command with its variable, if it takes one, the expression
-/// and the operands.
+/// otherwise the command with its variable, if the operation reads one, the
+/// expression and the operands.
 fn typed(entry: &Entry) -> String {
     let mut typed = String::new();
     if entry.operation() != Operation::Eval {
         typed.push_str(&format!(":{} ", entry.operation().name()));
     }
-    if !entry.variable().is_empty() {
+    if entry.operation().reads_variable() {
         typed.push_str(&format!("{} ", entry.variable()));
     }
     typed.push_str(&characters(entry.input()));

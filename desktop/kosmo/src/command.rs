@@ -33,9 +33,8 @@ pub(crate) enum Command<'a> {
 
 /// What a command that submits takes after its word.
 struct Fields {
+    /// The operation. A variable comes before the expression if it reads one.
     operation: Operation,
-    /// Whether a variable comes before the expression.
-    variable: bool,
     /// The role of the operands after the expression and how many there can
     /// be, or `None` for a command without them.
     operands: Option<(OperandRole, RangeInclusive<usize>)>,
@@ -44,20 +43,19 @@ struct Fields {
 impl Fields {
     /// The fields of the command word `word`, if it is one that submits.
     fn of(word: &[u8]) -> Option<Fields> {
-        let (operation, variable, operands) = match word {
-            b"expand" => (Operation::Expand, true, None),
-            b"diff" => (Operation::Diff, true, None),
-            b"simplify" => (Operation::Simplify, false, None),
+        let (operation, operands) = match word {
+            b"expand" => (Operation::Expand, None),
+            b"diff" => (Operation::Diff, None),
+            b"simplify" => (Operation::Simplify, None),
             b"subs" => {
                 let bindings = (OperandRole::Binding, 1..=usize::MAX);
-                (Operation::Subs, false, Some(bindings))
+                (Operation::Subs, Some(bindings))
             }
-            b"at" => (Operation::At, true, Some((OperandRole::Point, 1..=1))),
+            b"at" => (Operation::At, Some((OperandRole::Point, 1..=1))),
             _ => return None,
         };
         Some(Fields {
             operation,
-            variable,
             operands,
         })
     }
@@ -65,7 +63,7 @@ impl Fields {
     /// The command of the bytes `fields` after the word and its space, if
     /// they fit.
     fn read<'a>(&self, fields: &'a [u8]) -> Option<Command<'a>> {
-        let (variable, rest) = if self.variable {
+        let (variable, rest) = if self.operation.reads_variable() {
             variable_and_rest(fields)?
         } else {
             ("", fields)
