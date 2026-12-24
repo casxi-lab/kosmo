@@ -147,7 +147,7 @@ const ALL_CLIENT_ENTRIES: [&str; 26] = [
 ];
 
 /// What the calculator shows at the checkpoint: the derivative of `x^2`
-/// in the result view and in the entry of its job.
+/// in the result view and in the entry of the submission.
 const VIEW: [&str; 5] = [
     "operation diff x",
     "input x^2 cursor 3",

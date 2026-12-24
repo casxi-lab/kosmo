@@ -239,11 +239,11 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   can run at once, up to the 8 places of the job layer. While no place is free,
   the line is not submitted and stays as it is.
 - Cancel cancels the latest accepted submission, every job of its group, while
-  one has not ended, and otherwise the newest of the older submissions that
-  still run. A submission that is being cancelled already does not count, so
-  pressing Cancel again goes to the next older one. The job ends cancelled and
-  shows no result. Which submission it is and whether there is one [comes from
-  the Scratchpad](../framework/scratchpad.md#cancelling-and-free-places).
+  any of them has not ended, and otherwise the newest of the older submissions
+  that still run. A submission that is being cancelled already does not count, so
+  pressing Cancel again goes to the next older one. A job that is cancelled shows
+  no result. Which submission it is and whether there is one [comes from the
+  Scratchpad](../framework/scratchpad.md#cancelling-and-free-places).
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
 

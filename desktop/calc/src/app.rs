@@ -528,8 +528,8 @@ impl ActiveDialog {
 ///   invalid is not submitted, and the formula editing control shows its
 ///   holes. The cursor goes to the first hole of an incomplete line. While the
 ///   job layer has no place for another job, no line is submitted;
-/// - the receipt of a submission hands the job's identity, or the refusal,
-///   to the Scratchpad, which adds an entry for an accepted one;
+/// - the receipt of a submission hands the identity of its group, or the
+///   refusal, to the Scratchpad, which adds an entry for an accepted one;
 /// - Cancel cancels what the Scratchpad gives as the target of a
 ///   cancellation, which is the latest accepted submission while a job of it
 ///   runs, or else the newest of the older ones that still run. It does nothing

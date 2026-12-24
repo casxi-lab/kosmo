@@ -629,6 +629,7 @@ fn a_terminal_state_without_an_entry_counts_toward_the_discard_count() -> Checke
 
     let delivery = pad.deliver(&jobs.wait(stranger)?);
     assert_eq!(delivery.destination, Destination::Discarded);
+    assert_eq!(delivery.entry, None);
     assert_eq!(delivery.judgement, Judgement::Superseded);
     assert_eq!(pad.discarded(), 1);
     assert_eq!(pad.history(), before.history());

@@ -20,8 +20,8 @@
 //!   terminal function, the bounds and session cancellation, as a step
 //!   function without threads, clock readings or input and output;
 //! - [`JobLayer`], the shell that uses the core on the job-layer thread,
-//!   with the API `submit`, `cancel`, `cancel_session`, `poll`, `wait`,
-//!   `take` and `shutdown`;
+//!   with the API `submit`, `submit_group`, `cancel`, `cancel_session`,
+//!   `poll`, `wait`, `take` and `shutdown`;
 //! - the ports: [`JobBackend`] for backends, [`JobPreparer`] and
 //!   [`JobRunner`] for the two halves of a runner of the host stub,
 //!   [`JobClock`] for the clock and [`SessionCancel`] for cancelling a
@@ -98,7 +98,7 @@ pub use request::{
 /// The most live jobs of one job layer: queued, running, in
 /// `cancel_requested`, terminal but not taken, or not yet finished by the
 /// backend. A submission while this many jobs are live is refused as
-/// [`Rejected::Full`].
+/// [`Rejected::Full`], and so is a group with more jobs than places are free.
 pub const MAX_LIVE_JOBS: usize = 8;
 
 /// The most requests of one job.

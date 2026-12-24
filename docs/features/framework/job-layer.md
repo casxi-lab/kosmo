@@ -98,8 +98,8 @@ state has been taken and its backend has finished it.
   requests.
 - Job and session identities count up from 1, are never reused and never
   wrap. After the last job identity, `submit` refuses with
-  `Rejected::Exhausted`; after the last session identity, `open_session`
-  does.
+  `Rejected::Exhausted`, as `submit_group` does when fewer are left than the
+  group has jobs; after the last session identity, `open_session` does.
 - The nine limits default to kosmo's own values, `Limits::DEFAULT`: `max_work`
   is 1,000,000, and the other eight are those of `Limits::new()` in kalyx 0.2.0.
   `Limits::APPROXIMATE`, for a job that approximates, has a `max_work` of
