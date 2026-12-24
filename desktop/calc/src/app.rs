@@ -34,7 +34,7 @@ use kosmo_sdk::kosmo_ui::{
 
 use crate::entry::{shown_entries, shown_item};
 use crate::part::Part;
-use crate::port::Jobs;
+use crate::port::{JobReport, Jobs};
 use crate::{
     BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, OP_DIFF, OP_EVAL,
     OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_ROOTS, PROGRESS_NAME, RESULT_NAME, REUSE_INPUT,
@@ -1610,9 +1610,7 @@ impl<B: JobBackend> Calculator<B> {
             EVALUATE_SELECTION if convert(&line.snapshot()).is_err() => {
                 Some(Blocked::LineIncomplete)
             }
-            EVALUATE_SELECTION if !self.pad.has_room(1, self.unanswered()) => {
-                Some(Blocked::NoRoom)
-            }
+            EVALUATE_SELECTION if !self.pad.has_room(1, self.unanswered()) => Some(Blocked::NoRoom),
             CANCEL_JOB if self.pad.is_cancelling() => Some(Blocked::Cancelling),
             CANCEL_JOB if self.pad.cancel_target().is_none() => Some(Blocked::NoJob),
             UNDO if !self.pad.can_undo() => Some(Blocked::NothingToUndo),

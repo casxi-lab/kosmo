@@ -190,9 +190,15 @@ impl Bench {
     }
 
     /// Lets the first job of `id` end, delivers it and shows its entry.
-    fn end(&mut self, id: GroupId) -> Checked<Delivery> {
+    fn end(&mut self, id: GroupId) -> Checked {
         self.finish(id)?;
         self.deliver(id)
+    }
+
+    /// The same, for what the delivery says.
+    fn ended(&mut self, id: GroupId) -> Checked<Delivery> {
+        self.finish(id)?;
+        self.delivered(id)
     }
 
     /// Lets the first job of `id` end in the job layer.
@@ -207,7 +213,13 @@ impl Bench {
 
     /// Delivers the terminal state of the first job of `id` and shows its
     /// entry in the slot.
-    fn deliver(&mut self, id: GroupId) -> Checked<Delivery> {
+    fn deliver(&mut self, id: GroupId) -> Checked {
+        let _delivery = self.delivered(id)?;
+        Ok(())
+    }
+
+    /// The same, for what the delivery says.
+    fn delivered(&mut self, id: GroupId) -> Checked<Delivery> {
         let terminal = self.jobs.layer.take(id.first()).ok_or("not terminal")?;
         let delivery = self.pad.deliver(&terminal);
         if let Some(entry) = delivery.entry.and_then(|id| self.pad.entry(id)) {
@@ -282,7 +294,7 @@ fn a_value_takes_the_place_of_the_whole_column() -> Checked {
     let back = bench.start((id, Approximate, 12))?;
     assert_eq!(bench.approximation(id), Some(digits_of(6)));
 
-    let delivery = bench.end(back)?;
+    let delivery = bench.ended(back)?;
     assert_eq!(delivery.destination, Destination::Entry);
     assert_eq!(delivery.entry, Some(id));
     assert_ne!(delivery.judgement, Judgement::Current);
@@ -512,7 +524,7 @@ fn an_evicted_entry_loses_its_back_computation() -> Checked {
     bench.running()?;
     assert_eq!(bench.pad.entry(oldest), None);
     assert_eq!(bench.cancels(), [back]);
-    let delivery = bench.end(back)?;
+    let delivery = bench.ended(back)?;
     assert_eq!(delivery.destination, Destination::Discarded);
     assert_eq!(delivery.entry, None);
     assert_eq!(bench.pad.discarded(), 1);
@@ -1048,7 +1060,7 @@ fn a_group_whose_entry_is_gone_still_runs_and_can_be_cancelled() -> Checked {
     assert!(bench.pad.has_running_job());
     assert_eq!(bench.pad.cancel(), Some(CancelTarget::Group(gone)));
     assert_eq!(bench.cancels(), [gone]);
-    assert_eq!(bench.end(gone)?.destination, Destination::Discarded);
+    assert_eq!(bench.ended(gone)?.destination, Destination::Discarded);
     assert!(!bench.pad.has_running_job());
     Ok(())
 }
