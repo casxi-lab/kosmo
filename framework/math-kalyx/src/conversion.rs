@@ -57,9 +57,11 @@ impl std::error::Error for NotConverted {}
 /// `undefined` too, and gives an error when it evaluates it. The calls of a
 /// complete line have the arguments that the function takes, each of the
 /// form that it reads. A call of a name that kalyx does not know, a reserved
-/// name included, is a syntax error at that name. A complete line has no
-/// juxtaposition, no unary plus and only ASCII characters, so apart from such
-/// calls the text uses only the grammar of kalyx 0.2.0.
+/// name included, is a syntax error at that name, and a reserved name in the
+/// place of a variable, as in `derivative(x, pi, 1)`, is unsupported. A
+/// complete line has no juxtaposition, no unary plus and only ASCII
+/// characters, so apart from these two the text uses only the grammar of
+/// kalyx 0.2.0.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
 /// each call records the call probe `kosmo-math-kalyx::convert` of

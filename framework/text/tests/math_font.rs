@@ -1,6 +1,7 @@
 //! The math font: the values of its `MATH` table compared with a table that
 //! another program exported, the characters of formulas with the fallback,
-//! and the outlines and pixels of its glyphs at the sizes of formulas.
+//! the outlines and pixels of its glyphs at the sizes of formulas, and
+//! characters stretched by their parts.
 //!
 //! `data/fira-math.tsv` is what fontTools read from the same font file; the
 //! program is in `docs/features/framework/text.md`. `data/math-characters.tsv`
@@ -11,17 +12,21 @@ pub mod support;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kosmo_render::{
-    Command, Glyph, GlyphId, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer,
+    Command, CoverageMask, FontId, Glyph, GlyphId, ImageStore, ListBuilder, Path, Rasterizer,
+    RenderTarget, VelloRasterizer,
 };
-use kosmo_text::{FontGlyph, FontSet, GlyphPart, GlyphVariant, MATH, MathConstants, SANS};
-use kosmo_types::{BufferDesc, Fx, PixelFormat, Point, round};
-use skrifa::instance::{LocationRef, Size};
+use kosmo_text::{
+    FontGlyph, FontSet, GlyphPart, GlyphPiece, GlyphVariant, MATH, MAX_SIZE, MIN_SIZE, MONO,
+    MathConstants, SANS,
+};
+use kosmo_types::{BufferDesc, Fx, PixelFormat, Point, Rect, Size, round};
+use skrifa::instance::{LocationRef, Size as Ppem};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
 use support::{
-    BLACK, Checked, MATH_BYTES, MONO_BYTES, SANS_BYTES, character, failed, font_set,
-    math_characters, math_glyphs, math_sizes,
+    BLACK, Checked, MATH_BYTES, MONO_BYTES, SANS_BYTES, STRETCHED, character, failed, font_set,
+    math_characters, math_glyphs, math_sizes, px, scaled, stretched,
 };
 
 /// The exported table.
@@ -294,17 +299,17 @@ fn every_character_of_formulas_is_in_the_math_font() -> Checked {
     let mut set = font_set()?;
     let math = set.math();
     let charmap = FontRef::new(MATH_BYTES).map_err(failed)?.charmap();
-    let mut characters = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut missing = 0;
     for c in math_characters()? {
-        characters.insert(c);
+        seen.insert(c);
         let glyph = math.glyph(c, 0);
         missing += usize::from(glyph.missing);
         let expected = charmap.map(c).map(|id| math_glyph(id.to_u32()));
         assert_eq!(Some(glyph), expected, "{c:?}");
         assert_ne!(glyph.id.get(), 0, "{c:?}");
     }
-    assert_eq!((characters.len(), missing), (162, 0));
+    assert_eq!((seen.len(), missing), (162, 0));
     Ok(())
 }
 
@@ -412,7 +417,7 @@ fn every_coordinate_of_an_outline_is_a_whole_number_of_units() -> Checked {
     let sizes = math_sizes();
     assert_eq!((glyphs.len(), sizes.len()), (40, 30));
     for size in &sizes {
-        let size = Size::new(size.units() as f32 / 64.0);
+        let size = Ppem::new(size.units() as f32 / 64.0);
         for glyph in &glyphs {
             let outline = outlines.get(glyph.id.get().into()).ok_or("no outline")?;
             let mut coordinates = Coordinates::default();
@@ -432,12 +437,6 @@ fn every_coordinate_of_an_outline_is_a_whole_number_of_units() -> Checked {
         }
     }
     Ok(())
-}
-
-/// The length `d`, in design units of `units` per em, at the size `size`.
-fn scaled(d: i32, size: Fx, units: u16) -> Fx {
-    let (d, size, units) = (i64::from(d), i64::from(size.units()), i64::from(units));
-    Fx::from_units((2 * d * size + units).div_euclid(2 * units) as i32)
 }
 
 /// The pixels of the 40 glyphs set one after the other on a baseline for
@@ -500,5 +499,136 @@ fn the_glyphs_are_set_and_drawn_at_every_size() -> Checked {
     // The same again from the cache, and from another font set.
     assert_eq!(page(&mut set)?, first);
     assert_eq!(page(&mut font_set()?)?, first);
+    Ok(())
+}
+
+#[test]
+fn the_ink_of_a_glyph_is_the_box_of_its_points() -> Checked {
+    let mut set = font_set()?;
+    let mut math = set.math();
+    // The boxes in design units are those that fontTools gives.
+    for (character, font, [left, bottom, right, top]) in [
+        ('(', MATH, [40, -215, 284, 775]),
+        ('\u{221a}', MATH, [16, -200, 664, 952]),
+        ('\u{1d465}', MATH, [18, 0, 543, 527]),
+        ('\u{108}', SANS, [55, -12, 540, 914]),
+        (' ', MATH, [0; 4]),
+    ] {
+        let glyph = math.glyph(character, 0);
+        assert_eq!((glyph.font, glyph.missing), (font, false), "{character}");
+        // At 125 pixels per em one of the 1,000 units of both fonts is 8 of
+        // the 64 units of a pixel, and at 62.5 pixels per em 4.
+        for scale in [8, 4] {
+            let size = Fx::from_units(1_000 * scale);
+            let fx = |units: i32| Fx::from_units(units * scale);
+            let extent = Size::new(fx(right - left), fx(top - bottom)).ok_or("no size")?;
+            let expected = Rect::new(Point::new(fx(left), fx(-top)), extent);
+            assert_eq!(math.ink(glyph, size), expected, "{character}");
+        }
+    }
+    // The size of a coverage mask bounds that of an outline.
+    let glyph = math.glyph('(', 0);
+    for size in [MIN_SIZE, MAX_SIZE] {
+        assert_ne!(math.ink(glyph, size), Rect::default());
+    }
+    for units in [MIN_SIZE.units() - 1, MAX_SIZE.units() + 1, 0, -64] {
+        assert_eq!(math.ink(glyph, Fx::from_units(units)), Rect::default());
+    }
+    let unknown = math_glyph(60_000);
+    assert_eq!(math.ink(unknown, px(125)?), Rect::default());
+    // Every font but Fira Sans counts as the math font.
+    for font in [MONO, FontId::new(9)] {
+        let other = FontGlyph { font, ..glyph };
+        assert_eq!(math.ink(other, px(125)?), math.ink(glyph, px(125)?));
+    }
+    Ok(())
+}
+
+/// The coverage of `path` in 64 by 330 pixels.
+fn coverage(path: &Path) -> Checked<Vec<u8>> {
+    let mut mask = CoverageMask::new(0, 0, 64, 330).ok_or("no mask")?;
+    let mut rasterizer = VelloRasterizer::new();
+    rasterizer.fill_coverage(path, &mut mask).map_err(failed)?;
+    Ok(mask.coverage().to_vec())
+}
+
+#[test]
+fn a_bar_of_several_pieces_has_the_pixels_of_one_rectangle() -> Checked {
+    let mut set = font_set()?;
+    let mut math = set.math();
+    let units = math.units_per_em(MATH);
+    // The bottom is not at a pixel edge, nor are the sides and the cuts.
+    let corner = Point::new(px(2)?, Fx::from_units(320 * 64 - 23));
+    for (pixels, height) in [(12, 5_000), (16, 6_250), (33, 9_000)] {
+        let size = px(pixels)?;
+        let pieces = stretched(&mut math, '|', height, size, corner)?;
+        assert!(pieces.len() > 5, "{} pieces", pieces.len());
+        let top = pieces.last().ok_or("no piece")?.top;
+        // The place of a piece and its height are each rounded once.
+        let reached = corner.y.units() - top.units() + 1;
+        assert!(reached >= scaled(height, size, units).units(), "{top:?}");
+        let side = |d: i32| corner.x.checked_add(scaled(d, size, units));
+        let (left, right) = (side(200).ok_or("no left")?, side(307).ok_or("no right")?);
+        let mut bar = Path::new(Point::new(left, top));
+        bar.line_to(Point::new(right, top))
+            .line_to(Point::new(right, corner.y))
+            .line_to(Point::new(left, corner.y))
+            .close();
+        let drawn = math.assembly_path(&pieces, size);
+        assert_eq!(coverage(&drawn)?, coverage(&bar)?, "{pixels} pixels");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_pieces_of_a_stretched_character_meet_without_a_seam() -> Checked {
+    let mut set = font_set()?;
+    let mut math = set.math();
+    let size = px(48)?;
+    let corner = Point::new(px(2)?, Fx::from_units(320 * 64 - 23));
+    let mut joints = 0;
+    for character in STRETCHED.chars() {
+        let pieces = stretched(&mut math, character, 6_250, size, corner)?;
+        let mask = coverage(&math.assembly_path(&pieces, size))?;
+        let rows: Vec<&[u8]> = mask.chunks(64).collect();
+        for piece in pieces.iter().take(pieces.len() - 1) {
+            // The parts are straight, or nearly so, for more than 3 pixels
+            // on both sides: their sides move by less than 1/16 pixel, and
+            // a gap of 1/64 pixel would show in the pixels between them.
+            let row = usize::try_from(piece.top.units() / 64).map_err(failed)?;
+            assert!(rows[row].contains(&255), "{character}");
+            for near in row - 2..=row + 2 {
+                for (value, at_cut) in rows[near].iter().zip(rows[row]) {
+                    assert!(
+                        value.abs_diff(*at_cut) <= 16 && (*value == 255) == (*at_cut == 255),
+                        "{character}, row {near}: {value} and {at_cut}"
+                    );
+                }
+            }
+            joints += 1;
+        }
+    }
+    assert!(joints >= 6 * 2, "{joints} joints");
+    Ok(())
+}
+
+#[test]
+fn a_piece_without_an_outline_adds_nothing() -> Checked {
+    let mut set = font_set()?;
+    let mut math = set.math();
+    let (size, corner) = (px(16)?, Point::new(px(2)?, px(300)?));
+    let empty = Path::new(Point::default());
+    assert_eq!(math.assembly_path(&[], size), empty);
+    let pieces = stretched(&mut math, '(', 6_250, size, corner)?;
+    let path = math.assembly_path(&pieces, size);
+    let large = Fx::from_units(MAX_SIZE.units() + 1);
+    assert_eq!(math.assembly_path(&pieces, large), empty);
+    let unknown = GlyphPiece {
+        glyph: math_glyph(60_000),
+        ..pieces[0]
+    };
+    assert_eq!(math.assembly_path(&[unknown], size), empty);
+    let more: Vec<GlyphPiece> = [unknown].into_iter().chain(pieces).collect();
+    assert_eq!(math.assembly_path(&more, size), path);
     Ok(())
 }

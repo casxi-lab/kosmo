@@ -351,7 +351,7 @@ line of text:
 
 The goldens of `kosmo-controls` hold the layout tree, `layout-<scene>`, and
 the drawing, `<scene>`, of its scenes: 40 goldens in
-`framework/controls/tests/golden/MANIFEST`, of 131 goldens across the
+`framework/controls/tests/golden/MANIFEST`, of 132 goldens across the
 repository. A scene has the name of its control's kind, and a control with two
 scenes adds what tells them apart. `MenuRow` is drawn in the scenes of the
 menus, and `PaletteList` and `PaletteOption` in those of the command palette;
@@ -382,8 +382,8 @@ describes the files and the commands that write and verify them.
   or to delete forwards, the selection of a line is not drawn and the
   cursor does not blink. An invalid line has no holes to draw.
 - The control always lays its line out in Fira Mono, whose cells have one
-  advance, and draws a missing operand, the empty line and a missing
-  operator as shapes and a missing right bracket as a grey `)`, never the
+  advance, and draws a missing operand, argument, comparison or operator and
+  the empty line as shapes and a missing right bracket as a grey `)`, never the
   glyph of U+25A1; the sizes of the shapes are fixed in pixels and in parts
   of the font size, and the width of the cursor is that of `Space::Xs` in
   `TOKENS`, not in the table of a round.

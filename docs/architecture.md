@@ -81,14 +81,14 @@ contains no kalyx type.
   [one parser](#one-parser), written to the grammar of the locked kalyx
   version. It gives an operation tree, which everything that needs the
   structure of a formula reads.
-- When an inserted fragment is not a single operand and the insertion point
-  needs one, it gets visible brackets: `x+1` inserted into `2*□` gives
+- When an inserted fragment is not a single operand and a value is missing
+  where it goes, it gets visible brackets: `x+1` inserted into `2*□` gives
   `2*(x+1)`. A fragment that no brackets can hold, one with a comparison, an
-  `=` or a comma outside its own brackets, is inserted as it is. A slot groups its content, so a fragment that becomes the whole
-  content of a slot needs none; [taking a template
-  apart](#taking-a-template-apart) says when brackets take the place of that
-  grouping. A temporary right bracket shown by an interactive frontend is
-  presentation only.
+  `=` or a comma outside its own brackets, is inserted as it is. A slot groups
+  its content, so a fragment that becomes the whole content of a slot needs
+  none; [taking a template apart](#taking-a-template-apart) says when brackets
+  take the place of that grouping. A temporary right bracket shown by an
+  interactive frontend is presentation only.
 
 ### Node identity
 
@@ -168,10 +168,10 @@ contains no kalyx type.
   identity.
 - Holes are ordered in reading order; matrix cells row by row.
 - Every state is exactly one of complete, incomplete and invalid:
-  - input is incomplete when something can be added that completes it, and
-    invalid when nothing can. Juxtaposition and unclosed brackets are
-    incomplete, and so are a call that lacks arguments, as `rootn(8)`, and a
-    value where a condition is read, since a comparison can follow it;
+  - input is incomplete when filling its holes can complete it, and invalid
+    when no filling can. Juxtaposition and unclosed brackets are incomplete,
+    and so are a call that lacks arguments, as `rootn(8)`, and a value where a
+    condition is read, since a comparison can follow it;
   - `.5` and `1.` are complete; conversion normalizes them to `0.5` and `1`;
   - writings that cannot form a number (`1.2.3`, a lone `.`), surplus right
     brackets, surplus arguments, a condition where a value is read, commas and
@@ -181,8 +181,9 @@ contains no kalyx type.
     condition;
   - a call (a name directly followed by `(`, whitespace allowed between) and
     reserved names are operands. kosmo knows the heads of the grammar with
-    their arguments. A call of any other name is complete, whatever its
-    arguments: whether that name is that of a function is for kalyx to judge.
+    their arguments. A call of any other name is complete with one complete
+    value or more: whether that name is that of a function is for kalyx to
+    judge.
     kalyx reads `pi`, `i` and the calls of its functions. It reports a call of
     a name that it does not know, a reserved name included, as `Syntax`, and
     `undefined`, when it is evaluated, as `OutsideDomain`, both with the range
@@ -318,11 +319,13 @@ pub enum Origin { Template(NodeId), Fragment(Fragment), Frame }      // `Frame`:
 - Each slot and each argument has its own start symbol. The condition slot of a
   piecewise template, the first argument of `piecewise` and the arguments of
   the three connectives are read from `Start::Condition`, the arguments of
-  `substitute` from the second on from `Start::Binding`, and everything else
-  from `Start::Input`, so a condition in the place of a value is an error
-  there. An operand with the role `binding` is read from `Start::Binding` as a
-  whole. The start symbols of an assignment and of a function definition typed
-  in a page are added with them.
+  `substitute` from the second on from `Start::Binding`, and every value from
+  `Start::Input`, so a condition in the place of a value is an error there.
+  The second argument of `derivative` can only be a bare name, and the
+  arguments of a set, a field and a field element are read as the forms of
+  their own that the grammar of kalyx gives them. An operand with the role
+  `binding` is read from `Start::Binding` as a whole. The start symbols of an
+  assignment and of a function definition typed in a page are added with them.
 - Seven kinds of result can be read. `term`, `function-value`, `real-algebraic`
   and `complex-algebraic` are read from `Start::Input`, so they can also be put
   back into a line; `real-set`, `number-field` and `field-element` are read
@@ -852,7 +855,7 @@ conversion](features/math/formula-conversion.md) describes how
   position that makes the structure invalid instead, as
   [holes and completeness](#holes-and-completeness) defines them.
 - **Only the locked grammar.** Conversion writes only forms that kalyx 0.2.0's
-  grammar accepts, with one exception that the last item names; a call that
+  grammar accepts, with two exceptions that the last items name; a call that
   lacks arguments or has too many, and a condition in the place of a value, are
   not complete and are not converted:
   - no juxtaposition, and no digit directly followed by a name: kosmo treats
@@ -860,12 +863,15 @@ conversion](features/math/formula-conversion.md) describes how
     never as a product;
   - no unary plus and no character outside ASCII;
   - `.5` and `1.` are written as `0.5` and `1`;
-  - the exception is a call of a name that kalyx does not know, a reserved
+  - the one exception is a call of a name that kalyx does not know, a reserved
     name included: conversion passes it on unchanged, and kalyx reports it as
     `Syntax` with the range of the name. The calls of its functions, with the
     arguments that they take, and the reserved names are in the grammar:
     `pi` and `i` are constants, and `undefined` gives the error
-    `OutsideDomain` when it is evaluated.
+    `OutsideDomain` when it is evaluated;
+  - the other is a reserved name in the place of a variable, as in
+    `derivative(x, pi, 1)` or `substitute(x, i = 1)`: it is a name like any
+    other for kosmo, and kalyx reports it as `Unsupported`.
 - **The grammar only grows.** Text that kalyx 0.2.0 accepts reads the same in
   every later kalyx version. Writings that it rejects, such as calls of names
   that it does not know, may later get a value or a different error, so they
@@ -3095,8 +3101,9 @@ pub trait Rasterizer {
   breaking and paragraph layout, through parley_engine, by the Unicode line
   breaking algorithm with the data of icu_segmenter compiled in. fontique
   registers only the bytes of the fonts obtained through `ResourceProvider`.
-  parley also provides hit testing and caret geometry, which `kosmo-text` will
-  offer with the controls that use them.
+  parley also provides hit testing and caret geometry, of which `kosmo-text`
+  offers the horizontal place of a caret in a single line, `FontSet::caret_x`,
+  and will offer the rest with the controls that use it.
 - `FontSet::layout` lays out a paragraph in one of the two interface fonts at a
   size from 1 to 256 pixels per em, at a width of at most $2^{18}$ pixels or
   without one, and gives its lines, each with the bytes of the text that it
@@ -3123,12 +3130,12 @@ pub trait Rasterizer {
 - The tests of `kosmo-text` pin the glyphs of strings of both interface
   fonts, with mathematical symbols, combining characters, the four steps and
   three sizes, as the text of their display lists, and the lines of cases of
-  line breaking as text. Each string also has a pixel golden, drawn through the
-  glyph cache. Every run of the tests compares its drawings with the
-  goldens, and one test lays the strings out again in a process of its own,
-  so separate processes are compared, which covers the hash containers
-  inside the text stack as the [hash containers](#determinism-rules) rule
-  states.
+  line breaking as text. Each string also has a pixel golden, drawn through
+  the glyph cache, and so have the characters of formulas together. Every run
+  of the tests compares its drawings with the goldens, and one test lays the
+  strings out again in a process of its own, so separate processes are
+  compared, which covers the hash containers inside the text stack as the
+  [hash containers](#determinism-rules) rule states.
 
 ### Fonts
 
@@ -3336,7 +3343,9 @@ and `kosmo-compositor` private copies and framebuffers, while keeping
   to whole pixels it is `(x + 32) >> 6`. From an `f32`, the function first takes
   the floor and then compares the exact fraction with $1/2$, using only
   operations that the [transcendental functions](#transcendental-functions)
-  rules allow.
+  rules allow. A value that is computed exactly with another divisor, such as a
+  point at which an outline is cut, in `i128`, or a reduced font size, is
+  rounded once by the same rule where it is computed.
 - Layout inputs (constraints, content sizes and scroll offsets) have absolute
   values of at most $2^{18}$ pixels, that is $2^{24}$ units, and larger ones
   are rejected at entry, except the size of a [measured
@@ -6015,7 +6024,7 @@ A component is a unit with its own role, contract and level.
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists and the update region of two of them, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
-| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
+| Text (shaping and line breaking with parley, grapheme segmentation with icu_segmenter, glyph outlines and coverage cache, the math font with the values of its `MATH` table, the bundled fonts and their asset manifest) | `kosmo-text` | Presentation | A0 | [Text](features/framework/text.md); tests in `framework/text/src/` and `framework/text/tests/` |
 | Platform interface (ten traits, with AccessKit re-exported) and conformance suite | `kosmo-platform`, with the suite in `kosmo-testkit` | Platform contract | A1 | [Platform interface](features/framework/platform-interface.md); the 26-requirement suite in `framework/testkit/src/conformance.rs`, its positive and negative cases on both backends in `framework/backend-headless/tests/conformance.rs` and `framework/backend-display/tests/conformance.rs`, and tests in `framework/platform/src/` |
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, digests of pixels and data files) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |

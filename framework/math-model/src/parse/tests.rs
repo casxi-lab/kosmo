@@ -220,6 +220,8 @@ fn the_parse_depth_counts_brackets_and_unary_minus_signs() {
     // A right bracket ends the unary minus signs inside it.
     assert_eq!(depth("(-1)+(-1)"), 2);
     assert_eq!(depth("(--1+-1+(((1))))"), 4);
+    // The deepest nesting counts, wherever it stands.
+    assert_eq!(depth("((1))+(1)"), 2);
 }
 
 #[test]
@@ -266,6 +268,8 @@ fn an_operand_is_needed_between_the_tokens_around_a_missing_one() {
     assert!(needs("-", 1));
     assert!(needs("x^", 2));
     assert!(needs("( )", 1) && needs("( )", 2));
+    assert!(needs("sin( )", 4) && needs("sin( )", 5));
+    assert!(!needs("sin( )", 3));
     assert!(!needs("()", 2));
     assert!(!needs("2*x", 2));
     assert!(!needs("", 0));
@@ -484,6 +488,15 @@ fn a_name_is_bound_once_in_a_call() {
     assert_eq!(
         completeness("substitute(substitute(x, x = 1), x = 2)"),
         Completeness::Complete
+    );
+    // An inner call binds names of its own, also those of the outer one.
+    assert_eq!(
+        completeness("substitute(x, x = substitute(y, x = 1))"),
+        Completeness::Complete
+    );
+    assert_eq!(
+        invalid("substitute(x, x = substitute(y, y = 1), x = 2)"),
+        (InvalidKind::RepeatedName, 40..41)
     );
 }
 

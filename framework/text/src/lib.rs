@@ -113,7 +113,9 @@
 //! are not laid out as paragraphs: the glyph of a character with the
 //! fallback to Fira Sans, and the constants, the italic corrections, the
 //! variants for greater heights and the other values of the `MATH` table
-//! that typesetting uses, all read when the font set is built.
+//! that typesetting uses, all read when the font set is built. It also gives
+//! the box of a glyph's outline, [`MathFont::ink`], and a stretched character
+//! of several parts as one path, [`MathFont::assembly_path`].
 //!
 //! The crate also exposes replaceable text seams: [`TextBuffer`] (with default
 //! [`StringBuffer`]), [`GraphemeSegmenter`] (with default
@@ -130,8 +132,9 @@
 //! `call-probes`, off by default and turned on only from the command line,
 //! adds a dependency that uses `std`, the test support `kosmo-testkit`: with
 //! it, [`FontSet::prepare`] records the call probe `kosmo-text::prepare` for
-//! tests of call relations. Ordinary builds and tests compile no probe code
-//! and do not depend on `kosmo-testkit`.
+//! tests of call relations, and `FontSet::layout_counts` gives how often the
+//! font set shaped text and broke it into lines. Ordinary builds and tests
+//! compile no probe code and do not depend on `kosmo-testkit`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -149,8 +152,10 @@ pub use fonts::{
     FontSet, FontSetError, MATH, MATH_BYTES, MATH_FILE, MONO, MONO_BYTES, MONO_FILE, SANS,
     SANS_BYTES, SANS_FILE,
 };
+#[cfg(feature = "call-probes")]
+pub use layout::LayoutCounts;
 pub use layout::{Line, MAX_SIZE, MAX_WIDTH, MIN_SIZE, Paragraph, TextError, TextStyle};
-pub use math::{Corner, FontGlyph, GlyphPart, GlyphVariant, MathConstants, MathFont};
+pub use math::{Corner, FontGlyph, GlyphPart, GlyphPiece, GlyphVariant, MathConstants, MathFont};
 pub use seams::{
     GraphemeSegmenter, IcuGraphemeSegmenter, StringBuffer, TextBuffer, TextBufferError, TextShaper,
 };
