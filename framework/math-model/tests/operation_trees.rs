@@ -2,6 +2,12 @@
 //! happens to its lines while they are typed and when their holes are
 //! filled; and the rules for the ranges of the nodes, on every short line.
 
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "a helper that cannot read or write a line of the table fails its test"
+)]
+
 use std::fmt::Write as _;
 use std::ops::Range;
 

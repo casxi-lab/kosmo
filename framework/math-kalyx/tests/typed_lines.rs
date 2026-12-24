@@ -322,10 +322,10 @@ impl Generator<'_> {
 fn reading(text: &str, form: Form) -> Result<(), (ErrorKind, Option<Range<usize>>)> {
     let mut context = context(Limits::new());
     let read = match form {
-        Value => parse(text, &mut context).map(drop),
+        // kalyx reads a bare name as a value.
+        Value | Name => parse(text, &mut context).map(drop),
         Condition => parse_condition(text, &mut context).map(drop),
         Binding => parse_binding(text, &mut context).map(drop),
-        Name => panic!("kalyx reads no bare name"),
     };
     read.map_err(|error| {
         let span = error.span().map(|span| span.start()..span.end());
