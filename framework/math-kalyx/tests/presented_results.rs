@@ -8,6 +8,7 @@
 
 mod support;
 
+use kalyx::coefficient::CoefficientRing;
 use kalyx::command::{Answer, serialize};
 use kalyx::syntax::{parse_field_element, parse_number_field};
 use kalyx::{Evidence, Limits, Request, Settled, execute};
