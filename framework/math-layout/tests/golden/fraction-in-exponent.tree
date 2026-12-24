@@ -1,0 +1,13 @@
+math-boxes 1
+size 1140 1446 baseline 1190
+0 parent - kind Row origin items 0 0 2 level 0 display at 0 1190 width 1140 ink 1173 0
+1 parent 0 kind Superscript origin template 1 level 0 display at 0 1190 width 1140 ink 1173 0
+2 parent 1 kind Identifier origin items 0 0 1 level 0 display at 0 1190 width 553 ink 512 0
+3 parent 1 kind Row origin items 2 0 1 level 1 compact at 584 742 width 510 ink 725 320
+4 parent 3 kind Fraction origin template 3 level 1 compact at 584 742 width 510 ink 725 320
+5 parent 4 kind Number origin items 4 0 1 level 2 compact at 670 422 width 338 ink 405 0
+6 parent 4 kind Number origin items 5 0 1 level 2 compact cramped at 670 1062 width 338 ink 405 0
+glyph 0:223 size 1024 at 0 1190 text
+rule at 670 545 size 338 36 text
+glyph 0:2051 size 563 at 670 422 text
+glyph 0:2052 size 563 at 670 1062 text

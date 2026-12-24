@@ -76,10 +76,15 @@ const DISPLAY_FORBIDDEN_TEXT_RENDER: [&str; 5] = [
 const CONTROLS: &str = "kosmo-controls";
 /// The prefix of the names of the math crates.
 const MATH_PREFIX: &str = "kosmo-math-";
-/// The math controls, which reach none of [`UNREACHED`], directly or
-/// through other crates.
+/// The math controls.
 const MATH_CONTROLS: &str = "kosmo-math-controls";
-/// What the math controls reach neither directly nor through other
+/// The crates that reach none of [`UNREACHED`], directly or through other
+/// crates, each with what a problem calls it.
+const APART: [(&str, &str); 2] = [
+    (MATH_CONTROLS, "the math controls"),
+    ("kosmo-math-layout", "the layout engine"),
+];
+/// What the crates of [`APART`] reach neither directly nor through other
 /// crates: the job layer, the kalyx adapter and the package kalyx.
 const UNREACHED: [&str; 3] = ["kosmo-jobs", KALYX_ADAPTER, KALYX];
 /// The prefix of crate names that the directories of crates leave out.
@@ -1184,7 +1189,7 @@ fn check_crates(
         );
     }
     check_edges(index, &dependencies.edges, &read, problems);
-    check_math_controls(&dependencies, problems);
+    check_apart(&dependencies, problems);
     for (name, tool) in &index.layout.tools {
         check_tool(tree, index, name, tool, &manifests, problems);
     }
@@ -1451,9 +1456,9 @@ const ONLY_THE_ADAPTER: &str =
 /// Why the basic controls may not declare a math crate.
 const NO_MATH_CRATE: &str = "the basic controls kosmo-controls may not depend directly on a crate whose name starts with kosmo-math-; they reach the versions of kosmo-math-model through kosmo-ui";
 
-/// Why the math controls may not reach the job layer, the kalyx adapter or
-/// kalyx.
-const NOT_REACHED: &str = "the math controls kosmo-math-controls may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates";
+/// Why a crate of [`APART`] may not reach the job layer, the kalyx adapter
+/// or kalyx, after what the crate is called.
+const NOT_REACHED: &str = "may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates";
 
 /// The package that a dependency entry names, as Cargo reads it. An entry
 /// inherited with `workspace = true` names the package of its declaration
@@ -2733,27 +2738,29 @@ fn check_edges(index: &Index, edges: &[Edge], read: &BTreeSet<&str>, problems: &
     }
 }
 
-/// The math controls reach none of [`UNREACHED`]: not through a dependency
-/// of their own of any kind, nor through the normal and build dependencies,
-/// optional ones included, of the crates that those reach in turn. Cargo
-/// does not build the dev-dependencies of a dependency, so they are not
-/// followed. Each dependency of the math controls through which one is
+/// Each crate of [`APART`] reaches none of [`UNREACHED`]: not through a
+/// dependency of its own of any kind, nor through the normal and build
+/// dependencies, optional ones included, of the crates that those reach in
+/// turn. Cargo does not build the dev-dependencies of a dependency, so they
+/// are not followed. Each dependency of the crate through which one is
 /// reached is reported with the shortest path to it.
-fn check_math_controls(dependencies: &Dependencies, problems: &mut Problems) {
+fn check_apart(dependencies: &Dependencies, problems: &mut Problems) {
     let all = || dependencies.edges.iter().chain(&dependencies.kalyx);
     let mut graph: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for edge in all().filter(|edge| !edge.dev) {
         graph.entry(edge.from).or_default().insert(edge.to);
     }
-    for edge in all().filter(|edge| edge.from == MATH_CONTROLS) {
-        if let Some(path) = path_to_unreached(edge.to, &graph) {
-            problems.insert(format!(
-                "{}: {} {}: {NOT_REACHED}: {MATH_CONTROLS} -> {}",
-                edge.manifest,
-                edge.kind,
-                edge.to,
-                path.join(" -> ")
-            ));
+    for (apart, called) in APART {
+        for edge in all().filter(|edge| edge.from == apart) {
+            if let Some(path) = path_to_unreached(edge.to, &graph) {
+                problems.insert(format!(
+                    "{}: {} {}: {called} {apart} {NOT_REACHED}: {apart} -> {}",
+                    edge.manifest,
+                    edge.kind,
+                    edge.to,
+                    path.join(" -> ")
+                ));
+            }
         }
     }
 }
