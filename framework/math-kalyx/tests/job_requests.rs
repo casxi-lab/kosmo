@@ -317,8 +317,9 @@ fn kalyx_reports_operands_that_do_not_fit_the_operation() -> Checked {
 #[test]
 fn an_operation_reads_its_variable_where_kalyx_does() -> Checked {
     use OperandRole::{Binding, Point, Property, Width};
+    type Case<'a> = (Operation, &'a str, &'a [(OperandRole, &'a str)]);
     let mut jobs = KalyxJobs::new()?;
-    let cases: [(Operation, &str, &[(OperandRole, &str)]); 12] = [
+    let cases: [Case<'_>; 12] = [
         (Operation::Eval, "2", &[]),
         (Operation::Expand, "2", &[]),
         (Operation::Diff, "2", &[]),

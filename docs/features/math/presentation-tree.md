@@ -50,7 +50,8 @@ notation. The line `(x + 1)/2 <= pi`, read as a condition, in both:
 - A grid is drawn whole or not at all: when it needs more columns or rows than
   it is given, there is none. It is never broken into lines.
 - A character outside ASCII in a piece of text is drawn as its code point.
-- No program draws these trees yet.
+- Only the [line-mode terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions)
+  draws these trees so far, those of its results.
 
 ## Requirements
 

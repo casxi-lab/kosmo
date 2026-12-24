@@ -22,10 +22,11 @@ the architecture.
 
 ## Using it
 
-The library has five functions for formula conversion. `convert` takes a
+The library has six functions for formula conversion. `convert` takes a
 snapshot of a line and gives its linear text, or the reason why there is none.
 `convert_from` does the same for a line that is read from another start symbol,
-such as a condition or a binding. `map_span` takes the same snapshot and the
+such as a condition or a binding, and `input_start` says which one the input of
+an operation is read from. `map_span` takes the same snapshot and the
 span of a kalyx error and gives the place in the line that the error is about.
 `read_back` takes the display text of a value and gives a snapshot of a
 separate line, or the reason why the value cannot be reused, and
@@ -84,7 +85,7 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | --- | --- | --- |
 | Applicable version | kalyx 0.2.0, the version that `framework/Cargo.lock` locks. A later version is checked against every row of this table, and its functions against the heads that kosmo knows | `tests/replay.rs`: `each_input_gives_the_frozen_output_or_a_listed_difference`; `tests/typed_lines.rs`: `the_heads_were_checked_against_the_locked_kalyx` |
 | Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo itself finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `each_head_takes_the_arguments_that_kalyx_takes`, `a_head_stands_only_where_kalyx_takes_it`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
-| Operand table and start symbols | A request has its input and an ordered table of operands, each with the name of its role. `subs` has one or more with the role `binding`, one for each name; `at` has one with the role `point`; the other operations that kosmo submits have none. For `fexpr` kalyx also takes assumptions with the role `scope`, which kosmo does not submit. The input and a `point` are read from `Start::Input`, a `binding` such as `x = 2` from `Start::Binding`. kalyx takes the bindings of a `subs` at once, so `x = y` and `y = x` exchange the two names, and it reports as an invalid binding, at the name, a name that an earlier one binds already and the names `pi`, `i` and `undefined` | `tests/job_requests.rs`: `an_operation_computes_with_its_operands`; `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`; `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `a_reserved_name_is_not_bound_by_an_operand` |
+| Operand table and start symbols | A request has its input and an ordered table of operands, each with the name of its role. `subs` has one or more with the role `binding`, one for each name; `at` has one with the role `point`, `ask` one with the role `property` and `refine` one with the role `width`; the other operations that kosmo submits have none. For `fexpr` and `ask` kalyx also takes assumptions with the role `scope`, which kosmo does not submit. The input of `ineq` is read from `Start::Condition` and every other input from `Start::Input`, a `binding` such as `x = 2` from `Start::Binding` and an operand of the other three roles from `Start::Input`. kalyx takes the bindings of a `subs` at once, so `x = y` and `y = x` exchange the two names, and it reports as an invalid binding, at the name, a name that an earlier one binds already and the names `pi`, `i` and `undefined` | `tests/job_requests.rs`: `an_operation_computes_with_its_operands`; `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`, `request_lines::tests::the_input_is_read_from_the_start_symbol_of_its_operation`, `request_lines::tests::a_property_and_a_width_are_operands_that_are_read_as_values`; `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `a_reserved_name_is_not_bound_by_an_operand` |
 | Base of positions | An error names an operand, 0 for the input and $k$ for the $k$-th entry of the table, and a half-open range of bytes of the text of that operand, counted from 0, or no range. It maps back into the line of that operand by the rules of [error ranges](#error-ranges). An error line that names no operand has its range in the text of the input; without a range the error can also be about the request as a whole: an operand that is missing, the variable, or the bytes of all texts together | `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `an_error_about_a_whole_operand_maps_to_its_line` |
 | Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range, or, when the request has no operands, with the range of the whole input. kalyx checks this, not kosmo | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
@@ -142,17 +143,19 @@ of `1+` to the position of the missing operand; the error of `2(x+1)` to its
 ## Operands of a request
 
 Some operations need more than one formula: a substitution has its bindings,
-and the value at a point has the point. Each of them is a line of its own, with
+the value at a point has the point, a question has its property, and roots in
+small intervals have the width of the intervals. Each of them is a line of its own, with
 its own snapshot, and `RequestLines` holds these lines in order: the input,
 operand 0, and then the operands from 1 on, each with its role. It has three
 uses:
 
 - `request` converts each line and gives the request for the
   [job layer](../framework/job-layer.md), or names the first line that is not
-  complete, by its operand, with the reason. The input is read from
-  `Start::Input` and each operand from the start symbol of its role, so
+  complete, by its operand, with the reason. The input is read from the start
+  symbol that `input_start` gives for the operation, a condition for `ineq` and
+  a value for the others, and each operand from the start symbol of its role, so
   `x = 2` is a complete binding and no complete point. Without operands the
-  request is the one that the text of `convert` gives.
+  request is the one that the text of `convert_from` gives.
 - `map_span` takes the operand and the span of an error and gives the place in
   the line of that operand, in the snapshot from which its text was converted.
   An operand that the request does not have is refused.
@@ -525,14 +528,16 @@ are in `xtask/src/layout/tests.rs`.
     `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`,
     `a_line_that_is_held_back_is_a_syntax_error`,
     `an_invalid_part_is_where_kalyx_reports_the_error`.
-14. Each line of a request with operands is converted from the start symbol of
-    its role, and the first that is not complete is named by its operand.
+14. The input of a request is converted from the start symbol of its operation
+    and each operand from that of its role, and the first that is not complete is named by its operand.
     kalyx gets the operands unchanged and in their order, computes with them,
     takes every binding that kosmo submits as one, apart from that of a
     reserved name, which it reports as an invalid binding at the name, and
     reads the variable of an operation that kosmo says reads it, and of no
-    other. A request without
-    operands has the text of `convert` and an empty table. Tests:
+    other. A request without operands has the text of `convert_from` and an empty
+    table. Tests:
+    `request_lines::tests::the_input_is_read_from_the_start_symbol_of_its_operation`,
+    `request_lines::tests::a_property_and_a_width_are_operands_that_are_read_as_values`,
     `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`,
     `request_lines::tests::the_first_line_that_is_not_complete_is_named_by_its_operand`,
     `request_lines::tests::lines_without_operands_give_the_request_of_the_input`,

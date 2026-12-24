@@ -6078,6 +6078,12 @@ in the core libraries.
   when results arrive, and two runs on the same input write byte-identical
   output. The host stub fixes only the order in which jobs complete, not when a
   result arrives relative to the next input line; the wait fixes that.
+- A result in two dimensions stands above its line, which does not change: the
+  [character grid](#character-grid) of each of its parts, when that has more
+  than one row and fits 80 columns and 40 rows. ASCII is the default character
+  set, and only an argument of the program chooses the other one: the width and
+  the character set of the host's terminal are not known, and its environment is
+  not read, so that the same input gives the same output everywhere.
 - It produces no event records and uses neither the shared types crate nor the
   framework runtime. The `kosmo` package has no direct external dependency,
   uses neither `std::os` nor `libc`, and neither reads nor changes terminal

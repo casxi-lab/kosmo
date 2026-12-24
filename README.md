@@ -102,10 +102,12 @@ cross-process end-to-end, crash-recovery, disconnect, and call-relation tests.
 On a host computer, the `kosmo` program also computes one line at a time in a
 terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
 reads expressions and a few commands from standard input and writes exact
-results, such as `2*x` for the derivative of `x^2`, to standard output. The
-calculator and the terminal both find roots, factor, expand and differentiate;
-the terminal also simplifies, replaces names by values and evaluates a quotient
-of polynomials at a number.
+results, such as `2*x` for the derivative of `x^2`, to standard output, with
+fractions, powers and roots in two dimensions above their line. The calculator
+and the terminal both find roots, factor, expand and differentiate; the terminal
+also simplifies, replaces names by values, evaluates a quotient of polynomials
+at a number, narrows the intervals of roots, solves inequalities and answers
+whether an expression is real, positive or nonzero.
 Of the features above, the parts that it builds on work, as libraries: the
 editing structure of one-line formula input with local undo/redo, its
 conversion into the text that kalyx reads, the job layer that runs that text
@@ -183,8 +185,8 @@ windows and routes keyboard input over `winit` and `softbuffer`.
 The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
 snapshot capture and restore for local undo/redo and the [presentation
-tree](docs/architecture.md#presentation-tree) from which formulas will be
-typeset, `kosmo-jobs`, which runs computations as [versioned
+tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
+characters and will be typeset, `kosmo-jobs`, which runs computations as [versioned
 jobs](docs/features/framework/job-layer.md), `kosmo-render`, which holds
 [display lists](docs/features/framework/rendering.md)
 with their text form, the renderer interface, the rasterizer on `vello_cpu`
