@@ -103,8 +103,8 @@ impl Ink {
 /// A formula that is laid out. Points are measured from its top left corner,
 /// with `y` growing down.
 ///
-/// Two of them are equal when they are of equal trees in the same sizes and
-/// everything is in the same place in both.
+/// Two of them are equal when they are of equal trees in the same sizes, and
+/// everything is in the same place in both and takes up as much room.
 pub struct MathBoxes {
     size: Size,
     baseline: Fx,

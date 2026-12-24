@@ -1541,7 +1541,7 @@ width and its ink, where its parts are in it and what they draw, depends on the
 node, on the nodes below it, on its style and on the sizes. Two kinds of nodes
 in a row depend also on what is beside them: a sign that grows, and a row or an
 error mark that gives way to its nodes, since these can begin or end with a
-typed space.
+node that is not drawn, such as a typed space.
 
 - Two nodes are the same when they are of the same kind and content, in the same
   style, and have the same nodes below them. Origins are not compared, but the
@@ -1562,9 +1562,10 @@ typed space.
 
 After a change of one leaf this computes the leaf, the nodes around it and, in
 the rows around it, the signs that grow and the rows and marks that give way.
-The counts of `MathBoxes::work` leave out these signs, rows and marks, since
-they come with their row. The comparison looks at each node of the new tree
-once, and up to three times where the number of nodes in a row has changed.
+The count of `MathBoxes::work` of the nodes that were laid out leaves out these
+signs, rows and marks, since they come with their row. The comparison looks at
+each node of the new tree once, and up to three times where the number of nodes
+in a row has changed.
 
 ## Completion and cancellation
 

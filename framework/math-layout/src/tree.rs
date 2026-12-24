@@ -66,9 +66,10 @@ impl core::error::Error for TooLarge {}
 /// `previous` is an earlier layout with the same metrics, such as the one
 /// before a change of the formula. The boxes are the same with it and without
 /// it, but what is in the same place in both trees is not laid out again when
-/// the sizes are the same too. In a row the place counts from either end.
-/// Origins do not matter for that. An earlier layout of another formula does no
-/// harm; after a change of the font there must be none.
+/// the sizes are the same too. In a row of another length it is looked for from
+/// both ends, as far as the rows are the same. Origins do not matter for that.
+/// An earlier layout of another formula does no harm; after a change of the font
+/// there must be none.
 pub fn layout(
     tree: &PresentationTree,
     sizes: MathSizes,
