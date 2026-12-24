@@ -811,6 +811,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `deleted_entries_count_toward_the_bound_and_the_oldest_goes_first`;
     `tests/undo.rs`:
     `the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays`;
+    `back::tests::an_entry_counts_its_lines_its_results_and_its_reasons`,
     `back::tests::an_entry_that_makes_room_for_a_result_loses_only_its_own_back_computation`,
     `back::tests::the_queue_holds_each_column_of_each_entry_once`,
     `back::tests::a_scratchpad_that_is_dropped_leaves_no_job_behind`.

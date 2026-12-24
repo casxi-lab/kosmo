@@ -526,6 +526,17 @@ fn the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays() -> Checked 
     let ids = fill(&mut jobs, &mut pad, 3)?;
     assert_eq!(listed(&pad), ids[1..]);
 
+    // A long result makes as many entries go as it takes.
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(total);
+    let ids = fill(&mut jobs, &mut pad, 2)?;
+    pad.insert_char('1')?;
+    let long = format!("value\t3\t0\t0\t{}", "1".repeat(200));
+    let newest = jobs.submit(&mut pad, Operation::Eval, "", answer(&long, pad.versions()))?;
+    assert_eq!(listed(&pad), [ids[0], ids[1], newest]);
+    let _ = pad.deliver(&jobs.take(newest)?);
+    assert_eq!(listed(&pad), [newest]);
+
     // An accepted submission does so before its result comes, also when the
     // oldest entry is deleted.
     let mut jobs = Jobs::new()?;

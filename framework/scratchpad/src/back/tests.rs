@@ -4,7 +4,7 @@
 
 use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{Limits, MAX_LIVE_JOBS, Operation, OutcomeKind, Rejected, Request};
-use kosmo_math_kalyx::RequestLines;
+use kosmo_math_kalyx::{OperandRole, RequestLines};
 use kosmo_math_model::display::{Content, LimitId};
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_math_model::{EditBuffer, Snapshot};
@@ -613,6 +613,59 @@ fn an_evicted_entry_loses_its_back_computation() -> Checked {
     assert_eq!(delivery.destination, Destination::Discarded);
     assert_eq!(delivery.entry, None);
     assert_eq!(bench.pad.discarded(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_entry_counts_its_lines_its_results_and_its_reasons() -> Checked {
+    let mut bench = Bench::new()?;
+    bench.pad.insert_char('x')?;
+    let operands = vec![(OperandRole::Binding, line("x=2")?)];
+    let limits = Limits::new();
+    let session = bench.jobs.session;
+    let (pad, subs) = (&bench.pad, Operation::Subs);
+    let Prepared { group, pending } = pad
+        .prepare_with_operands(session, subs, "abc", operands, limits, None)?
+        .with_approximate(Request::new(subs, "abc", "an approximation"));
+    let versions = group.versions();
+    let backend = bench.jobs.layer.controllable();
+    backend.plan(0, held(value(versions, "2.0")));
+    backend.plan(1, held(value(versions, "2")));
+    let submitted = group.submit(&mut bench.jobs.layer)?;
+    let id = bench.pad.accept(pending, Ok(submitted.group))?;
+    let counted = |bench: &Bench| bench.pad.entry(id).map(Entry::bytes);
+
+    // Two lines of 1 and of 3 items, and the variable.
+    let mut bytes = 64 + 16 + 64 + 3 * 16 + 3;
+    assert_eq!(counted(&bench), Some(bytes));
+    // Each result adds its output line with the line feed.
+    let output = |text: &str| "value\t1\t0\t0\t\n".len() + text.len();
+    bench.end(GroupId::new(submitted.jobs[1]))?;
+    bytes += output("2");
+    assert_eq!(counted(&bench), Some(bytes));
+    bench.end(id)?;
+    bytes += output("2.0");
+    assert_eq!(counted(&bench), Some(bytes));
+    bench.pad.ask(id, Polar, 8)?;
+    let (_, back) = bench.hand()?.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    bytes += output(&digits_of(8));
+    assert_eq!(counted(&bench), Some(bytes));
+
+    // And each column the words of the reason why it has no newer value.
+    bench.pad.ask(id, Approximate, 12)?;
+    let state =
+        |versions, _| Plan::new().request(report(OutcomeKind::State, versions, "IterationLimit"));
+    let (_, back) = bench.hand_with(state)?.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    bytes += "IterationLimit".len();
+    assert_eq!(counted(&bench), Some(bytes));
+    bench.pad.ask(id, Polar, 12)?;
+    let handed = bench.hand_with(|versions, _| limited(versions))?;
+    let (_, back) = handed.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    bytes += "ResourceLimit".len();
+    assert_eq!(counted(&bench), Some(bytes));
     Ok(())
 }
 
