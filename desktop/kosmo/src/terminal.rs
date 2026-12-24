@@ -7,6 +7,7 @@ use kosmo_sdk::kosmo_jobs::{JobBackend, JobClock, JobLayer, Limits, Operation, S
 use kosmo_sdk::kosmo_math_kalyx::{KalyxPreparer, KalyxRunner, OperandRole};
 use kosmo_sdk::kosmo_math_model::Snapshot;
 use kosmo_sdk::kosmo_math_model::display::Freshness;
+use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_math_model::version::Judgement;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 
@@ -15,7 +16,7 @@ use kosmo_sdk::kosmo_ui::EVALUATE_SELECTION;
 use crate::command::{Command, parse};
 use crate::enter::{enter_with_keymap, operand_line};
 use crate::line::{MAX_LINE_BYTES, Read, read_line};
-use crate::output::{self, write_line};
+use crate::output::{self, Written, write_line};
 
 /// The job layer of the terminal: the host stub with the kalyx runner.
 pub type Layer = JobLayer<HostStub<KalyxPreparer>>;
@@ -67,8 +68,14 @@ impl Ended {
 /// its terminal state, which is delivered to `pad` and written. So at most
 /// one job is live at a time. After the line for an expression is written,
 /// the current line is cleared when it is not empty, which is an edit of its
-/// own. Every line written ends with a line feed, holds only the bytes 0x20
-/// to 0x7E, and is flushed before the next line is read.
+/// own.
+///
+/// A formula with more than one row stands above the line that writes it, in
+/// the characters of `charset`, unless it needs more than 80 columns or 40
+/// rows. Every line written ends with a line feed and is flushed before the
+/// next line is read. With [`Charset::Ascii`] the output holds only the bytes
+/// 0x20 to 0x7E and line feeds, and with [`Charset::Unicode`] the rows of the
+/// formulas also have the signs of that set.
 ///
 /// It ends at the end of the input or at `:quit`, and when reading or
 /// writing fails; then it shuts `layer` down, so the host stub's worker
@@ -86,6 +93,7 @@ pub fn run<B: JobBackend>(
     layer: &mut JobLayer<B>,
     session: SessionId,
     time_limit: Option<u64>,
+    charset: Charset,
 ) -> Ended {
     let mut terminal = Terminal {
         output,
@@ -93,6 +101,7 @@ pub fn run<B: JobBackend>(
         layer,
         session,
         time_limit,
+        charset,
     };
     let ended = match terminal.lines(input) {
         Ok(()) => Ended::Done,
@@ -116,6 +125,7 @@ struct Terminal<'a, B: JobBackend> {
     layer: &'a mut JobLayer<B>,
     session: SessionId,
     time_limit: Option<u64>,
+    charset: Charset,
 }
 
 impl<B: JobBackend> Terminal<'_, B> {
@@ -177,18 +187,14 @@ impl<B: JobBackend> Terminal<'_, B> {
                     .last()
                     .is_some_and(|cmd| cmd.id == EVALUATE_SELECTION) =>
             {
-                match operand_lines(operands) {
-                    Ok(operands) => self.compute(operation, variable, operands),
-                    Err(written) => vec![written],
-                }
+                operand_lines(operands)
+                    .and_then(|operands| self.compute(operation, variable, operands))
             }
-            Ok(_) => {
-                vec!["internal error: terminal line produced no execute command".to_string()]
-            }
-            Err(not) => vec![output::not_entered(not)],
+            Ok(_) => Err("internal error: terminal line produced no execute command".to_string()),
+            Err(not) => Err(output::not_entered(not)),
         };
-        for line in &written {
-            write_line(self.output, line)?;
+        for written in written.unwrap_or_else(|line| vec![Written::Line(line)]) {
+            written.write(self.output)?;
         }
         if self.pad.line().items().is_empty() {
             return Ok(());
@@ -203,13 +209,14 @@ impl<B: JobBackend> Terminal<'_, B> {
     }
 
     /// Prepares the current line with the lines `operands` beside it, runs
-    /// the job to its terminal state and gives the lines to write for it.
+    /// the job to its terminal state and gives what to write for it, or the
+    /// line that says why there is no result.
     fn compute(
         &mut self,
         operation: Operation,
         variable: &str,
         operands: Vec<(OperandRole, Snapshot)>,
-    ) -> Vec<String> {
+    ) -> Result<Vec<Written>, String> {
         let prepared = self.pad.prepare_with_operands(
             self.session,
             operation,
@@ -218,25 +225,20 @@ impl<B: JobBackend> Terminal<'_, B> {
             Limits::new(),
             self.time_limit,
         );
-        let (submission, pending) = match prepared {
-            Ok(prepared) => prepared,
-            Err(not) => return vec![output::not_prepared(&not)],
-        };
+        let (submission, pending) = prepared.map_err(|not| output::not_prepared(&not))?;
         let answer = self.layer.submit(submission);
-        let id = match self.pad.accept(pending, answer) {
-            Ok(id) => id,
-            Err(not) => return vec![format!("internal error: {not}")],
-        };
-        let Some(terminal) = self.layer.wait(id) else {
-            return vec![output::undelivered(id)];
-        };
+        let id = self
+            .pad
+            .accept(pending, answer)
+            .map_err(|not| format!("internal error: {not}"))?;
+        let terminal = self.layer.wait(id).ok_or_else(|| output::undelivered(id))?;
         let freshness = match self.pad.deliver(&terminal).judgement {
             Judgement::Current => Freshness::Current,
             Judgement::Superseded | Judgement::Stale => Freshness::Stale,
         };
         match self.pad.entry(id) {
-            Some(entry) => output::outcome(entry, freshness),
-            None => vec![format!("internal error: {id} has no entry in the history")],
+            Some(entry) => Ok(output::result(entry, freshness, self.charset)),
+            None => Err(format!("internal error: {id} has no entry in the history")),
         }
     }
 }

@@ -32,6 +32,7 @@ use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, Operation, OutcomeKind, Request, RequestReport,
     Submission,
 };
+use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_math_model::version::Versions;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 use kosmo_sdk::kosmo_ui::MenuItem;
@@ -84,6 +85,7 @@ fn terminal(input: &str) -> String {
         &mut layer,
         session,
         None,
+        Charset::Ascii,
     );
     assert_eq!(ended, Ended::Done);
     String::from_utf8(output).unwrap()

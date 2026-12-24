@@ -13,6 +13,7 @@ use kosmo_jobs::{
 };
 use kosmo_math_kalyx::{OperandRole, RequestLines};
 use kosmo_math_model::MAX_ITEMS;
+use kosmo_math_model::version::Versions;
 use support::jobs::{KalyxJobs, typed};
 use support::{Checked, line};
 
@@ -84,8 +85,19 @@ fn each_operation_writes_the_line_of_its_result() -> Checked {
             "log(x)",
             "answer\t1\t0\t0\tfunction-value\tlog(x)\tx != 0\t-",
         ),
+        (
+            Operation::Ineq,
+            "x",
+            "(x-1)*(x-2) > 0",
+            "answer\t1\t0\t0\trelation\tcompleteness=complete; \
+             solutions=union(Iio(1), Ioi(2)); domain=reals()\t-\t-",
+        ),
     ] {
-        let line = typed(input)?;
+        let lines = RequestLines::new(line(input)?.snapshot());
+        let versions = Versions {
+            source: lines.input().version(),
+            ..Versions::default()
+        };
         // An operation that does not read the variable writes the same line
         // for every one.
         let variables = if operation.reads_variable() {
@@ -94,10 +106,10 @@ fn each_operation_writes_the_line_of_its_result() -> Checked {
             vec![variable, "x", "2"]
         };
         for variable in variables {
-            let request = Request::new(operation, variable, line.text.as_str());
+            let request = lines.request(operation, variable)?;
             let id = jobs
                 .layer
-                .submit(Submission::new(session, line.versions, request))?;
+                .submit(Submission::new(session, versions, request))?;
             let terminal = jobs.layer.wait(id).ok_or("no terminal state")?;
             assert_eq!(terminal.record().state(), TerminalState::Completed);
             assert_eq!(
@@ -230,7 +242,7 @@ fn lines(input: &str, operands: &[(OperandRole, &str)]) -> Checked<RequestLines>
 
 #[test]
 fn an_operation_computes_with_its_operands() -> Checked {
-    use OperandRole::{Binding, Point};
+    use OperandRole::{Binding, Point, Property, Width};
     let mut jobs = KalyxJobs::new()?;
     let mut value = |operation, variable, input, operands: &[_]| -> Checked<String> {
         let lines = lines(input, operands)?;
@@ -258,6 +270,19 @@ fn an_operation_computes_with_its_operands() -> Checked {
         value(Operation::At, "t", "1/t", &[(Point, "1/2 + 1/3")])?,
         "value\t1\t0\t0\t6/5"
     );
+    let mut ask = |input, property, answer: &str| {
+        let line = value(Operation::Ask, "", input, &[(Property, property)])?;
+        assert_eq!(line, format!("answer\t1\t0\t0\tquery\t{answer}\t-\t-"));
+        Checked::Ok(())
+    };
+    ask("exp(i)", "nonzero", "true; evidence: proved")?;
+    ask("x", " positive", "unknown; evidence: unknown")?;
+    // Both roots are in intervals of at most the width.
+    assert_eq!(
+        value(Operation::Refine, "x", "x^2-2", &[(Width, "1/4")])?,
+        "answer\t1\t0\t0\troots\troot(-2 + x^2, (-3/2, -5/4)); multiplicity: 1; \
+         root(-2 + x^2, (5/4, 3/2)); multiplicity: 1\t-\t-"
+    );
     Ok(())
 }
 
@@ -281,7 +306,12 @@ fn kalyx_reports_operands_that_do_not_fit_the_operation() -> Checked {
     assert!(twice.starts_with("error-at\t1\t0\t0\tSyntax\t-\t"));
     assert!(twice.ends_with("\t2"), "{twice}");
     // One that is missing is reported at none.
-    for operation in [Operation::At, Operation::Subs] {
+    for operation in [
+        Operation::At,
+        Operation::Subs,
+        Operation::Ask,
+        Operation::Refine,
+    ] {
         let missing = line(operation, &[])?;
         assert!(missing.starts_with("error\t1\t0\t0\tSyntax\t-\t"));
         assert!(missing.contains("missing operand"), "{missing}");
@@ -291,26 +321,31 @@ fn kalyx_reports_operands_that_do_not_fit_the_operation() -> Checked {
 
 #[test]
 fn an_operation_reads_its_variable_where_kalyx_does() -> Checked {
-    use OperandRole::{Binding, Point};
+    use OperandRole::{Binding, Point, Property, Width};
+    type Case<'a> = (Operation, &'a str, &'a [(OperandRole, &'a str)]);
     let mut jobs = KalyxJobs::new()?;
-    let cases: [(Operation, &[(OperandRole, &str)]); 9] = [
-        (Operation::Eval, &[]),
-        (Operation::Expand, &[]),
-        (Operation::Diff, &[]),
-        (Operation::Simplify, &[]),
-        (Operation::Subs, &[(Binding, "x = 1")]),
-        (Operation::At, &[(Point, "1")]),
-        (Operation::Roots, &[]),
-        (Operation::Factor, &[]),
-        (Operation::Fexpr, &[]),
+    let cases: [Case<'_>; 12] = [
+        (Operation::Eval, "2", &[]),
+        (Operation::Expand, "2", &[]),
+        (Operation::Diff, "2", &[]),
+        (Operation::Simplify, "2", &[]),
+        (Operation::Subs, "2", &[(Binding, "x = 1")]),
+        (Operation::At, "2", &[(Point, "1")]),
+        (Operation::Roots, "2", &[]),
+        (Operation::Factor, "2", &[]),
+        (Operation::Fexpr, "2", &[]),
+        (Operation::Ask, "2", &[(Property, "positive")]),
+        (Operation::Refine, "2", &[(Width, "1")]),
+        (Operation::Ineq, "2 > 1", &[]),
     ];
-    for (operation, operands) in cases {
+    for (operation, input, operands) in cases {
         // No variable has this name, so whoever reads it reports it.
-        let lines = lines("2", operands)?;
+        let lines = lines(input, operands)?;
         let line = jobs.line_of(lines.request(operation, "!")?, lines.input())?;
         let start = match operation {
             _ if operation.reads_variable() => "error\t1\t0\t0\tSyntax\t-\t",
             Operation::Fexpr => "answer\t1\t0\t0\tfunction-value\t2\t",
+            Operation::Ask => "answer\t1\t0\t0\tquery\ttrue; evidence: proved\t",
             _ => "value\t1\t0\t0\t2",
         };
         assert!(line.starts_with(start), "{operation:?}: {line}");

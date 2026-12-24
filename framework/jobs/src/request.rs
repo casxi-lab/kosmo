@@ -79,12 +79,21 @@ pub enum Operation {
     /// Reads the text as a function, and gives the condition under which the
     /// result equals it.
     Fexpr,
+    /// Asks whether the text has the property that its one operand names, with
+    /// the role `property`.
+    Ask,
+    /// Finds the real roots of the text as a polynomial in the variable, each
+    /// exactly or in an interval no wider than its one operand, with the role
+    /// `width`.
+    Refine,
+    /// Solves the text, a condition such as `x^2 > 2`, for the variable.
+    Ineq,
 }
 
 impl Operation {
     /// The name of the operation in kalyx's command entry: `eval`,
-    /// `expand`, `diff`, `simplify`, `subs`, `at`, `roots`, `factor` or
-    /// `fexpr`. No other name can be submitted.
+    /// `expand`, `diff`, `simplify`, `subs`, `at`, `roots`, `factor`,
+    /// `fexpr`, `ask`, `refine` or `ineq`. No other name can be submitted.
     pub const fn name(self) -> &'static str {
         match self {
             Operation::Eval => "eval",
@@ -96,6 +105,9 @@ impl Operation {
             Operation::Roots => "roots",
             Operation::Factor => "factor",
             Operation::Fexpr => "fexpr",
+            Operation::Ask => "ask",
+            Operation::Refine => "refine",
+            Operation::Ineq => "ineq",
         }
     }
 
@@ -115,8 +127,14 @@ impl Operation {
             | Operation::Diff
             | Operation::At
             | Operation::Roots
-            | Operation::Factor => true,
-            Operation::Eval | Operation::Simplify | Operation::Subs | Operation::Fexpr => false,
+            | Operation::Factor
+            | Operation::Refine
+            | Operation::Ineq => true,
+            Operation::Eval
+            | Operation::Simplify
+            | Operation::Subs
+            | Operation::Fexpr
+            | Operation::Ask => false,
         }
     }
 }
@@ -525,6 +543,9 @@ mod tests {
             Operation::Roots,
             Operation::Factor,
             Operation::Fexpr,
+            Operation::Ask,
+            Operation::Refine,
+            Operation::Ineq,
         ];
         assert_eq!(
             operations.map(|operation| (operation.name(), operation.reads_variable())),
@@ -538,6 +559,9 @@ mod tests {
                 ("roots", true),
                 ("factor", true),
                 ("fexpr", false),
+                ("ask", false),
+                ("refine", true),
+                ("ineq", true),
             ]
         );
     }

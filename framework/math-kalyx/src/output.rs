@@ -7,9 +7,9 @@ use kosmo_math_model::display::{
     Location, TextPlace, Unreadable, ValueKind,
 };
 use kosmo_math_model::version::Versions;
-use kosmo_math_model::{Place, Snapshot};
+use kosmo_math_model::{Place, Snapshot, Start};
 
-use crate::span::map_span;
+use crate::span::map_span_from;
 
 /// The number of fields of each kind of line.
 const VALUE_FIELDS: usize = 5;
@@ -24,6 +24,12 @@ const ERROR_AT_FIELDS: usize = 12;
 /// request, its final line feed included. `versions` are the versions of
 /// that request, and `snapshot` is the snapshot whose linear text it
 /// carried. The item always carries `versions`, whatever the line holds.
+///
+/// That text must be the one that [`convert`](crate::convert) writes, which
+/// reads the snapshot from [`Start::Input`]. An operation whose input is read
+/// from another start symbol, such as an inequality, has its line read by
+/// [`RequestLines::read_output_line`], also when it has no operand beside its
+/// input: here its error would lie on other items or be unreadable.
 ///
 /// The line is read as the output lines of kalyx 0.2.0 are written: UTF-8,
 /// fields separated by tabs and one final line feed, with no other ASCII
@@ -41,10 +47,10 @@ const ERROR_AT_FIELDS: usize = 12;
 ///   scope, allowed value and amount; the other kinds that [`ErrorKind`]
 ///   names have `-` in these fields. A kind that it does not name, a new
 ///   kind of a later version, is kept by its name, and these fields are not
-///   read. The span is mapped into `snapshot` by [`map_span`], so the error
-///   lies on the items of the line that kalyx read, never on a later state
-///   of the line being edited. The message is not read: its wording is not
-///   part of kalyx's interface.
+///   read. The span is mapped into `snapshot` by
+///   [`map_span`](crate::map_span), so the error lies on the items of the
+///   line that kalyx read, never on a later state of the line being edited.
+///   The message is not read: its wording is not part of kalyx's interface.
 /// - An `error-at` line is an error line with a location, which says in
 ///   which operand and in which calculation inside the request the error
 ///   is. Its span is mapped when that text is the input. The span in the text
@@ -64,14 +70,30 @@ const ERROR_AT_FIELDS: usize = 12;
 /// each call records the call probe `kosmo-math-kalyx::read_output_line` of
 /// `kosmo-testkit`; without it no probe code is compiled.
 pub fn read_output_line(line: &[u8], versions: Versions, snapshot: &Snapshot) -> DisplayItem {
+    read_line_from(line, versions, snapshot, Start::Input)
+}
+
+/// Reads an output line as [`read_output_line`] does, for a request whose input
+/// is the line of `snapshot` read from the start symbol `start`.
+pub(crate) fn read_line_from(
+    line: &[u8],
+    versions: Versions,
+    snapshot: &Snapshot,
+    start: Start,
+) -> DisplayItem {
     #[cfg(feature = "call-probes")]
     kosmo_testkit::probe!("kosmo-math-kalyx::read_output_line");
-    let content = content_of(line, versions, snapshot).unwrap_or_else(Content::Unreadable);
+    let content = content_of(line, versions, snapshot, start).unwrap_or_else(Content::Unreadable);
     DisplayItem { versions, content }
 }
 
 /// What a line shows, or why it cannot be read.
-fn content_of(line: &[u8], versions: Versions, snapshot: &Snapshot) -> Result<Content, Unreadable> {
+fn content_of(
+    line: &[u8],
+    versions: Versions,
+    snapshot: &Snapshot,
+    start: Start,
+) -> Result<Content, Unreadable> {
     let line = std::str::from_utf8(line).map_err(|_| Unreadable::NotUtf8)?;
     let line = line.strip_suffix('\n').ok_or(Unreadable::Unterminated)?;
     if line
@@ -125,7 +147,7 @@ fn content_of(line: &[u8], versions: Versions, snapshot: &Snapshot) -> Result<Co
         }
         (LineKind::Error, &[kind, span, limit, scope, allowed, amount, _message]) => {
             let kind = error_kind(kind, [limit, scope, allowed, amount])?;
-            let place = place_of(snapshot, span_of(span)?)?;
+            let place = place_of(snapshot, start, span_of(span)?)?;
             Ok(Content::Error { kind, place })
         }
         (
@@ -145,7 +167,7 @@ fn content_of(line: &[u8], versions: Versions, snapshot: &Snapshot) -> Result<Co
             let span = span_of(span)?;
             let location = location_of(location)?;
             let place = if location.is_input() {
-                TextPlace::Input(place_of(snapshot, span)?)
+                TextPlace::Input(place_of(snapshot, start, span)?)
             } else if span.as_ref().is_some_and(|span| span.start > span.end) {
                 // The text is not here to compare the span with, but a span
                 // that runs backwards is in no text.
@@ -172,9 +194,13 @@ fn detail(field: &str) -> Result<Option<String>, Unreadable> {
     }
 }
 
-/// The place of a span in `snapshot`.
-fn place_of(snapshot: &Snapshot, span: Option<Range<usize>>) -> Result<Place, Unreadable> {
-    map_span(snapshot, span).map_err(|outside| Unreadable::SpanOutside {
+/// The place of a span in the line of `snapshot` that was read from `start`.
+fn place_of(
+    snapshot: &Snapshot,
+    start: Start,
+    span: Option<Range<usize>>,
+) -> Result<Place, Unreadable> {
+    map_span_from(snapshot, start, span).map_err(|outside| Unreadable::SpanOutside {
         span: outside.span,
         len: outside.len,
     })

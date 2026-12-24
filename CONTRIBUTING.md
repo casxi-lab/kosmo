@@ -94,12 +94,12 @@ order and stops at the first one that fails:
    of call relations of the headless backend (`tests/call_relations.rs` of
    `kosmo-backend-headless`), of the calculator (`tests/call_relations.rs`,
    `tests/display_call_relations.rs`, and
-   `tests/reconnect_call_relations.rs`), and of the desktop shell and
-   interactive controls (`tests/desktop_call_relations.rs`,
+   `tests/reconnect_call_relations.rs`), and of the desktop shell, the
+   interactive controls and the terminal (`tests/desktop_call_relations.rs`,
    `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
-   `tests/logical_outputs_call_relations.rs`, and
-   `tests/clipboard_call_relations.rs` of `kosmo`, alongside VM suites
-   including `tests/clipboard_vm.rs`), as
+   `tests/logical_outputs_call_relations.rs`,
+   `tests/clipboard_call_relations.rs`, and `tests/result_call_relations.rs` of
+   `kosmo`, alongside VM suites including `tests/clipboard_vm.rs`), as
    [call probes](#call-probes) describes, and those of the counts of layout
    visits (`tests/layout_visits.rs` of `kosmo-ui`) and of shaping and line
    breaking (`tests/layout_counts.rs` of `kosmo-text`);
@@ -1736,7 +1736,8 @@ build turns them on. kosmo uses no coverage tools, neither
   `tests/reconnect_call_relations.rs` of `kosmo-calc`, and
   `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
   `tests/palette_call_relations.rs`, `tests/logical_outputs_call_relations.rs`,
-  and `tests/clipboard_call_relations.rs` of `kosmo` do with
+  `tests/clipboard_call_relations.rs`, and `tests/result_call_relations.rs` of
+  `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - The count of layout visits: the feature of `kosmo-ui` also compiles the
@@ -1779,7 +1780,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  96 probes are these, each named after its crate and entry:
+  98 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1817,6 +1818,8 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::linear_text` | `linear_text`, writing a formula with its templates as one line of characters, for display, for copying and for kalyx |
   | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
   | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering the first line of a display item, with the value, the state or the error |
+  | `kosmo-math-model::parts` | `DisplayItem::parts`, making a block with its presentation tree for each part of a result |
+  | `kosmo-math-model::draw` | `CharacterGrid::draw`, drawing a presentation tree in rows of characters |
   | `kosmo-math-kalyx::convert` | `convert_from` (also via `convert`), converting a line that is complete from its start symbol into linear text for kalyx |
   | `kosmo-math-kalyx::map_span` | `map_span_from` (also via `map_span` and `RequestLines`), mapping the span of a kalyx error back into the line |
   | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |
