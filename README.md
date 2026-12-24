@@ -304,12 +304,13 @@ The first runs two derivatives and lists the history in the terminal; without
 the pipe, `cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo`
 reads the lines that you type. The second prints `kosmo` and its version. The
 third runs the one-line calculator on the headless backend until it is idle
-and writes its view model record. The next thirty-two run the tests of the
+and writes its view model record. The next thirty-three run the tests of the
 terminal, of the graphical shell with its cross-process headless scripts and
 checked-in records and pixel digests, of the one-line calculator, with its
 event scripts, their expected records and the queries of its accessibility
 tree, which need the call probes and test hooks that its two features turn on,
-of the editing structure, of the job layer, of rendering, with its pixel
+of the editing structure, of the layout engine, with the boxes of its formulas
+as goldens, of the job layer, of rendering, with its pixel
 goldens and the wrapper of transcendental functions, of the text crate, with
 its font set, shaping, line breaking, grapheme segmentation, math font, glyph
 cache, pixel goldens and the coverage of the interface strings, of the platform

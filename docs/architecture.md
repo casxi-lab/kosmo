@@ -1032,8 +1032,9 @@ same formula with the denominator as $u$.
   anywhere. Therefore the baseline shifts of numerators, denominators,
   superscripts, subscripts, degrees and radical signs are rounded up to whole
   pixels, the centering shifts of delimiters and tables to the nearest pixel,
-  and the origin of a formula to a whole pixel before drawing. `MathBoxes`
-  itself does not round the baseline of the formula.
+  and the baseline of a formula to a whole pixel when it is drawn. `MathBoxes`
+  does not round this baseline, so a formula is drawn up to half a pixel above
+  or below the place that its size and baseline give.
 - Sums of boxes saturate at the largest layout coordinate, $2^{18}$ pixels, and
   never panic; a larger box is cut to it.
 - Each line of a formula has room for one em of its size, three quarters of it
@@ -1052,7 +1053,7 @@ rule in each; the tests are named after them.
 | `script_operator_spacing` | At script level 1 and above, the spaces of every drawn operator are 0 |
 | `row_edge_spacing` | The left space of the first item of a row and the right space of its last are 0, and so are the spaces next to the inside of a delimiter |
 | `math_style` | Three properties: display or compact, cramped or not, and the script level, at most 2. A formula starts in display style, not cramped, at level 0; brackets and absolute values keep the style around them. A numerator is compact and, if its fraction is, one level deeper; a denominator is also cramped. A superscript is compact and one level deeper, and a subscript is also cramped; their base keeps the style. A radicand is cramped; a degree is compact, cramped and two levels deeper. The cells of a table are compact. Sizes come from the root size $s_0$ and are not multiplied step by step: level 1 is max(fx(`scriptPercentScaleDown`, $s_0$, 100), 512) and level 2 max(fx(`scriptScriptPercentScaleDown`, $s_0$, 100), 512), where 512 is 8 pixels |
-| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; the constants are converted at the size of the base, and the result is rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript, or a delimiter drawn with a variant or an assembly |
+| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; the constants are converted at the size of the base, and the result is rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript or a subscript, or a delimiter drawn with a variant or an assembly |
 | `script_horizontal_fit` | The exponent stands at the width of the base plus the italic correction of its last glyph plus the kern. The kern is the smaller of two sums, as stated [below](#scripts-delimiters-and-roots). The width ends with the italic correction of the last item of the exponent and `spaceAfterScript` |
 | `delimiter_size` | Delimiters reach around the axis as far as their content, with the tolerance of TeX, and are chosen in the order of MathML Core, as stated [below](#scripts-delimiters-and-roots) |
 | `large_operator_axis` | Large operators are centered on the axis in both styles; no large operator is drawn yet |
@@ -1063,9 +1064,13 @@ rule in each; the tests are named after them.
 | `line_breaking` | A long formula breaks only in its outermost row, before an infix relation, plus, minus or multiplication sign, which starts the next line without left space, indented by 1 em; each line takes the last break that fits. Nothing breaks inside fractions, roots, brackets, absolute values, tables and superscripts |
 
 An italic correction counts once. Inside a row every item but the last is
-followed by its own; the last one only reports it. A superscript, a fraction, a
-root, a cell and the whole formula add the correction of their last item to
-their width.
+followed by its own; the last one only reports it. A superscript, a subscript,
+a fraction, a root, a cell and the whole formula add the correction of their
+last item to their width, unless it is negative.
+
+An item that is not drawn, such as typed spaces, stands in the middle of the
+gap between its neighbours, rounded down, or at the end of the row that it is
+beside.
 
 **Fractions.** With the axis height $a$ and the rule thickness $t$, the
 numerator moves up by the larger of `ShiftUp` and $a + t/2$ plus `GapMin` plus
@@ -1073,13 +1078,13 @@ its ink descent, and the denominator down by the larger of `ShiftDown` and
 $t/2$ plus `GapMin` plus its ink ascent less $a$. Display style takes the four
 `DisplayStyle` constants. The rule runs from $a - t/2$ to $a + t/2$, as wide as
 the wider of the two, with fx(3, $s$, 25), or 0.12 em, on each side; both parts
-are centered.
+are centered, rounded down.
 
 **Holes.** An empty line and a missing operand, relation or argument are a
 frame on the baseline, half an em wide and 9/16 em high, with 1/18 em on each
-side. A missing operator is a bar of the same height, as thick as a fraction
-line, with 1/9 em on each side, and a missing right bracket is the bracket
-itself; both are drawn in the ink `Secondary`.
+side. A missing operator is a bar of the same height and as thick as
+`fractionRuleThickness`, with 1/9 em on each side, and a missing right bracket
+is the bracket itself; both are drawn in the ink `Secondary`.
 
 **Piecewise tables.** The left column holds the values and the right one the
 conditions, both flush left; the last condition reads `otherwise`. The columns
@@ -1099,7 +1104,8 @@ units.
 the bottom of the exponent's ink and one at the height of the top of the base's
 ink. Each adds the top right kern of the last glyph of the base at that height
 and the bottom left kern of the first glyph of the exponent at that height less
-the shift. Each side looks the height up in its own design units and is
+the shift, all measured after the shift is rounded. Each side looks the height
+up in its own design units, rounded to the nearest one with ties up, and is
 converted at its own size; a side that is not a glyph, or whose glyph has no
 kerns, counts 0.
 
@@ -1114,7 +1120,8 @@ subscript stands at the width of the base, without the italic correction of its
 last glyph, plus a kern. This is again the smaller of two sums, of the bottom
 right kern of the base and the top left kern of the subscript, one at the
 height of the top of the subscript's ink and one at the height of the bottom of
-the base's ink.
+the base's ink. A base with scripts is as wide as the farthest right end of the
+base and of each script, and `spaceAfterScript` once.
 
 **Delimiters.** The height that a pair of delimiters asks for is
 
@@ -1224,7 +1231,7 @@ is an ordinary item without space.
 | `)` and the right bar | Postfix, stretchy | 0, 0 |
 | ⋯ | Ordinary | 0, 0 |
 | Function application (U+2061), not drawn | Infix | 0, 0 |
-| Invisible times (U+2062), not drawn | Infix | 0, 0; beside an upright name of two or more letters 3 in all, also in scripts |
+| Invisible times (U+2062), not drawn | Infix | 0, 0; beside an upright name of two or more letters 3 in all, also in scripts and when the name has a script |
 
 ### Layout interface
 
@@ -1309,8 +1316,11 @@ pub trait MathMetrics {
   that needs more than 65,536 glyphs, and for one that is deeper than 64, as a
   result of kalyx may be. In the depth of a node, each fraction and each script
   around it counts one, but a script does not count for its base, and so does
-  each prefix − or ¬ whose operand it belongs to. Such a tree is drawn as one
-  line of the linear text, cut at the width.
+  each prefix − or ¬ whose operand it belongs to. The operand ends where the
+  editing structure ends it, at the next sign between two operands but a typed
+  `^`, and at a missing operator; a pair of brackets is one operand with all
+  that is in it. Such a tree is drawn as one line of the linear text, cut at
+  the width.
 
 ## Completion and cancellation
 
