@@ -3,8 +3,8 @@
 //! holes and source version. Beside it, the [`version`] module holds the
 //! three versions of a computation request and judges whether a result is
 //! current, and the [`display`] module the display model of exact results,
-//! which renders each result as one line of text against the versions it
-//! was computed from.
+//! which renders each result as lines of text against the versions it was
+//! computed from, with the condition under which it holds.
 //!
 //! An [`EditBuffer`] holds one line as a root block of characters. Editing
 //! operations insert and delete characters, move the cursor, select and copy

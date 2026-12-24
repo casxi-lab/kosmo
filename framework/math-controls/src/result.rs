@@ -3,17 +3,20 @@
 use std::fmt::Write as _;
 
 use kosmo_controls::State;
-use kosmo_math_model::display::{Content, DisplayItem, Freshness};
+use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_types::Point;
-use kosmo_ui::{App, ColorToken, Control, DrawContext, Font, FontSize, Kind, Node, Shown, Text};
+use kosmo_ui::{
+    App, ColorToken, Control, DrawContext, Font, FontSize, Kind, MessageId, Node, Shown, Text,
+};
 
-/// The most bytes of the text of a result after the colon of its rendering
-/// that the result view shows. A longer text keeps its longest beginning
-/// that ends on a UTF-8 character boundary within that many bytes,
-/// followed by ` ... (L bytes)` with its length `L`, as
-/// `DisplayItem::render_within` renders it. The bound applies to the
-/// result's own text before escaping, and `L` is its length.
+/// The most bytes that the result view shows of the texts of a result: of
+/// its value, its condition and its assumptions together, each after the
+/// colon of its line. A longer text keeps its longest beginning that ends on
+/// a UTF-8 character boundary within its part of the bound, followed by
+/// ` ... (L bytes)` with its length `L`, as `DisplayItem::lines_within`
+/// writes it. The bound applies to the result's own texts before escaping,
+/// and `L` is their length.
 ///
 /// The bound is smaller than the display model's `MAX_DISPLAY_BYTES`, so
 /// that every glyph of a result fits one display list: a rendering of
@@ -26,11 +29,15 @@ pub const MAX_VIEW_BYTES: usize = 4_096;
 ///
 /// The view takes nothing but the display value of the slot, and it reads
 /// neither the editing structure nor the versions of the region: the slot
-/// has judged the result. A current or stale result shows its rendering,
-/// with ` (source S, settings T[, stale])` after its head, its text bounded
-/// by [`MAX_VIEW_BYTES`] and every character outside 0x20 to 0x7E written
-/// as `\u{h}`, its code point in lowercase hexadecimal digits, as the
-/// line-mode terminal writes its lines. A current value or state is drawn
+/// has judged the result. A current or stale result shows its lines, the
+/// first with the value, the state or the error and one each for a condition
+/// and for assumptions, with ` (source S, settings T[, stale])` after their
+/// heads, their texts bounded by [`MAX_VIEW_BYTES`] and every character
+/// outside 0x20 to 0x7E written as `\u{h}`, its code point in lowercase
+/// hexadecimal digits, as the line-mode terminal writes its lines. An error
+/// that [`explanation_of`] explains gets a last line with the explanation
+/// when the application gives it one with [`ResultView::explained`]. A
+/// current value or state is drawn
 /// in `ColorToken::Text`, a current error or an output line that could not
 /// be read in `ColorToken::Error`, and any stale result in
 /// `ColorToken::TextSecondary`. An empty slot gives an empty leaf, which
@@ -76,26 +83,71 @@ pub struct ResultView {
     /// The text that the view shows and its colour token, or `None` for an
     /// empty slot.
     shown: Option<(String, ColorToken)>,
+    /// The message that explains the error that the view shows.
+    explanation: Option<MessageId>,
 }
 
 impl ResultView {
     /// The view named `name` of the display value `shown` of a result
     /// slot.
     pub fn new(name: impl Into<String>, shown: Shown<'_, DisplayItem>) -> ResultView {
-        let shown = match shown {
-            Shown::Empty => None,
-            Shown::Current(item) => Some((
-                text_of(item, Freshness::Current),
-                current_color(&item.content),
-            )),
-            Shown::Stale(item) => {
-                Some((text_of(item, Freshness::Stale), ColorToken::TextSecondary))
-            }
+        let (item, freshness) = match shown {
+            Shown::Empty => (None, Freshness::Current),
+            Shown::Current(item) => (Some(item), Freshness::Current),
+            Shown::Stale(item) => (Some(item), Freshness::Stale),
         };
         ResultView {
             name: name.into(),
-            shown,
+            shown: item.map(|item| {
+                let color = match freshness {
+                    Freshness::Current => current_color(&item.content),
+                    Freshness::Stale => ColorToken::TextSecondary,
+                };
+                (text_of(item, freshness), color)
+            }),
+            explanation: item
+                .and_then(|item| item.content.error_kind())
+                .and_then(explanation_of),
         }
+    }
+
+    /// The view with a last line that explains its error, when it shows an
+    /// error that [`explanation_of`] explains; otherwise the view as it is.
+    /// `text` gives the text of the message in the language of the
+    /// interface, which is shown as it is.
+    ///
+    /// ```
+    /// use kosmo_math_controls::ResultView;
+    /// use kosmo_math_model::Place;
+    /// use kosmo_math_model::display::{Content, DisplayItem, ErrorKind};
+    /// use kosmo_math_model::version::Versions;
+    /// use kosmo_ui::{Catalog, Locale, Shown};
+    ///
+    /// let catalog = Catalog::builtin(Locale::En)?;
+    /// let item = DisplayItem {
+    ///     versions: Versions::default(),
+    ///     content: Content::Error {
+    ///         kind: ErrorKind::OutsideDomain,
+    ///         place: Place::Line,
+    ///     },
+    /// };
+    /// let view = ResultView::new("Result", Shown::Current(&item))
+    ///     .explained(|id| catalog.format(id, &[]).unwrap_or_default());
+    /// assert_eq!(
+    ///     view.text(),
+    ///     Some(
+    ///         "error (source 0, settings 0): OutsideDomain on the whole line\n\
+    ///          A function or the operation is not defined for this input"
+    ///     )
+    /// );
+    /// # Ok::<(), kosmo_ui::L10nError>(())
+    /// ```
+    pub fn explained(mut self, text: impl FnOnce(MessageId) -> String) -> ResultView {
+        if let (Some((shown, _)), Some(id)) = (&mut self.shown, self.explanation.take()) {
+            shown.push('\n');
+            shown.push_str(&text(id));
+        }
+        self
     }
 
     /// The view's name, the name of its accessibility node.
@@ -103,7 +155,8 @@ impl ResultView {
         &self.name
     }
 
-    /// The text that the view shows, or `None` for an empty slot.
+    /// The text that the view shows, its lines separated by line feeds, or
+    /// `None` for an empty slot.
     pub fn text(&self) -> Option<&str> {
         self.shown.as_ref().map(|(text, _)| text.as_str())
     }
@@ -115,16 +168,37 @@ impl ResultView {
     }
 }
 
-/// The text that the view shows of `item`: its rendering within
-/// [`MAX_VIEW_BYTES`], escaped.
+/// The message that explains an error of the kind `kind` to a user, for the
+/// kinds that have one: `OutsideDomain`, `VariableMismatch`,
+/// `InvalidInterval`, `ContradictoryAssumptions` and `InvalidBinding`.
+pub fn explanation_of(kind: &ErrorKind) -> Option<MessageId> {
+    match kind {
+        ErrorKind::OutsideDomain => Some(MessageId::ErrorOutsideDomain),
+        ErrorKind::VariableMismatch => Some(MessageId::ErrorVariableMismatch),
+        ErrorKind::InvalidInterval => Some(MessageId::ErrorInvalidInterval),
+        ErrorKind::ContradictoryAssumptions => Some(MessageId::ErrorContradictoryAssumptions),
+        ErrorKind::InvalidBinding => Some(MessageId::ErrorInvalidBinding),
+        _ => None,
+    }
+}
+
+/// The text that the view shows of `item`: its lines within
+/// [`MAX_VIEW_BYTES`], each escaped.
 fn text_of(item: &DisplayItem, freshness: Freshness) -> String {
-    escape(&item.render_within(freshness, MAX_VIEW_BYTES))
+    let lines: Vec<String> = item
+        .lines_within(freshness, MAX_VIEW_BYTES)
+        .iter()
+        .map(|line| escape(line))
+        .collect();
+    lines.join("\n")
 }
 
 /// The colour token of a current result of `content`.
 fn current_color(content: &Content) -> ColorToken {
     match content {
-        Content::Error { .. } | Content::Unreadable(_) => ColorToken::Error,
+        Content::Error { .. } | Content::ErrorAt { .. } | Content::Unreadable(_) => {
+            ColorToken::Error
+        }
         // A value, a state, and a kind that a later release adds.
         _ => ColorToken::Text,
     }

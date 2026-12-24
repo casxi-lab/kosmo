@@ -67,11 +67,11 @@
 //! - `operation eval` or `operation diff x`, what Execute submits;
 //! - `input <value> cursor <index>`, the value of the formula editing
 //!   control, with U+25A1 for each hole, and the index of the cursor;
-//! - `result -` for an empty result view, or `result <text>` with the text
-//!   that it shows;
+//! - `result -` for an empty result view, or `result <text>` for each line
+//!   of the text that it shows;
 //! - `history <count>` with the number of entries that the history list
 //!   shows, and then for each of them, from the newest, `entry <k> <text>`
-//!   with its place in the list from 1 and its text.
+//!   with its place in the list from 1 for each line of its text.
 //!
 //! No line holds a line feed, a tab or another control character.
 //!
@@ -79,7 +79,8 @@
 //! Scratchpad, newest first. An entry reads
 //! `job <n>: <operation> <input> => <outcome>`, its outcome written as the
 //! history of the line-mode terminal of `kosmo` writes it, current for its
-//! own versions: the rendering of its result, or for a job that ended
+//! own versions: the first line of its result, with the lines of a condition
+//! and of assumptions below it, or for a job that ended
 //! without one an internal error with its versions and the reason; or
 //! `pending` before its job has ended. Its text is
 //! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped, as the result view

@@ -1137,35 +1137,30 @@ impl<B: JobBackend> Calculator<B> {
         Ok(())
     }
 
-    /// Current exact `ResultView` value text when the shown result is current
-    /// (not empty or stale) and holds a non-empty `Content::Value`.
-    fn current_result_value(&self) -> Option<&str> {
+    /// The copy of the exact value that the `ResultView` shows, when the shown
+    /// result is current (not empty or stale) and is a value.
+    fn current_result_copy(&self) -> Option<(String, Vec<String>)> {
         match self
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref())
         {
-            Shown::Current(item) => match item.content {
-                Content::Value(ref text) if !text.is_empty() => Some(text.as_str()),
-                _ => None,
-            },
+            Shown::Current(item) => value_copy(&item.content),
             _ => None,
         }
     }
 
     /// Extracts an immutable `(text, media_types)` copy payload for history
-    /// entry `id`, preferring its reusable exact value and falling back to its
-    /// submitted input expression.
+    /// entry `id`: its exact value, or its submitted input expression when it
+    /// has none. A value of the kind `term` that does not read back, as a very
+    /// long one, gives way to the input expression too.
     fn history_entry_copy_payload(&self, id: JobId) -> Option<(String, Vec<String>)> {
         let entry = self.pad.entry(id)?;
         if let Some(item) = shown_item(entry)
-            && let Content::Value(ref text) = item.content
-            && !text.is_empty()
-            && read_back(text).is_ok()
+            && let Some((text, types)) = value_copy(&item.content)
+            && (matches!(item.content, Content::Answer(_))
+                || types.iter().any(|kind| kind == MIME_KOSMO_MATH_V1))
         {
-            return Some((
-                text.clone(),
-                vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()],
-            ));
+            return Some((text, types));
         }
         let input_text = formula_items_text(entry.input().items());
         if input_text.is_empty() {
@@ -1197,7 +1192,7 @@ impl<B: JobBackend> Calculator<B> {
         {
             return true;
         }
-        if self.current_result_value().is_some() {
+        if self.current_result_copy().is_some() {
             return true;
         }
         !self.pad.line().items().is_empty()
@@ -1222,7 +1217,7 @@ impl<B: JobBackend> Calculator<B> {
         {
             return true;
         }
-        if self.current_result_value().is_some() {
+        if self.current_result_copy().is_some() {
             return false;
         }
         !self.pad.line().items().is_empty()
@@ -1293,22 +1288,17 @@ impl<B: JobBackend> Calculator<B> {
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, cut, guard, time);
         }
-        if let Some(val) = self.current_result_value() {
+        if let Some((text, types)) = self.current_result_copy() {
             if cut {
                 return Err(CopyError::ReadOnly);
             }
-            let bytes = val.as_bytes().to_vec();
+            let bytes = text.into_bytes();
             if bytes.len() > MAX_CLIPBOARD_BYTES {
                 return Err(CopyError::TooLarge {
                     bytes: bytes.len(),
                     limit: MAX_CLIPBOARD_BYTES,
                 });
             }
-            let types = if read_back(val).is_ok() {
-                vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
-            } else {
-                vec![MIME_TEXT_PLAIN.to_owned()]
-            };
             return Ok(ClipboardWriteRequest {
                 target: ClipboardTarget::ResultView,
                 snapshot: ClipboardSnapshot::new(types, bytes),
@@ -1529,10 +1519,9 @@ impl<B: JobBackend> Calculator<B> {
         let Some(item) = shown_item(entry) else {
             return false;
         };
-        match item.content {
-            Content::Value(ref text) => read_back(text).is_ok(),
-            _ => false,
-        }
+        item.content
+            .input_text()
+            .is_some_and(|text| read_back(text).is_ok())
     }
 
     /// Derives the live [`CommandState`] table of the calculator for `profile`
@@ -1797,8 +1786,9 @@ impl<B: JobBackend> Calculator<B> {
         self.operation
     }
 
-    /// The view model record: what the calculator shows, one entry per
-    /// line, as the [crate documentation](crate) describes.
+    /// The view model record: what the calculator shows, each line of a
+    /// result or an entry on a line of its own, as the
+    /// [crate documentation](crate) describes.
     pub fn record(&self) -> Vec<String> {
         let input = self.input();
         let entries = shown_entries(self.pad.history());
@@ -1809,17 +1799,15 @@ impl<B: JobBackend> Calculator<B> {
                 input.value(),
                 self.pad.line().cursor().index
             ),
-            match self.result().text() {
-                Some(text) => format!("result {text}"),
-                None => "result -".to_string(),
-            },
-            format!("history {}", entries.len()),
         ];
-        lines.extend(
-            (1..)
-                .zip(&entries)
-                .map(|(k, (_, text))| format!("entry {k} {text}")),
-        );
+        // One line for each line that a result or an entry shows.
+        let result = self.result();
+        let shown = result.text().unwrap_or("-");
+        lines.extend(shown.lines().map(|line| format!("result {line}")));
+        lines.push(format!("history {}", entries.len()));
+        for (k, (_, text)) in (1..).zip(&entries) {
+            lines.extend(text.lines().map(|line| format!("entry {k} {line}")));
+        }
         lines
     }
 
@@ -1833,7 +1821,7 @@ impl<B: JobBackend> Calculator<B> {
         let shown = self
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref());
-        ResultView::new(RESULT_NAME, shown)
+        ResultView::new(RESULT_NAME, shown).explained(|id| texts(self.locale)(id, ""))
     }
 
     /// Applies `edit` to the input line at the round's injected clock `time`.
@@ -2711,6 +2699,20 @@ fn build_formula_write_request(
         guard,
         time,
     })
+}
+
+/// The copy of the value of `content` with the media types that offer it, or
+/// `None` for content that is no value: its display text with its condition
+/// and its assumptions, each on a line of its own. Only a value without them
+/// whose text can go into a line of input is offered as mathematics too.
+fn value_copy(content: &Content) -> Option<(String, Vec<String>)> {
+    let text = content.copied_text().filter(|text| !text.is_empty())?;
+    let types = if content.input_text() == Some(&*text) && read_back(&text).is_ok() {
+        vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
+    } else {
+        vec![MIME_TEXT_PLAIN.to_owned()]
+    };
+    Some((text.into_owned(), types))
 }
 
 /// The texts of the message catalog of `locale`, each with the English text

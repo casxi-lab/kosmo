@@ -50,7 +50,7 @@ fn each_content_has_its_head() {
             "value (source 1, settings 3): -2/3 + t^2",
             "state (source 1, settings 3): NotConverged",
             "error (source 1, settings 3): Syntax on the whole line",
-            "internal error (source 1, settings 3): the output line is not a value, state or error line",
+            "internal error (source 1, settings 3): the output line is of an unknown kind",
         ]
     );
 }
@@ -145,6 +145,11 @@ fn every_kind_has_the_name_of_kalyx() {
         ErrorKind::NotPolynomial,
         ErrorKind::Unsupported,
         ErrorKind::Internal,
+        ErrorKind::OutsideDomain,
+        ErrorKind::VariableMismatch,
+        ErrorKind::InvalidInterval,
+        ErrorKind::ContradictoryAssumptions,
+        ErrorKind::InvalidBinding,
         ErrorKind::Other("Later".to_string()),
     ];
     let names: Vec<&str> = kinds.iter().map(ErrorKind::name).collect();
@@ -161,6 +166,11 @@ fn every_kind_has_the_name_of_kalyx() {
             "NotPolynomial",
             "Unsupported",
             "Internal",
+            "OutsideDomain",
+            "VariableMismatch",
+            "InvalidInterval",
+            "ContradictoryAssumptions",
+            "InvalidBinding",
             "Later",
         ]
     );
@@ -237,6 +247,18 @@ fn an_unreadable_line_says_why() {
                 expected: 11,
             },
             "the output line has 1 field; an error line has 11",
+        ),
+        (
+            Unreadable::FieldCount {
+                kind: LineKind::Answer,
+                found: 7,
+                expected: 8,
+            },
+            "the output line has 7 fields; an answer line has 8",
+        ),
+        (
+            Unreadable::UnknownValueKind,
+            "the value of the output line is of an unknown kind",
         ),
         (
             Unreadable::Malformed,
@@ -389,4 +411,186 @@ fn the_rendering_is_the_rendering_within_the_bound_of_the_model() {
             );
         }
     }
+}
+
+/// An answer of the kind `function-value` with the texts `text`,
+/// `condition` and `assumptions`.
+fn answer(text: &str, condition: Option<&str>, assumptions: Option<&str>) -> DisplayItem {
+    item(Content::Answer(Answer {
+        kind: ValueKind::FunctionValue,
+        text: text.to_string(),
+        condition: condition.map(str::to_string),
+        assumptions: assumptions.map(str::to_string),
+    }))
+}
+
+#[test]
+fn a_condition_and_assumptions_follow_on_lines_of_their_own() {
+    let both = answer("log(x)", Some("x != 0"), Some("x: positive"));
+    assert_eq!(
+        both.lines(Freshness::Stale),
+        [
+            "function-value (source 1, settings 3, stale): log(x)",
+            "condition (source 1, settings 3, stale): x != 0",
+            "assumptions (source 1, settings 3, stale): x: positive",
+        ]
+    );
+    let assumptions = answer("log(x)", None, Some("x: positive"));
+    let lines = assumptions.lines(Freshness::Current);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1], "assumptions (source 1, settings 3): x: positive");
+    // Any other item is the line that `render` gives.
+    for one in [
+        answer("log(x)", None, None),
+        item(Content::Value("1/2".to_string())),
+        item(Content::State("Undecided".to_string())),
+        error(ErrorKind::Syntax, Place::Line),
+        item(Content::Unreadable(Unreadable::NotUtf8)),
+    ] {
+        assert_eq!(
+            one.lines(Freshness::Current),
+            [one.render(Freshness::Current)]
+        );
+        assert!(one.details_within(Freshness::Current, 100).is_empty());
+    }
+}
+
+#[test]
+fn the_lines_of_an_item_share_their_bound() {
+    // The texts of 6, 10 and 30 bytes within the bound, and how many bytes
+    // of each are shown.
+    let texts = ["a".repeat(6), "b".repeat(10), "c".repeat(30)];
+    let item = answer(&texts[0], Some(&texts[1]), Some(&texts[2]));
+    for (bound, shown) in [
+        (0, [0, 0, 0]),
+        (1, [0, 0, 1]),
+        (15, [5, 5, 5]),
+        (20, [6, 7, 7]),
+        (30, [6, 10, 14]),
+        (45, [6, 10, 29]),
+        (46, [6, 10, 30]),
+        (usize::MAX, [6, 10, 30]),
+    ] {
+        let lines = item.lines_within(Freshness::Current, bound);
+        for ((line, text), shown) in lines.iter().zip(&texts).zip(shown) {
+            let (_, after) = line.split_once("): ").unwrap();
+            let cut = if shown == text.len() {
+                String::new()
+            } else {
+                format!(" ... ({} bytes)", text.len())
+            };
+            assert_eq!(after, format!("{}{cut}", &text[..shown]), "within {bound}");
+        }
+        let first = shown[0];
+        assert_eq!(
+            lines[1..],
+            item.details_within(Freshness::Current, bound - first)
+        );
+    }
+}
+
+#[test]
+fn a_long_value_does_not_push_out_its_condition() {
+    let long = "1".repeat(MAX_DISPLAY_BYTES);
+    let item = answer(&long, Some("x != 0"), None);
+    let lines = item.lines(Freshness::Current);
+    assert!(lines[0].ends_with(" ... (65536 bytes)"));
+    assert_eq!(lines[1], "condition (source 1, settings 3): x != 0");
+}
+
+#[test]
+fn an_error_in_an_operand_ends_with_its_location() {
+    let location = Location {
+        operand: 0,
+        frames: vec![Frame {
+            name: "ineq".to_string(),
+            operand: 0,
+        }],
+    };
+    assert!(location.is_input());
+    let inside = |location: &Location, place| {
+        item(Content::ErrorAt {
+            kind: ErrorKind::OutsideDomain,
+            location: location.clone(),
+            place,
+        })
+        .render(Freshness::Current)
+    };
+    assert_eq!(
+        inside(&location, TextPlace::Input(items(2..5))),
+        "error (source 1, settings 3): OutsideDomain at items 2..5 (location 0>ineq#0)"
+    );
+    let operand = Location {
+        operand: 2,
+        frames: Vec::new(),
+    };
+    assert!(!operand.is_input());
+    assert_eq!(
+        inside(&operand, TextPlace::Operand(Some(0..4))),
+        "error (source 1, settings 3): OutsideDomain at bytes 0..4 (location 2)"
+    );
+    assert_eq!(
+        inside(&operand, TextPlace::Operand(None)),
+        "error (source 1, settings 3): OutsideDomain (location 2)"
+    );
+}
+
+#[test]
+fn a_copy_of_a_value_takes_its_condition_along_and_an_input_does_not() {
+    let content = |item: DisplayItem| item.content;
+    let whole = content(answer("log(x)", Some("x != 0"), Some("x: real")));
+    assert_eq!(
+        whole.copied_text().as_deref(),
+        Some("log(x)\ncondition: x != 0\nassumptions: x: real")
+    );
+    assert_eq!(whole.input_text(), Some("log(x)"));
+    let plain = content(answer("sin(x)", None, None));
+    assert_eq!(plain.copied_text().as_deref(), Some("sin(x)"));
+    let value = Content::Value("1/2".to_string());
+    assert_eq!(value.copied_text().as_deref(), Some("1/2"));
+    assert_eq!(value.input_text(), Some("1/2"));
+
+    // A factorization is copied, but it is no input although its text is an
+    // expression.
+    let factors = Content::Answer(Answer {
+        kind: ValueKind::Factorization,
+        text: "(-1 + x)*(1 + x)".to_string(),
+        condition: None,
+        assumptions: None,
+    });
+    assert_eq!(factors.copied_text().as_deref(), Some("(-1 + x)*(1 + x)"));
+    assert_eq!(factors.input_text(), None);
+    for none in [
+        Content::State("Undecided".to_string()),
+        content(error(ErrorKind::Syntax, Place::Line)),
+        Content::Unreadable(Unreadable::NotUtf8),
+    ] {
+        assert_eq!((none.copied_text(), none.input_text()), (None, None));
+    }
+}
+
+#[test]
+fn seven_kinds_of_values_can_be_read_back() {
+    let readable: Vec<(&str, &str)> = ValueKind::ALL
+        .into_iter()
+        .filter_map(|kind| Some((kind.name(), kind.start_symbol()?)))
+        .collect();
+    assert_eq!(
+        readable,
+        [
+            ("term", "input"),
+            ("function-value", "input"),
+            ("real-algebraic", "input"),
+            ("complex-algebraic", "input"),
+            ("real-set", "set_input"),
+            ("number-field", "field_input"),
+            ("field-element", "element_input"),
+        ]
+    );
+    let inputs = ValueKind::ALL.into_iter().filter(|kind| kind.is_input());
+    assert_eq!(inputs.count(), 4);
+    for kind in ValueKind::ALL {
+        assert_eq!(ValueKind::from_name(kind.name()), Some(kind));
+    }
+    assert_eq!(ValueKind::from_name("Roots"), None);
 }

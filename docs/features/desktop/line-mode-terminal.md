@@ -25,7 +25,7 @@ Start the terminal from the repository root with:
 cargo run --quiet --locked --manifest-path desktop/Cargo.toml -p kosmo
 ```
 
-Type a line and press Enter, and the answer follows on the next line. End
+Type a line and press Enter, and the answer follows on the next lines. End
 the input, with Ctrl-D on most hosts, or type `:quit` to leave. Lines that
 come through a pipe run the same way:
 
@@ -161,6 +161,10 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   line: ` at items a..b`, ` at position i` or ` on the whole line`. A result
   is current when the terminal writes it, because the line is cleared only
   afterwards; a result that is not would be marked `, stale`.
+- A value that holds only under a condition is followed by a line for it,
+  such as `condition (source 6, settings 0): x != 0`, and so is one that was
+  computed under assumptions, as [what a result
+  shows](../math/formula-conversion.md#what-a-result-shows) describes.
 - A job whose deadline passed before its request ran writes
   `error (source S, settings T): DeadlineExceeded on the whole line`. The
   program sets no time limit, so only a caller of the library function that
@@ -172,7 +176,8 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
 - `:history` writes `job <n>: <line> => <result>` for each entry: `<n>`
   counts the jobs of the session from 1, `<line>` is the expression for an
   evaluation and `:<operation> <variable> <expression>` otherwise, and
-  `<result>` is the line that was written for it. The history is the
+  `<result>` is the line that was written for it. A second and a third line
+  that were written for it follow, each after `job <n>: `. The history is the
   Scratchpad's own: the last 32 submissions, in memory.
 - Every character outside the bytes 0x20 to 0x7E is written as `\u{h}`, with
   `h` its code point in lower-case hexadecimal, so standard output holds only
@@ -323,8 +328,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
   result of an older version; the [Scratchpad](../framework/scratchpad.md)
   and the [job layer](../framework/job-layer.md) describe how those are
   handled.
-- It shows results only as one line of linear text; two-dimensional display
-  is planned.
+- It shows results only as linear text; two-dimensional display is planned.
 - A line holds at most 4,096 bytes. The history holds the last 32
   submissions, only in memory, and is lost when the program exits. The
   syntax has no command that reuses an input or a result of the history.
@@ -432,14 +436,17 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `line::tests::a_line_of_the_limit_is_read_and_one_byte_more_is_too_long`,
    `line::tests::a_line_without_a_line_feed_beyond_the_limit_never_grows_the_buffer_past_it`,
    `line::tests::an_interrupted_read_is_retried_and_another_error_is_returned`.
-8. Results and errors are written as the display model renders them, with
-   their source and settings versions and the place of an error, and a job
+8. Results and errors are written as the display model writes them, with
+   their source and settings versions and the place of an error, and with the
+   condition and the assumptions of a value on lines of their own, also in
+   the history; and a job
    whose deadline passed before its request ran writes `DeadlineExceeded`
    on the whole line; any other job without an output line writes an
    internal error with its versions and the reason; a job without a
    terminal state writes an internal error without versions, and the same
    in the history. Tests: `tests/terminal.rs`:
    `an_error_with_a_span_is_written_with_its_items`,
+   `a_condition_and_assumptions_are_written_on_lines_of_their_own`,
    `a_job_past_its_deadline_writes_deadline_exceeded`,
    `jobs_that_end_without_a_line_write_an_internal_error_with_their_versions`,
    `a_job_without_a_terminal_state_writes_the_same_internal_error_in_the_history`.

@@ -214,8 +214,9 @@ own constraint.
 ## Math controls
 
 The tokens are named as in the table of the [basic controls](#basic-controls).
-The linear text is the value of the accessibility node, the content of the
-control as one line of text.
+The linear text is the value of the accessibility node: the content of the
+control as text, on one line but for a result with a condition, assumptions or
+an explanation.
 
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
@@ -294,30 +295,43 @@ of `kosmo-math-model`. The view takes nothing else: the slot has judged the
 result against the region's versions, and the view reads neither the
 versions nor the line being edited.
 
-The view shows the item's rendering as the display model writes it, one
-line of text:
+The view shows the lines of the item as the display model writes them, one
+for the value, the state or the error and then one each for the condition and
+the assumptions of a value that has them:
 
 ```text
 <head> (source S, settings T[, stale]): <text>
 ```
 
-- The head is `value`, `state` or `error`, or `internal error` for an
-  output line of kalyx that could not be read. `S` and `T` are the source
-  and settings versions of the request; the context version is not
-  written. `, stale` marks a stale result.
+- The head is `value`, `state` or `error`, the name of the kind of any other
+  value, such as `roots`, or `internal error` for an output line of kalyx
+  that could not be read; and `condition` or `assumptions` for the lines
+  below a value. [What a result
+  shows](../math/formula-conversion.md#what-a-result-shows) lists them all.
+  `S` and `T` are the source and settings versions of the request; the
+  context version is not written. `, stale` marks a stale result.
 - The text of a value is its display text as kalyx writes it, and the text
   of a state its name. The text of an error is the name of its kind, with
   the limit, the value allowed and the amount for a `ResourceLimit`, and
-  then its place: ` at items a..b`, ` at position i` or
-  ` on the whole line`; kalyx's message is not shown. The text of an
+  then its place, such as ` at items a..b`, as [output
+  lines](../math/formula-conversion.md#output-lines) describes; kalyx's
+  message is not shown. The text of an
   output line that could not be read says why, in English.
-- The text after the colon is bounded by `MAX_VIEW_BYTES`, 4,096 bytes: a
-  longer text keeps its longest beginning that ends on a UTF-8 character
-  boundary within 4,096 bytes, followed by ` ... (L bytes)` with its length
-  `L`, as `DisplayItem::render_within` renders it; the bound applies to the
-  result's own text before escaping, and `L` is its length. The display
-  model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text, which
-  `DisplayItem::render` shows, as the [line-mode
+- `ResultView::explained(text)` adds a last line below an error of the kinds
+  that `explanation_of` explains, such as `OutsideDomain`: `text` gives the
+  text of the message in the language of the interface. Any other result
+  stays as it is.
+- The texts after the colons are bounded by `MAX_VIEW_BYTES`, 4,096 bytes,
+  together. Each may take an equal part, and what a short one leaves goes to
+  the longer ones. A text longer than its part keeps its longest beginning
+  that ends on a UTF-8 character boundary within it, followed by
+  ` ... (L bytes)` with its length `L`, as `DisplayItem::lines_within` writes
+  it, so the condition of a long value is always among the lines. The bound
+  applies to the result's own texts before escaping, and `L` is their length.
+  It bounds bytes and not height: a view that is taller than its room is cut
+  off at the bottom, where the condition is.
+  The display model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text,
+  which `DisplayItem::lines` shows, as the [line-mode
   terminal](../desktop/line-mode-terminal.md#output) does; the view shows
   fewer so that every glyph of a result fits one display list.
 - Every character outside 0x20 to 0x7E is written as `\u{h}`, its code
@@ -538,8 +552,14 @@ clock.
     state in `ColorToken::Text`, of a current error and an output line that
     could not be read in `ColorToken::Error`, and of a stale value and a
     stale error in `ColorToken::TextSecondary`, as one run of one glyph for
-    each character. Test: `kosmo-math-controls` `tests/result_view.rs`:
-    `each_result_shows_its_rendering_in_the_colour_token_of_its_kind`.
+    each character. A condition and assumptions are shown on lines of their
+    own below the value, and an error with an explanation shows it in the
+    language of the interface. Tests: `kosmo-math-controls`
+    `tests/result_view.rs`:
+    `each_result_shows_its_rendering_in_the_colour_token_of_its_kind`,
+    `a_condition_and_assumptions_are_shown_below_the_value`,
+    `each_error_with_an_explanation_shows_it_in_both_languages`,
+    `the_table_of_explained_errors_is_that_of_the_catalogs`.
 12. The drawings of the result view over the current value `1/2`, over the
     current division by zero at the items 3..6 and over the value `1/2`
     stale after a change of the settings version match their goldens byte
@@ -559,7 +579,8 @@ clock.
     the drawing pass, in at most 4,146 glyphs, and the accessibility value
     is the text shown. A rendering within a bound cuts on a character
     boundary and states the length, and the rendering of the display model
-    is the rendering within its own bound. Tests: `kosmo-math-controls`
+    is the rendering within its own bound. A value, its condition and its
+    assumptions share the bound. Tests: `kosmo-math-controls`
     `tests/result_view.rs`:
     `a_long_result_is_cut_at_the_bound_of_the_view_and_states_its_length`;
     `kosmo-math-model` `display::tests::`
@@ -567,7 +588,9 @@ clock.
     `a_rendering_within_a_bound_cuts_longer_text_and_states_its_length`,
     `a_rendering_within_a_bound_cuts_text_one_byte_longer_than_it`,
     `a_rendering_within_a_bound_cuts_on_a_character_boundary`,
-    `the_rendering_is_the_rendering_within_the_bound_of_the_model`.
+    `the_rendering_is_the_rendering_within_the_bound_of_the_model`,
+    `the_lines_of_an_item_share_their_bound`,
+    `a_long_value_does_not_push_out_its_condition`.
 14. The name of a parameter with U+0085 and U+202E shows as `\u{85}` and
     `\u{202e}`, and the text that the view lays out holds no character
     outside 0x20 to 0x7E. Tests: `kosmo-math-controls`

@@ -216,10 +216,14 @@ of a line of the entry of job `id` at the cursor of the current line,
 replacing the selection if there is one. `Part::Input` takes the range from
 the entry's input; `Part::Result` takes it from the entry's value, whose
 display text is read back into a line of its own when it is reused, as
-[reading back](../math/formula-conversion.md#reading-back) describes. Any
-range of either line can be reused, not only one that forms an operand. The
-copy gets brackets where [fragment
-insertion](../math/one-line-editing.md#editing-operations) gives them.
+[reading back](../math/formula-conversion.md#reading-back) describes. The
+kind of the value comes first: the text of an expression or an algebraic
+number is read back, the roots of a polynomial or its factors never are. The
+text must then read as a complete line. The condition and the assumptions of a
+value are no part of its text and do not come along. Any range of either line
+can be reused, not only one that forms an operand. The copy gets brackets
+where [fragment insertion](../math/one-line-editing.md#editing-operations)
+gives them.
 
 | Entry | Reused | Line before | Line after | Linear text |
 | --- | --- | --- | --- | --- |
@@ -244,6 +248,7 @@ its cursor, its selection and its source version stay as they were:
 | `Error` | The result is an error |
 | `State` | The result is a state |
 | `Unreadable` | The result's output line could not be read, or holds a kind of content that this version cannot reuse |
+| `NotInput` | The value is of a kind whose text does not go into a line, such as `roots`, by [its kind](../math/formula-conversion.md#value-kinds) |
 | `NotReadBack` | The value's display text does not read back into a line, such as one longer than the 4,096 bytes of one insertion |
 | `Rejected` | The current line rejected the copy, such as past its 4,096 items, or the range runs backwards or past the reused line |
 
@@ -292,9 +297,10 @@ history and of reuse, and finds them unchanged.
 - The variable of a submission holds at most 4,096 bytes.
 - Only a value can be reused as a result, and only when its display text
   fits one insertion of 4,096 bytes and its brackets and unary minus signs
-  nest at most 64 deep. Such a value of kalyx 0.2.0 reads back as the same
-  term. A later kalyx version is checked again when kosmo moves to it, as
-  [formula conversion](../math/formula-conversion.md#limits) describes.
+  nest at most 64 deep. The value of an expression that kalyx 0.2.0 computed
+  then reads back as the same term. A later kalyx version is checked again
+  when kosmo moves to it, as [formula
+  conversion](../math/formula-conversion.md#limits) describes.
 - The history keeps the last 32 submissions and evicts older ones without
   asking. It is lost when the Scratchpad is dropped.
 
@@ -375,11 +381,14 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    version by exactly 1. Tests: `tests/reuse.rs`:
    `editing_after_reuse_changes_no_entry`,
    `reuse_increases_the_source_version_by_one`.
+   The condition of a value stays with the entry. Test:
+   `reuse::tests::a_condition_does_not_come_along_with_the_text_of_a_value`.
 9. Each result that cannot be reused gives its own reason and changes
    neither the line nor its cursor, selection and source version. Tests:
    `tests/reuse.rs`: `results_that_cannot_be_reused_say_why_and_change_nothing`;
    `tests/with_kalyx.rs`: `a_value_longer_than_one_insertion_is_not_reused`;
    `reuse::tests::a_result_without_a_value_is_not_reused_and_says_why`,
+   `reuse::tests::the_kind_of_a_value_decides_whether_it_is_reused`,
    `reuse::tests::a_cancelled_job_has_no_line_to_reuse`,
    `reuse::tests::a_range_that_runs_backwards_or_past_the_line_is_rejected`,
    `reuse::tests::a_copy_that_the_line_cannot_hold_is_rejected`,

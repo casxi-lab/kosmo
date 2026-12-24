@@ -28,6 +28,11 @@ cmd.reuse_input = Eingabe übernehmen
 cmd.reuse_result = Ergebnis übernehmen
 dialog.ok = OK
 dialog.close = Schließen
+error.outside_domain = Eine Funktion oder die Operation ist für diese Eingabe nicht definiert
+error.variable_mismatch = Die Operanden passen nicht zusammen, etwa Elemente zweier Körper
+error.invalid_interval = Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind
+error.contradictory_assumptions = Die Annahmen widersprechen einander
+error.invalid_binding = Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert
 menu.calculator = Rechnermenü
 menu.clipboard = Zwischenablage
 menu.history_entry = Verlaufseintrag

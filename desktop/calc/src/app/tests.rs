@@ -1,6 +1,7 @@
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport, StopReason,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport, SerializeFailure,
+    StopReason,
 };
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
@@ -76,6 +77,12 @@ fn submit(
 /// A value line with the text `value`.
 fn value(text: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
     (OutcomeKind::Value, ErrorClass::NoError, "value", text)
+}
+
+/// An answer line with the fields `fields`: a kind of value, its text, its
+/// condition and its assumptions.
+fn answer(fields: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
+    (OutcomeKind::Value, ErrorClass::NoError, "answer", fields)
 }
 
 /// Takes the reports of `jobs` and delivers them to `app`.
@@ -265,6 +272,152 @@ fn jobs_that_end_without_a_result_read_as_in_the_terminal() {
     );
 }
 
+#[test]
+fn a_value_that_does_not_fit_the_limits_reads_as_in_the_terminal() {
+    // The request had a value, but its output line did not fit the limits
+    // of the job, so the job failed without a line.
+    let (mut app, mut jobs) = calculator();
+    app.pad.insert_text("1").unwrap();
+    let submission = app.submission().unwrap();
+    let report = RequestReport::new(
+        OutcomeKind::Value,
+        ErrorClass::Serialize(SerializeFailure::ResourceLimit),
+        None,
+        EchoedVersions::from(submission.versions()),
+    );
+    let plan = Plan::new().request(report);
+    jobs.layer_mut().controllable().plan(0, plan);
+    let id = jobs.submit(submission).unwrap();
+    app.receipt(Ok(id));
+    deliver(&mut app, &mut jobs);
+    assert_eq!(
+        app.record()[2..],
+        [
+            "result -",
+            "history 1",
+            "entry 1 job 1: eval 1 => internal error (source 1, settings 0): the result does not fit the limits of the job",
+        ]
+    );
+}
+
+#[test]
+fn a_condition_and_assumptions_are_shown_in_the_result_and_the_history() {
+    let (mut app, mut jobs) = calculator();
+    let conditioned = answer("function-value\tlog(x)\tx != 0\tx: real");
+    submit(&mut app, &mut jobs, "log(x)", conditioned, None);
+    deliver(&mut app, &mut jobs);
+    assert_eq!(
+        app.record()[2..],
+        [
+            "result function-value (source 1, settings 0): log(x)",
+            "result condition (source 1, settings 0): x != 0",
+            "result assumptions (source 1, settings 0): x: real",
+            "history 1",
+            "entry 1 job 1: eval log(x) => function-value (source 1, settings 0): log(x)",
+            "entry 1 condition (source 1, settings 0): x != 0",
+            "entry 1 assumptions (source 1, settings 0): x: real",
+        ]
+    );
+    // A condition that always holds is not shown.
+    let without = answer("roots\t[]\ttrue\t-");
+    submit(&mut app, &mut jobs, "x^2+1", without, None);
+    deliver(&mut app, &mut jobs);
+    let record = app.record();
+    assert_eq!(
+        record[2..5],
+        [
+            "result roots (source 3, settings 0): []",
+            "history 2",
+            "entry 1 job 2: eval x^2+1 => roots (source 3, settings 0): []",
+        ]
+    );
+}
+
+#[test]
+fn an_error_is_explained_below_the_result_in_the_language_of_the_interface() {
+    let (mut app, mut jobs) = calculator();
+    let error = (
+        OutcomeKind::Fault,
+        ErrorClass::Outcome,
+        "error",
+        "OutsideDomain\t0..6\t-\t-\t-\t-\tm",
+    );
+    submit(&mut app, &mut jobs, "log(0)", error, None);
+    deliver(&mut app, &mut jobs);
+    let shown = "error (source 1, settings 0): OutsideDomain at items 0..6";
+    for (locale, explanation) in [
+        (
+            Locale::En,
+            "A function or the operation is not defined for this input",
+        ),
+        (
+            Locale::De,
+            "Eine Funktion oder die Operation ist f\u{fc}r diese Eingabe nicht definiert",
+        ),
+    ] {
+        app.set_locale(locale);
+        assert_eq!(
+            app.record()[2..],
+            [
+                format!("result {shown}"),
+                format!("result {explanation}"),
+                "history 1".to_string(),
+                format!("entry 1 job 1: eval log(0) => {shown}"),
+            ]
+        );
+    }
+}
+
+/// The items and the commands of the one frame of `app` on the largest
+/// surface: the widest buffer, of four bytes per pixel, as high as the
+/// buffer limits allow, 8,192 by 2,048.
+fn largest_frame(app: &mut Calc) -> (usize, usize) {
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
+    let height = MAX_BUFFER_BYTES / 4 / MAX_BUFFER_SIDE;
+    let size = PixelSize::new(MAX_BUFFER_SIDE, height).unwrap();
+    let surface = SurfaceId::new(1);
+    let mut runtime = Runtime::new();
+    let output = runtime.round(app, Input::new(MonoTime::ZERO)).finish_with(
+        app,
+        LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
+    );
+    assert!(output.paint_errors.is_empty(), "{:?}", output.paint_errors);
+    let [(_, list, _)] = &output.frames[..] else {
+        panic!("one frame: {:?}", output.frames.len());
+    };
+    (list.items(), list.commands().len())
+}
+
+#[test]
+fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
+    let (mut app, mut jobs) = calculator();
+    let long = "1".repeat(20_000);
+    let fields = format!("function-value\t{long}\t{long} != 0\tx: real");
+    for _ in 0..MAX_SHOWN_ENTRIES {
+        submit(&mut app, &mut jobs, "x", answer(&fields), None);
+        deliver(&mut app, &mut jobs);
+    }
+    let record = app.record();
+    // The result has three lines and so has each entry.
+    assert_eq!(record.len(), 3 + 3 + 3 * MAX_SHOWN_ENTRIES);
+    let entries: Vec<&str> = record[6..].iter().map(String::as_str).collect();
+    for entry in entries.chunks(3) {
+        assert!(entry[0].contains(" => function-value ("), "{}", entry[0]);
+        assert!(entry[0].contains(" bytes)"), "{}", entry[0]);
+        assert!(entry[1].contains(" condition (source "), "{}", entry[1]);
+        assert!(entry[1].ends_with(" ... (20005 bytes)"), "{}", entry[1]);
+        assert!(entry[2].ends_with(": x: real"), "{}", entry[2]);
+        let shown: usize = entry.iter().map(|line| line.len()).sum();
+        assert!(
+            (MAX_ENTRY_BYTES..MAX_ENTRY_BYTES + 100).contains(&shown),
+            "{shown}"
+        );
+    }
+    let (items, commands) = largest_frame(&mut app);
+    assert!(items <= MAX_ITEMS, "{items} items");
+    assert!(commands <= MAX_COMMANDS, "{commands} commands");
+}
+
 /// The largest model's frame fits one display list: the history list
 /// shows its most entries, each cut at its bound, the result view its
 /// result at its bound, and the input line holds its most items with a
@@ -301,24 +454,7 @@ fn the_largest_frame_fits_one_display_list() {
     assert_eq!(record.len(), 4 + MAX_SHOWN_ENTRIES);
     assert!(record[2].len() > 14_000, "{}", record[2].len());
 
-    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
-    // The widest buffer, of four bytes per pixel, as high as the buffer
-    // limits allow: 8,192 by 2,048.
-    let height = MAX_BUFFER_BYTES / 4 / MAX_BUFFER_SIDE;
-    let size = PixelSize::new(MAX_BUFFER_SIDE, height).unwrap();
-    let surface = SurfaceId::new(1);
-    let mut runtime = Runtime::new();
-    let output = runtime
-        .round(&mut app, Input::new(MonoTime::ZERO))
-        .finish_with(
-            &app,
-            LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
-        );
-    assert!(output.paint_errors.is_empty(), "{:?}", output.paint_errors);
-    let [(_, list, _)] = &output.frames[..] else {
-        panic!("one frame: {:?}", output.frames.len());
-    };
-    let (items, commands) = (list.items(), list.commands().len());
+    let (items, commands) = largest_frame(&mut app);
     assert!(items <= MAX_ITEMS, "{items} items");
     assert!(commands <= MAX_COMMANDS, "{commands} commands");
     // Every control was drawn: the glyphs of the texts and the marks of the

@@ -329,11 +329,17 @@ impl CalcHarness {
     }
 
     fn submit_and_deliver_value(&mut self, expr: &str, value_text: &str) -> JobId {
+        self.submit_and_deliver(expr, "value", value_text)
+    }
+
+    /// Submits `expr`, whose job answers with a line of the kind `head` with
+    /// the fields `fields` after its versions.
+    fn submit_and_deliver(&mut self, expr: &str, head: &str, fields: &str) -> JobId {
         self.shell.app_mut().pad.clear().unwrap();
         self.shell.app_mut().pad.insert_text(expr).unwrap();
         let versions = self.shell.app().pad.versions();
         let line = format!(
-            "value\t{}\t{}\t{}\t{value_text}\n",
+            "{head}\t{}\t{}\t{}\t{fields}\n",
             versions.source.get(),
             versions.context.get(),
             versions.settings.get()
@@ -513,6 +519,56 @@ fn pair_03_result_view_to_formula() {
     );
     assert_eq!(h.shell.app_mut().pad.undo(), Ok(UndoOutcome::Applied));
     assert_eq!(h.shell.app().input().value(), "10+\u{25a1}");
+}
+
+#[test]
+fn a_copy_of_a_value_takes_its_condition_along() {
+    let mut h = CalcHarness::new();
+    let copied = |h: &mut CalcHarness| {
+        let math = h.platform.get_clipboard(h.main, MIME_KOSMO_MATH_V1);
+        let plain = h.platform.get_clipboard(h.main, MIME_TEXT_PLAIN);
+        let text = |data: Result<Option<ClipboardData>, PlatformError>| {
+            let bytes = data.expect("get clipboard")?.bytes;
+            Some(String::from_utf8(bytes).expect("UTF-8"))
+        };
+        (text(math), text(plain))
+    };
+    let whole = "log(x)\ncondition: x != 0\nassumptions: x: real";
+    let conditioned = "function-value\tlog(x)\tx != 0\tx: real";
+    h.submit_and_deliver("log(x)", "answer", conditioned);
+    assert!(h.shell.app().can_copy());
+    assert!(!h.shell.app().can_cut());
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), None);
+    // The text with its condition is no expression, so it is not offered as
+    // mathematics.
+    assert_eq!(copied(&mut h), (None, Some(whole.to_string())));
+
+    // The value of a kind that is no input is copied as text alone, also
+    // when its text is an expression.
+    let factors = "(-1 + x)*(1 + x)";
+    h.submit_and_deliver(
+        "x^2-1",
+        "answer",
+        &format!("factorization\t{factors}\t-\t-"),
+    );
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(copied(&mut h), (None, Some(factors.to_string())));
+
+    // An expression without a condition is mathematics as before.
+    h.submit_and_deliver("sin(x)", "answer", "function-value\tsin(x)\ttrue\t-");
+    h.press_char(h.main, 'c', 0x01);
+    let sine = Some("sin(x)".to_string());
+    assert_eq!(copied(&mut h), (sine.clone(), sine));
+
+    // The entries of the history give the same copies, the newest first.
+    h.shell.app_mut().pad.clear().unwrap();
+    for expected in ["sin(x)", factors, whole] {
+        h.press_char(h.main, ']', 0x01);
+        assert!(h.shell.app().focused_history_entry().is_some());
+        h.press_char(h.main, 'c', 0x01);
+        assert_eq!(copied(&mut h).1.as_deref(), Some(expected));
+    }
 }
 
 #[test]

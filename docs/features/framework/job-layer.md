@@ -188,8 +188,9 @@ under the same context.
   kalyx's `ErrorClass` of an error), the line's bytes as `serialize` wrote
   them, final line feed included, and the versions that the outcome echoed.
 - The job layer neither parses nor changes a line. The submitter reads the
-  value, state or error from it with `read_output_line` of
-  `kosmo-math-kalyx`, against the snapshot whose text it submitted.
+  value with its condition, the state or the error from it with
+  `read_output_line` of `kosmo-math-kalyx`, against the snapshot whose text it
+  submitted.
 
 ## Versions and echoes
 
@@ -272,7 +273,7 @@ computation jobs and the fields of kalyx's `Request`:
 | Cancel handle of the work item (`CancelHandle`, not in `JobRequest`) | Cancellation checkpoint | None | The runner makes and keeps a kalyx `CancelFlag` for each job, and the handle only sets it; within a request kalyx checks the flag at its charge points, between requests the runner checks it first |
 | `JobBackend::cancel(id)` and `SessionCancel::cancel_session` | Cancellation checkpoint | None | Set only after the job layer accepted the cancellation; a queued job is `cancelled` at once |
 | Reports `Started(id)` and `Finished(id, request reports, stop)` | Structured result or error | None | Exactly one `Finished` for each job a backend receives; the stop covers stops between requests and forced stops and CPU budgets within a request |
-| Request report: outcome kind, error class, line bytes | Structured result or error | None | Kinds `Value`, `State`, `Fault`, `ResourceLimit`, `Cancelled`, `DeadlineExceeded`; the classes include a failed `serialize`; the submitter reads the value, state or error from the line with `read_output_line` |
+| Request report: outcome kind, error class, line bytes | Structured result or error | None | Kinds `Value`, `State`, `Fault`, `ResourceLimit`, `Cancelled`, `DeadlineExceeded`; the classes include a failed `serialize`; the submitter reads the value with its condition, the state or the error from the line with `read_output_line` |
 | Echoed versions of a request report | Input or context version | None: the echo of `Outcome`, fields 2 to 4 of the line | The runner takes them from `Outcome`; the job layer checks them, and an echo that differs fails the job outside `cancel_requested`, marked as an internal error |
 | Terminal record: state, stop, delivered lines, echoed versions, forced mark | Structured result or error | None | Five stop reasons; the forced mark follows from the stop |
 | Line bytes, a `Vec<u8>` that moves with its report | Temporary and result memory ownership; result ownership | None | Nothing is shared; kalyx terms, `Outcome` and `Context` stay on the worker thread, and delivered lines belong to the submitter; pending line bytes are at most 8 × 4 × the largest of 65,536 and every request's `max_output_bytes` |
