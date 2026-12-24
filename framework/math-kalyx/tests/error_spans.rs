@@ -147,6 +147,58 @@ fn reserved_names_and_calls_map_to_their_writing() -> Checked {
 }
 
 #[test]
+fn errors_in_calls_with_several_arguments_map_to_their_writing() -> Checked {
+    let lines = [
+        format!("error\t0\t0\t0\tDivisionByZero\t11..14{DIVISION_BY_ZERO}"),
+        format!("error\t0\t0\t0\tDivisionByZero\t18..21{DIVISION_BY_ZERO}"),
+        format!("error\t0\t0\t0\tDivisionByZero\t10..13{DIVISION_BY_ZERO}"),
+    ];
+    check_typed(&[
+        // The second argument, after a number that conversion lengthens.
+        Case {
+            line: "rootn(.5, 1/0)",
+            text: Some("rootn(0.5, 1/0)"),
+            error_line: &lines[0],
+            expected: Expected::Items(10..13),
+        },
+        // The value of a binding, and a side of a comparison.
+        Case {
+            line: "substitute(x, x = 1/0)",
+            text: Some("substitute(x, x = 1/0)"),
+            error_line: &lines[1],
+            expected: Expected::Items(18..21),
+        },
+        Case {
+            line: "piecewise(1/0 > 1, 1, 2)",
+            text: Some("piecewise(1/0 > 1, 1, 2)"),
+            error_line: &lines[2],
+            expected: Expected::Items(10..13),
+        },
+        // A call without a value: all of it.
+        Case {
+            line: "derivative(x^2, x, -1)",
+            text: Some("derivative(x^2, x, -1)"),
+            error_line: "error\t0\t0\t0\tOutsideDomain\t0..22\t-\t-\t-\t-\tthe order of `derivative` must be a non-negative integer",
+            expected: Expected::Items(0..22),
+        },
+        // What kosmo leaves to kalyx: a function that it does not know, and
+        // a reserved name on the left of a binding.
+        Case {
+            line: "1+f(x, y)",
+            text: Some("1+f(x, y)"),
+            error_line: "error\t0\t0\t0\tSyntax\t2..3\t-\t-\t-\t-\tunknown function",
+            expected: Expected::Items(2..3),
+        },
+        Case {
+            line: "substitute(x, pi = 1)",
+            text: Some("substitute(x, pi = 1)"),
+            error_line: "error\t0\t0\t0\tUnsupported\t14..16\t-\t-\t-\t-\tthe name is reserved and cannot be used as a symbol",
+            expected: Expected::Items(14..16),
+        },
+    ])
+}
+
+#[test]
 fn spans_over_normalized_numbers_cover_all_their_items() -> Checked {
     let lines = [
         format!("error\t0\t0\t0\tDivisionByZero\t4..7{DIVISION_BY_ZERO}"),

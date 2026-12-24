@@ -68,6 +68,8 @@ fn each_hole_is_written_as_a_white_square_in_the_value() -> Checked {
         ("+", "\u{25a1}+\u{25a1}"),
         ("(", "(\u{25a1}\u{25a1}"),
         ("2x", "2\u{25a1}x"),
+        ("rootn(8)", "rootn(8\u{25a1})"),
+        ("piecewise(x,1,2)", "piecewise(x\u{25a1},1,2)"),
         ("", "\u{25a1}"),
     ] {
         let (_, _, found) = node_over(text)?;

@@ -98,13 +98,26 @@ fn the_kind_of_a_value_decides_whether_it_is_reused() -> Checked {
         ]
     );
 
-    // The text of such a value need not be one that a line can hold.
-    let (mut root, id) = delivered(&mut jobs, "1", |versions| {
-        answer(versions, "real-algebraic\troot(-2 + x^2, 1)\t-\t-")
+    // An algebraic number is written as a call of two arguments.
+    for (kind, text) in [
+        ("real-algebraic", "root(-2 + x^2, 1)"),
+        ("complex-algebraic", "croot(3 - 2*x + x^2, 1)"),
+    ] {
+        let (mut root, id) = delivered(&mut jobs, "1", |versions| {
+            answer(versions, &format!("{kind}\t{text}\t-\t-"))
+        })?;
+        root.clear()?;
+        root.reuse(id, Part::Result, 0..text.len())?;
+        assert_eq!(convert(&root.line().snapshot())?, text);
+    }
+
+    // The kind alone is not enough: the text must read as a complete line.
+    let (mut open, id) = delivered(&mut jobs, "1", |versions| {
+        answer(versions, "real-algebraic\troot(-2 + x^2)\t-\t-")
     })?;
     assert!(matches!(
-        refused(&mut root, id, Part::Result, 0..1)?,
-        NotReused::NotReadBack(_)
+        refused(&mut open, id, Part::Result, 0..1)?,
+        NotReused::NotReadBack(NotReusable::NotComplete(_))
     ));
 
     // An error inside the request is an error too.
@@ -250,6 +263,22 @@ fn a_copy_replaces_the_selection_and_an_empty_one_without_a_selection_changes_no
     pad.reuse(id, Part::Input, 2..2)?;
     pad.reuse(id, Part::Result, 5..5)?;
     assert_eq!(pad, before);
+    Ok(())
+}
+
+#[test]
+fn a_result_with_a_call_of_two_arguments_is_reused() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let (mut pad, id) = delivered(&mut jobs, "x", |versions| {
+        value(versions, "1 + rootn(2, 3)")
+    })?;
+    // All of the value takes brackets after `2*`, and the call none.
+    for (items, expected) in [(0..15, "2*(1 + rootn(2, 3))"), (4..15, "2*rootn(2, 3)")] {
+        pad.clear()?;
+        pad.insert_text("2*")?;
+        pad.reuse(id, Part::Result, items)?;
+        assert_eq!(convert(&pad.line().snapshot())?, expected);
+    }
     Ok(())
 }
 

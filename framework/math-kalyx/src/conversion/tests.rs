@@ -30,6 +30,7 @@ fn numbers_with_a_point_at_either_end_are_normalized() {
         ("12", "12"),
         ("0.25", "0.25"),
         ("-.5^2.", "-0.5^2"),
+        ("rootn(.5,2.)", "rootn(0.5,2)"),
     ] {
         assert_eq!(convert(&snapshot(line)), Ok(text.to_string()), "{line}");
     }
@@ -43,6 +44,10 @@ fn everything_but_numbers_is_written_as_typed() {
         "--2",
         "(1+2)*3",
         "Pi*e*diff",
+        "rootn( 8 ,3)",
+        "piecewise(and(x>=0, x != 1), x, -x)",
+        "derivative(sin(x), x, 2)",
+        "substitute(x+y, x = 1, y=2)",
     ] {
         assert_eq!(convert(&snapshot(line)), Ok(line.to_string()), "{line}");
     }
@@ -73,6 +78,8 @@ fn invalid_lines_give_their_invalid_part_and_no_text() {
         ("1.2.3", InvalidKind::MalformedNumber, 0..5),
         ("1)", InvalidKind::SurplusRightBracket, 1..2),
         ("x+.", InvalidKind::MalformedNumber, 2..3),
+        ("x > 0", InvalidKind::MisplacedCondition, 2..3),
+        ("sin(x, y)", InvalidKind::SurplusComma, 5..6),
     ] {
         match convert(&snapshot(line)) {
             Err(NotConverted::Invalid(invalid)) => {
@@ -118,6 +125,7 @@ fn the_pieces_cover_every_item_and_byte_in_order() {
         ".5+1./0",
         "x^.5",
         "2/0.",
+        "piecewise(x>=.5, 1.,!= = )",
         " (1. +  .25) * f (x) ",
         "1.2.3)",
         "..5.",

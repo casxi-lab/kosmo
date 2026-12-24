@@ -269,8 +269,7 @@ fn only_what_says_nothing_is_left_out() -> Checked {
 
 #[test]
 fn the_kinds_of_errors_that_kalyx_added_have_names() -> Checked {
-    // Computed. The line `Icc(2+1)` stands for the interval, whose comma
-    // cannot be typed.
+    // Computed.
     let set = |binding| {
         Request::new("msubs", "", "x+y")
             .with_operand("variables", "x, y")
@@ -286,7 +285,7 @@ fn the_kinds_of_errors_that_kalyx_added_have_names() -> Checked {
         ),
         (
             Request::new("interval", "", "Icc(2,1)"),
-            "Icc(2+1)",
+            "Icc(2,1)",
             ErrorKind::InvalidInterval,
             "InvalidInterval at items 0..8",
         ),
@@ -326,9 +325,8 @@ fn the_kinds_of_errors_that_kalyx_added_have_names() -> Checked {
 #[test]
 fn an_error_inside_a_request_says_where_it_is() -> Checked {
     // Computed: the only operation of one operand that runs another inside
-    // itself. The line `log(0) + 0` stands for the relation, which cannot be
-    // typed.
-    let item = computed(&Request::new("rel-not", "x", "log(0) > 0"), "log(0) + 0")?;
+    // itself.
+    let item = computed(&Request::new("rel-not", "x", "log(0) > 0"), "log(0) > 0")?;
     assert_eq!(
         text(&item),
         "error (source 0, settings 0): OutsideDomain at items 0..6 (location 0>ineq#0)"

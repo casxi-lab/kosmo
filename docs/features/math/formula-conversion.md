@@ -39,7 +39,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-kalyx
 
 Only a complete line is converted. An incomplete line gives its holes and an
 invalid line its first invalid part, as
-[holes and completeness](one-line-editing.md#holes-and-completeness)
+[reading a line](one-line-editing.md#reading-a-line)
 describes, and neither gives any text, so nothing is computed from them.
 
 The linear text of a complete line is its characters as you typed them,
@@ -53,6 +53,7 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | `.5+1.` | `0.5+1` |
 | `x^.5` | `x^0.5` |
 | `2*(x+1)`, after inserting the line `x+1` after `2*` | `2*(x+1)` |
+| `piecewise(x >= .5, x, 1.)` | `piecewise(x >= 0.5, x, 1)` |
 | `pi(x)` | `pi(x)` |
 
 - Names are split as text: letters, digits and `_` that follow a letter or
@@ -60,22 +61,29 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
   case-sensitive, and `Pi`, `ii`, `pi2`, `e` and command words such as `diff`
   are ordinary names.
 - Calls, a name followed by a bracket with spaces allowed between, and the
-  reserved names `pi`, `i` and `undefined` are written as typed. kalyx 0.2.0
-  reads `pi` and `i` as constants, and calls of `sin`, `cos`, `tan`, `asin`,
-  `acos`, `atan`, `exp`, `log`, `sqrt` and `abs`, its functions of one
-  argument, as these functions. A call of a name that it does not know is a
-  syntax error with the range of the name alone, and so is a reserved name
-  before a bracket, as in `pi(x)`. The names `rootn`, `root`, `croot`,
-  `piecewise`, `derivative` and `substitute` take several arguments, and a
-  line holds no comma, so a call of one of them is a syntax error too.
-  `undefined` has no value: evaluating it is an error outside the domain,
-  with the range of the name.
+  reserved names `pi`, `i` and `undefined` are written as typed. The table
+  below says what kalyx reads and what kosmo judges itself before it submits
+  a line.
 - A complete line holds no juxtaposition such as `2x`, no unary plus and only
-  ASCII characters, so apart from the calls that are syntax errors its text
-  uses only the grammar of kalyx 0.2.0, and kalyx reads it with the
-  precedence and associativity that the editing structure reads: `1+2*3` is
+  ASCII characters. So its text uses only the grammar of kalyx 0.2.0, apart
+  from a call of a name that kalyx does not know and a reserved name in the
+  place of a variable, as in `derivative(x, pi, 1)`, which kalyx reports as
+  unsupported. kalyx reads the text with the precedence and associativity that
+  the editing structure reads: `1+2*3` is
   7, `2^3^2` is 512, `-2^2` is $-4$, `2^-1^2` is $1/2$ and `-2^2 + 2^3^2` is
   508.
+
+### What a line can say to kalyx
+
+| Subject | Rule | Tests |
+| --- | --- | --- |
+| Applicable version | kalyx 0.2.0, the version that `framework/Cargo.lock` locks. A later version is checked against every row of this table, and its functions against the heads that kosmo knows | `tests/replay.rs`: `each_input_gives_the_frozen_output_or_a_listed_difference`; `tests/typed_lines.rs`: `the_heads_were_checked_against_the_locked_kalyx` |
+| Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo itself finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `each_head_takes_the_arguments_that_kalyx_takes`, `a_head_stands_only_where_kalyx_takes_it`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
+| Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
+
+kalyx reads more than an expression in some places: an operation can take a
+condition as its input, and the names `true` and `false` are truth values there.
+In the place of a value they are ordinary names for kosmo and kalyx alike.
 
 ## Error ranges
 
@@ -240,13 +248,12 @@ The display text of a value is read back by typing it into a new line as one
 insertion. When that line is complete, its snapshot is returned, and a copy
 of it can be inserted into the line you are editing, with brackets where
 fragment insertion adds them. Its linear text is the display text itself, and
-kalyx 0.2.0 reads it as the same term.
+kalyx 0.2.0 reads it as the same value.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text
-longer than the 4,096 bytes of one insertion, one that holds a comma, as
-`root(-1 - 2*x + x^2, 1)` does, or one whose brackets and unary minus signs
-nest more than 64 deep. Nothing is inserted anywhere.
+longer than the 4,096 bytes of one insertion, or one whose brackets and unary
+minus signs nest more than 64 deep. Nothing is inserted anywhere.
 
 ## Limits
 
@@ -315,7 +322,9 @@ are in `xtask/src/layout/tests.rs`.
    `a_number_before_a_name_misses_an_operator`,
    `a_number_before_a_bracket_misses_an_operator`,
    `a_unary_minus_before_a_hole`, `one_plus_a_unary_minus_before_a_hole`,
-   `a_left_bracket_typed_before_a_closed_pair`; `tests/random_lines.rs`:
+   `a_left_bracket_typed_before_a_closed_pair`,
+   `a_call_without_its_last_argument`,
+   `a_condition_without_its_comparison`; `tests/random_lines.rs`:
    `random_incomplete_lines_convert_to_their_holes_only`;
    `conversion::tests::incomplete_lines_give_their_holes_and_no_text`,
    `conversion::tests::invalid_lines_give_their_invalid_part_and_no_text`.
@@ -333,7 +342,7 @@ are in `xtask/src/layout/tests.rs`.
    `a_unary_minus_and_a_tower_of_powers_in_one_line`,
    `brackets_added_by_fragment_insertion_are_written`.
 4. Calls and reserved names are written as typed. kalyx 0.2.0 reads `pi`,
-   `i` and the calls of its functions of one argument as terms. It reports a
+   `i` and the calls of its functions as terms. It reports a
    call of a name that it does not know, a reserved name included, as a
    syntax error with the range of the name, and `undefined` and a call
    outside the domain of its function as an error outside the domain, with
@@ -421,9 +430,31 @@ are in `xtask/src/layout/tests.rs`.
     `each_input_gives_the_frozen_output_or_a_listed_difference`,
     `the_default_limits_of_kosmo_keep_every_old_value_but_one`,
     `the_operations_of_kosmo_write_only_values_and_errors`,
-    `the_comparison_finds_each_kind_of_problem`.
+    `the_comparison_finds_each_kind_of_problem`. Typing the text of each of
+    them gives the same line, holes and invalid part as before, except for
+    the five that hold a comparison sign or a comma and could not be typed
+    then. Test: `tests/replay.rs`:
+    `typing_each_text_gives_the_same_line_as_before_or_a_listed_one`.
+13. No line that kosmo submits is a syntax error for kalyx 0.2.0, except for a
+    call of a name that kosmo does not know, whose range is that of the first
+    such name; and every line that kosmo holds back is a syntax error for
+    kalyx, apart from one with a reserved name in the place of a variable,
+    which kalyx reports first and as unsupported. The same holds for a
+    condition and a binding that are read from their start symbols. In the
+    lines of the last test below the invalid part is the only fault, and kalyx
+    reports the error at that part, or, in three of them, at the whole call
+    `sin(x, y)`, at the second point of `1.2.3` and at `2b` in
+    `derivative(x, 2b, 1)`. In other lines that kosmo holds back it can report
+    the error elsewhere: in `sin(x, y` at the end.
+    Tests: `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
+    `each_head_takes_the_arguments_that_kalyx_takes`,
+    `a_head_stands_only_where_kalyx_takes_it`,
+    `conditions_and_bindings_are_no_syntax_errors_from_their_start_symbols`,
+    `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`,
+    `a_line_that_is_held_back_is_a_syntax_error`,
+    `an_invalid_part_is_where_kalyx_reports_the_error`.
 
-13. Each of the five kinds of output lines is read, and a line with a field
+14. Each of the five kinds of output lines is read, and a line with a field
     more or fewer, of another kind, with a kind of value that is not in the
     table or with a byte that is not UTF-8 is an internal error. Of 10,000
     random lines and 10,000 damaged ones, none stops the reader, and each
@@ -433,17 +464,17 @@ are in `xtask/src/layout/tests.rs`.
     `a_line_of_another_kind_or_not_utf8_is_an_internal_error`,
     `every_kind_of_value_is_read_by_its_name`,
     `random_and_damaged_lines_never_pass_for_a_result`.
-14. A condition and assumptions are lines of their own, and only `-`, and
+15. A condition and assumptions are lines of their own, and only `-`, and
     `true` for a condition, are left out. Tests: `tests/output_lines.rs`:
     `a_condition_and_assumptions_are_lines_of_their_own`,
     `only_what_says_nothing_is_left_out`.
-15. The five kinds of errors that kalyx 0.2.0 added have names, and an error
+16. The five kinds of errors that kalyx 0.2.0 added have names, and an error
     in an operand or in a calculation inside the job says where it is. It is
     placed in the line only when the text that it is about is the line.
     Tests: `tests/output_lines.rs`:
     `the_kinds_of_errors_that_kalyx_added_have_names`,
     `an_error_inside_a_request_says_where_it_is`.
-16. The tables of [what a result shows](#what-a-result-shows) are those of
+17. The tables of [what a result shows](#what-a-result-shows) are those of
     the display model and of the message catalogs, row by row, and each test
     that they name exists. Tests: `tests/output_lines.rs`:
     `the_tables_of_the_documentation_are_what_the_reader_reads`;
@@ -454,6 +485,8 @@ The random lines of `tests/random_lines.rs` start from a fixed seed: 1,000
 complete lines written from the grammar, with numbers that start or end with a
 point, spaces, calls and reserved names, and 1,000 incomplete lines made from
 such lines by deleting, inserting or cutting off characters. The constant
-`LINES` in `tests/random_lines.rs` sets the number of cases. When a check
-fails, the test reports the seed of the line and how many random values it had
-drawn.
+`LINES` in that file sets the number of cases. The lines of
+`tests/typed_lines.rs` have every function, operator, comparison and binding
+too: 10,000 lines that are submitted, and 9,000 with one or two characters
+changed, of which those that are complete are left out. When a check fails, the
+test reports the seed of the line and how many random values it had drawn.

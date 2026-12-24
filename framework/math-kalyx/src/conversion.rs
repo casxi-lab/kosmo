@@ -49,17 +49,19 @@ impl std::error::Error for NotConverted {}
 /// The text is the line's characters as they were typed, spaces included,
 /// with two changes to numbers: a number that starts with a point gets a
 /// `0` before it, so `.5` is written `0.5`, and a number that ends with a
-/// point loses it, so `1.` is written `1`. Calls and the reserved names
-/// `pi`, `i` and `undefined` are written as they are.
+/// point loses it, so `1.` is written `1`. Calls, their arguments and the
+/// reserved names `pi`, `i` and `undefined` are written as they are.
 ///
 /// kalyx 0.2.0 reads `pi` and `i` as constants and a call of one of its
-/// functions that take one argument, such as `sin(x)`, as that function. It
-/// reads `undefined` too, and gives an error when it evaluates it. Any other
-/// call is a syntax error: that of a name that kalyx does not know, a
-/// reserved name included, and that of a name that takes more arguments,
-/// since a line cannot hold a comma. A complete line has no juxtaposition,
-/// no unary plus and only ASCII characters, so apart from such calls the
-/// text uses only the grammar of kalyx 0.2.0.
+/// functions, such as `sin(x)` or `rootn(8, 3)`, as that function. It reads
+/// `undefined` too, and gives an error when it evaluates it. The calls of a
+/// complete line have the arguments that the function takes, each of the
+/// form that it reads. A call of a name that kalyx does not know, a reserved
+/// name included, is a syntax error at that name, and a reserved name in the
+/// place of a variable, as in `derivative(x, pi, 1)`, is unsupported. A
+/// complete line has no juxtaposition, no unary plus and only ASCII
+/// characters, so apart from these two the text uses only the grammar of
+/// kalyx 0.2.0.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
 /// each call records the call probe `kosmo-math-kalyx::convert` of

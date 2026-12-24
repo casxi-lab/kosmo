@@ -1,9 +1,12 @@
-//! The tokens of a snapshot: the numbers, names, operators and brackets
-//! that the parser reads, each with its items, in reading order.
+//! The tokens of a snapshot: the numbers, names, operators, comparisons,
+//! equals signs, commas and brackets that the parser reads, each with its
+//! items, in reading order.
 
 mod support;
 
-use kosmo_math_model::TokenKind::{LeftBracket, Name, Number, Operator, RightBracket};
+use kosmo_math_model::TokenKind::{
+    Comma, Equals, LeftBracket, Name, Number, Operator, Relation, RightBracket, Unreadable,
+};
 use kosmo_math_model::{Rejected, Snapshot, TokenKind};
 use support::line;
 
@@ -40,6 +43,37 @@ fn a_snapshot_gives_the_tokens_of_its_line() -> Result<(), Rejected> {
             (Number, 13..15),
             (RightBracket, 15..16),
             (RightBracket, 16..17),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_comparison_is_one_token_of_one_or_two_characters() -> Result<(), Rejected> {
+    assert_eq!(
+        tokens(&line("x<=1,y = 2")?.snapshot()),
+        [
+            (Name, 0..1),
+            (Relation, 1..3),
+            (Number, 3..4),
+            (Comma, 4..5),
+            (Name, 5..6),
+            (Equals, 7..8),
+            (Number, 9..10),
+        ]
+    );
+    for sign in ["==", "!=", "<", "<=", ">", ">="] {
+        assert_eq!(tokens(&line(sign)?.snapshot()), [(Relation, 0..sign.len())]);
+    }
+    // A space splits a sign, and a third `=` stands alone.
+    assert_eq!(
+        tokens(&line("< = ! ===")?.snapshot()),
+        [
+            (Relation, 0..1),
+            (Equals, 2..3),
+            (Unreadable, 4..5),
+            (Relation, 6..8),
+            (Equals, 8..9),
         ]
     );
     Ok(())

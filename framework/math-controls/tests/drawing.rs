@@ -11,9 +11,9 @@ use kosmo_types::Fx;
 use kosmo_ui::{ColorToken, Output, TOKENS};
 use support::{Calc, Checked, Ran, font_set, typed};
 
-/// The 72 characters of the character set of a line.
+/// The 77 characters of the character set of a line.
 const CHARACTER_SET: &str =
-    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.+-*/^() ";
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.,+-*/^=<>!() ";
 
 /// The one frame of `output`.
 fn frame(output: &Output) -> Checked<&DisplayList> {
@@ -75,9 +75,9 @@ fn every_character_of_the_character_set_is_one_glyph() -> Checked {
     let commands = drawn(list);
     let text = runs(&commands, ColorToken::Text);
     assert_eq!(text.len(), 1);
-    assert_eq!(text[0].len(), 72);
+    assert_eq!(text[0].len(), 77);
     assert!(runs(&commands, ColorToken::TextSecondary).is_empty());
-    // The complete line has no hole: only the cursor at its end.
+    // An invalid line shows no hole: only the cursor at its end.
     assert_eq!(shapes(&commands), [("fill", Some(ColorToken::Accent))]);
     Ok(())
 }

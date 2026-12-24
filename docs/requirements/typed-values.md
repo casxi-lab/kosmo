@@ -54,7 +54,7 @@ requirements rest on.
      [node identity](../architecture.md#node-identity) states.
    - Version marks: the source version of requirement 2. Snapshots and
      history entries carry the source version at which they were taken.
-   - Size bound: a line holds at most 4,096 items from a character set of 72
+   - Size bound: a line holds at most 4,096 items from a character set of 77
      ASCII characters, each of which is one item and one byte; one insertion
      holds at most 4,096 bytes; the parse depth is at most 64. The first
      release has no templates, so the block nesting depth is always 1. The
@@ -74,7 +74,7 @@ requirements rest on.
    - Types and tests: in `kosmo-math-model`, `EditBuffer`, `Snapshot`,
      `Item`, `NodeId`, `MAX_ITEMS`, `MAX_INSERT_BYTES` and
      `MAX_PARSE_DEPTH`; in `kosmo-math-kalyx`, `convert`. Tests in
-     `kosmo-math-model`: `buffer::tests::the_character_set_has_72_characters`,
+     `kosmo-math-model`: `buffer::tests::the_character_set_has_77_characters`,
      `tests/limits.rs`: `inserting_into_a_full_line_is_rejected`,
      `tests/versions.rs`:
      `the_same_edits_twice_give_the_same_structure_identities_and_versions`,

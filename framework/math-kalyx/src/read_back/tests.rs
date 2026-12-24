@@ -17,8 +17,8 @@ fn text(snapshot: &Snapshot) -> String {
 #[test]
 fn display_text_reads_back_into_a_complete_line() {
     // Display forms of kalyx 0.2.0: fractions, a constant first, negative
-    // exponents and bases in brackets, a witness monomial, and named
-    // constants with a call.
+    // exponents and bases in brackets, a witness monomial, named constants
+    // with a call, and calls with several arguments.
     for display in [
         "-3/4 + x - 1/2*y",
         "1/2*x^(-1)*y^(-1)",
@@ -27,6 +27,8 @@ fn display_text_reads_back_into_a_complete_line() {
         "5 + 0*x^(-1)",
         "340282366920938463463374607431768211456",
         "-2*i + sin(1) + pi^(-1)",
+        "rootn(2, 3)",
+        "piecewise(x > 0, x, -x)",
     ] {
         let snapshot = read_back(display).unwrap();
         assert_eq!(text(&snapshot), display);
@@ -51,11 +53,10 @@ fn text_longer_than_one_insertion_is_not_reusable() {
 
 #[test]
 fn text_that_the_editing_structure_rejects_is_not_reusable() {
-    // kalyx 0.2.0 writes a call of several arguments as `f(a, b)`, such as
-    // `rootn(2, 3)`. A comma cannot be typed, so no line has such a value.
+    // Some kinds of value have characters that no line holds.
     assert_eq!(
-        read_back("f(a, b)"),
-        Err(NotReusable::Rejected(Rejected::Character(',')))
+        read_back("quotient: -1 + t; remainder: 1"),
+        Err(NotReusable::Rejected(Rejected::Character(':')))
     );
     let deep = format!(
         "{}1{}",

@@ -6,18 +6,18 @@ selection and the source version. It keeps incomplete input such as `1/□`.
 Holes are derived from the line, never stored, and the result of a
 computation never changes the line you are editing.
 
-The library does not depend on kalyx. It reads a line with the part of the
-grammar of kalyx 0.2.0 that has no commas, without looking up the names of
-functions, to find its holes and to tell whether it is complete. The kalyx
-adapter crate `kosmo-math-kalyx` turns a line into the text that kalyx reads,
-as [formula conversion](formula-conversion.md) describes; the display model
-of exact results is in this library, and that crate fills it from kalyx's
-output lines. The math controls crate `kosmo-math-controls` shows the line
-in its formula editing control and the results in its result view, as
-[controls](../framework/controls.md) describes, and two-dimensional
-templates such as fractions are planned for this library. The design rules
-that it follows are in the
-[editing structure](../../architecture.md#editing-structure) and
+The library does not depend on kalyx. It reads a line with the grammar of kalyx
+0.2.0 into an operation tree, which says which operation works on which
+operands, what is missing and what cannot be read. This is the only parser of
+formulas in kosmo. The kalyx adapter crate `kosmo-math-kalyx` turns a line into
+the text that kalyx reads, as [formula conversion](formula-conversion.md)
+describes; the display model of exact results is in this library, and that
+crate fills it from kalyx's output lines. The math controls crate
+`kosmo-math-controls` shows the line in its formula editing control and the
+results in its result view, as [controls](../framework/controls.md) describes,
+and two-dimensional templates such as fractions are planned for this library.
+The design rules that it follows are in the [editing
+structure](../../architecture.md#editing-structure) and
 [versions](../../architecture.md#versions) sections of the architecture.
 
 ## Using it
@@ -68,9 +68,10 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
   One-line input has only characters; `Item` and `TemplateKind` are
   `#[non_exhaustive]`, and `TemplateKind` has no variant yet, so no template
   can be built.
-- The character set has 72 characters: the digits, the ASCII letters, `_`,
-  `.`, `+`, `-`, `*`, `/`, `^`, `(`, `)` and the space. Every character is
-  one item and one byte. Spaces are kept as typed and only separate tokens.
+- The character set has 77 characters: the digits, the ASCII letters, `_`,
+  `.`, `,`, `+`, `-`, `*`, `/`, `^`, `=`, `<`, `>`, `!`, `(`, `)` and the
+  space. Every character is one item and one byte. Spaces are kept as typed
+  and only separate tokens.
 - The root block has the identity `NodeId` 0 for the life of the buffer.
   Identities are handed out in increasing order and never reused; clearing
   the line keeps the root and does not reset the counter. Characters have no
@@ -101,66 +102,226 @@ anything. A rejected edit returns the reason and changes nothing: not the
 items, the cursor, the selection or the source version.
 
 `insert_fragment` puts the copy in brackets when the fragment is not a single
-operand (a number, a name, a call or a bracketed expression) and an operand is
+operand (a number, a name, a call or a bracketed expression) and a value is
 missing where it goes, so that the copy stays one operand: the line `x+1`
-inserted after `2*` gives `2*(x+1)`, and before `*2` gives `(x+1)*2`. A copy
-that goes where no operand is missing, and a fragment without a token, are
-inserted as they are. A fragment whose brackets do not pair is put in brackets
-too, but the added brackets can then pair with brackets of the copy or of the
-line, so the copy need not stay one operand: `(1` inserted after `2*` gives
-the incomplete `2*((1)`, and `x)*2` inserted after `(3-` gives `(3-(x)*2)`,
+inserted after `2*` gives `2*(x+1)`, and before `*2` gives `(x+1)*2`. A value
+is missing between the tokens around a `MissingOperand` [hole](#holes) whose
+[place](#what-can-stand-where) asks for a value. A copy that goes where no
+value is missing, and a fragment without a token, are inserted as they are.
+That a whole line, condition, binding or name is missing does not count: `x+1`
+inserted as the first argument of `piecewise(, 1, 2)` gives
+`piecewise(x+1, 1, 2)`, where a comparison can follow it. Nor does a hole of
+another kind, such as the `MissingArgument` of `rootn(8)`.
+
+A fragment with a comparison, an equals sign or a comma outside its brackets,
+such as `x > 0` or `x, y`, is inserted as it is everywhere: brackets hold one
+value, so they would only make it wrong. The operators beside it then bind as
+if it had been typed there: `x+1 > 0` inserted after the `*` of
+`piecewise(2*, 1, 2)` gives `piecewise(2*x+1 > 0, 1, 2)`, whose condition is
+$2x + 1 > 0$.
+
+A fragment whose brackets do not pair is put in brackets too, but the added
+brackets can then pair with brackets of the copy or of the line, so the copy
+need not stay one operand: `(1` inserted after `2*` gives the incomplete
+`2*((1)`, and `x)*2` inserted after `(3-` gives `(3-(x)*2)`,
 which is complete and means $3 - 2x$, while typing the same characters gives
 `(3-x)*2`, which means $(3 - x) \cdot 2$. The fragment must come from the
 snapshot it is used with, such as its `line()` or the range of an error about
 it: only a range outside the snapshot is detected, and such a fragment is
 rejected.
 
-## Holes and completeness
+## Reading a line
 
-`completeness()` reads the line and gives exactly one of `Complete`,
-`Incomplete` with its holes in reading order, or `Invalid` with the first
-invalid part.
+`parse` reads the items of a line from a start symbol and gives its operation
+tree. The start symbol says what the whole line should be: a value for
+`Start::Input`, a condition for `Start::Condition`, a binding such as `x = 2`
+for `Start::Binding`, and a set of real numbers, a number field or an element
+of one for `Start::RealSet`, `Start::NumberField` and `Start::FieldElement`. The
+line that you edit is read from `Start::Input`, which is what
+`EditBuffer::completeness()` and `Snapshot::completeness()` report.
 
-The tokens are numbers, names, the operators `+`, `-`, `*`, `/` and `^`, and
-brackets. A number is a run of digits and points; a name is a letter or `_`
-followed by letters, digits and `_`. A number ends where a letter or `_`
-starts, so `2x` is the number `2` followed by the name `x`.
-`Snapshot::tokens()` gives the tokens of a line in reading order, each with
-its kind, `Number`, `Name`, `Operator`, `LeftBracket` or `RightBracket`, and
-its items. Spaces belong to no token, and a run of digits and points that
-forms no number, such as `1.2.3`, is a number token of an invalid line.
+### Tokens
 
-A hole sits at the start of the token after it, or at the end of the line
-when no token follows:
+A line is split from the left, and a token is always as long as it can be:
+
+- a **number** is a run of digits and points. It forms a number when it has at
+  most one point and at least one digit, as `1`, `.5` and `1.` do; any other
+  run, such as `1.2.3` or `.`, is one token that forms no number;
+- a **name** is an ASCII letter or `_`, followed by ASCII letters, digits and
+  `_`. A number ends where a letter or `_` starts, so `2x` is the number `2` and
+  the name `x`;
+- an **operator** is `+`, `-`, `*`, `/` or `^`;
+- a **comparison** is `==`, `!=`, `<`, `<=`, `>` or `>=`, without a space in it:
+  `< =` is a comparison and an equals sign;
+- the **equals sign** `=`, the **comma**, the **left bracket** and the **right
+  bracket** are tokens of their own;
+- a `!` without a `=` directly after it is an **unreadable** character. Apart
+  from being an invalid part itself, it is read like a space, except that a name
+  before it is not the head of a call.
+
+Spaces only separate tokens and belong to none. `Snapshot::tokens()` gives the
+tokens of any line in reading order, each with its kind and its items.
+
+A name whose next token is a left bracket is the head of a **call**, with or
+without spaces between the two. A name that is not a head is a **bare name**, as
+is the `f` of `f!(x)`.
+
+### What can stand where
+
+Each part of a line is read as one of these forms. The start symbol gives the
+form of the whole line, and the head of a call the form of each argument.
+
+```text
+value     = term , { ( "+" | "-" ) , term } ;
+term      = unary , { ( "*" | "/" ) , unary } ;
+unary     = "-" , unary | power ;
+power     = primary , [ "^" , unary ] ;
+primary   = number | bare name | "(" , value , ")"
+          | call of a head that is no condition head ;
+condition = value , comparison , value | "true" | "false" | call of a condition head
+          | call of a name that is not in the table ;
+binding   = bare name , "=" , value ;
+call      = head , "(" , [ argument , { "," , argument } ] , ")" ;
+```
+
+| Head | Arguments |
+| --- | --- |
+| `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs` | A value |
+| `rootn`, `root`, `croot` | Two values |
+| `piecewise` | A condition and two values |
+| `derivative` | A value, a bare name and a value |
+| `substitute` | A value, then one or more bindings |
+| Any name that is not in this table, such as `f` | One or more values; in a value, or as a whole condition |
+| `not` | A condition; a condition head |
+| `and`, `or` | Two or more conditions; condition heads |
+| `defined`, `is_complex`, `is_real`, `is_integer`, `is_positive`, `is_negative`, `is_nonnegative`, `is_nonpositive`, `is_zero`, `is_nonzero` | A value; condition heads |
+
+- The table is that of kalyx 0.2.0, the version that kosmo locks. kalyx gives
+  no list of its functions, so a test holds the version for which the table was
+  checked, and fails when another version is locked.
+- Brackets that are not those of a call hold a value, never a condition. The
+  left side of a comparison is a value, so it can start with a call such as
+  `sin(x)`.
+- `true` or `false` as the first token of a condition is the whole condition,
+  so `true > 0` is none. Everywhere else, and always with a left bracket after
+  them, the two are ordinary names.
+- kosmo does not judge a head that is not in the table. `f(x)`, `f(x, y)` and
+  `pi(x)` are complete values, and `is_even(x)` is a complete condition;
+  [kalyx reports](formula-conversion.md#linear-text) the names that it does not
+  know.
+- The three results that have a grammar of their own are read from their start
+  symbols. `Start::RealSet` takes one call of `reals`, without arguments, of
+  `union`, with any number of intervals, or of an interval: `Icc`, `Ico`, `Ioc`
+  and `Ioo` have two values, and `Ici`, `Iic`, `Ioi` and `Iio` one.
+  `Start::NumberField` takes one call of `field` with two values, and
+  `Start::FieldElement` one call of `field_element` with a call of `field` and
+  a value. In a value or a condition these are names that are not in the table.
+
+### Completeness
+
+A line is exactly one of three. An invalid part outweighs every hole.
+
+| Completeness | When | Examples |
+| --- | --- | --- |
+| `Complete` | The line has the form that the start symbol asks for | `1+2*3`, `-2^2`, `2^-2`, `--2`, `.5`, `1.`, `f (x)`, `pi`, `rootn(8, 3)`, `piecewise(x > 0, x, -x)` |
+| `Incomplete` | It has holes and no invalid part | `1/`, `2x`, `(1+2`, `+1`, `1++2`, `f()`, `rootn(8)`, `piecewise(x >` |
+| `Invalid` | It has an invalid part | `1.2.3`, `1)`, `sin(x, y)`, `x > 0`, `1 < x < 2` in a condition |
+
+An unfinished line is not invalid for being unfinished: every beginning of a
+complete input, condition or binding is complete or incomplete. The exceptions
+are a token of which only the first character is there: a `.` before its digit,
+a `!` before its `=`, and the first `=` of `==`.
+
+`.5` and `1.` are complete. kalyx 0.2.0 does not read them, so
+[formula conversion](formula-conversion.md) writes them as `0.5` and `1`. It has
+no juxtaposition and no unary plus, so `2x` and `+1` miss something.
+
+### Holes
+
+`Incomplete` has the holes of the line in reading order. A hole stands at the
+start of the token at which it is noticed, or at the end of the line when no
+token follows.
 
 | Hole | Meaning | Examples, with the hole's index |
 | --- | --- | --- |
 | `EmptyLine` | The line has no token | the empty line (0); a line of three spaces (3) |
-| `MissingOperand` | An operand is missing | `1/` (2); `+` (0 and 1); `x^` (2); `-` (1); `1+-` (3); `()` (1) |
-| `MissingOperator` | Two operands follow each other | `2x` (1); `2(x+1)` (1); `(x)(y)` (3) |
-| `MissingRightBracket` | A left bracket is not closed; one hole for each | `(` (1, after its missing operand); `(1+2` (4); `((1)` (4) |
+| `MissingOperand` | An operand is missing before an operator, a comparison, an equals sign, a comma, a right bracket or the end. A whole argument that is empty is one missing operand, whatever its form | `1/` (2); `+` (0 and 1); `x^` (2); `-` (1); `1+-` (3); `()` (1); `f(,x)` (2) |
+| `MissingOperator` | An operand follows an operand. The two are read as if `*` stood between them | `2x` (1); `2(x+1)` (1); `(x)(y)` (3) |
+| `MissingRelation` | At the end of a condition that is only a value, the comparison and its right side are missing; at the end of a binding that is only a name, the `=` and the value | `piecewise(x, 1, 2)` (11); `substitute(x, y)` (15) |
+| `MissingArgument` | At the end of a call, one hole for each argument that its head still needs | `rootn(8)` (7); `derivative(x)` (12 and 12) |
+| `MissingRightBracket` | A left bracket is not closed; one hole for each, at the end of the line | `(` (1, after its missing operand); `(1+2` (4); `((1)` (4) |
 
-| Completeness | When | Examples |
+At the end of the line the open brackets are closed from the inside out: each
+first has the holes that its right bracket would show, and then its
+`MissingRightBracket`; the holes of the line itself come last. As sets, `reals()`
+and `union()` have no argument and no hole; the brackets of every other call hold
+at least one argument.
+
+Filling each hole with what its place asks for, such as an operand, a whole
+condition in the place of a condition, a comparison with its right side, or a
+comma with an argument, gives a complete line, unless a binding then repeats a
+name.
+
+### Invalid parts
+
+`Invalid` has the invalid part that starts first in the line. When two rows of
+this table fit the same token, the row that stands first counts.
+
+| Invalid part | Its items | Examples, with the items |
 | --- | --- | --- |
-| `Complete` | The line follows the grammar | `1+2*3`, `-2^2`, `2^-2`, `--2`, `.5`, `1.`, `f(x)`, `f (x)`, `pi` |
-| `Incomplete` | Something is missing and no part is invalid | `1/`, `2x`, `(1+2`, `+1`, `1++2`, `f()` |
-| `Invalid` | A run of digits and points that forms no number, or a right bracket without a left one before it | `1.2.3`, `.`, `1)`, `)(` |
+| `MalformedNumber` | A run of digits and points that forms no number | `1.2.3` (0..5); `.` (0..1) |
+| `SurplusRightBracket` | A right bracket when no bracket is open | `1)` (1..2); `)(` (0..1) |
+| `SurplusComma` | A comma whose innermost open bracket is not that of a call, or after the last argument that the head takes | `1,2` (1..2); `(1,2)` (2..3); `sin(x, y)` (5..6) |
+| `MisplacedCondition` | A comparison where no condition is read, or a second one in a condition; the name of a condition head in a value, with its left bracket after it; and the first token that goes on after `true`, `false` or the call of a condition head as a condition, which nothing can follow | `x > 0` (2..3); `(x > 0)` (3..4); `1 + not(x > 0)` (4..7); in a condition `1 < x < 2` (6..7), `true + 1` (5..6) and `true = 1` (5..6) |
+| `MisplacedEquals` | An equals sign outside a binding, a second one in a binding, or one after something other than a bare name; where only the name is missing, that is a hole | `x = 1` (2..3); `f(x = 1)` (4..5) |
+| `NotAName` | Where a bare name must stand, and in a binding up to its equals sign or its end: the first token that does not belong to one bare name. After a head that is the left bracket | `derivative(x, 2, 1)` (14..15); `derivative(x, f(x), 1)` (15..16); `substitute(x, x+1 = 2)` (15..16) |
+| `RepeatedName` | The name of a binding that an earlier binding of the same call has. Only names with their equals sign count, in both places, since a name can go on until then | `substitute(x, x = 1, x = 2)` (21..22) |
+| `UnreadableCharacter` | An unreadable character, whatever its place asks for; no other row fits it | `!x` (0..1); `derivative(x, !y, 1)` (14..15) |
+| `UnexpectedToken` | In a set, a field or an element of one, a token that the form does not allow, such as the argument in `reals(1)` | from `Start::RealSet` `x` (0..1) |
 
-- `.5` and `1.` are complete. kalyx 0.2.0 does not read them, so
-  [formula conversion](formula-conversion.md) writes them as `0.5` and `1`.
-- A call, a name followed by a bracketed expression with spaces allowed
-  before the bracket, is an operand, and so are the reserved names `pi`, `i`
-  and `undefined`. They are complete here, whatever the name. kalyx 0.2.0
-  reads only some of them and reports the others as errors, as [linear
-  text](formula-conversion.md#linear-text) describes: `sin(x)` is a call of
-  its function, and `f(x)` is a syntax error. The brackets of a call hold an
-  expression like any other, so `f()` misses an operand and `f(` a right
-  bracket.
-- kalyx 0.2.0 has no juxtaposition and no unary plus: `2x` and `+1` miss
-  something. It has commas, between the arguments of a call, but the
-  character set of a line has none, so `,` cannot be typed.
-- Filling each hole with what it misses, an operand, an operator or a right
-  bracket, gives a complete line.
+## The operation tree
+
+An `OperationTree` has a node for each operation and each operand, and for each
+operand, argument, operator and comparison that is missing. A missing right
+bracket has none: the `brackets(node)` of its left one then have no right one.
+Nor have the missing name and the missing equals sign of a binding: the node
+of the binding then has no `name(node)` or no `sign(node)`. `root()` is the
+node of the whole line; `kind(node)` says what a node is, `children(node)`
+gives its operands in the order of the arguments, and `name(node)` the name of
+a name, a call or a binding. `origin(node)` gives its items, and `sign(node)`,
+`brackets(node)` and `commas(node)` those of its parts. `holes()` and
+`completeness()` are the ones above.
+
+| Node | Children | Example |
+| --- | --- | --- |
+| `Number`, `Name` | None | `2`, `x`, `pi`, `true` |
+| `Call` | All its arguments, also those that the head does not take | `rootn(8, 3)`, `and(x > 0, y > 0)` |
+| `Negate` | Its operand | `-x` |
+| `Binary` | The left and the right operand | `x+1`, `x^2` |
+| `Relation` | The left and the right side | `x > 0`; `1 < x < 2` is a comparison with a comparison on its left |
+| `Binding` | The value; the name is that of the node, and there is none when it is missing | `x = 2` |
+| `Group` | What the brackets hold | `(x+1)` |
+| `Missing` | None for an operand or an argument; two when what stands between them is missing | the operand after `1/`; `2x` |
+| `Invalid` | None | `1.2.3` |
+
+- The items of a node run from the first of its parts to the last. A node
+  without a right bracket ends with its last part, and a missing operand covers
+  no item and stands at its hole. So a node neither starts nor ends with a
+  space, unless a missing part stands there.
+- The tree of an empty line is one `Missing` node.
+- Every item other than a space belongs to exactly one number, name, sign,
+  bracket, comma or invalid part.
+- A run that forms no number is an `Invalid` node in the place of the number.
+  Any other character that cannot be read is an `Invalid` node outside the tree
+  of its neighbours, and `unread()` gives them in reading order. The content
+  around it is read on: an unreadable character is passed over, a surplus right
+  bracket only ends the operand before it, and the content before and after a
+  comma outside a call or a misplaced equals sign are the two children of a
+  `Missing` node. In a binding that is the content after its equals sign, so
+  `x = 1, 2` is a binding of `x` whose value misses something.
+- The parser does not recurse. The tree of a line can be as deep as the line is
+  long, for example that of a long sum, so a walk over it must not recurse
+  either.
 
 ## Snapshots and results
 
@@ -235,10 +396,10 @@ file).
 
 1. A line holds only characters of the character set; any other character is
    rejected, alone or in a text. Tests:
-   `buffer::tests::the_character_set_has_72_characters`;
-   `tests/limits.rs`: `a_comma_is_rejected`; `tests/operations.rs`:
-   `insert_char_rejects_a_comma`,
-   `insert_text_rejects_text_with_a_comma_as_a_whole`.
+   `buffer::tests::the_character_set_has_77_characters`;
+   `tests/limits.rs`: `a_semicolon_is_rejected`; `tests/operations.rs`:
+   `insert_char_rejects_a_semicolon`,
+   `insert_text_rejects_text_with_a_semicolon_as_a_whole`.
 2. The root takes the first identity and keeps it; clearing keeps the root
    and the identity counter. Tests:
    `structure::tests::the_root_takes_the_first_identity`,
@@ -248,11 +409,11 @@ file).
    start and the end of the line and with a selection. Tests in
    `tests/operations.rs`, three or more for each operation:
    - `insert_char`: `insert_char_adds_a_digit_after_plus`,
-     `insert_char_rejects_a_comma`,
+     `insert_char_rejects_a_semicolon`,
      `insert_char_at_line_start_adds_a_unary_minus`,
      `insert_char_replaces_the_selection`;
    - `insert_text`: `insert_text_into_an_empty_line`,
-     `insert_text_rejects_text_with_a_comma_as_a_whole`,
+     `insert_text_rejects_text_with_a_semicolon_as_a_whole`,
      `insert_text_at_line_end_completes_a_product`;
    - `delete_backward`: `delete_backward_removes_the_item_before_the_cursor`,
      `delete_backward_at_line_start_changes_nothing`,
@@ -295,18 +456,22 @@ file).
    `tests/random_sequences.rs`: `random_edit_sequences_keep_the_invariants`.
 5. A rejected edit changes nothing: not the items, the cursor, the selection
    or the source version. Tests: `tests/limits.rs`:
-   `inserting_into_a_full_line_is_rejected`, `a_comma_is_rejected`;
+   `inserting_into_a_full_line_is_rejected`, `a_semicolon_is_rejected`;
    `tests/operations.rs`: `insert_fragment_outside_the_snapshot_is_rejected`;
    `tests/random_sequences.rs`: `random_edit_sequences_keep_the_invariants`.
 6. Tokens follow the rules above: a number ends where a letter or `_` starts,
-   has at most one point and a digit, and spaces only separate. A snapshot
+   has at most one point and a digit, a comparison takes the `=` directly
+   after it, and spaces only separate. A snapshot
    gives its tokens in reading order with their kinds and items, also for
    incomplete and invalid lines, and keeps them while the buffer changes.
    Tests:
    `parse::tests::a_number_ends_where_a_letter_or_underscore_starts`,
    `parse::tests::a_number_has_at_most_one_point_and_a_digit`,
-   `parse::tests::spaces_only_separate_tokens`; `tests/tokens.rs`:
-   `a_snapshot_gives_the_tokens_of_its_line`, `spaces_belong_to_no_token`,
+   `parse::tests::spaces_only_separate_tokens`,
+   `parse::tests::a_comparison_takes_the_equals_sign_after_it`;
+   `tests/tokens.rs`: `a_snapshot_gives_the_tokens_of_its_line`,
+   `a_comparison_is_one_token_of_one_or_two_characters`,
+   `spaces_belong_to_no_token`,
    `incomplete_and_invalid_lines_have_tokens_too`,
    `the_tokens_of_a_snapshot_stay_with_it`.
 7. Incomplete input stays representable, with the holes of the table above
@@ -318,35 +483,63 @@ file).
    `a_number_before_a_name_misses_an_operator`,
    `a_number_before_a_bracket_misses_an_operator`,
    `a_unary_minus_before_a_hole`, `one_plus_a_unary_minus_before_a_hole`,
-   `a_left_bracket_typed_before_a_closed_pair`;
+   `a_left_bracket_typed_before_a_closed_pair`,
+   `a_call_after_deleting_its_last_argument`,
+   `a_name_and_a_left_bracket_before_a_hole`, `a_condition_while_it_is_typed`;
    `parse::tests::the_holes_of_the_documented_shapes`,
    `parse::tests::a_hole_sits_at_the_token_after_it_or_at_the_line_end`,
    `parse::tests::a_line_of_spaces_is_an_empty_line`,
    `parse::tests::juxtaposition_is_a_missing_operator`,
-   `parse::tests::unary_plus_and_repeated_operators_miss_an_operand`.
+   `parse::tests::unary_plus_and_repeated_operators_miss_an_operand`,
+   `parse::tests::a_call_that_lacks_arguments_has_a_hole_for_each`,
+   `parse::tests::a_condition_without_a_comparison_misses_it`,
+   `parse::tests::a_call_of_an_unknown_name_can_be_a_condition`.
 8. Every line is exactly one of complete, incomplete and invalid, as the
    grammar reads it; an invalid part outweighs holes, and the first one is
    reported. Tests: `tests/bounded_lines.rs`:
    `every_short_line_is_classified_as_the_grammar_reads_it` (every line of up
    to 5 characters over an alphabet of 10, against a recursive-descent
-   reading of the grammar written in the test);
+   reading of the grammar written in the test),
+   `every_short_line_with_commas_and_equals_signs_reads_as_the_rules_say` (the
+   111,110 lines of 1 to 5 of the characters `x 2 + - / ^ ( ) , =`, as an input
+   and as a binding, against a second reader that was written from this page
+   alone, with all their holes and the first invalid part),
+   `every_short_sequence_of_parts_reads_as_the_rules_say_in_every_place` (the
+   same for every sequence of up to three of 22 parts, such as `!`, `true` and
+   the heads of calls, from each start symbol and inside six calls);
    `parse::tests::calls_and_reserved_names_are_complete_operands`,
    `parse::tests::the_forms_of_the_grammar_are_complete`,
    `parse::tests::malformed_numbers_and_surplus_brackets_are_invalid`,
+   `parse::tests::a_surplus_argument_is_invalid_at_its_comma`,
+   `parse::tests::a_condition_stands_only_where_one_is_read`,
+   `parse::tests::the_start_symbol_decides_whether_a_condition_can_stand`,
+   `parse::tests::a_binding_is_a_name_an_equals_sign_and_a_value`,
+   `parse::tests::a_name_is_bound_once_in_a_call`,
+   `parse::tests::the_variable_of_a_derivative_is_a_bare_name`,
+   `parse::tests::the_results_with_a_grammar_of_their_own_have_a_start_symbol`,
+   `parse::tests::a_character_that_no_formula_holds_is_invalid`,
+   `parse::tests::a_token_that_is_wrong_in_two_ways_has_the_kind_that_comes_first`,
    `parse::tests::an_invalid_part_outweighs_holes_and_the_first_one_is_reported`.
+   A beginning of a complete line is not invalid, apart from the first
+   character of a token of two. Test: `tests/operation_trees.rs`:
+   `every_beginning_of_a_complete_line_can_be_finished`.
 9. Filling each hole of an incomplete line with what it misses gives a
-   complete line. Test: `tests/bounded_lines.rs`:
-   `filling_every_hole_completes_the_line`.
+   complete line. Tests: `tests/bounded_lines.rs` and
+   `tests/operation_trees.rs`, both `filling_every_hole_completes_the_line`.
 10. A fragment is inserted in brackets exactly when it is not a single
-    operand and an operand is missing where it goes. Tests:
+    operand, a value is missing where it goes, and it has no comparison,
+    equals sign or comma outside its own brackets. Tests:
     `tests/operations.rs`: `insert_fragment_brackets_a_sum_after_times`,
     `insert_fragment_at_line_start_brackets_a_sum`,
     `insert_fragment_keeps_a_single_operand_as_it_is`,
+    `insert_fragment_keeps_what_no_brackets_can_hold_as_it_is`,
     `insert_fragment_needs_no_brackets_where_no_operand_is_missing`,
     `insert_fragment_replaces_the_selection_and_brackets_where_it_was`,
     `insert_fragment_copies_part_of_the_line_itself`,
     `insert_fragment_brackets_a_fragment_whose_brackets_do_not_pair`;
     `parse::tests::single_operands_need_no_brackets`,
+    `parse::tests::single_operands_may_hold_arguments_and_conditions`,
+    `parse::tests::a_whole_condition_or_binding_needs_no_brackets`,
     `parse::tests::an_operand_is_needed_between_the_tokens_around_a_missing_one`.
 11. A snapshot does not borrow the buffer and keeps what it held; a value, an
     error about a fragment of the snapshot or a cancellation leaves the
@@ -400,11 +593,30 @@ file).
     see also the one-line undo/redo sequence, grouping and depth tests in
     `framework/ui/tests/undo_sequences.rs` documented under
     [framework runtime](../framework/runtime.md#requirements).
+16. Every line has an operation tree as described above, from every start
+    symbol: the nodes, their children in the order of the arguments, and their
+    items, of which each other than a space belongs to exactly one part. Tests:
+    `tests/operation_trees.rs`: `every_line_of_the_table_reads_as_it_says`
+    (138 lines written by hand, with a complete one for each function,
+    constant, comparison and start symbol and one that is not complete for
+    each start symbol, which `the_table_covers_the_grammar` checks),
+    `every_item_belongs_to_one_part_of_the_tree` (those lines and 137,561
+    sequences of up to four parts);
+    `tree::tests::a_call_has_its_name_and_the_range_of_each_argument`,
+    `tree::tests::an_operation_has_its_sign_and_the_ranges_of_its_operands`,
+    `tree::tests::a_binding_has_a_name_a_sign_and_its_value`,
+    `tree::tests::an_open_bracket_says_so_and_ends_with_its_last_part`,
+    `tree::tests::a_missing_operand_covers_no_item_and_stands_at_its_hole`,
+    `tree::tests::a_character_that_cannot_be_read_stays_out_of_the_tree`,
+    `tree::tests::a_call_without_arguments_has_no_children`,
+    `tree::tests::a_node_of_another_tree_is_answered_for_without_a_panic`,
+    `parse::tests::a_line_of_many_open_brackets_is_read_without_recursion`.
 
 The random sequences start from a fixed seed: 1,000 sequences of up to 64
 operations drawn from all the operations above, with random characters,
 texts, fragments and snapshots, including characters outside the set and
 inputs that reach every limit. The constants `SEQUENCES`, `MAX_STEPS` in
-`tests/random_sequences.rs` and `MAX_LENGTH` in `tests/bounded_lines.rs` set
-the number of cases. When a check fails, the test reports the seed of the
+`tests/random_sequences.rs`, `MAX_LENGTH` and `MAX_PARTS` in
+`tests/bounded_lines.rs` and `MAX_PARTS` in `tests/operation_trees.rs` set the
+number of cases. When a check fails, the test reports the seed of the
 sequence and how many random values it had drawn.

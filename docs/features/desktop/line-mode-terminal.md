@@ -131,12 +131,13 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
 - An entered line that is not complete is not submitted. An incomplete line
   writes all its holes in reading order, as
   `input error: MissingOperand at position 3, MissingRightBracket at position 3`
-  for `(1/`, with the kinds `EmptyLine`, `MissingOperand`,
-  `MissingOperator` and `MissingRightBracket`. An invalid line writes its
-  first invalid part, as `input error: MalformedNumber at items 0..5` for
-  `1.2.3`, with the kinds `MalformedNumber` and `SurplusRightBracket`. An
-  empty line and a line of spaces are expressions with the hole `EmptyLine`,
-  at position 0 and at the end of the spaces.
+  for `(1/`. An invalid line writes its first invalid part, as
+  `input error: MalformedNumber at items 0..5` for `1.2.3` and
+  `input error: SurplusComma at items 5..6` for `sin(x, y)`. The kinds are
+  those of the [holes](../math/one-line-editing.md#holes) and of the [invalid
+  parts](../math/one-line-editing.md#invalid-parts) of a line. An empty line
+  and a line of spaces are expressions with the hole `EmptyLine`, at position 0
+  and at the end of the spaces.
 - A complete line is submitted on the job layer with kosmo's [default
   limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
   the terminal waits until the job has reached its terminal state before it
@@ -415,6 +416,7 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `an_incomplete_line_writes_its_holes_and_is_not_submitted`,
    `empty_lines_and_lines_of_spaces_give_the_empty_line_hole`,
    `an_invalid_line_writes_its_first_invalid_part`,
+   `calls_and_conditions_write_their_holes_and_invalid_parts`,
    `a_character_outside_the_character_set_is_an_error`,
    `nesting_deeper_than_the_limit_is_an_error`;
    `enter::tests::entering_stops_at_the_first_rejected_character_and_keeps_those_before`,
