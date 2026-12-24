@@ -531,8 +531,8 @@ impl<A: App> Out<A> {
 /// A handler reads the presentation state with [`Context::state`] and
 /// changes it through [`Context::state_mut`]; only taking it through
 /// `state_mut` counts as a change of the presentation state, after which
-/// the next drawing pass of the rounds draws every surface that has a
-/// layout whole.
+/// the next drawing pass of the rounds looks on every surface that has a
+/// layout for what changed.
 pub struct Context<'a, A: App, S> {
     pub(crate) id: WidgetId,
     pub(crate) state: &'a mut S,
@@ -640,10 +640,11 @@ impl<A: App, S> Context<'_, A, S> {
     /// The control's presentation state, to change it.
     ///
     /// Taking it counts as a change of the presentation state, also when
-    /// the handler leaves its value as it was, since states are not
-    /// compared: the next drawing pass of the rounds draws every surface
-    /// that has a layout whole. A control that changes its state through
-    /// interior mutability without taking it here gives no frame.
+    /// the handler leaves its value as it was: the next drawing pass of the
+    /// rounds builds the display list of every surface that has a layout and
+    /// draws what differs from the one before. A control that changes its
+    /// state through interior mutability without taking it here gives no
+    /// frame.
     pub fn state_mut(&mut self) -> &mut S {
         self.state_taken = true;
         self.state

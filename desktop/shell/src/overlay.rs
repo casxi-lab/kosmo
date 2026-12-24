@@ -15,7 +15,10 @@ use kosmo_sdk::kosmo_platform::accesskit::{self, TreeUpdate};
 use kosmo_sdk::kosmo_platform::{
     PixelSize, PlatformError, Stamp, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole,
 };
-use kosmo_sdk::kosmo_types::{BufferDesc, Epoch, FocusGen, Fx, KeyEvent, MonoTime, PixelFormat};
+use kosmo_sdk::kosmo_render::DisplayList;
+use kosmo_sdk::kosmo_types::{
+    BufferDesc, Damage, Epoch, FocusGen, Fx, KeyEvent, MonoTime, PixelFormat,
+};
 use kosmo_sdk::kosmo_ui::{
     App, Appearance, Axis, Binding, Catalog, ColorToken, Command, CommandId, CommandPaletteModel,
     Context, Control, DIALOG_ACTIVATE, DISMISS_OVERLAY, DrawContext, EffectiveGen, Event,
@@ -80,6 +83,13 @@ pub enum ShellDialogStep {
     Dismissed,
 }
 
+/// Why the deadline of a key's round is never the time of that round. It is
+/// when a control puts the key off, and no control of the overlays does; the
+/// caret's timer is due half a second after the round that sets it. With such
+/// a control, `dispatch_key` has to run the next round at once, since no later
+/// event tells the shell that a key waits.
+const KEY_WAITS: &str = "a control of an overlay put a key off, and nothing runs the next round";
+
 /// Server-side `ShellSurfaceRole::Overlay` backing one shell menu, command
 /// palette, or system dialog.
 pub(crate) struct OverlaySurface {
@@ -91,6 +101,8 @@ pub(crate) struct OverlaySurface {
     origin: (u32, u32),
     size: (u32, u32),
     last_commit_seq: Option<u64>,
+    /// The newest display list that a round gave and no commit has shown.
+    unpresented: Option<DisplayList>,
 }
 
 impl OverlaySurface {
@@ -163,6 +175,7 @@ impl OverlaySurface {
                 origin,
                 size,
                 last_commit_seq: None,
+                unpresented: None,
             },
             captured,
         ))
@@ -222,6 +235,42 @@ impl OverlaySurface {
         self.last_commit_seq = Some(seq);
         self.next_buf = (slot + 1) % self.buffers.len();
         Ok(true)
+    }
+
+    /// Keeps the display list of `surface` in the `frames` of a round for
+    /// `commit_kept`. A round gives a frame only when the picture changed,
+    /// so a list that is dropped here comes back in no later round.
+    fn keep_frame(&mut self, surface: SurfaceId, frames: Vec<(SurfaceId, DisplayList, Damage)>) {
+        if let Some((_, list, _)) = frames.into_iter().find(|(id, _, _)| *id == surface) {
+            self.unpresented = Some(list);
+        }
+    }
+
+    /// Draws and commits the kept display list, if there is one. The list
+    /// stays kept for the next call until a commit takes it: while every
+    /// buffer of the overlay is busy, and after an error.
+    fn commit_kept<T: ClientTransport>(
+        &mut self,
+        session: &mut ClientSession<T>,
+        renderer: &mut ShellRenderer,
+    ) -> Result<(), ShellError> {
+        let Some(list) = &self.unpresented else {
+            return Ok(());
+        };
+        let (width, height) = self.size;
+        let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
+        let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
+            .map_err(|_| ShellError::InvalidDimensions)?;
+        let byte_len =
+            usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
+        let mut pixels = vec![0_u8; byte_len];
+        renderer
+            .rasterize_list(width, height, list, &mut pixels)
+            .map_err(ShellError::Render)?;
+        if self.commit_pixels(session, &pixels)? {
+            self.unpresented = None;
+        }
+        Ok(())
     }
 
     pub(crate) fn destroy<T: ClientTransport>(
@@ -1125,6 +1174,7 @@ impl ActiveShellDialog {
                 &app,
                 LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(opened_id, dlg_px),
             );
+            overlay.keep_frame(opened_id, std::mem::take(&mut init_out.frames));
             let mut last_layout_overflow = runtime
                 .layout(opened_id)
                 .is_none_or(|tree| layout_has_overflow(tree, size.0, size.1));
@@ -1139,6 +1189,7 @@ impl ActiveShellDialog {
                         LayoutInput::new(renderer.fonts_mut(), 0, tokens)
                             .surface(opened_id, dlg_px),
                     );
+                overlay.keep_frame(opened_id, std::mem::take(&mut init_out.frames));
                 let req_y = runtime.layout(opened_id).map_or(Fx::ZERO, |tree| {
                     dialog_scroll_offset_for_button(tree, app.focused_button)
                 });
@@ -1152,6 +1203,7 @@ impl ActiveShellDialog {
                             LayoutInput::new(renderer.fonts_mut(), 0, tokens)
                                 .surface(opened_id, dlg_px),
                         );
+                    overlay.keep_frame(opened_id, std::mem::take(&mut init_out.frames));
                 }
                 last_layout_overflow = runtime
                     .layout(opened_id)
@@ -1223,18 +1275,7 @@ impl ActiveShellDialog {
                 .find(|(s, _)| *s == opened_id)
                 .map(|(_, u)| u);
 
-            if let Some((_, list, _)) = init_out.frames.first() {
-                let stride = size.0.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
-                let desc = BufferDesc::new(size.0, size.1, stride, PixelFormat::Rgba8Premul)
-                    .map_err(|_| ShellError::InvalidDimensions)?;
-                let byte_len =
-                    usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
-                let mut pixels = vec![0_u8; byte_len];
-                renderer
-                    .rasterize_list(size.0, size.1, list, &mut pixels)
-                    .map_err(ShellError::Render)?;
-                let _ = overlay.commit_pixels(session, &pixels)?;
-            }
+            overlay.commit_kept(session, renderer)?;
 
             Ok(DialogParts {
                 surface_manager,
@@ -1338,6 +1379,8 @@ impl ActiveShellDialog {
             &self.app,
             LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, dlg_px),
         );
+        debug_assert_ne!(out.next_deadline, Some(event.time), "{KEY_WAITS}");
+        self.overlay.keep_frame(self.surface_id, out.frames);
         self.last_layout_overflow = self
             .runtime
             .layout(self.surface_id)
@@ -1388,6 +1431,7 @@ impl ActiveShellDialog {
                     LayoutInput::new(renderer.fonts_mut(), 0, tokens)
                         .surface(self.surface_id, dlg_px),
                 );
+            self.overlay.keep_frame(self.surface_id, redraw.frames);
             self.last_layout_overflow = self
                 .runtime
                 .layout(self.surface_id)
@@ -1396,18 +1440,7 @@ impl ActiveShellDialog {
                 .runtime
                 .layout(self.surface_id)
                 .and_then(|tree| measure_dialog_button_y_range(tree, self.app.focused_button));
-            if let Some((_, list, _)) = redraw.frames.first() {
-                let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
-                let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
-                    .map_err(|_| ShellError::InvalidDimensions)?;
-                let byte_len =
-                    usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
-                let mut pixels = vec![0_u8; byte_len];
-                renderer
-                    .rasterize_list(width, height, list, &mut pixels)
-                    .map_err(ShellError::Render)?;
-                let _ = self.overlay.commit_pixels(session, &pixels)?;
-            }
+            self.overlay.commit_kept(session, renderer)?;
         }
         Ok(ShellDialogStep::Active {
             focused_button: self.app.focused_button,
@@ -1803,6 +1836,9 @@ impl ActiveShellPalette {
             &app,
             LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(surface_id, px),
         );
+        // Each round's frame is kept: the second round has none when the
+        // measured offset is the one that the first round drew with.
+        overlay.keep_frame(surface_id, std::mem::take(&mut out.frames));
         if reveal_highlighted_option(&mut runtime, &mut app, surface_id) {
             out = runtime
                 .round(&mut app, Input::new(MonoTime::ZERO))
@@ -1810,6 +1846,7 @@ impl ActiveShellPalette {
                     &app,
                     LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(surface_id, px),
                 );
+            overlay.keep_frame(surface_id, std::mem::take(&mut out.frames));
         }
         let last_layout_overflow = runtime
             .layout(surface_id)
@@ -1826,21 +1863,10 @@ impl ActiveShellPalette {
             .into_iter()
             .find(|(s, _)| *s == surface_id)
             .map(|(_, u)| u);
-        if let Some((_, list, _)) = out.frames.first() {
-            let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
-            let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
-                .map_err(|_| ShellError::InvalidDimensions)?;
-            let byte_len =
-                usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
-            let mut pixels = vec![0_u8; byte_len];
-            renderer
-                .rasterize_list(width, height, list, &mut pixels)
-                .map_err(ShellError::Render)?;
-            if let Err(err) = overlay.commit_pixels(session, &pixels) {
-                let mut retired = Vec::new();
-                overlay.destroy(session, &mut retired);
-                return Err(err);
-            }
+        if let Err(err) = overlay.commit_kept(session, renderer) {
+            let mut retired = Vec::new();
+            overlay.destroy(session, &mut retired);
+            return Err(err);
         }
         Ok(Self {
             overlay,
@@ -1925,23 +1951,12 @@ impl ActiveShellPalette {
             &self.app,
             LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, px),
         );
+        self.overlay.keep_frame(self.surface_id, out.frames);
         self.last_layout_overflow = self
             .runtime
             .layout(self.surface_id)
             .is_none_or(|tree| layout_has_overflow(tree, width, height));
-        if let Some((_, list, _)) = out.frames.first() {
-            let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
-            let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
-                .map_err(|_| ShellError::InvalidDimensions)?;
-            let byte_len =
-                usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
-            let mut pixels = vec![0_u8; byte_len];
-            renderer
-                .rasterize_list(width, height, list, &mut pixels)
-                .map_err(ShellError::Render)?;
-            let _ = self.overlay.commit_pixels(session, &pixels)?;
-        }
-        Ok(())
+        self.overlay.commit_kept(session, renderer)
     }
 
     pub(crate) fn sync_focus(&mut self, current_epoch: Epoch, current_focus_gen: u64) -> bool {
@@ -1983,6 +1998,8 @@ impl ActiveShellPalette {
             &self.app,
             LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, px),
         );
+        debug_assert_ne!(out.next_deadline, Some(event.time), "{KEY_WAITS}");
+        self.overlay.keep_frame(self.surface_id, out.frames);
         self.last_layout_overflow = self
             .runtime
             .layout(self.surface_id)
@@ -2025,6 +2042,7 @@ impl ActiveShellPalette {
                     &self.app,
                     LayoutInput::new(renderer.fonts_mut(), 0, tokens).surface(self.surface_id, px),
                 );
+            self.overlay.keep_frame(self.surface_id, redraw.frames);
             self.last_layout_overflow = self
                 .runtime
                 .layout(self.surface_id)
@@ -2037,19 +2055,9 @@ impl ActiveShellPalette {
             {
                 self.last_a11y = Some(update);
             }
-            if let Some((_, list, _)) = redraw.frames.first() {
-                let stride = width.checked_mul(4).ok_or(ShellError::InvalidDimensions)?;
-                let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
-                    .map_err(|_| ShellError::InvalidDimensions)?;
-                let byte_len =
-                    usize::try_from(desc.byte_len()).map_err(|_| ShellError::InvalidDimensions)?;
-                let mut pixels = vec![0_u8; byte_len];
-                renderer
-                    .rasterize_list(width, height, list, &mut pixels)
-                    .map_err(ShellError::Render)?;
-                let _ = self.overlay.commit_pixels(session, &pixels)?;
-            }
         }
+        // A key that scrolls has a frame although the application is as before.
+        self.overlay.commit_kept(session, renderer)?;
         Ok(ShellPaletteStep::Updated)
     }
 
@@ -2119,7 +2127,7 @@ mod tests {
         manager: ObjectId,
         renderer: ShellRenderer,
         now: u64,
-        _server: ChannelServerEnd,
+        server: ChannelServerEnd,
     }
 
     impl Stage {
@@ -2133,7 +2141,7 @@ mod tests {
                 manager,
                 renderer: ShellRenderer::new().expect("renderer"),
                 now: 0,
-                _server: server,
+                server,
             }
         }
 
@@ -2217,6 +2225,48 @@ mod tests {
                     event,
                 )
                 .expect("key")
+        }
+    }
+
+    impl Stage {
+        /// The pixels that the latest commit of `palette` shows. The server
+        /// gives their buffer back first.
+        fn committed(&mut self, palette: &ActiveShellPalette) -> Vec<u8> {
+            let overlay = &palette.overlay;
+            let seq = overlay.last_commit_seq().expect("a commit");
+            let buffer = overlay.buffers[(overlay.next_buf + 1) % overlay.buffers.len()];
+            let mut released = [0_u8; 16];
+            released[0..4].copy_from_slice(&buffer.get().to_le_bytes());
+            released[6..8].copy_from_slice(&16_u16.to_le_bytes());
+            released[8..16].copy_from_slice(&seq.to_le_bytes());
+            self.server.post(&released).expect("post Buffer.Released");
+            self.session.drain_events().expect("events");
+            let pixels = self.session.buffer_pixels_mut(buffer);
+            pixels.expect("a free buffer").to_vec()
+        }
+
+        /// The pixels of a whole redraw of what `palette` shows now.
+        fn redrawn(&mut self, palette: &mut ActiveShellPalette) -> Vec<u8> {
+            let (width, height) = palette.overlay.size();
+            let px = PixelSize::new(width, height).expect("palette size");
+            let tokens = Tokens::for_appearance(palette.app.appearance);
+            // Another number of the font set has the surface drawn whole.
+            let out = palette
+                .runtime
+                .round(&mut palette.app, Input::new(MonoTime::ZERO))
+                .finish_with(
+                    &palette.app,
+                    LayoutInput::new(self.renderer.fonts_mut(), 1, tokens)
+                        .surface(palette.surface_id, px),
+                );
+            let [(_, list, _)] = out.frames.as_slice() else {
+                panic!("one frame, not {}", out.frames.len());
+            };
+            let mut pixels = vec![0_u8; (width * height * 4) as usize];
+            self.renderer
+                .rasterize_list(width, height, list, &mut pixels)
+                .expect("the redraw");
+            pixels
         }
     }
 
@@ -2454,6 +2504,27 @@ mod tests {
     }
 
     #[test]
+    fn palette_opens_with_the_picture_of_its_last_round() {
+        let appearance = Appearance::STANDARD.font_tier(FontTier::Double);
+        let mut stage = Stage::new();
+        // The estimate cuts the option off, and the second round scrolls to it.
+        let mut palette = stage.open_palette(long_reasons(Locale::De), (200, 120), appearance);
+        let estimate = |height| shell_palette_scroll_offset(&palette.app.open, appearance, height);
+        let top = palette.app.measured_scroll.expect("a measured offset");
+        assert!(estimate(120) < top);
+        // The estimate of an overlay of this height is already the measured
+        // offset, so that its second round changes nothing and has no frame.
+        let height = (estimate(0).units() - top.units()) / fx_unit();
+        let height = u32::try_from(height).expect("a height");
+        assert_eq!(estimate(height), top);
+        assert!(stage.committed(&palette) == stage.redrawn(&mut palette));
+
+        let mut palette = stage.open_palette(long_reasons(Locale::De), (200, height), appearance);
+        assert_eq!(palette.app.measured_scroll, Some(top));
+        assert!(stage.committed(&palette) == stage.redrawn(&mut palette));
+    }
+
+    #[test]
     fn palette_keeps_an_offset_scrolled_to_by_hand_until_the_highlight_moves() {
         let mut stage = Stage::new();
         let mut palette =
@@ -2477,6 +2548,28 @@ mod tests {
         assert!(hidden(highlighted_option(&palette)));
         stage.press(&mut palette, NamedKey::DOWN);
         assert!(shown(highlighted_option(&palette)));
+    }
+
+    #[test]
+    fn palette_commits_the_picture_that_a_page_key_scrolls_to() {
+        let mut stage = Stage::new();
+        let mut palette =
+            stage.open_palette(commands(Locale::En), (480, 160), Appearance::STANDARD);
+        let opened = stage.committed(&palette);
+        stage.press(&mut palette, NamedKey::PAGE_DOWN);
+        let scrolled = stage.committed(&palette);
+        assert!(scrolled != opened);
+        stage.press(&mut palette, NamedKey::PAGE_UP);
+        assert!(stage.committed(&palette) == opened);
+
+        // At the top the key changes nothing, so there is nothing to commit.
+        let last = palette.overlay.last_commit_seq();
+        stage.press(&mut palette, NamedKey::PAGE_UP);
+        assert_eq!(palette.overlay.last_commit_seq(), last);
+
+        stage.press(&mut palette, NamedKey::PAGE_DOWN);
+        assert!(stage.committed(&palette) == scrolled);
+        assert!(stage.redrawn(&mut palette) == scrolled);
     }
 
     #[test]

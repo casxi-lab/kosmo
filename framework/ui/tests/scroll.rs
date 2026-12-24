@@ -327,7 +327,7 @@ fn bound_commands_scroll_in_rounds_and_hit_testing_reads_the_layout_of_the_round
             ids.scroll
         )));
         // The round laid the rows out with the request, wrote the offset
-        // back and drew the surface whole.
+        // back and drew the surface once.
         let kept = runtime.layout(SURFACE).unwrap();
         assert_eq!(offset(kept), down(end));
         assert_eq!(runtime.tree().state(ids.scroll), Some(&px(end)));
