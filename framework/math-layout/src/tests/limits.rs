@@ -340,9 +340,22 @@ impl MathMetrics for Extreme {
     }
 }
 
+/// The largest coordinate, 2^18 pixels.
+const MOST: i64 = 1 << 24;
+
+/// Checks that no number in the text of `boxes` is larger than the largest
+/// coordinate.
+fn check_numbers(boxes: &MathBoxes) {
+    let text = boxes.text();
+    for word in text.split_whitespace() {
+        if let Ok(number) = word.parse::<i64>() {
+            assert!((-MOST..=MOST).contains(&number), "{number} in {text}");
+        }
+    }
+}
+
 #[test]
 fn every_coordinate_is_cut_to_the_largest() {
-    let most = 1 << 24;
     let formula = || {
         let inner = row(vec![name("a"), infix(Symbol::Plus)]);
         let sum = row(vec![inner, text("a b")]);
@@ -366,26 +379,32 @@ fn every_coordinate_is_cut_to_the_largest() {
             let mut font = Extreme { length, advance };
             let boxes = lay_out(formula(), sizes, &mut font).unwrap();
             assembled += assemblies(&boxes).len();
+            check_numbers(&boxes);
             let text = boxes.text();
-            for word in text.split_whitespace() {
-                let Ok(number) = word.parse::<i64>() else {
-                    continue;
-                };
-                assert!((-most..=most).contains(&number), "{length} {size:?} {text}");
-            }
             // Nothing starts to the left of the formula or ends before it
             // starts, and the formula holds the box of every node.
             let whole = i64::from(boxes.size().width().units());
             for index in 0..formula().count() {
                 let Place { x, width, .. } = place(&boxes, index);
                 assert!(x >= 0 && width >= 0, "{length} {size:?} {text}");
-                let end = i64::from(x + width).min(most);
+                let end = i64::from(x + width).min(MOST);
                 assert!(end <= whole, "{length} {size:?} {text}");
             }
         }
     }
     // Signs that are made of parts are among them.
     assert!(assembled >= 40, "{assembled}");
+    // Many columns and many rows add up to more than an i32 holds.
+    let digits = |columns| table(columns, vec![number("1"); 200]);
+    for (length, columns) in lengths
+        .into_iter()
+        .flat_map(|length| [(length, 1), (length, 200)])
+    {
+        let advance = i32::MAX;
+        let mut font = Extreme { length, advance };
+        let sizes = MathSizes::new([Fx::MAX; 3]);
+        check_numbers(&lay_out(digits(columns), sizes, &mut font).unwrap());
+    }
     // The sizes are cut as well.
     let sizes = MathSizes::new([Fx::MIN, Fx::ZERO, Fx::MAX]);
     let units = |sizes: MathSizes| [0, 1, 2].map(|level| sizes.at(level).units());

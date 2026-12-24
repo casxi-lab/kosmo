@@ -1,4 +1,4 @@
-# Test data of the editing structure
+# Test data of the math model
 
 `operation-trees.tsv` holds lines with their state, their holes or their first
 invalid part, and their operation tree, written by hand from the rules in
@@ -19,12 +19,21 @@ a binding, `(- a)` a unary minus and `(group a)` a pair of brackets. `_` is a
 missing operand and `(_ a b)` what misses between two parts; a malformed number
 is `?`. After the tree, `?from..to` gives each character that stays outside it.
 
+`character-grids-ascii.txt` and `character-grids-unicode.txt` hold 24 formulas
+as the [character grid](../../../../docs/architecture.md#character-grid) draws
+them, one file for each character set: `input` is a line, `condition` the
+condition of a result, and `nodes` a tree that the test makes itself. They are
+written down from the rules on that page and not copied from what the program
+draws. `tests/character_grids.rs` compares them.
+
 `template-cases.tsv` holds what each operation makes of a formula with
 [templates](../../../../docs/features/math/two-dimensional-editing.md) at each
 place, written by hand before the code. The unit tests in `src/linear_text/`
 read the rows with the actions `display` and `convert`, and those with the action
-`read` that start from an empty line. The other rows are for operations that are
-planned. Its columns:
+`read` that start from an empty line. Those in `src/buffer/templates/` read the
+rows with `type`, `insert`, `fragment`, `read`, `backspace`, `delete`, `left`,
+`right`, `home` and `end`. The other rows are for operations that are planned.
+Its columns:
 
 | Column | Content |
 | --- | --- |

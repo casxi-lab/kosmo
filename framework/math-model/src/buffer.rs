@@ -1,5 +1,7 @@
 //! The editing buffer of one line, its operations and its snapshots.
 
+mod templates;
+
 use std::fmt;
 
 use crate::linear_text::with_templates;
@@ -33,6 +35,9 @@ pub enum Rejected {
     TooManyItems,
     /// The depth of the line would exceed `MAX_PARSE_DEPTH`.
     TooDeep,
+    /// The template cannot be taken apart, because a bracket in one of its
+    /// slots has no partner there.
+    UnpairedBracket,
     /// The fragment does not lie in the snapshot.
     NotInSnapshot,
     /// The source version is at its maximum, so the content cannot change.
@@ -51,6 +56,10 @@ impl fmt::Display for Rejected {
                 f,
                 "templates, brackets and unary minus signs nest at most {MAX_PARSE_DEPTH} deep"
             ),
+            Rejected::UnpairedBracket => write!(
+                f,
+                "a bracket in the template has no partner; add the partner or delete the bracket first"
+            ),
             Rejected::NotInSnapshot => write!(f, "the fragment does not lie in the snapshot"),
             Rejected::VersionExhausted => write!(f, "the source version is at its maximum"),
         }
@@ -59,8 +68,9 @@ impl fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
-/// The editing buffer of one line of input: the root block, the cursor, the
-/// selection and the source version.
+/// The editing buffer of one line of input: its blocks, the cursor, the
+/// selection and the source version. The cursor stands in the root block or in
+/// a slot of a template, and a selection is a range of items of its block.
 ///
 /// Every edit is checked before it is applied, and a rejected edit changes
 /// nothing. An accepted edit that changes the items increases the source
@@ -69,9 +79,9 @@ impl std::error::Error for Rejected {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditBuffer {
     structure: Structure,
-    /// The cursor, an index into the root block.
-    cursor: usize,
-    /// The anchor of the selection; never equal to the cursor.
+    cursor: Position,
+    /// The anchor of the selection, an index into the block of the cursor;
+    /// never equal to that of the cursor.
     anchor: Option<usize>,
     version: SourceVersion,
 }
@@ -88,7 +98,7 @@ impl EditBuffer {
     pub fn new() -> EditBuffer {
         EditBuffer {
             structure: Structure::new(),
-            cursor: 0,
+            cursor: LINE_START,
             anchor: None,
             version: SourceVersion::default(),
         }
@@ -100,20 +110,20 @@ impl EditBuffer {
         self.structure.root()
     }
 
-    /// The items of the line.
+    /// The items of the line, in which a template is one item.
     pub fn items(&self) -> &[Item] {
         self.structure.content().root_items()
     }
 
     /// The cursor.
     pub fn cursor(&self) -> Position {
-        self.at(self.cursor)
+        self.cursor
     }
 
     /// The selection, if any.
     pub fn selection(&self) -> Option<Selection> {
         self.anchor
-            .map(|anchor| Selection::new(self.at(anchor), self.at(self.cursor)))
+            .map(|anchor| Selection::new(self.at(anchor), self.cursor))
     }
 
     /// The source version.
@@ -129,7 +139,7 @@ impl EditBuffer {
     pub fn completeness(&self) -> Completeness {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::completeness");
-        tree_of(self.structure.content()).completeness()
+        line_tree(self.structure.content()).completeness()
     }
 
     /// An immutable copy of the content and the source version, which does
@@ -182,11 +192,10 @@ impl EditBuffer {
             self.version = self.version.next().ok_or(Rejected::VersionExhausted)?;
             self.structure.set_content(state.content.clone());
         }
-        let len = self.items().len();
-        self.cursor = state.cursor.min(len);
+        self.cursor = self.within(state.cursor);
         self.anchor = state
             .anchor
-            .filter(|&anchor| anchor <= len && anchor != self.cursor);
+            .filter(|&anchor| anchor <= self.block().len() && anchor != self.cursor.index);
         Ok(changed)
     }
 
@@ -264,9 +273,9 @@ impl EditBuffer {
         }
         let (items, at) = self.without_selection();
         let mut structure = self.structure.clone();
-        structure.set_block(self.root(), items.clone());
+        structure.set_block(self.cursor.block, items.clone());
         let group = parse::needs_grouping(&source)
-            && tree_of(structure.content()).needs_operand_at(self.at(at));
+            && line_tree(structure.content()).needs_operand_at(self.at(at));
         let mut inserted = structure.copy(&snapshot.content, source.items());
         if group {
             inserted.insert(0, Item::Char('('));
@@ -275,8 +284,23 @@ impl EditBuffer {
         self.insert_into(structure, items, at, &inserted)
     }
 
-    /// Deletes the selection, or else the item before the cursor. At the
-    /// start of the line without a selection it changes nothing.
+    /// Deletes the selection, or else the character before the cursor.
+    ///
+    /// Behind a template the cursor moves to the end of its last slot, and at
+    /// the start of a slot the template is taken apart:
+    ///
+    /// - without content in any slot it is removed;
+    /// - the content of its only slot that has any goes back to the block
+    ///   around it, except that of an exponent;
+    /// - otherwise it becomes the characters of its linear text.
+    ///
+    /// What takes the place of the template is put in brackets where the line
+    /// would otherwise read as other operations. Some lines that are not
+    /// complete read differently even so: a name directly before the brackets
+    /// makes a call of them. When a bracket in a slot has no partner there, the
+    /// template cannot be taken apart, which is [`Rejected::UnpairedBracket`].
+    ///
+    /// At the start of the line without a selection it changes nothing.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-math-model::edit` of
@@ -284,20 +308,28 @@ impl EditBuffer {
     pub fn delete_backward(&mut self) -> Result<(), Rejected> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::edit");
-        if self.anchor.is_some() || self.cursor == 0 {
-            let (items, at) = self.without_selection();
-            return self.commit(self.structure.clone(), items, at);
+        if self.anchor.is_some() {
+            return self.replace_selection(&[]);
         }
-        let at = self.cursor - 1;
-        let mut items = self.items().to_vec();
-        if at < items.len() {
-            items.remove(at);
+        let Some(before) = self.cursor.index.checked_sub(1) else {
+            return self.take_apart(Edge::Start);
+        };
+        match self.block().get(before) {
+            Some(Item::Template(..)) => {
+                self.move_left();
+                Ok(())
+            }
+            _ => self.delete_item(before),
         }
-        self.commit(self.structure.clone(), items, at)
     }
 
-    /// Deletes the selection, or else the item after the cursor. At the end
-    /// of the line without a selection it changes nothing.
+    /// Deletes the selection, or else the character after the cursor.
+    ///
+    /// In front of a template the cursor moves to the start of its first slot,
+    /// and at the end of a slot the template is taken apart as
+    /// [`delete_backward`](EditBuffer::delete_backward) does it.
+    ///
+    /// At the end of the line without a selection it changes nothing.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-math-model::edit` of
@@ -306,74 +338,79 @@ impl EditBuffer {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::edit");
         if self.anchor.is_some() {
-            let (items, at) = self.without_selection();
-            return self.commit(self.structure.clone(), items, at);
+            return self.replace_selection(&[]);
         }
-        let mut items = self.items().to_vec();
-        if self.cursor < items.len() {
-            items.remove(self.cursor);
+        match self.block().get(self.cursor.index) {
+            Some(Item::Template(..)) => {
+                self.move_right();
+                Ok(())
+            }
+            Some(Item::Char(_)) => self.delete_item(self.cursor.index),
+            None => self.take_apart(Edge::End),
         }
-        self.commit(self.structure.clone(), items, self.cursor)
     }
 
-    /// Moves the cursor one item to the left; with a selection, to its start
-    /// instead, ending the selection. At the start of the line without a
-    /// selection the cursor stays.
+    /// Moves the cursor to the position before it, through the slots of the
+    /// templates too; with a selection, to its start instead, ending the
+    /// selection. At the start of the line without a selection the cursor
+    /// stays.
     pub fn move_left(&mut self) {
-        self.cursor = match self.selected() {
-            Some((start, _)) => start,
-            None => self.cursor.saturating_sub(1),
+        let before = match self.selected() {
+            Some((start, _)) => Some(self.at(start)),
+            None => self.structure.content().previous(self.cursor),
         };
+        self.cursor = before.unwrap_or(self.cursor);
         self.anchor = None;
     }
 
-    /// Moves the cursor one item to the right; with a selection, to its end
-    /// instead, ending the selection. At the end of the line without a
-    /// selection the cursor stays.
+    /// Moves the cursor to the position after it, through the slots of the
+    /// templates too; with a selection, to its end instead, ending the
+    /// selection. At the end of the line without a selection the cursor
+    /// stays.
     pub fn move_right(&mut self) {
-        self.cursor = match self.selected() {
-            Some((_, end)) => end,
-            None => (self.cursor + 1).min(self.items().len()),
+        let after = match self.selected() {
+            Some((_, end)) => Some(self.at(end)),
+            None => self.structure.content().next(self.cursor),
         };
+        self.cursor = after.unwrap_or(self.cursor);
         self.anchor = None;
     }
 
     /// Moves the cursor to the start of the line and ends the selection.
     pub fn move_to_start(&mut self) {
-        self.cursor = 0;
+        self.cursor = LINE_START;
         self.anchor = None;
     }
 
     /// Moves the cursor to the end of the line and ends the selection.
     pub fn move_to_end(&mut self) {
-        self.cursor = self.items().len();
+        self.cursor = self.structure.content().end(self.root());
         self.anchor = None;
     }
 
     /// Moves the active end of the selection one item to the left; without a
-    /// selection, starts one at the cursor. At the start of the line it
+    /// selection, starts one at the cursor. At the start of the block it
     /// changes nothing.
     pub fn extend_left(&mut self) {
-        if self.cursor > 0 {
-            self.extend_to(self.cursor - 1);
+        if let Some(before) = self.cursor.index.checked_sub(1) {
+            self.extend_to(before);
         }
     }
 
     /// Moves the active end of the selection one item to the right; without
-    /// a selection, starts one at the cursor. At the end of the line it
+    /// a selection, starts one at the cursor. At the end of the block it
     /// changes nothing.
     pub fn extend_right(&mut self) {
-        if self.cursor < self.items().len() {
-            self.extend_to(self.cursor + 1);
+        if self.cursor.index < self.block().len() {
+            self.extend_to(self.cursor.index + 1);
         }
     }
 
     /// Selects the whole line: the anchor at its start and the cursor at its
     /// end. An empty line has no selection.
     pub fn select_all(&mut self) {
-        let end = self.items().len();
-        self.anchor = (end > 0).then_some(0);
-        self.cursor = end;
+        self.cursor = self.structure.content().end(self.root());
+        self.anchor = (self.cursor.index > 0).then_some(0);
     }
 
     /// Empties the line and puts the cursor at its start. The root keeps its
@@ -385,26 +422,45 @@ impl EditBuffer {
     pub fn clear(&mut self) -> Result<(), Rejected> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::edit");
-        self.commit(self.structure.clone(), Vec::new(), 0)
+        let mut structure = self.structure.clone();
+        structure.set_block(self.root(), Vec::new());
+        self.commit(structure, LINE_START)
     }
 
-    fn at(&self, index: usize) -> Position {
+    /// The items of the block of the cursor.
+    fn block(&self) -> &[Item] {
+        let block = self.structure.content().block(self.cursor.block);
+        block.unwrap_or_default()
+    }
+
+    /// The position at `index` in the block of the cursor.
+    const fn at(&self, index: usize) -> Position {
         Position {
-            block: self.root(),
+            block: self.cursor.block,
             index,
+        }
+    }
+
+    /// `position` or, past the end of its block, that end.
+    fn within(&self, position: Position) -> Position {
+        let end = self.structure.content().end(position.block);
+        Position {
+            block: position.block,
+            index: position.index.min(end.index),
         }
     }
 
     /// The selected item range, if any.
     fn selected(&self) -> Option<(usize, usize)> {
+        let cursor = self.cursor.index;
         self.anchor
-            .map(|anchor| (anchor.min(self.cursor), anchor.max(self.cursor)))
+            .map(|anchor| (anchor.min(cursor), anchor.max(cursor)))
     }
 
-    /// The items with the selection removed, and the place where it was or,
-    /// without a selection, the cursor.
+    /// The items of the block of the cursor with the selection removed, and
+    /// the place where it was or, without a selection, the cursor.
     fn without_selection(&self) -> (Vec<Item>, usize) {
-        let mut items = self.items().to_vec();
+        let mut items = self.block().to_vec();
         match self.selected() {
             Some((start, end)) => {
                 if end <= items.len() {
@@ -412,13 +468,13 @@ impl EditBuffer {
                 }
                 (items, start)
             }
-            None => (items, self.cursor),
+            None => (items, self.cursor.index),
         }
     }
 
     fn extend_to(&mut self, index: usize) {
-        let anchor = self.anchor.unwrap_or(self.cursor);
-        self.cursor = index;
+        let anchor = self.anchor.unwrap_or(self.cursor.index);
+        self.cursor.index = index;
         self.anchor = (anchor != index).then_some(anchor);
     }
 
@@ -427,10 +483,20 @@ impl EditBuffer {
         self.insert_into(self.structure.clone(), items, at, inserted)
     }
 
-    /// Inserts `inserted`, whose templates `structure` has, into `items`.
+    /// Deletes the item at `index` in the block of the cursor.
+    fn delete_item(&mut self, index: usize) -> Result<(), Rejected> {
+        let mut items = self.block().to_vec();
+        if index < items.len() {
+            items.remove(index);
+        }
+        self.insert_into(self.structure.clone(), items, index, &[])
+    }
+
+    /// Inserts `inserted`, whose templates `structure` has, into `items`, which
+    /// become those of the block of the cursor.
     fn insert_into(
         &mut self,
-        structure: Structure,
+        mut structure: Structure,
         mut items: Vec<Item>,
         at: usize,
         inserted: &[Item],
@@ -442,30 +508,37 @@ impl EditBuffer {
         }
         let at = at.min(items.len());
         items.splice(at..at, inserted.iter().copied());
-        self.commit(structure, items, at + inserted.len())
+        structure.set_block(self.cursor.block, items);
+        self.commit(structure, self.at(at + inserted.len()))
     }
 
-    /// Makes `items` the content of the line, with the cursor at `cursor` and
-    /// no selection, after checking the limits. `structure` is that of the
-    /// buffer with the templates that are new in `items`. When the content is
-    /// the same as before only the cursor and the selection change.
-    fn commit(
-        &mut self,
-        mut structure: Structure,
-        items: Vec<Item>,
-        cursor: usize,
-    ) -> Result<(), Rejected> {
-        structure.set_block(structure.root(), items);
+    /// Puts `structure` in the place of the present one, with the cursor at
+    /// `cursor` and no selection, after checking the limits. When the content
+    /// is the same as before only the cursor and the selection change.
+    fn commit(&mut self, mut structure: Structure, cursor: Position) -> Result<(), Rejected> {
         structure.prune();
         if structure.content() != self.structure.content() {
             check_limits(structure.content())?;
             self.version = self.version.next().ok_or(Rejected::VersionExhausted)?;
             self.structure = structure;
         }
-        self.cursor = cursor.min(self.items().len());
+        self.cursor = self.within(cursor);
         self.anchor = None;
         Ok(())
     }
+}
+
+/// The start of the line.
+const LINE_START: Position = Position {
+    block: NodeId::ROOT,
+    index: 0,
+};
+
+/// An end of a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edge {
+    Start,
+    End,
 }
 
 /// The items of a text that is inserted, which has at most `MAX_INSERT_BYTES`
@@ -481,9 +554,13 @@ fn items_of_text(text: &str) -> Result<Vec<Item>, Rejected> {
 }
 
 /// The tree of a line.
-fn tree_of(content: &Content) -> OperationTree {
-    let line = Items::of(content, NodeId::ROOT, content.root_items());
-    parse(&line, Start::Input)
+fn line_tree(content: &Content) -> OperationTree {
+    tree_of(content, NodeId::ROOT, content.root_items())
+}
+
+/// The tree of `items`, which stand in `block`.
+fn tree_of(content: &Content, block: NodeId, items: &[Item]) -> OperationTree {
+    parse(&Items::of(content, block, items), Start::Input)
 }
 
 /// Whether `content` is within the limits of a line, which count the items of
@@ -492,7 +569,7 @@ fn check_limits(content: &Content) -> Result<(), Rejected> {
     if content.count() > MAX_ITEMS {
         return Err(Rejected::TooManyItems);
     }
-    if tree_of(content).depth() > MAX_PARSE_DEPTH {
+    if line_tree(content).depth() > MAX_PARSE_DEPTH {
         return Err(Rejected::TooDeep);
     }
     Ok(())
@@ -508,7 +585,8 @@ fn check_limits(content: &Content) -> Result<(), Rejected> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditState {
     content: Content,
-    cursor: usize,
+    cursor: Position,
+    /// An index into the block of the cursor.
     anchor: Option<usize>,
 }
 
@@ -534,7 +612,10 @@ impl EditState {
         }
         Some(EditState {
             content: Content::of_root(items),
-            cursor,
+            cursor: Position {
+                index: cursor,
+                ..LINE_START
+            },
             anchor,
         })
     }
@@ -544,14 +625,18 @@ impl EditState {
         self.content.root_items()
     }
 
-    /// The captured cursor index in the root block.
-    pub const fn cursor_index(&self) -> usize {
+    /// The captured cursor.
+    pub const fn cursor(&self) -> Position {
         self.cursor
     }
 
-    /// The captured selection anchor index in the root block, if any.
-    pub const fn anchor_index(&self) -> Option<usize> {
-        self.anchor
+    /// The captured selection, if any.
+    pub fn selection(&self) -> Option<Selection> {
+        let anchor = Position {
+            index: self.anchor?,
+            ..self.cursor
+        };
+        Some(Selection::new(anchor, self.cursor))
     }
 }
 

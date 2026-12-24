@@ -24,8 +24,8 @@ pub const MAX_NODES: usize = 8192;
 /// signs among them: as many as a display list has room for.
 pub const MAX_GLYPHS: usize = 65_536;
 
-/// The deepest that fractions, roots, scripts, brackets and the operands of
-/// signs may nest in a tree that is laid out.
+/// The deepest that fractions, roots, scripts, piecewise values, brackets and
+/// the operands of signs may nest in a tree that is laid out.
 pub const MAX_DEPTH: usize = 64;
 
 /// Why a tree is not laid out. It is shown as a line of text instead.
