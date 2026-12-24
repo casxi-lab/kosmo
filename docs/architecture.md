@@ -717,7 +717,8 @@ its group ends, if all of these hold:
    approximation for it has ended without convergence, at a limit or with an
    error, and as soon as the user has asked to cancel one. One that rule 7
    cancelled, that was removed from the queue, or that a request for more
-   digits replaced does not count.
+   digits replaced does not count, unless it had ended by itself before its
+   cancellation.
 
 A request by the user skips the fourth condition; it is disabled while the
 first approximation runs. For an entry that is not real, while polar form is
