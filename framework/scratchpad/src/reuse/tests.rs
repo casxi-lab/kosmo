@@ -178,6 +178,22 @@ fn a_copy_replaces_the_selection_and_an_empty_one_without_a_selection_changes_no
 }
 
 #[test]
+fn a_result_with_a_call_of_two_arguments_is_reused() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let (mut pad, id) = delivered(&mut jobs, "x", |versions| {
+        value(versions, "1 + rootn(2, 3)")
+    })?;
+    // All of the value takes brackets after `2*`, and the call none.
+    for (items, expected) in [(0..15, "2*(1 + rootn(2, 3))"), (4..15, "2*rootn(2, 3)")] {
+        pad.clear()?;
+        pad.insert_text("2*")?;
+        pad.reuse(id, Part::Result, items)?;
+        assert_eq!(convert(&pad.line().snapshot())?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn an_empty_copy_deletes_the_selection() -> Checked {
     let mut jobs = Jobs::new()?;
     let (mut pad, id) = delivered(&mut jobs, "x+1", |versions| value(versions, "1 + x"))?;

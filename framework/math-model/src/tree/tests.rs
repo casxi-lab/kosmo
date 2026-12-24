@@ -33,8 +33,10 @@ fn a_call_has_its_name_and_the_range_of_each_argument() {
     assert_eq!(tree.name(call), Some("rootn"));
     assert_eq!(range(&tree, call), 1..20);
     assert_eq!(ranges(&tree, tree.children(call)), [9..14, 17..18]);
-    let commas: Vec<_> = tree.commas(call).iter().map(|c| c.range()).collect();
-    assert_eq!(commas, [15..16]);
+    let [comma] = tree.commas(call) else {
+        panic!("one comma lies between two arguments");
+    };
+    assert_eq!(comma.range(), 15..16);
     let brackets = tree.brackets(call).unwrap();
     assert_eq!(brackets.left.range(), 7..8);
     assert_eq!(brackets.right.map(Fragment::range), Some(19..20));
@@ -67,7 +69,10 @@ fn a_binding_has_a_name_a_sign_and_its_value() {
     assert_eq!(whole.name(binding), Some("x"));
     assert_eq!(whole.sign(binding).map(Fragment::range), Some(2..3));
     assert_eq!(range(&whole, binding), 0..5);
-    assert_eq!(ranges(&whole, whole.children(binding)), [4..5]);
+    let &[value] = whole.children(binding) else {
+        panic!("a binding has one child, its value");
+    };
+    assert_eq!(range(&whole, value), 4..5);
 
     // Without a name, and without the sign and the value.
     let nameless = tree("= 2", Start::Binding);
