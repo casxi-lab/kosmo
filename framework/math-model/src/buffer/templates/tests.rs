@@ -299,6 +299,8 @@ fn a_selection_is_the_base_itself_or_in_brackets() {
         ("#x)@", "(x))[@]"),
         ("@{1|2}[3]#", "{1|2}[3][@]"),
         ("2#{1|2}@", "2{1|2}[@]"),
+        // Without a selection nothing before the cursor is taken in.
+        ("x^2@", "x^2[@]"),
     ] {
         let typed = after(before, |line| line.type_char('^'));
         assert_eq!(typed, expected, "{before}");

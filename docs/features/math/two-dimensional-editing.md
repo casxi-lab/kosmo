@@ -346,11 +346,13 @@ formula at each place, which its
     `buffer::templates::tests::the_insertions_of_the_table`,
     `buffer::templates::tests::the_deletions_of_the_table`,
     `buffer::templates::tests::a_rejected_template_says_why`.
-12. `/` takes in one operand, and a selection becomes the base itself or gets
-    brackets. Tests:
+12. `/` takes in one operand, a selection becomes the base itself or gets
+    brackets, and `)` and `,` leave a slot only for an open bracket to its left.
+    Tests:
     `buffer::templates::tests::formulas_are_typed_key_by_key`,
     `buffer::templates::tests::a_fraction_takes_in_the_operand_before_the_cursor`,
-    `buffer::templates::tests::a_selection_is_the_base_itself_or_in_brackets`.
+    `buffer::templates::tests::a_selection_is_the_base_itself_or_in_brackets`,
+    `buffer::templates::tests::a_closing_sign_leaves_the_nearest_slot_that_it_cannot_close`.
 13. Taking a template apart keeps the operations of the line and the templates
     inside. Tests:
     `buffer::templates::tests::what_a_template_leaves_reads_as_before`,
