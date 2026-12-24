@@ -185,7 +185,7 @@ The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 snapshot capture and restore for local undo/redo and the [presentation
 tree](docs/architecture.md#presentation-tree) from which formulas will be
 typeset, `kosmo-math-layout`, which places the glyphs and lines of
-[formulas](docs/architecture.md#math-typesetting) with fractions, roots,
+[formulas](docs/features/math/typesetting.md) with fractions, roots,
 scripts and tables and which no program uses yet, `kosmo-jobs`, which runs
 computations as [versioned jobs](docs/features/framework/job-layer.md),
 `kosmo-render`, which holds [display

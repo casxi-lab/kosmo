@@ -1,0 +1,128 @@
+# Typesetting formulas
+
+The library `kosmo-math-layout` in the `framework/` workspace sets a formula in
+two dimensions: it takes the [presentation
+tree](../../architecture.md#presentation-tree) of the formula, three sizes and
+the metrics of a math font, and tells where every glyph and every line goes. It
+also answers where a cursor stands, what a point hits and which boxes a
+selection covers. It knows no fonts and draws nothing.
+
+This page says what the library does and how to use it. The rules by which it
+places things, with the reasons, are in the
+[architecture](../../architecture.md#math-typesetting). No program uses the
+library yet: the controls still show formulas as lines of text, and the metrics
+of the bundled font Fira Math are `planned`.
+
+## What it sets
+
+| Part of a formula | How it is set |
+| --- | --- |
+| A number, a name, a sign | In the glyphs of its characters. A name of one letter is in math italic, a longer one upright |
+| A sum, a product, a relation | Side by side on one baseline, with the [spaces of the signs](../../architecture.md#operators) |
+| A fraction | One above the other, with a line on the height of a minus sign |
+| A superscript, a subscript, both | Smaller, beside the base, as close as the shapes of the glyphs allow |
+| Brackets, bars, the brace of a piecewise value | As high as what they enclose: a larger glyph of the font, or one [assembled from parts](../../architecture.md#stretched-glyphs) |
+| A square root, a root with a degree | A radical sign as high as the radicand, with a line over it |
+| A piecewise value, a list of conditions | In rows and columns |
+| An empty place | A frame, a bar for a missing operator, or the missing bracket itself in a secondary color |
+| Parts that are left out, a note such as `stale` | Three dots, or the note, in a secondary color |
+| A part that an error is about | In the color of errors with a line below it. Nothing moves |
+
+## Using it
+
+`layout` takes the tree, the sizes, the metrics and, after a change, the
+[earlier layout](#after-a-change). It gives `MathBoxes`:
+
+- `size` and `baseline` say how much room the formula takes. The program puts
+  the baseline on a whole pixel; then the baselines of all parts are on whole
+  pixels too.
+- `draws` lists the glyphs, rectangles and frames in the order in which they are
+  drawn, each with an `Ink`, for which the program has a color.
+- `caret`, `hit`, `vertical`, `selection`, `boxes_of` and `origin_at` answer the
+  questions of an editor, in the positions and origins of the source. [Cursors,
+  selections and points](../../architecture.md#cursors-selections-and-points)
+  states what each answers.
+- `text` writes everything as text with integers alone, for goldens.
+
+`MathSizes::scaled` makes the three sizes from one with the percentages of the
+font, and `MathSizes::new` takes three. Whoever has a font implements
+`MathMetrics` for it, in the design units of the font; the documentation of the
+trait says what each method gives. The crate documentation has a whole example
+with a made-up font, which `cargo test` runs.
+
+The result is the same on every machine, since the library computes in integers.
+
+Run the library's tests from the repository root with:
+
+```sh
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-layout
+```
+
+## After a change
+
+Whoever edits a formula lays it out after every key. `layout` then takes the
+`MathBoxes` from before the change as `previous` and computes only what is new
+and what is around it: after a change of a digit deep in a formula that is the
+digit, its row and each fraction, root or pair of brackets around it. The rest
+keeps its shape and only moves. The result is the same with and without
+`previous`.
+
+- Two parts are the same when they have the same nodes. Their origins do not
+  matter, so a character at the start of a line, which gives all others a new
+  position, leaves them as they are.
+- In a row, nodes are compared from both ends, so what is put in or taken out in
+  the middle does not touch the rest. [Laying out
+  again](../../architecture.md#laying-out-again) states the rules.
+- `previous` can be the layout of any formula, also in other sizes; then less is
+  the same, or nothing. It has to have the same metrics: after a change of the
+  font, give none.
+- `==` tells whether two layouts are the same, for a program that then has
+  nothing to draw.
+
+With the feature `call-probes`, which only the command line turns on,
+`MathBoxes::work` counts the nodes that were looked at, those that were laid out
+and the questions for a glyph.
+
+## Limits
+
+- A formula with more than 8,192 nodes, with more than 65,536 glyphs or with
+  more than 64 levels is not laid out. `layout` says which limit it is, and the
+  program shows the formula as a line of text.
+- No length is larger than $2^{18}$ pixels. What would be is cut there, so
+  metrics without sense do no harm.
+- A formula is never broken into lines, and big signs such as ∑ and accents have
+  no rules yet, since no formula of kosmo has them.
+- Letters are set as they are typed. There are no ligatures, and a character
+  that the font lacks is drawn as the glyph for missing ones, which
+  `missing_glyphs` counts.
+
+## Requirements and their tests
+
+The tests are in `framework/math-layout/`: unit tests in `src/tests/` and
+integration tests in `tests/`. Their font is made up, with values that are easy
+to add up.
+
+1. Each rule of the table in the architecture is kept, one unit test for each,
+   with its name. Tests: `src/tests/rules.rs`, and
+   `each_rule_of_the_page_has_a_unit_test_with_its_name` in `tests/golden.rs`,
+   which also names the three rules without one.
+2. 48 formulas, with each kind of node that kosmo makes in two of them, have the
+   same boxes as another implementation of the rules gave them, byte for byte.
+   Tests: `tests/golden.rs`, `each_kind_of_node_is_in_two_formulas` among them.
+3. Brackets, braces, bars and radical signs grow as the architecture says, each
+   checked at 12 heights around the points where the glyph changes. Tests:
+   `src/tests/heights.rs`.
+4. Every position has one cursor, every point a closest one, and every node leads
+   from its origin to its box and back. Tests: `tests/math_queries.rs`, over
+   the 2,906 formulas of `1`, `x`, a minus sign and five operations that nest up
+   to three deep.
+5. The limits hold and nothing beyond them fails in another way; a formula of the
+   greatest depth is laid out, asked and compared on a stack of 256 KB. Tests:
+   `src/tests/limits.rs`; `the_deepest_formula_needs_little_stack`,
+   `queries_of_the_deepest_formulas_need_little_stack` and
+   `the_deepest_formulas_need_little_stack_again`.
+6. A layout after an earlier one is the same as one without it, and no more nodes
+   are laid out than the slot of the change has and one for each node around it.
+   Tests: `tests/math_relayout.rs`, after each of the 10,606 changes of one leaf
+   of the 2,906 formulas, after nodes are put in and taken out, and after each of
+   the 48 formulas for each other one.
