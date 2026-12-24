@@ -928,10 +928,9 @@ and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
 
 The engine sets every kind of node; a kind that is added later is drawn as a
-line of its linear text until the engine sets it. Planned are the questions
-about cursor positions, the reuse of an earlier result, and the metrics of the
-bundled math font. The [layout interface](#layout-interface) below shows the
-whole.
+line of its linear text until the engine sets it. Planned are the reuse of an
+earlier result and the metrics of the bundled math font. The [layout
+interface](#layout-interface) below shows the whole.
 
 ### Presentation tree
 
