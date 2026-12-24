@@ -103,6 +103,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 // The tests include files that name the crate as its users do.
 #[cfg(test)]
 extern crate self as kosmo_math_layout;
@@ -111,6 +113,7 @@ mod boxes;
 mod fraction;
 mod marks;
 mod metrics;
+mod queries;
 mod radicals;
 mod row;
 mod scripts;

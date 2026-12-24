@@ -946,10 +946,9 @@ and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
 
 The engine sets every kind of node; a kind that is added later is drawn as a
-line of its linear text until the engine sets it. Planned are the questions
-about cursor positions, the reuse of an earlier result, and the metrics of the
-bundled math font. The [layout interface](#layout-interface) below shows the
-whole.
+line of its linear text until the engine sets it. Planned are the reuse of an
+earlier result and the metrics of the bundled math font. The [layout
+interface](#layout-interface) below shows the whole.
 
 ### Presentation tree
 
@@ -1162,8 +1161,9 @@ same formula with the denominator as $u$.
 - Sums of boxes saturate at the largest layout coordinate, $2^{18}$ pixels, and
   never panic; a larger box is cut to it.
 - Each line of a formula has room for one em of its size, three quarters of it
-  above its baseline, so that a cursor of that height is inside the formula.
-  This makes the size of the formula larger and moves nothing in it.
+  above its baseline, so that a cursor of that height is inside the formula,
+  and the formula is as wide as its cursors need it. This makes the size of the
+  formula larger and moves nothing in it.
 
 ### Rules
 
@@ -1229,10 +1229,10 @@ em apart and the `{` stands fx(3, $s$, 18) before the table. The distance of
 two baselines is the descent of the upper row plus 1 ex plus the ascent of the
 lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the font's
 `OS/2` table; both are those of the ink, and 0 in a row without ink. The ink of
-all rows is centered on the axis, by a whole number of pixels; a row without ink
-counts there as a point on its baseline. There is no right delimiter. A
-condition list is a table with one column and no delimiter at all, and its
-baseline is that of its first row.
+all rows is centered on the axis, by a whole number of pixels. A row without ink
+counts as a point on its baseline, there and in the ink of the whole table or
+list. There is no right delimiter. A condition list is a table with one column
+and no delimiter at all, and its baseline is that of its first row.
 
 ### Scripts, delimiters and roots
 
@@ -1469,6 +1469,66 @@ pub trait MathMetrics {
   brackets; a left bracket without a partner holds nothing together. The parts
   of an assembled sign are glyphs too. Such a tree is drawn as one line of the
   linear text, cut at the width.
+
+### Cursors, selections and points
+
+A line of a formula is what stands side by side on one baseline: the items of a
+row, those of the rows in it, and the base of a script. A numerator, an
+exponent, a radicand, a cell and a condition of a list each have a line of their
+own. The list has none: a cursor at an end of it is that of the condition there,
+even when the `and(` or the `)` of the list is in between. A point there and the
+way up or down lead to the position in the condition.
+
+- **`caret`.** A cursor has no width. It is one em of the size of its line high,
+  from fx(3, $s$, 4) above the baseline on. Between two items it stands in the
+  middle between the right end of the outermost node with a source that ends
+  there and the left end of the outermost one that starts there; at the ends of
+  a line it stands at its ends. Beside a hole it stands to the left of the first
+  one, on the line of that hole. Between a base and its exponent it stands at
+  the right end of the base, without the italic correction. Inside a number, a
+  name or a sign of several items it stands between two glyphs when there is one
+  for each item, and otherwise at an equal part of the width, rounded down.
+- After a root or a table, and after what follows it in the row, a cursor stands
+  at least $1/18$ em to the right of those at the ends of all its slots. Nothing
+  is drawn after the last slot, so otherwise two cursors would be the same line,
+  or in the middle row of a table one a pixel or two lower, and nobody could see
+  whether a character goes into the slot. What is drawn after a root or a table
+  is wider than that, but typed spaces take nothing.
+- In a tree that was read from a line of text, a position between two characters
+  that are not drawn, such as inside `sqrt(`, has no cursor.
+- **`hit`** answers the cursor with the shortest distance to the point, as a
+  line of its height. Of two that are as close it takes the one whose middle is
+  closer in height, and then the first in reading order. So the middle of a
+  cursor leads back to its position, or to the first one that has this cursor:
+  typed spaces take no width where no gap is.
+- **`vertical`** first enters what is right beside the cursor: a fraction, a
+  root, a script or a table with a slot whose baseline is on that side. A script
+  is beside the cursor between it and its base and after it, not before the
+  base. If there is none, it goes outwards from the slot of the cursor. At each
+  level it takes another slot of the same template on that side, and then the
+  line around the template if this is on that side. The conditions of a list are
+  the slots of one template. A degree and its radicand are not above each other.
+  The side goes by the baseline of the line that the cursor comes from, at every
+  level. Of several lines of one template the one
+  with the closest baseline counts, and of its positions the one closest to `x`,
+  the left one of two. With a template on each side of the cursor, each has such
+  a position, and the one closer to `x` counts, again the left one of two. The
+  formula is never searched for the closest line as a whole: from the end of
+  $1/2 + x$ the cursor would jump far into the numerator, and would hardly ever
+  leave the formula.
+- **`selection`** gives one rectangle for each line with some of the items. It
+  reaches from the cursor at one end to that at the other, or as far as the
+  nodes do, and is as high as the nodes and a cursor. Of a base with scripts
+  that is selected without the base only the scripts count, and a number of
+  which a part is selected counts in its whole height. The items of one block
+  are always on one line; only a tree that was read from a line of text gives
+  more than one rectangle.
+- **`boxes_of`** gives the boxes of the nodes with this origin, as wide as the
+  node and as high as its ink. Where a row and a node in it have the same
+  origin, it is that of the row; every hole at one position has its own box.
+- **`origin_at`** answers the innermost node at the point, and of two that lie
+  over each other, as an exponent with a negative kern does over its base, the
+  one that is drawn later. On a part without a source it is the node around it.
 
 ## Completion and cancellation
 

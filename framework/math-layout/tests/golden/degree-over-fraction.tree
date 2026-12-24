@@ -1,5 +1,5 @@
 math-boxes 1
-size 3477 2682 baseline 1658
+size 3534 2682 baseline 1658
 0 parent - kind Row origin items 0 0 1 level 0 display at 0 1658 width 3477 ink 1658 768
 1 parent 0 kind NthRoot origin template 1 level 0 display at 0 1658 width 3477 ink 1658 768
 2 parent 1 kind Identifier origin items 2 0 1 level 2 compact cramped at 287 890 width 327 ink 293 0
