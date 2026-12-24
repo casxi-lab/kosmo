@@ -221,7 +221,7 @@ separate field.
 
 | Request outcome | Delivered line | Without `cancel_requested` | In `cancel_requested` | Stops the job |
 | --- | --- | --- | --- | --- |
-| A value | `value` | `completed` | `cancelled`, no line | No |
+| A value | `value` for an expression, `answer` for a value of another kind | `completed` | `cancelled`, no line | No |
 | A state | `state` | `completed` | `cancelled`, no line | No |
 | A fault | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, no line | No |
 | A limit of the request | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, no line | No |
@@ -389,7 +389,9 @@ test runner, or by a gate at a reading of a fake clock.
    `kosmo-math-kalyx`
    `runner::tests::a_kalyx_request_carries_the_operation_text_and_versions_of_the_job`;
    `kosmo-math-kalyx` `tests/job_requests.rs`:
-   `each_operation_writes_the_line_of_its_result`.
+   `each_operation_writes_the_line_of_its_result`,
+   `an_operation_computes_with_its_operands`,
+   `an_operation_reads_its_variable_where_kalyx_does`.
 5. Each row of the table of terminal states gives its state: a value
    completes the job with its value line, a state with its state line, a
    fault and a limit of the request fail it with their error lines and do

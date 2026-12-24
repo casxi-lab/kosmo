@@ -49,9 +49,9 @@
 //! range of items each name one node, but for two cases:
 //!
 //! - Holes at the same place.
-//! - The row of a block whose items one of its nodes covers alone, beside
-//!   holes: when only `-` is typed, the row and the sign are both the item
-//!   0. The origin names the row.
+//! - A row whose items one of its nodes covers alone, beside holes: when only
+//!   `-` is typed, the row of the block and the sign are both the item 0. The
+//!   origin names the row.
 //!
 //! Where one node only goes around another and both would show the same, the
 //! outer one has the origin and the inner one is [`Origin::Frame`]. Brackets
