@@ -1,0 +1,54 @@
+math-boxes 1
+size 4876 4327 baseline 2394
+0 parent - kind Superscript origin items 0 0 19 level 0 display at 0 2394 width 4876 ink 2365 1792
+1 parent 0 kind Row origin items 0 0 17 level 0 display at 0 2394 width 4414 ink 2090 1792
+2 parent 1 kind Operator origin items 0 0 1 level 0 display at 0 2394 width 451 ink 2090 1600
+3 parent 1 kind Fraction origin items 0 1 16 level 0 display at 451 2394 width 3512 ink 1421 1792
+4 parent 3 kind Number origin items 0 1 2 level 0 compact at 1920 1690 width 573 ink 717 0
+5 parent 3 kind Row origin items 0 3 16 level 0 compact cramped at 574 3290 width 3266 ink 957 896
+6 parent 5 kind Number origin items 0 4 5 level 0 compact cramped at 574 3290 width 573 ink 717 0
+7 parent 5 kind Operator origin items 0 5 6 level 0 compact cramped at 1375 3290 width 614 ink 512 0
+8 parent 5 kind Fraction origin items 0 6 15 level 0 compact cramped at 2217 3290 width 1623 ink 957 896
+9 parent 8 kind Number origin items 0 6 7 level 1 compact cramped at 2820 2842 width 416 ink 509 0
+10 parent 8 kind Row origin items 0 8 15 level 1 compact cramped at 2340 3866 width 1377 ink 725 320
+11 parent 10 kind Number origin items 0 9 10 level 1 compact cramped at 2340 3866 width 416 ink 509 0
+12 parent 10 kind Operator origin items 0 10 11 level 1 compact cramped at 2756 3866 width 445 ink 366 0
+13 parent 10 kind Fraction origin items 0 11 14 level 1 compact cramped at 3201 3866 width 516 ink 725 320
+14 parent 13 kind Number origin items 0 11 12 level 2 compact cramped at 3290 3546 width 338 ink 405 0
+15 parent 13 kind Identifier origin items 0 13 14 level 2 compact cramped at 3287 4186 width 327 ink 293 0
+16 parent 1 kind Operator origin items 0 16 17 level 0 display at 3963 2394 width 451 ink 2090 1600
+17 parent 0 kind Number origin items 0 18 19 level 1 compact at 4414 538 width 416 ink 509 0
+assembly size 1024 text
+piece 0:302 at 0 3892 from 3197 to 3994
+piece 0:303 at 0 3220 from 2935 to 3197
+piece 0:303 at 0 2958 from 2673 to 2935
+piece 0:303 at 0 2696 from 2411 to 2673
+piece 0:303 at 0 2433 from 2149 to 2411
+piece 0:303 at 0 2171 from 1887 to 2149
+piece 0:303 at 0 1909 from 1624 to 1887
+piece 0:303 at 0 1647 from 1362 to 1624
+piece 0:303 at 0 1385 from 1100 to 1362
+piece 0:304 at 0 1123 from 304 to 1100
+rule at 574 2112 size 3266 52 text
+glyph 0:51 size 1024 at 1920 1690 text
+glyph 0:51 size 1024 at 574 3290 text
+glyph 0:4 size 1024 at 1375 3290 text
+rule at 2340 3008 size 1377 52 text
+glyph 0:1051 size 717 at 2820 2842 text
+glyph 0:1051 size 717 at 2340 3866 text
+glyph 0:1004 size 717 at 2756 3866 text
+rule at 3287 3669 size 344 36 text
+glyph 0:2051 size 563 at 3290 3546 text
+glyph 0:2223 size 563 at 3287 4186 text
+assembly size 1024 text
+piece 0:312 at 3963 3892 from 3197 to 3994
+piece 0:313 at 3963 3220 from 2935 to 3197
+piece 0:313 at 3963 2958 from 2673 to 2935
+piece 0:313 at 3963 2696 from 2411 to 2673
+piece 0:313 at 3963 2433 from 2149 to 2411
+piece 0:313 at 3963 2171 from 1887 to 2149
+piece 0:313 at 3963 1909 from 1624 to 1887
+piece 0:313 at 3963 1647 from 1362 to 1624
+piece 0:313 at 3963 1385 from 1100 to 1362
+piece 0:314 at 3963 1123 from 304 to 1100
+glyph 0:1052 size 717 at 4414 538 text

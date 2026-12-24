@@ -15,16 +15,10 @@ use support::Checked;
 use support::formulas::FORMULAS;
 use support::golden::{self, matches_golden};
 
-/// The rules that no unit test is named after yet: two about brackets and
-/// roots, which the engine does not set, two about signs and accents that no
-/// formula has, and one about long lines, which it does not break.
-const UNTESTED: [&str; 5] = [
-    "delimiter_size",
-    "large_operator_axis",
-    "radical_excess",
-    "accent_placement",
-    "line_breaking",
-];
+/// The rules that no unit test is named after: two about signs and accents
+/// that no formula has, and one about long lines, which the engine does not
+/// break.
+const UNTESTED: [&str; 3] = ["large_operator_axis", "accent_placement", "line_breaking"];
 
 #[test]
 fn a_sum_and_a_difference_matches_its_golden() -> Checked {
@@ -127,6 +121,76 @@ fn the_hole_of_an_empty_line_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn brackets_around_a_sum_match_their_golden() -> Checked {
+    matches_golden("brackets")
+}
+
+#[test]
+fn a_negative_name_as_the_base_of_a_superscript_matches_its_golden() -> Checked {
+    matches_golden("negative-base")
+}
+
+#[test]
+fn a_fraction_as_the_base_of_a_superscript_matches_its_golden() -> Checked {
+    matches_golden("fraction-base")
+}
+
+#[test]
+fn brackets_inside_brackets_match_their_golden() -> Checked {
+    matches_golden("nested-brackets")
+}
+
+#[test]
+fn a_function_with_two_arguments_matches_its_golden() -> Checked {
+    matches_golden("call")
+}
+
+#[test]
+fn bars_around_a_difference_match_their_golden() -> Checked {
+    matches_golden("absolute")
+}
+
+#[test]
+fn bars_around_a_fraction_match_their_golden() -> Checked {
+    matches_golden("absolute-fraction")
+}
+
+#[test]
+fn brackets_around_three_fractions_match_their_golden() -> Checked {
+    matches_golden("tall-brackets")
+}
+
+#[test]
+fn a_left_bracket_without_its_partner_matches_its_golden() -> Checked {
+    matches_golden("unclosed-bracket")
+}
+
+#[test]
+fn the_hole_of_a_missing_operator_matches_its_golden() -> Checked {
+    matches_golden("missing-operator")
+}
+
+#[test]
+fn a_square_root_matches_its_golden() -> Checked {
+    matches_golden("square-root")
+}
+
+#[test]
+fn a_root_of_a_fraction_with_a_degree_matches_its_golden() -> Checked {
+    matches_golden("degree-over-fraction")
+}
+
+#[test]
+fn three_roots_inside_each_other_match_their_golden() -> Checked {
+    matches_golden("nested-roots")
+}
+
+#[test]
+fn a_cube_root_of_a_sum_matches_its_golden() -> Checked {
+    matches_golden("cube-root")
+}
+
+#[test]
 #[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
 fn write_goldens() -> Checked {
     golden::write(golden::GOLDENS)
@@ -176,7 +240,10 @@ fn no_two_nodes_of_a_formula_show_the_same_but_a_row_and_its_only_node() {
 
 #[test]
 fn a_golden_one_unit_off_its_layout_fails() -> Checked {
-    let [.., empty] = &FORMULAS;
+    let empty = FORMULAS
+        .iter()
+        .find(|formula| formula.name == "empty-line")
+        .ok_or("the empty line has a formula")?;
     let laid = golden::laid_out(empty)?;
     assert_eq!(golden::compare("same", &laid, &laid), Ok(()));
     let moved = laid.replace("size 626 ", "size 627 ");

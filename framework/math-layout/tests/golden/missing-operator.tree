@@ -1,0 +1,9 @@
+math-boxes 1
+size 1436 1024 baseline 768
+0 parent - kind Row origin items 0 0 2 level 0 display at 0 768 width 1405 ink 717 0
+1 parent 0 kind Number origin items 0 0 1 level 0 display at 0 768 width 573 ink 717 0
+2 parent 0 kind Hole origin items 0 1 1 level 0 display at 573 768 width 279 ink 576 0
+3 parent 0 kind Identifier origin items 0 1 2 level 0 display at 852 768 width 553 ink 512 0
+glyph 0:52 size 1024 at 0 768 text
+rule at 687 192 size 51 576 secondary
+glyph 0:223 size 1024 at 852 768 text

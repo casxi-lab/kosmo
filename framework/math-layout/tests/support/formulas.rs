@@ -27,7 +27,7 @@ const fn formula(name: &'static str, line: &'static str, tree: fn() -> Node) -> 
 }
 
 /// Every formula, in the order of the goldens.
-pub const FORMULAS: [Formula; 20] = [
+pub const FORMULAS: [Formula; 34] = [
     formula("sum", "a + b - c", sum),
     formula("product", "2*x*y", product),
     formula("scientific", "1.5*10^4", scientific),
@@ -52,6 +52,24 @@ pub const FORMULAS: [Formula; 20] = [
     formula("squares-in-fraction", "x^2/y^2", squares_in_fraction),
     formula("holes", "□ + □/□", holes),
     formula("empty-line", "□", empty_line),
+    formula("brackets", "(a + b)*c", brackets),
+    formula("negative-base", "(-x)^2", negative_base),
+    formula("fraction-base", "(1/2)^x", fraction_base),
+    formula("nested-brackets", "((a + b)*c)^2", nested_brackets),
+    formula("call", "f(x, y)", call),
+    formula("absolute", "abs(x - 1)", absolute),
+    formula("absolute-fraction", "abs(a/b)", absolute_fraction),
+    formula("tall-brackets", "(1/(1 + 1/(1 + 1/x)))^2", tall_brackets),
+    formula("unclosed-bracket", "(x + □□", unclosed_bracket),
+    formula("missing-operator", "2□x", missing_operator),
+    formula("square-root", "sqrt(2)", square_root),
+    formula(
+        "degree-over-fraction",
+        "rootn((x + 1)/2, n)",
+        degree_over_fraction,
+    ),
+    formula("nested-roots", "sqrt(1 + sqrt(1 + sqrt(x)))", nested_roots),
+    formula("cube-root", "rootn(x + 1, 3)", cube_root),
 ];
 
 /// The node of `kind` that shows `origin`. The formulas are far from as deep
@@ -110,8 +128,37 @@ pub fn power(base: Node, exponent: Node, origin: Origin) -> Node {
     node(NodeKind::Superscript { base, exponent }, origin)
 }
 
+pub fn root(radicand: Node, origin: Origin) -> Node {
+    node(NodeKind::SquareRoot(radicand), origin)
+}
+
+pub fn root_of(radicand: Node, degree: Node, origin: Origin) -> Node {
+    node(NodeKind::NthRoot { radicand, degree }, origin)
+}
+
 pub fn hole(kind: HoleKind, origin: Origin) -> Node {
     node(NodeKind::Hole(kind), origin)
+}
+
+/// `inside` in brackets that are the items `range` of the line. The brackets
+/// are the first and the last of them.
+fn bracketed(inside: Vec<Node>, range: Range<usize>) -> Node {
+    let (first, last) = (range.start, range.end - 1);
+    let left = Operator::opening(Symbol::LeftBracket);
+    let right = Operator::closing(Symbol::RightBracket);
+    let mut nodes = vec![node(NodeKind::Operator(left), at(first..first + 1))];
+    nodes.extend(inside);
+    nodes.push(node(NodeKind::Operator(right), at(last..range.end)));
+    row(nodes, at(range))
+}
+
+/// `inside` between bars, which have no source.
+fn between_bars(inside: Vec<Node>, origin: Origin) -> Node {
+    let bar = |sign| node(NodeKind::Operator(sign), Origin::Frame);
+    let mut nodes = vec![bar(Operator::opening(Symbol::Bar))];
+    nodes.extend(inside);
+    nodes.push(bar(Operator::closing(Symbol::Bar)));
+    row(nodes, origin)
 }
 
 /// `a+b-c`.
@@ -336,4 +383,189 @@ fn holes() -> Node {
 /// The line without items.
 fn empty_line() -> Node {
     hole(HoleKind::EmptyLine, at(0..0))
+}
+
+/// `a+b` of which the `a` is the item `from`.
+fn sum_from(from: usize) -> Vec<Node> {
+    vec![
+        name("a", at(from..from + 1)),
+        infix(Symbol::Plus, at(from + 1..from + 2)),
+        name("b", at(from + 2..from + 3)),
+    ]
+}
+
+/// `(a+b)*c`.
+fn brackets() -> Node {
+    let nodes = vec![
+        bracketed(sum_from(1), 0..5),
+        infix(Symbol::Times, at(5..6)),
+        name("c", at(6..7)),
+    ];
+    row(nodes, at(0..7))
+}
+
+/// `(-x)^2`.
+fn negative_base() -> Node {
+    let negative = vec![minus_sign(at(1..2)), name("x", at(2..3))];
+    power(bracketed(negative, 0..4), number("2", at(5..6)), at(0..6))
+}
+
+/// The template 4, whose base is the template 1 before it. The brackets
+/// around the base are added.
+fn fraction_base() -> Node {
+    let half = fraction(
+        number("1", within(2, 0..1)),
+        number("2", within(3, 0..1)),
+        Origin::Template(NodeId::new(1)),
+    );
+    let bracket = |sign| node(NodeKind::Operator(sign), Origin::Frame);
+    let base = vec![
+        bracket(Operator::opening(Symbol::LeftBracket)),
+        half,
+        bracket(Operator::closing(Symbol::RightBracket)),
+    ];
+    let raised = power(
+        row(base, at(0..1)),
+        name("x", within(5, 0..1)),
+        Origin::Template(NodeId::new(4)),
+    );
+    row(vec![raised], at(0..2))
+}
+
+/// `((a+b)*c)^2`.
+fn nested_brackets() -> Node {
+    let product = vec![
+        bracketed(sum_from(2), 1..6),
+        infix(Symbol::Times, at(6..7)),
+        name("c", at(7..8)),
+    ];
+    power(bracketed(product, 0..9), number("2", at(10..11)), at(0..11))
+}
+
+/// `f(x,y)`.
+fn call() -> Node {
+    let arguments = vec![
+        name("x", at(2..3)),
+        infix(Symbol::Comma, at(3..4)),
+        name("y", at(4..5)),
+    ];
+    let nodes = vec![
+        name("f", at(0..1)),
+        infix(Symbol::Application, Origin::Frame),
+        bracketed(arguments, 1..6),
+    ];
+    row(nodes, at(0..6))
+}
+
+/// `abs(x-1)`.
+fn absolute() -> Node {
+    let difference = vec![
+        name("x", at(4..5)),
+        infix(Symbol::Minus, at(5..6)),
+        number("1", at(6..7)),
+    ];
+    between_bars(difference, at(0..8))
+}
+
+/// The template 1 in the line. Its slot 2 holds the template 3 with the slots
+/// 4 and 5.
+fn absolute_fraction() -> Node {
+    let quotient = fraction(
+        name("a", within(4, 0..1)),
+        name("b", within(5, 0..1)),
+        Origin::Template(NodeId::new(3)),
+    );
+    let inside = vec![row(vec![quotient], within(2, 0..1))];
+    let absolute = between_bars(inside, Origin::Template(NodeId::new(1)));
+    row(vec![absolute], at(0..1))
+}
+
+/// `(1/(1+1/(1+1/x)))^2`.
+fn tall_brackets() -> Node {
+    let deepest = fraction(number("1", at(11..12)), name("x", at(13..14)), at(11..14));
+    let inner = vec![
+        number("1", at(9..10)),
+        infix(Symbol::Plus, at(10..11)),
+        deepest,
+    ];
+    let middle = fraction(number("1", at(6..7)), row(inner, at(8..15)), at(6..15));
+    let outer = vec![number("1", at(4..5)), infix(Symbol::Plus, at(5..6)), middle];
+    let whole = fraction(number("1", at(1..2)), row(outer, at(3..16)), at(1..16));
+    power(
+        bracketed(vec![whole], 0..17),
+        number("2", at(18..19)),
+        at(0..19),
+    )
+}
+
+/// `(x+`, which misses an operand and the right bracket.
+fn unclosed_bracket() -> Node {
+    let left = Operator::prefix(Symbol::LeftBracket);
+    let nodes = vec![
+        node(NodeKind::Operator(left), at(0..1)),
+        name("x", at(1..2)),
+        infix(Symbol::Plus, at(2..3)),
+        hole(HoleKind::MissingOperand, at(3..3)),
+        hole(HoleKind::MissingRightBracket, at(3..3)),
+    ];
+    row(nodes, at(0..3))
+}
+
+/// `2x`.
+fn missing_operator() -> Node {
+    let nodes = vec![
+        number("2", at(0..1)),
+        hole(HoleKind::MissingOperator, at(1..1)),
+        name("x", at(1..2)),
+    ];
+    row(nodes, at(0..2))
+}
+
+/// `sqrt(2)`.
+fn square_root() -> Node {
+    root(number("2", at(5..6)), at(0..7))
+}
+
+/// The template 1 in the line. Its slot 2 holds the degree and its slot 3 the
+/// template 4 with the slots 5 and 6.
+fn degree_over_fraction() -> Node {
+    let sum = vec![
+        name("x", within(5, 0..1)),
+        infix(Symbol::Plus, within(5, 1..2)),
+        number("1", within(5, 2..3)),
+    ];
+    let quotient = fraction(
+        row(sum, within(5, 0..3)),
+        number("2", within(6, 0..1)),
+        Origin::Template(NodeId::new(4)),
+    );
+    let whole = root_of(
+        row(vec![quotient], within(3, 0..1)),
+        name("n", within(2, 0..1)),
+        Origin::Template(NodeId::new(1)),
+    );
+    row(vec![whole], at(0..1))
+}
+
+/// `sqrt(1+sqrt(1+sqrt(x)))`.
+fn nested_roots() -> Node {
+    let deepest = root(name("x", at(19..20)), at(14..21));
+    let inner = vec![
+        number("1", at(12..13)),
+        infix(Symbol::Plus, at(13..14)),
+        deepest,
+    ];
+    let middle = root(row(inner, at(12..21)), at(7..22));
+    let outer = vec![number("1", at(5..6)), infix(Symbol::Plus, at(6..7)), middle];
+    root(row(outer, at(5..22)), at(0..23))
+}
+
+/// `rootn(x+1,3)`.
+fn cube_root() -> Node {
+    let sum = vec![
+        name("x", at(6..7)),
+        infix(Symbol::Plus, at(7..8)),
+        number("1", at(8..9)),
+    ];
+    root_of(row(sum, at(6..9)), number("3", at(10..11)), at(0..12))
 }
