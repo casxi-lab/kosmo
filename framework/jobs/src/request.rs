@@ -496,13 +496,15 @@ impl JobRequest {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rejected {
-    /// [`MAX_LIVE_JOBS`](crate::MAX_LIVE_JOBS) jobs are live; `live` is
-    /// their number.
+    /// Fewer of the [`MAX_LIVE_JOBS`](crate::MAX_LIVE_JOBS) places are free
+    /// than jobs were submitted together. After a group was refused, a single
+    /// job can still fit.
     Full {
-        /// The number of live jobs.
+        /// The number of live jobs, each of which takes a place.
         live: usize,
     },
-    /// Every identity has been used.
+    /// Fewer identities are left than are needed: one for a session or for
+    /// each job.
     Exhausted,
 }
 
@@ -510,7 +512,7 @@ impl fmt::Display for Rejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Rejected::Full { live } => write!(f, "full: {live} jobs are live"),
-            Rejected::Exhausted => f.write_str("every identity has been used"),
+            Rejected::Exhausted => f.write_str("too few identities are left"),
         }
     }
 }

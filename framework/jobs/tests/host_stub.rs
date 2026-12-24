@@ -485,7 +485,8 @@ fn groups_never_find_the_dispatch_channel_full() -> Checked {
         })
     );
 
-    // Released, the worker finishes every job once, each with its value.
+    // Released, the worker finishes every job once, and those that were not
+    // cancelled with their values.
     probe.gate.send(())?;
     for id in [held].iter().chain(&ids[3..]) {
         let terminal = layer.wait(*id).ok_or("no terminal state")?;

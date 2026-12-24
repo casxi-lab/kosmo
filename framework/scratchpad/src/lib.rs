@@ -103,7 +103,7 @@ mod scratchpad;
 mod test_jobs;
 
 pub use back::{BackColumn, BackInput, BackState, NoExpression, NoValue, NotAsked};
-pub use group::{GroupId, GroupRequest, Prepared, Role, Submitted};
+pub use group::{GroupId, GroupRequest, Prepared, Submitted};
 pub use history::{
     Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
 };
