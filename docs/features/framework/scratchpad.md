@@ -801,7 +801,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `tests/undo.rs`:
     `the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays`;
     `back::tests::an_entry_that_makes_room_for_a_result_loses_only_its_own_back_computation`,
-    `back::tests::the_queue_holds_each_column_of_each_entry_once`.
+    `back::tests::the_queue_holds_each_column_of_each_entry_once`,
+    `back::tests::a_scratchpad_that_is_dropped_leaves_no_job_behind`.
 28. A result slot stays the same as its entry also after the entry was deleted.
     Test: `tests/history.rs`:
     `a_result_slot_follows_its_entry_when_it_is_deleted`.

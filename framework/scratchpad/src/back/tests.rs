@@ -680,6 +680,26 @@ fn the_queue_holds_each_column_of_each_entry_once() -> Checked {
 }
 
 #[test]
+fn a_scratchpad_that_is_dropped_leaves_no_job_behind() -> Checked {
+    let mut bench = Bench::new()?;
+    let [deleted, kept] = bench.entries()?;
+    bench.pad.ask(kept, Polar, 12)?;
+    bench.pad.ask(kept, Approximate, 12)?;
+    let back = bench.start((kept, Approximate, 12))?;
+    assert!(bench.pad.delete_entry(deleted));
+    bench.pad = Scratchpad::new();
+    bench.finish(back)?;
+    assert_eq!(
+        bench.jobs.layer.live_jobs(),
+        1,
+        "its terminal state is left"
+    );
+    assert!(bench.jobs.layer.take(back.first()).is_some());
+    assert_eq!(bench.jobs.layer.live_jobs(), 0);
+    Ok(())
+}
+
+#[test]
 fn one_that_is_queued_later_goes_by_its_entry_too() -> Checked {
     let mut bench = Bench::new()?;
     let [a, b, c] = bench.entries()?;
