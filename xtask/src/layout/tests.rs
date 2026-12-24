@@ -3065,10 +3065,15 @@ fn every_target_of_a_deterministic_crate_is_checked() {
 }
 
 /// The problem of a literal path `literal` at `at` that brings code into
-/// `kosmo-render` from outside its directory.
+/// `kosmo-render` from where it may not come.
 fn brought_in(at: &str, literal: &str) -> String {
+    brought_into("render", at, literal)
+}
+
+/// [`brought_in`] for the crate `kosmo-<dir>` of `framework/`.
+fn brought_into(dir: &str, at: &str, literal: &str) -> String {
     format!(
-        "{at}: the deterministic crate kosmo-render brings in Rust code only from .rs files under framework/render/, not {literal}"
+        "{at}: the deterministic crate kosmo-{dir} brings in Rust code only from .rs files under framework/{dir}/ and, in its tests, from those under tests/ of deterministic crates of its workspace that it may depend on, not {literal}"
     )
 }
 
@@ -3128,7 +3133,7 @@ fn code_comes_only_from_rust_files() {
 }
 
 #[test]
-fn a_deterministic_crate_brings_in_no_rust_file_of_another_crate() {
+fn the_product_code_of_a_deterministic_crate_brings_in_no_rust_file_of_another() {
     let found = problems_with(|files| {
         append(
             files,
@@ -3147,6 +3152,133 @@ fn a_deterministic_crate_brings_in_no_rust_file_of_another_crate() {
             "../../math-model/src/lowered.rs"
         )]
     );
+}
+
+/// The problems of the valid layout with the file `at` that holds `code`,
+/// and with a file `shared.rs` in `tests/` and in `src/` of each crate that
+/// the cases below bring one in from.
+fn with_shared_files(at: &str, code: &str) -> Vec<String> {
+    problems_with(|files| {
+        for krate in ["render", "ui", "math-model"] {
+            for dir in ["tests", "src"] {
+                let path = format!("framework/{krate}/{dir}/shared.rs");
+                files.insert(path, "pub const SHARED: u8 = 0;\n".to_string());
+            }
+        }
+        files.insert(at.to_string(), code.to_string());
+    })
+}
+
+#[test]
+fn the_tests_of_a_deterministic_crate_share_files_with_those_of_another() {
+    let literal = "../../render/tests/shared.rs";
+    for code in [
+        format!("#[path = \"{literal}\"]\nmod shared;\n"),
+        format!("include!(\"{literal}\");\n"),
+    ] {
+        let found = with_shared_files("framework/ui/tests/sharing.rs", &code);
+        assert_eq!(found, Vec::<String>::new(), "{code}");
+    }
+    let deeper = "#[path = \"../../../render/tests/shared.rs\"]\nmod shared;\n";
+    let found = with_shared_files("framework/ui/tests/support/mod.rs", deeper);
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn code_that_is_shared_otherwise_is_refused() {
+    for (at, krate, literal) in [
+        // Product code brings nothing in, not even from tests.
+        ("ui/src/sharing.rs", "ui", "../../render/tests/shared.rs"),
+        // Product code is not brought in, also by a path through `tests/`.
+        ("ui/tests/sharing.rs", "ui", "../../render/src/shared.rs"),
+        (
+            "ui/tests/sharing.rs",
+            "ui",
+            "../../render/tests/../src/shared.rs",
+        ),
+        // `kosmo-math-model` is not on the deterministic path.
+        (
+            "ui/tests/sharing.rs",
+            "ui",
+            "../../math-model/tests/shared.rs",
+        ),
+        // `kosmo-ui` is in a higher layer.
+        (
+            "render/tests/sharing.rs",
+            "render",
+            "../../ui/tests/shared.rs",
+        ),
+    ] {
+        let at = format!("framework/{at}");
+        for (line, code) in [
+            (1, format!("#[path = \"{literal}\"]\nmod shared;\n")),
+            (2, format!("// A comment.\ninclude!(\"{literal}\");\n")),
+        ] {
+            let found = with_shared_files(&at, &code);
+            assert_eq!(
+                found,
+                [brought_into(krate, &format!("{at}:{line}"), literal)],
+                "{at}: {code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_shared_file_leaves_its_workspace_for_no_other() {
+    // `kosmo-types` is on the deterministic path too, but in `display/`.
+    let literal = "../../../display/types/tests/shared.rs";
+    let found = problems_with(|files| {
+        files.insert(
+            "display/types/tests/shared.rs".to_string(),
+            "pub const SHARED: u8 = 0;\n".to_string(),
+        );
+        files.insert(
+            "framework/ui/tests/sharing.rs".to_string(),
+            format!("#[path = \"{literal}\"]\nmod shared;\n"),
+        );
+    });
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("framework/ui/tests/sharing.rs:1: ") && found[0].contains(literal),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_shared_file_is_read_with_the_crate_that_has_it() {
+    let shared = "framework/render/tests/shared.rs";
+    let lowering = "#![allow(clippy::disallowed_methods, reason = \"a test\")]\n";
+    // What the shared file brings in follows the rule of its own crate.
+    let out = "#[path = \"../../math-model/tests/more.rs\"]\nmod more;\n";
+    for (code, expected) in [
+        (
+            lowering,
+            lowered(
+                &format!("{shared}:1"),
+                "kosmo-render",
+                "allow",
+                "disallowed_methods",
+            ),
+        ),
+        (
+            out,
+            brought_in(&format!("{shared}:1"), "../../math-model/tests/more.rs"),
+        ),
+    ] {
+        let found = problems_with(|files| {
+            files.insert(shared.to_string(), code.to_string());
+            files.insert(
+                "framework/math-model/tests/more.rs".to_string(),
+                String::new(),
+            );
+            files.insert(
+                "framework/ui/tests/sharing.rs".to_string(),
+                "#[path = \"../../render/tests/shared.rs\"]\nmod shared;\n".to_string(),
+            );
+        });
+        assert_eq!(found, [expected], "{code}");
+    }
 }
 
 #[test]

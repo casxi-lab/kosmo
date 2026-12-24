@@ -479,7 +479,11 @@ checks:
   build script, names in its manifest only `.rs` files under its directory
   as the roots of its targets, and `include!` and `#[path]` in it bring in
   only `.rs` files under its directory, so that, outside the limits below,
-  the step reads every file that the crate compiles;
+  the step reads every file that the crate compiles; a file under its
+  `tests/` also brings in `.rs` files under `tests/` of another crate of its
+  workspace that is marked `deterministic` too and that the table lets it
+  depend on, whose files the step reads with that crate, so that the tests
+  of several crates share one set of cases;
 - the test clock: tests take time only from an injected clock, so no test
   code of a crate of the table or of a tool workspace calls
   `std::thread::sleep` or `std::time::SystemTime::now`. Test code is every
