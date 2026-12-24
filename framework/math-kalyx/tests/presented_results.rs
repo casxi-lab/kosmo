@@ -2,9 +2,9 @@
 //! request, with its condition and its assumptions, becomes blocks of
 //! characters and trees. Values of every kind are computed: seven kinds have a
 //! structure, and the other 16 are one text and one row of characters. Every
-//! node says which characters of the output line it shows. The line of a value
-//! of five of the seven kinds is typed again, and kalyx takes it for the same
-//! value.
+//! number, name and text that is taken from the output line says where it
+//! stands there. The line of a value of five of the seven kinds is typed again,
+//! and kalyx takes it for the same value.
 
 mod support;
 

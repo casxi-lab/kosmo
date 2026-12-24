@@ -166,7 +166,9 @@ fn each_assumption_is_a_text() {
         let text = NodeKind::Text(row.into());
         node.kind() == &text
     }));
+    assert_eq!(several.tree().root().levels(), 2);
     let one = assumptions("x: positive");
+    assert_eq!(one.tree().root().levels(), 1);
     assert_eq!(
         one.tree().root().kind(),
         &NodeKind::Text("x: positive".into())
@@ -202,6 +204,15 @@ fn a_value_is_whole_up_to_65536_bytes() {
     assert_eq!(cut.tree().root().kind(), &NodeKind::Text(text.into()));
     let line = long.lines(Freshness::Current).remove(0);
     assert!(line.ends_with(&format!("): {text} ... (65537 bytes)")));
+
+    // The beginning of a condition is another condition here. The value takes
+    // one of the bytes.
+    let condition = "0 != 10".to_owned() + &"+1".repeat(32_765);
+    let cut = last(&answer("x", Some(&condition), None));
+    assert_eq!(cut.cut_from(), Some(65_537));
+    let text = cut.block().text();
+    assert_eq!(text, &condition[..65_535]);
+    assert_eq!(cut.tree().root().kind(), &NodeKind::Text(text.into()));
 
     // More nodes than a tree may have, in fewer bytes than a text may have.
     let products = vec!["(-x)"; 12_000].join("*");
@@ -264,4 +275,7 @@ fn a_control_character_in_any_part_is_an_error() {
     assert_eq!(item(Content::Value("x\n".into())).parts(), refused(1));
     assert_eq!(answer("x", Some("y\t"), None).parts(), refused(1));
     assert_eq!(answer("x", None, Some("\u{7f}")).parts(), refused(0));
+    // The end of a text that is cut is in no part.
+    let long = item(Content::Value(sum(MAX_DISPLAY_BYTES) + "\n"));
+    assert_eq!(last(&long).cut_from(), Some(65_537));
 }
