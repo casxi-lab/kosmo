@@ -541,6 +541,13 @@ fn boxes_in_two_fonts_are_not_equal() {
         assert_eq!(boxes.size().width().units(), width);
         assert_ne!(set(&root), boxes);
     }
+    // And a wider one moves nothing where it stands below a longer value.
+    let long = Expr::Token("1234567890");
+    let root = write(&Expr::Cases(Box::new([long, Expr::One, Expr::X]))).root;
+    let boxes = set_in(&root, with_x([550, 0, 500, 30]));
+    assert_eq!(set(&root).draws(), boxes.draws());
+    assert_eq!(set(&root).size(), boxes.size());
+    assert_ne!(set(&root), boxes);
 }
 
 #[test]
