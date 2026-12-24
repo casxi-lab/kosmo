@@ -9,10 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::{fs, thread};
 
+use kosmo_math_model::display::{Answer, Content, DisplayItem, ValueKind};
 use kosmo_math_model::presentation::{
     CharacterGrid, Charset, Elided, Ellipsis, MAX_LEVELS, Node, NodeKind, Operator,
     PresentationTree, Symbol, Table, TooDeep,
 };
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{HoleKind, Origin, Start};
 use support::formulas::typed_formulas;
 use support::line;
@@ -100,16 +102,32 @@ fn from_nodes(formula: &str) -> Option<Node> {
     Some(row(nodes))
 }
 
-/// The tree of a formula as the files name it.
-fn tree_of(start: &str, formula: &str) -> Option<PresentationTree> {
-    let start = match start {
-        "input" => Start::Input,
-        "condition" => Start::Condition,
-        "nodes" => return from_nodes(formula).map(PresentationTree::new),
-        _ => return None,
+/// The tree of the condition that `text` is of a result.
+fn condition_of_a_result(text: &str) -> Option<PresentationTree> {
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::FunctionValue,
+            text: "x".to_owned(),
+            condition: Some(text.to_owned()),
+            assumptions: None,
+        }),
     };
-    let snapshot = line(formula).ok()?.snapshot();
-    Some(PresentationTree::of_line(&snapshot.content(), start))
+    let parts = item.parts().ok()?;
+    parts.get(1).map(|part| part.tree().clone())
+}
+
+/// The tree of a formula as the files name it.
+fn tree_of(from: &str, formula: &str) -> Option<PresentationTree> {
+    match from {
+        "input" => {
+            let snapshot = line(formula).ok()?.snapshot();
+            Some(PresentationTree::of_line(&snapshot.content(), Start::Input))
+        }
+        "condition" => condition_of_a_result(formula),
+        "nodes" => from_nodes(formula).map(PresentationTree::new),
+        _ => None,
+    }
 }
 
 /// A grid as the files write it: its size and its baseline, then its rows,
@@ -159,8 +177,8 @@ fn twenty_four_formulas_are_drawn_as_they_were_written_down() {
             let mut heading = heading.splitn(3, ' ');
             let mut next = || heading.next().unwrap();
             assert_eq!(next(), (k + 1).to_string());
-            let (start, formula) = (next(), next());
-            let tree = tree_of(start, formula).unwrap();
+            let (from, formula) = (next(), next());
+            let tree = tree_of(from, formula).unwrap();
             let drawn = CharacterGrid::draw(&tree, charset, 80, 40).unwrap();
             assert_eq!(written(&drawn), grid, "{charset:?}: {formula}");
             assert!(has_the_right_size(&drawn, charset), "{formula}");
