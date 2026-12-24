@@ -13,6 +13,11 @@ fn half() -> Node {
     fraction(number("1"), number("2"))
 }
 
+/// The cube root of 2. Its nodes are the root, the 3 and the 2.
+fn cube_root() -> Node {
+    root_of(number("2"), number("3"))
+}
+
 /// How far the node `inner` is above the node `outer`.
 fn above(boxes: &MathBoxes, inner: usize, outer: usize) -> i32 {
     place(boxes, inner).rise - place(boxes, outer).rise
@@ -30,7 +35,7 @@ type Case = (
 
 /// The numbers are those of the rules by hand. Baselines are rounded up to
 /// multiples of 64.
-const CASES: [Case; 22] = [
+const CASES: [Case; 29] = [
     // A digit of level 1 is 580 wide: 580 * 0.7 and 580 * 0.8.
     (
         MathConstant::ScriptPercentScaleDown,
@@ -203,6 +208,63 @@ const CASES: [Case; 22] = [
         half,
         |boxes| place(boxes, 2).rise,
         [-704, -832],
+    ),
+    // In a denominator: 700 + 65 + 40 and 700 + 365 + 40 are needed, and the
+    // sign has 900 and 1200.
+    (
+        MathConstant::RadicalVerticalGap,
+        365,
+        || fraction(number("1"), root(number("2"))),
+        |boxes| rules_of(boxes)[1][1] - place(boxes, 2).rise,
+        [892, 1156],
+    ),
+    // 700 + 155 + 40 and 700 + 455 + 40.
+    (
+        MathConstant::RadicalDisplayStyleVerticalGap,
+        455,
+        cube_root,
+        |boxes| rules_of(boxes)[0][1],
+        [956, 1220],
+    ),
+    (
+        MathConstant::RadicalRuleThickness,
+        340,
+        cube_root,
+        |boxes| rules_of(boxes)[0][3],
+        [40, 340],
+    ),
+    // 956 + 35 is less than the 640 + 396 of the degree, 956 + 135 is more.
+    (
+        MathConstant::RadicalExtraAscender,
+        135,
+        cube_root,
+        |boxes| place(boxes, 0).ink[0],
+        [1036, 1091],
+    ),
+    // A negative one counts as none.
+    (
+        MathConstant::RadicalKernBeforeDegree,
+        -100,
+        cube_root,
+        |boxes| place(boxes, 1).x,
+        [280, 0],
+    ),
+    // The degree is 330 wide and the sign 500: 280 + 330 - 420 is less than
+    // the 280 where the degree starts, and 280 + 330 - 220 = 390.
+    (
+        MathConstant::RadicalKernAfterDegree,
+        -220,
+        cube_root,
+        |boxes| place(boxes, 2).x,
+        [780, 890],
+    ),
+    // The sign is 900 high: 558 and 810, and its bottom is 56 high.
+    (
+        MathConstant::RadicalDegreeBottomRaisePercent,
+        90,
+        cube_root,
+        |boxes| place(boxes, 1).rise,
+        [640, 896],
     ),
 ];
 

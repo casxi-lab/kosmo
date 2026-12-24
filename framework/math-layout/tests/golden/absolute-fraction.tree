@@ -1,0 +1,17 @@
+math-boxes 1
+size 1362 2496 baseline 1472
+0 parent - kind Row origin items 0 0 1 level 0 display at 0 1472 width 1362 ink 1280 768
+1 parent 0 kind Row origin template 1 level 0 display at 0 1472 width 1362 ink 1280 768
+2 parent 1 kind Operator origin - level 0 display at 0 1472 width 266 ink 1280 768
+3 parent 1 kind Row origin items 2 0 1 level 0 display at 266 1472 width 830 ink 1216 768
+4 parent 3 kind Fraction origin template 3 level 0 display at 266 1472 width 830 ink 1216 768
+5 parent 4 kind Identifier origin items 4 0 1 level 0 compact at 389 768 width 553 ink 512 0
+6 parent 4 kind Identifier origin items 5 0 1 level 0 compact cramped at 389 2240 width 553 ink 737 0
+7 parent 1 kind Operator origin - level 0 display at 1096 1472 width 266 ink 1280 768
+assembly size 1024 text
+piece 0:332 at 0 2240 from 192 to 2240
+rule at 389 1190 size 584 52 text
+glyph 0:200 size 1024 at 389 768 text
+glyph 0:201 size 1024 at 389 2240 text
+assembly size 1024 text
+piece 0:332 at 1096 2240 from 192 to 2240

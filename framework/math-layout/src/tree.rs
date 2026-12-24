@@ -7,24 +7,25 @@
 
 use core::fmt;
 
-use kosmo_math_model::HoleKind;
-use kosmo_math_model::presentation::{Form, Node, NodeKind, PresentationTree, Symbol};
+use kosmo_math_model::presentation::{Form, Node, NodeKind, Operator, PresentationTree, Symbol};
+use kosmo_math_model::{HoleKind, Origin};
 use kosmo_types::Fx;
 
 use crate::boxes::MathBoxes;
 use crate::metrics::{Corner, MathConstant, MathGlyph, MathMetrics};
 use crate::sizes::{MOST, MathSizes, bound, fx};
+use crate::stretch::PlacedPiece;
 use crate::style::{Style, nested};
 
 /// The most nodes that a tree may have to be laid out.
 pub const MAX_NODES: usize = 8192;
 
-/// The most glyphs that a formula may be drawn with: as many as a display
-/// list has room for.
+/// The most glyphs that a formula may be drawn with, the parts of assembled
+/// signs among them: as many as a display list has room for.
 pub const MAX_GLYPHS: usize = 65_536;
 
-/// The deepest that fractions, scripts and the operands of signs may nest in
-/// a tree that is laid out.
+/// The deepest that fractions, roots, scripts, brackets and the operands of
+/// signs may nest in a tree that is laid out.
 pub const MAX_DEPTH: usize = 64;
 
 /// Why a tree is not laid out. It is shown as a line of text instead.
@@ -55,26 +56,27 @@ impl core::error::Error for TooLarge {}
 ///
 /// A tree with more than [`MAX_NODES`] nodes, with more than [`MAX_GLYPHS`]
 /// glyphs or deeper than [`MAX_DEPTH`] is not laid out. In the depth of a
-/// node, each fraction, superscript and subscript around it counts one, but
-/// a script does not count for its base, and so does each prefix sign − or ¬
-/// whose operand it belongs to. The operand ends where the editing structure
-/// ends it, so what that structure may nest is not too deep here.
+/// node, each fraction, root, superscript and subscript around it counts one,
+/// but a script does not count for its base. So does each pair of brackets or
+/// bars around it, but for brackets without a source, and each prefix sign −
+/// or ¬ whose operand it belongs to. The operand ends where the editing
+/// structure ends it, so what that structure may nest is not too deep here.
 pub fn layout(
     tree: &PresentationTree,
     sizes: MathSizes,
     metrics: &mut dyn MathMetrics,
 ) -> Result<MathBoxes, TooLarge> {
-    let mut engine = Engine {
-        metrics,
-        sizes,
-        cells: cells_of(tree)?,
-        parts: Vec::new(),
-        glyphs: 0,
-    };
+    let mut engine = Engine::new(metrics, sizes, cells_of(tree)?);
     link_rows(&mut engine.cells);
     check_depth(&engine.cells)?;
     engine.measure()?;
-    Ok(MathBoxes::placed(engine.cells, &engine.parts, sizes))
+    let Engine {
+        cells,
+        parts,
+        pieces,
+        ..
+    } = engine;
+    Ok(MathBoxes::placed(cells, &parts, &pieces, sizes))
 }
 
 /// A node in its place in the list.
@@ -85,8 +87,9 @@ pub(crate) struct Cell {
     /// The place in the list after the last node below this one.
     pub(crate) end: usize,
     pub(crate) style: Style,
-    /// Whether it is a row inside a row, whose nodes stand in the outer row
-    /// as if they were in its place.
+    /// Whether it is a row inside a row, but no pair of brackets or bars and
+    /// no piecewise value. Its nodes stand in the outer row as if they were in
+    /// its place.
     pub(crate) loose: bool,
     pub(crate) shape: Shape,
     /// How far its left end is from that of its parent.
@@ -163,13 +166,24 @@ impl Reach {
 pub(crate) struct Edge {
     pub(crate) glyph: MathGlyph,
     pub(crate) size: i32,
+    /// How far its baseline is above that of the node.
+    pub(crate) rise: i32,
 }
 
 /// Something that a node draws itself, with its left end and its height
 /// above the baseline measured from those of the node.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Part {
-    Glyph { glyph: MathGlyph, left: i32 },
+pub(crate) enum Drawn {
+    Glyph {
+        glyph: MathGlyph,
+        left: i32,
+        rise: i32,
+    },
+    /// A sign made of the pieces from and to a place in the list of pieces.
+    Stack {
+        pieces: (usize, usize),
+        left: i32,
+    },
     Rule(Area),
     Hole(Area),
 }
@@ -194,6 +208,8 @@ fn is_set(kind: &NodeKind) -> bool {
             | NodeKind::Text(_)
             | NodeKind::Row(_)
             | NodeKind::Fraction { .. }
+            | NodeKind::SquareRoot(_)
+            | NodeKind::NthRoot { .. }
             | NodeKind::Superscript { .. }
             | NodeKind::Subscript { .. }
             | NodeKind::SubSuperscript { .. }
@@ -240,10 +256,25 @@ fn link_rows(cells: &mut [Cell]) {
         let Some(parent) = cells[index].parent else {
             continue;
         };
-        let is_row = |cell: &Cell| matches!(cell.node.kind(), NodeKind::Row(_));
         let holds_nodes = cells[index].end > index + 1;
-        cells[index].loose = holds_nodes && is_row(&cells[index]) && is_row(&cells[parent]);
+        cells[index].loose = holds_nodes
+            && is_row(&cells[index])
+            && is_row(&cells[parent])
+            // Only a pair and a piecewise value start with such a sign.
+            && growing(&cells[index + 1]).is_none();
         cells[parent].end = cells[parent].end.max(cells[index].end);
+    }
+}
+
+fn is_row(cell: &Cell) -> bool {
+    matches!(cell.node.kind(), NodeKind::Row(_))
+}
+
+/// The sign of a node that grows with what stands beside it in its row.
+pub(crate) fn growing(cell: &Cell) -> Option<&Operator> {
+    match cell.node.kind() {
+        NodeKind::Operator(sign) if sign.is_stretchy() => Some(sign),
+        _ => None,
     }
 }
 
@@ -255,15 +286,6 @@ pub(crate) fn item_from(cells: &[Cell], from: usize, end: usize) -> Option<usize
 
 /// Fails when a node is deeper than [`MAX_DEPTH`].
 fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
-    // A pair of brackets or bars and what is in it are one operand: a sign in
-    // it ends no operand outside. Any other row in a row gives way to its
-    // nodes.
-    let encloses = |index: usize| match cells[index + 1].node.kind() {
-        NodeKind::Operator(sign) => sign.is_stretchy(),
-        _ => false,
-    };
-    let gives_way = |index: usize| cells[index].loose && !encloses(index);
-    let operand_from = |from: usize, end: usize| (from..end).find(|index| !gives_way(*index));
     let mut depths = vec![0_usize; cells.len()];
     for (index, cell) in cells.iter().enumerate() {
         let depth = depths[index];
@@ -271,7 +293,7 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
             return Err(TooLarge::Depth);
         }
         let kind = cell.node.kind();
-        if !matches!(kind, NodeKind::Row(_)) {
+        if !is_row(cell) {
             let mut child = index + 1;
             let mut slot = 0;
             while child < cell.end {
@@ -281,14 +303,16 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
             }
             continue;
         }
-        if gives_way(index) {
+        if cell.loose {
             continue;
         }
         // The signs whose operand comes next. It ends at a sign between two
         // operands and where one is missing, but a function and its brackets
-        // are one operand, and so are a base and its exponent.
+        // are one operand, and so are a base and its exponent. A pair of
+        // brackets is an item of its own, whose signs end no operand here.
         let mut signs = 0;
-        let mut next = operand_from(index + 1, cell.end);
+        let mut next = item_from(cells, index + 1, cell.end);
+        let depth = depth + next.map_or(0, |first| encloses(&cells[first]));
         while let Some(item) = next {
             let (before, after) = match cells[item].node.kind() {
                 NodeKind::Operator(sign) => match (sign.form(), sign.symbol()) {
@@ -302,10 +326,22 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
             };
             depths[item] = depth + before;
             signs = after;
-            next = operand_from(cells[item].end, cell.end);
+            next = item_from(cells, cells[item].end, cell.end);
         }
     }
     Ok(())
+}
+
+/// How many levels deeper than a row the nodes in it are when `first` is the
+/// first of them: one in brackets that are typed and in bars, but none in
+/// brackets that are only added and after a brace.
+fn encloses(first: &Cell) -> usize {
+    let counts = growing(first).is_some_and(|sign| match sign.symbol() {
+        Symbol::Bar => true,
+        Symbol::LeftBracket => first.node.origin() != Origin::Frame,
+        _ => false,
+    });
+    counts.into()
 }
 
 /// A formula while its nodes get their shapes.
@@ -313,27 +349,64 @@ pub(crate) struct Engine<'a> {
     pub(crate) metrics: &'a mut dyn MathMetrics,
     sizes: MathSizes,
     pub(crate) cells: Vec<Cell>,
-    parts: Vec<Part>,
+    parts: Vec<Drawn>,
+    pub(crate) pieces: Vec<PlacedPiece>,
     glyphs: usize,
+}
+
+impl<'a> Engine<'a> {
+    pub(crate) fn new(
+        metrics: &'a mut dyn MathMetrics,
+        sizes: MathSizes,
+        cells: Vec<Cell>,
+    ) -> Engine<'a> {
+        Engine {
+            metrics,
+            sizes,
+            cells,
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            glyphs: 0,
+        }
+    }
 }
 
 impl Engine<'_> {
     /// Gives every node its shape and its place in its parent. A loose row
-    /// gets both from the row that its nodes stand in.
+    /// gets both from the row that its nodes stand in, and a sign that grows
+    /// its shape.
     fn measure(&mut self) -> Result<(), TooLarge> {
         for index in (0..self.cells.len()).rev() {
             if self.cells[index].loose {
                 continue;
             }
-            let from = self.parts.len();
+            let in_a_row = self.cells[index]
+                .parent
+                .is_some_and(|parent| is_row(&self.cells[parent]));
+            if in_a_row && growing(&self.cells[index]).is_some() {
+                continue;
+            }
+            let mut from = self.parts.len();
             let node = self.cells[index].node.clone();
             let shape = match node.kind() {
                 NodeKind::Number(digits) => self.token(index, digits)?,
                 NodeKind::Identifier(name) => self.name(index, name.drawn())?,
+                // One that stands alone has nothing to grow with.
+                NodeKind::Operator(sign) if sign.is_stretchy() => self.grown(index, *sign, None)?,
                 NodeKind::Operator(sign) => self.token(index, sign.drawn())?,
                 NodeKind::Text(text) => self.text(index, text)?,
-                NodeKind::Row(_) => self.row(index),
+                NodeKind::Row(_) => {
+                    let shape = self.row(index)?;
+                    // What its signs that grow draw is theirs.
+                    from = self.parts.len();
+                    shape
+                }
                 NodeKind::Fraction { .. } => self.fraction(index)?,
+                NodeKind::SquareRoot(_) => self.root(index, index + 1, None)?,
+                NodeKind::NthRoot { .. } => {
+                    let degree = index + 1;
+                    self.root(index, self.cells[degree].end, Some(degree))?
+                }
                 NodeKind::Superscript { .. } => {
                     let base = index + 1;
                     self.scripts(index, None, Some(self.cells[base].end))
@@ -349,12 +422,23 @@ impl Engine<'_> {
                 NodeKind::Hole(kind) => self.hole(index, *kind)?,
                 _ => self.text(index, &node.linear_text())?,
             };
-            self.cells[index].shape = Shape {
-                parts: (from, self.parts.len()),
-                ..shape
-            };
+            self.finish(index, from, shape);
         }
         Ok(())
+    }
+
+    /// The number of the things that are drawn so far, for [`Engine::finish`].
+    pub(crate) fn drawn(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// Gives the node `index` the shape `shape`. It draws everything from the
+    /// place `from` in the list on.
+    pub(crate) fn finish(&mut self, index: usize, from: usize, shape: Shape) {
+        self.cells[index].shape = Shape {
+            parts: (from, self.parts.len()),
+            ..shape
+        };
     }
 
     /// The size of the node `index`, in 1/64 pixel.
@@ -392,13 +476,13 @@ impl Engine<'_> {
     /// The kern of the glyph `edge` at its corner `corner` for a script that
     /// meets it `height` above its baseline, 0 where no glyph stands.
     pub(crate) fn kern(&self, edge: Option<Edge>, corner: Corner, height: i32) -> i32 {
-        let Some(Edge { glyph, size }) = edge else {
+        let Some(Edge { glyph, size, rise }) = edge else {
             return 0;
         };
         let units = self.units(glyph.font);
         // The same rounding as from design units, with the em and its units
         // the other way round.
-        let height = fx(height.into(), units as i32, size.into());
+        let height = fx((height - rise).into(), units as i32, size.into());
         fx(self.metrics.kern(glyph, corner, height).into(), size, units)
     }
 
@@ -410,12 +494,16 @@ impl Engine<'_> {
     }
 
     /// Adds `part` to what is drawn, for the node that is being measured.
-    pub(crate) fn draw(&mut self, part: Part) -> Result<(), TooLarge> {
-        if let Part::Glyph { .. } = part {
-            if self.glyphs == MAX_GLYPHS {
-                return Err(TooLarge::Glyphs);
-            }
-            self.glyphs += 1;
+    pub(crate) fn draw(&mut self, part: Drawn) -> Result<(), TooLarge> {
+        self.glyphs += match part {
+            Drawn::Glyph { .. } => 1,
+            Drawn::Stack {
+                pieces: (from, to), ..
+            } => to - from,
+            Drawn::Rule(_) | Drawn::Hole(_) => 0,
+        };
+        if self.glyphs > MAX_GLYPHS {
+            return Err(TooLarge::Glyphs);
         }
         self.parts.push(part);
         Ok(())

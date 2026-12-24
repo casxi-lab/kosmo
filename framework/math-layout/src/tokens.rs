@@ -3,7 +3,7 @@
 use kosmo_math_model::presentation::{is_invisible, visible_form};
 
 use crate::sizes::{bound, fx};
-use crate::tree::{Edge, Engine, Part, Reach, Shape, TooLarge};
+use crate::tree::{Drawn, Edge, Engine, Reach, Shape, TooLarge};
 
 /// The letter `c` in math italic, in which a name of one letter is drawn.
 /// Only the letters that kosmo reads as names have one here.
@@ -66,13 +66,21 @@ impl Engine<'_> {
             let glyph = self.metrics.glyph(c, level);
             if c != ' ' {
                 let left = shape.width;
-                self.draw(Part::Glyph { glyph, left })?;
+                self.draw(Drawn::Glyph {
+                    glyph,
+                    left,
+                    rise: 0,
+                })?;
                 shape.reach = Reach::joined(shape.reach, self.reach(glyph, size));
             }
             let advance = self.metrics.advance(glyph).into();
             let advance = fx(advance, size, self.units(glyph.font)).max(0);
             shape.width = bound(shape.width + advance);
-            let edge = Some(Edge { glyph, size });
+            let edge = Some(Edge {
+                glyph,
+                size,
+                rise: 0,
+            });
             shape.first = shape.first.or(edge);
             shape.last = edge;
         }

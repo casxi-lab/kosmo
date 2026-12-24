@@ -2,12 +2,12 @@
 //! the size 1000, in 1/64 pixel, a design unit is 1/64 pixel. The unit
 //! tests and the goldens both include this file.
 
-use kosmo_math_layout::{Corner, MathConstant, MathGlyph, MathMetrics};
+use kosmo_math_layout::{Corner, MathConstant, MathGlyph, MathMetrics, Part, Variant};
 use kosmo_types::{Fx, Point, Rect, Size};
 
 /// The signs of the font, each with its advance width, the bottom and the
 /// top of its ink. The glyph of a sign is its place here, from 1.
-const SIGNS: [(char, [i32; 3]); 30] = [
+const SIGNS: [(char, [i32; 3]); 31] = [
     (' ', [250, 0, 0]),
     ('.', [240, 0, 100]),
     (',', [240, -150, 100]),
@@ -39,6 +39,7 @@ const SIGNS: [(char, [i32; 3]); 30] = [
     ('|', [200, -300, 800]),
     // A glyph without an outline.
     ('☐', [300, 0, 0]),
+    ('√', [500, -200, 700]),
 ];
 
 /// The first glyphs of the digits, of the letters and of the letters in
@@ -46,6 +47,57 @@ const SIGNS: [(char, [i32; 3]); 30] = [
 const DIGITS: u16 = 50;
 const UPRIGHT: u16 = 100;
 const ITALIC: u16 = 200;
+
+/// The first of the taller glyphs.
+const TALL: u16 = 300;
+
+/// A sign that grows, with its taller glyphs from the lowest and its parts
+/// from the bottom. A glyph has its advance width, the bottom and the top of
+/// its ink.
+type Growing = (char, [[i32; 3]; 2], &'static [GrowingPart]);
+
+/// The glyph of a part, the lengths by which it may overlap the part below
+/// and the one above, and whether it may be repeated.
+type GrowingPart = ([i32; 3], [i32; 2], bool);
+
+/// The signs that grow. The numbers of the glyphs of the sign at the place
+/// `n` start at [`TALL`] and 10 `n`, with the two taller ones first. No glyph
+/// comes twice, so the two extenders of the brace have the same values and
+/// different numbers.
+const GROWING: [Growing; 5] = [
+    ('(', [[380, -250, 950], [420, -600, 1200]], &BRACKET),
+    (')', [[380, -250, 950], [420, -600, 1200]], &BRACKET),
+    (
+        '{',
+        [[400, -300, 1000], [460, -550, 1250]],
+        &[
+            ([480, 0, 500], [0, 80], false),
+            ([480, 0, 200], [120, 120], true),
+            ([480, 50, 750], [80, 80], false),
+            ([480, 0, 200], [120, 120], true),
+            ([480, -50, 450], [80, 0], false),
+        ],
+    ),
+    (
+        '|',
+        [[220, -400, 1000], [240, -650, 1150]],
+        &[([260, 0, 2000], [1900, 1900], true)],
+    ),
+    (
+        '√',
+        [[560, -300, 900], [620, -700, 1100]],
+        &[
+            ([700, 0, 1200], [0, 60], false),
+            ([700, 0, 250], [60, 60], true),
+            ([680, 20, 520], [60, 0], false),
+        ],
+    ),
+];
+const BRACKET: [GrowingPart; 3] = [
+    ([440, -100, 700], [0, 100], false),
+    ([440, 0, 300], [100, 100], true),
+    ([440, 0, 800], [100, 0], false),
+];
 
 /// The f in math italic, which has kerns, as the a has, the first letter.
 const ITALIC_F: u16 = ITALIC + 5;
@@ -93,6 +145,13 @@ pub const fn constant(constant: MathConstant) -> i32 {
         MathConstant::FractionRuleThickness => 50,
         MathConstant::FractionDenominatorGapMin => 75,
         MathConstant::FractionDenomDisplayStyleGapMin => 140,
+        MathConstant::RadicalVerticalGap => 65,
+        MathConstant::RadicalDisplayStyleVerticalGap => 155,
+        MathConstant::RadicalRuleThickness => 40,
+        MathConstant::RadicalExtraAscender => 35,
+        MathConstant::RadicalKernBeforeDegree => 280,
+        MathConstant::RadicalKernAfterDegree => -420,
+        MathConstant::RadicalDegreeBottomRaisePercent => 62,
     }
 }
 
@@ -100,6 +159,9 @@ pub const fn constant(constant: MathConstant) -> i32 {
 /// its ink and its italic correction. The glyphs of the script levels are
 /// 20 units wider and 10 higher for each level.
 fn values(id: u16) -> [i32; 4] {
+    if let Some([advance, bottom, top]) = tall(id) {
+        return [advance, bottom, top, 0];
+    }
     let level = i32::from(id / LEVEL);
     let id = id % LEVEL;
     let [advance, bottom, top, italic] = match id {
@@ -116,6 +178,34 @@ fn values(id: u16) -> [i32; 4] {
         }
     };
     [advance + 20 * level, bottom, top + 10 * level, italic]
+}
+
+/// The values of the taller glyph or the part `id`.
+fn tall(id: u16) -> Option<[i32; 3]> {
+    let place = usize::from(id.checked_sub(TALL)?);
+    let (_, taller, parts) = GROWING.get(place / 10)?;
+    match place % 10 {
+        place @ (0 | 1) => Some(taller[place]),
+        place => parts.get(place - 2).map(|(values, ..)| *values),
+    }
+}
+
+/// The place in [`GROWING`] of the sign with the glyph `glyph`, and the
+/// number of its first taller glyph.
+fn grows(glyph: MathGlyph) -> Option<(usize, u16)> {
+    let place = GROWING.iter().position(|(sign, ..)| {
+        let own = id_of(*sign);
+        glyph.font == 0 && own == Some(glyph.id)
+    })?;
+    Some((place, TALL + 10 * u16::try_from(place).ok()?))
+}
+
+fn math_glyph(id: u16) -> MathGlyph {
+    MathGlyph {
+        font: 0,
+        id,
+        missing: false,
+    }
 }
 
 /// The values of the letter `index`, with the advance widths and the italic
@@ -225,6 +315,37 @@ impl MathMetrics for Font {
             (ITALIC, Corner::TopLeft) => 25,
             _ => 0,
         }
+    }
+
+    fn variants(&self, glyph: MathGlyph, out: &mut Vec<Variant>) {
+        out.clear();
+        if let Some((place, first)) = grows(glyph) {
+            let taller = GROWING[place].1.iter().zip(first..);
+            out.extend(taller.map(|([_, bottom, top], id)| Variant {
+                glyph: math_glyph(id),
+                advance: top - bottom,
+            }));
+        }
+    }
+
+    fn assembly(&self, glyph: MathGlyph, out: &mut Vec<Part>) {
+        out.clear();
+        if let Some((place, first)) = grows(glyph) {
+            let parts = GROWING[place].2.iter().zip(first + 2..);
+            out.extend(
+                parts.map(|(([_, bottom, top], [start, end], extender), id)| Part {
+                    glyph: math_glyph(id),
+                    start: *start,
+                    end: *end,
+                    advance: top - bottom,
+                    extender: *extender,
+                }),
+            );
+        }
+    }
+
+    fn min_connector_overlap(&self) -> i32 {
+        20
     }
 
     fn ink(&mut self, glyph: MathGlyph, size: Fx) -> Rect {

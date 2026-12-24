@@ -63,10 +63,11 @@ impl MathSizes {
 
 /// `length` of which `units` make an em, at the size `size` in 1/64 pixel:
 /// rounded to the nearest 1/64 pixel, with ties towards positive infinity,
-/// and cut to [`MOST`]. `units` is positive, and `length` a sum of a few
-/// 32-bit values.
+/// and cut to [`MOST`]. `units` is positive and below 2^22, so a length for
+/// which `i64` is too small is one that is cut.
 pub(crate) fn fx(length: i64, size: i32, units: i64) -> i32 {
-    let length = (2 * length * i64::from(size) + units).div_euclid(2 * units);
+    let length = length.saturating_mul(2 * i64::from(size));
+    let length = length.saturating_add(units).div_euclid(2 * units);
     // Within the range of `i32` after the cut.
     length.clamp(i64::from(-MOST), i64::from(MOST)) as i32
 }
@@ -74,6 +75,12 @@ pub(crate) fn fx(length: i64, size: i32, units: i64) -> i32 {
 /// `length`, a sum of a few lengths, cut to [`MOST`].
 pub(crate) fn bound(length: i32) -> i32 {
     length.clamp(-MOST, MOST)
+}
+
+/// Half of `twice` rounded to the nearest whole pixel, with ties up.
+pub(crate) fn half_in_pixels(twice: i32) -> i32 {
+    let pixel = Fx::UNITS_PER_PIXEL;
+    (twice + pixel).div_euclid(2 * pixel) * pixel
 }
 
 /// `length` rounded up to a whole pixel.

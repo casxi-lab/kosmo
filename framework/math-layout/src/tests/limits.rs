@@ -1,10 +1,10 @@
 //! The limits on a tree, and lengths that are cut.
 
-use kosmo_math_model::HoleKind;
+use kosmo_math_model::{Fragment, HoleKind, NodeId};
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
-use crate::{Corner, MAX_DEPTH, MAX_GLYPHS, MAX_NODES, MathConstant, MathGlyph};
+use crate::{Corner, MAX_DEPTH, MAX_GLYPHS, MAX_NODES, MathConstant, MathGlyph, Part, Variant};
 
 fn try_to_set(root: Node) -> Result<MathBoxes, TooLarge> {
     let mut font = Font::default();
@@ -40,6 +40,27 @@ fn a_formula_has_at_most_65536_glyphs() {
     // The line of a fraction is no glyph.
     let digits = number(&"1".repeat(65_535));
     assert_eq!(refusal(fraction(digits, number("2"))), None);
+    // Each part of an assembled sign is one: four for each of the brackets
+    // around a fraction of two digits.
+    let beside = |count| {
+        let half = fraction(number("1"), number("2"));
+        row(vec![text(&"a".repeat(count)), brackets(vec![half])])
+    };
+    assert_eq!(refusal(beside(65_526)), None);
+    assert_eq!(refusal(beside(65_527)), Some(TooLarge::Glyphs));
+}
+
+/// `inside` in brackets that have a source, unlike those that are only added.
+fn typed_brackets(inside: Node) -> Node {
+    let typed = |sign, at| {
+        let items = Fragment::new(NodeId::new(0), at..at + 1).unwrap();
+        Node::new(NodeKind::Operator(sign), Origin::Fragment(items)).unwrap()
+    };
+    row(vec![
+        typed(Operator::opening(Symbol::LeftBracket), 0),
+        inside,
+        typed(Operator::closing(Symbol::RightBracket), 1),
+    ])
 }
 
 /// `inner` below `levels` levels that `wrap` puts around it.
@@ -50,7 +71,7 @@ fn nested(levels: usize, inner: Node, wrap: fn(Node) -> Node) -> Node {
 #[test]
 fn a_formula_nests_at_most_64_deep() {
     let one = || number("1");
-    let wraps: [fn(Node) -> Node; 7] = [
+    let wraps: [fn(Node) -> Node; 12] = [
         |node| fraction(node, number("1")),
         |node| fraction(number("1"), node),
         |node| power(number("1"), node),
@@ -59,6 +80,11 @@ fn a_formula_nests_at_most_64_deep() {
         |node| both(number("1"), number("1"), node),
         // The nodes of a row are as deep as the row.
         |node| fraction(row(vec![number("1"), node]), number("1")),
+        root,
+        |node| root_of(node, number("1")),
+        |node| root_of(number("1"), node),
+        typed_brackets,
+        |node| bars(vec![node]),
     ];
     assert_eq!(MAX_DEPTH, 64);
     for wrap in wraps {
@@ -66,12 +92,13 @@ fn a_formula_nests_at_most_64_deep() {
         assert_eq!(refusal(nested(65, one(), wrap)), Some(TooLarge::Depth));
     }
     // The base of a script is not deeper than the script, nor is a node of a
-    // row deeper than the row.
-    let level: [fn(Node) -> Node; 4] = [
+    // row deeper than the row, also between brackets without a source.
+    let level: [fn(Node) -> Node; 5] = [
         |node| power(node, number("1")),
         |node| indexed(node, number("1")),
         |node| both(node, number("1"), number("1")),
         |node| row(vec![node]),
+        |node| brackets(vec![node]),
     ];
     for wrap in level {
         assert_eq!(refusal(nested(200, one(), wrap)), None);
@@ -108,6 +135,10 @@ fn a_prefix_sign_is_a_level_for_its_operand() {
     let inner = with(signs(1), vec![number("1")]);
     let folded = with(signs(64), vec![inner]);
     assert_eq!(refusal(folded), Some(TooLarge::Depth));
+    // Brackets with a source are a level of their own.
+    let inner = || vec![typed_brackets(number("1"))];
+    assert_eq!(refusal(with(signs(63), inner())), None);
+    assert_eq!(refusal(with(signs(64), inner())), Some(TooLarge::Depth));
     // The next operand starts again, and so does one after a sign that
     // stands between operands. Other signs before an operand do not count.
     let next = vec![number("1"), infix(Symbol::Plus), half()];
@@ -182,7 +213,7 @@ fn each_limit_says_what_it_is() {
 }
 
 /// A font whose every length is `length`, with ink from there on, but for
-/// the advance width of its glyphs.
+/// the advance width of its glyphs. Each glyph has a taller one and parts.
 struct Extreme {
     length: i32,
     advance: i32,
@@ -218,6 +249,29 @@ impl MathMetrics for Extreme {
         self.length
     }
 
+    fn variants(&self, glyph: MathGlyph, out: &mut Vec<Variant>) {
+        out.clear();
+        out.push(Variant {
+            glyph,
+            advance: self.length,
+        });
+    }
+
+    fn assembly(&self, glyph: MathGlyph, out: &mut Vec<Part>) {
+        out.clear();
+        out.extend([false, true].map(|extender| Part {
+            glyph,
+            start: self.length,
+            end: self.length,
+            advance: self.length,
+            extender,
+        }));
+    }
+
+    fn min_connector_overlap(&self) -> i32 {
+        self.length
+    }
+
     fn ink(&mut self, _glyph: MathGlyph, _size: Fx) -> Rect {
         let at = Fx::from_units(self.length);
         let size = Size::new(Fx::MAX, Fx::MAX).unwrap();
@@ -233,7 +287,8 @@ fn every_coordinate_is_cut_to_the_largest() {
         let sum = row(vec![inner, text("a b")]);
         let missing = node(NodeKind::Hole(HoleKind::MissingOperator));
         let quotient = fraction(sum, fraction(number("12"), missing));
-        both(power(quotient, name("ab")), name("a"), name("b"))
+        let inside = brackets(vec![root_of(bars(vec![quotient]), name("n"))]);
+        both(power(inside, name("ab")), name("a"), name("b"))
     };
     let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
     for (length, advance) in lengths
