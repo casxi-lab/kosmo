@@ -22,6 +22,9 @@ const ARGUMENTS: [char; 10] = ['x', '2', '+', '-', '/', '^', '(', ')', ',', '=']
 /// The longest line; there are 111,111 lines up to this length.
 const MAX_LENGTH: usize = 5;
 
+/// The most parts of a line that is read in every place.
+const MAX_PARTS: usize = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token {
     /// A run of digits and points, and whether it forms a number.
@@ -360,7 +363,7 @@ const PLACES: [(Start, &str, &str); 12] = [
 fn every_short_sequence_of_parts_reads_as_the_rules_say_in_every_place() -> Result<(), Rejected> {
     let mut sequences = vec![String::new()];
     let mut previous = sequences.clone();
-    for _ in 0..3 {
+    for _ in 0..MAX_PARTS {
         previous = previous
             .iter()
             .flat_map(|sequence| PARTS.map(|part| format!("{sequence}{part}")))
