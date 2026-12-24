@@ -224,7 +224,8 @@ impl Request {
 pub struct Limits {
     /// The work units that the request may charge. Default 1,000,000.
     pub max_work: u64,
-    /// The bytes of the request's input. Default 65,536.
+    /// The bytes of the request's input and operands together. Default
+    /// 65,536.
     pub max_input_bytes: u64,
     /// The bytes of all display and serialization of the request,
     /// cumulative. Default 65,536.

@@ -30,10 +30,9 @@ fn each_line_is_converted_from_the_start_symbol_of_its_role() {
             Operand::new("binding", " y=x^2")
         ]
     );
-    let request = RequestLines::new(line("x^2"))
-        .with_operand(OperandRole::Point, line("1/2"))
-        .request(Operation::At, "x")
-        .unwrap();
+    let point = RequestLines::new(line("x^2")).with_operand(OperandRole::Point, line("1/2"));
+    assert_eq!(point.operands(), [(OperandRole::Point, line("1/2"))]);
+    let request = point.request(Operation::At, "x").unwrap();
     assert_eq!(request.variable(), "x");
     assert_eq!(request.operands(), [Operand::new("point", "1/2")]);
 }
@@ -53,6 +52,10 @@ fn the_first_line_that_is_not_complete_is_named_by_its_operand() {
     let not_converted = |lines: RequestLines| lines.request(Operation::Subs, "").unwrap_err();
     let missing = not_converted(substitution("x+", &["x ="]));
     assert_eq!(missing.operand, 0);
+    assert_eq!(
+        missing.to_string(),
+        "input: the line is incomplete: it has a hole at position 2"
+    );
     let missing = not_converted(substitution("x+1", &["x = 1", "y ="]));
     let NotConverted::Incomplete(holes) = &missing.reason else {
         panic!("{missing:?}");
@@ -124,5 +127,9 @@ fn a_place_outside_the_request_is_refused() {
     assert_eq!(
         outside,
         OutsideRequest::Span(SpanOutside { span: 4..5, len: 3 })
+    );
+    assert_eq!(
+        outside.to_string(),
+        SpanOutside { span: 4..5, len: 3 }.to_string()
     );
 }

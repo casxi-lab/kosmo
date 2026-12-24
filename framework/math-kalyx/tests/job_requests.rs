@@ -202,6 +202,49 @@ fn an_operation_computes_with_its_operands() -> Checked {
 }
 
 #[test]
+fn kalyx_reports_operands_that_do_not_fit_the_operation() -> Checked {
+    use OperandRole::{Binding, Point};
+    let mut jobs = KalyxJobs::new()?;
+    let cases: [(Operation, &[(OperandRole, &str)], &str, &str); 5] = [
+        // A role that the operation does not read, at its operand.
+        (
+            Operation::Eval,
+            &[(Binding, "x = 1")],
+            "error-at",
+            "Unsupported",
+        ),
+        (
+            Operation::At,
+            &[(Point, "1"), (Binding, "x = 1")],
+            "error-at",
+            "Unsupported",
+        ),
+        // A second operand of a role that is read once.
+        (
+            Operation::At,
+            &[(Point, "1"), (Point, "2")],
+            "error-at",
+            "Syntax",
+        ),
+        // No operand of a role that the operation needs, at none.
+        (Operation::At, &[], "error", "Syntax"),
+        (Operation::Subs, &[], "error", "Syntax"),
+    ];
+    for (operation, operands, line_kind, kind) in cases {
+        let lines = lines("2", operands)?;
+        let line = jobs.line_of(lines.request(operation, "x")?, lines.input())?;
+        let start = format!("{line_kind}\t1\t0\t0\t{kind}\t-\t");
+        assert!(line.starts_with(&start), "{operation:?}: {line}");
+        if line_kind == "error-at" {
+            // The last operand is the one that does not fit.
+            let end = format!("\t{}", operands.len());
+            assert!(line.ends_with(&end), "{operation:?}: {line}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_operation_reads_its_variable_where_kalyx_does() -> Checked {
     use OperandRole::{Binding, Point};
     let mut jobs = KalyxJobs::new()?;
