@@ -120,7 +120,8 @@ pub(crate) struct NodeBox {
     ink: Ink,
     /// The number of the first node on the line that it is on.
     pub(crate) line: usize,
-    /// The items that it covers, when it has a source.
+    /// The items that it covers, when it has a source. A list of conditions
+    /// covers none: its conditions do, each on its own line.
     pub(crate) items: Option<Fragment>,
 }
 
