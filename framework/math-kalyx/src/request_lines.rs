@@ -10,7 +10,7 @@ use kosmo_math_model::display::{Content, DisplayItem, TextPlace, Unreadable};
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Place, Snapshot, Start};
 
-use crate::span::{SpanOutside, map_span};
+use crate::span::{SpanOutside, map_span_from};
 use crate::{NotConverted, convert, convert_from, read_output_line};
 
 /// What an operand is to its operation. kalyx knows it by its name.
@@ -170,6 +170,18 @@ impl RequestLines {
         }
     }
 
+    /// The line of operand `operand` with the start symbol that it is read
+    /// from.
+    fn read_line(&self, operand: usize) -> Option<(Start, &Snapshot)> {
+        match operand.checked_sub(1) {
+            None => Some((Start::Input, &self.input)),
+            Some(index) => {
+                let (role, line) = self.operands.get(index)?;
+                Some((role.start(), line))
+            }
+        }
+    }
+
     /// The request of `operation` with `variable` on the linear text of
     /// these lines, or the first of them that is not complete. The input is
     /// read from [`Start::Input`] and each operand from the start symbol of
@@ -194,8 +206,8 @@ impl RequestLines {
     }
 
     /// Maps the span of a kalyx error in operand `operand`, 0 for the input,
-    /// back into the line of that operand, as [`map_span`] maps it into a
-    /// single line. An error without a span is about the whole line of the
+    /// back into the line of that operand, as [`map_span`](crate::map_span) maps
+    /// it into a single line. An error without a span is about the whole line of the
     /// operand.
     ///
     /// The span must be one of the text of that operand. The span of an output
@@ -206,11 +218,11 @@ impl RequestLines {
         operand: usize,
         span: Option<Range<usize>>,
     ) -> Result<Place, OutsideRequest> {
-        let line = self.line(operand).ok_or(OutsideRequest::Operand {
+        let (start, line) = self.read_line(operand).ok_or(OutsideRequest::Operand {
             operand,
             operands: self.operands.len(),
         })?;
-        map_span(line, span).map_err(OutsideRequest::Span)
+        map_span_from(line, start, span).map_err(OutsideRequest::Span)
     }
 
     /// Reads an output line of kalyx 0.2.0 for the request of these lines, as
@@ -234,10 +246,10 @@ impl RequestLines {
             && let TextPlace::Operand(span) = place
         {
             let operand = usize::try_from(location.operand).unwrap_or(usize::MAX);
-            match self.line(operand) {
+            match self.read_line(operand) {
                 None => item.content = Content::Unreadable(Unreadable::Malformed),
-                Some(line) if location.frames.iter().all(|frame| frame.operand == 0) => {
-                    match map_span(line, span.take()) {
+                Some((start, line)) if location.frames.iter().all(|frame| frame.operand == 0) => {
+                    match map_span_from(line, start, span.take()) {
                         Ok(found) => *place = TextPlace::OperandLine(found),
                         Err(SpanOutside { span, len }) => {
                             item.content =
