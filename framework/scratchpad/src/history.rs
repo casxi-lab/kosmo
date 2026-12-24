@@ -117,7 +117,7 @@ impl Column {
 /// What an entry keeps of the back-computations of a column.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Tries {
-    /// Why the latest one that ended gave no value, until another is queued.
+    /// Why the latest one that was queued gave no value.
     no_value: Option<NoValue>,
     /// Whether an approximation was tried in vain, so none is queued
     /// automatically.
@@ -226,8 +226,8 @@ impl Entry {
         }
     }
 
-    /// Why the latest back-computation of `column` that has ended gave no
-    /// value, unless another was queued after it.
+    /// Why the latest back-computation of `column` that was queued gave no
+    /// value.
     pub(crate) const fn no_value(&self, column: BackColumn) -> Option<&NoValue> {
         self.tries(column).no_value.as_ref()
     }
@@ -282,7 +282,6 @@ impl Entry {
     /// Writes the value `outcome` of a back-computation in the place of the
     /// whole column.
     pub(crate) fn replace(&mut self, column: BackColumn, outcome: Outcome) {
-        *self.tries_mut(column) = Tries::default();
         *match column {
             BackColumn::Approximate => &mut self.approximate,
             BackColumn::Polar => &mut self.polar,

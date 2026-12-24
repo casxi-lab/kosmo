@@ -1167,7 +1167,8 @@ fn cancel_goes_to_an_older_submission_that_still_runs() {
 fn every_operation_submits_as_many_jobs_as_it_needs_places() {
     for operation in Operation::ALL {
         let (mut calc, _jobs) = calculator();
-        calc.pad.insert_text("x").unwrap();
+        // A line that could be approximated directly.
+        calc.pad.insert_text("2").unwrap();
         calc.operation = operation;
         assert!(calc.submission().is_some(), "{operation:?}");
         assert_eq!(calc.unanswered(), JOBS, "{operation:?}");
