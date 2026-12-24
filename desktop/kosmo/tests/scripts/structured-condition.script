@@ -1,0 +1,14 @@
+# The function log(x) with its condition, in the terminal and in the
+# calculator, whose submenu scrolls to its last operation.
+terminal :fexpr log(x)
+terminal :history
+submits fexpr log(x)
+type log(x)
+key ctrl+m
+key down 5
+key right
+key down 5
+checkpoint choose
+key enter
+key enter
+checkpoint result

@@ -97,6 +97,14 @@ pub enum MessageId {
     CmdClearLine,
     /// Differentiate with respect to `x` command label (`cmd.differentiate_x`).
     CmdDifferentiateX,
+    /// Find the roots in `x` command label (`cmd.roots_x`).
+    CmdRootsX,
+    /// Factor in `x` command label (`cmd.factor_x`).
+    CmdFactorX,
+    /// Expand in `x` command label (`cmd.expand_x`).
+    CmdExpandX,
+    /// Show condition command label (`cmd.show_condition`).
+    CmdShowCondition,
     /// Scroll up command label (`cmd.scroll_up`).
     CmdScrollUp,
     /// Scroll down command label (`cmd.scroll_down`).
@@ -162,7 +170,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 51] = [
+    pub const ALL: [MessageId; 55] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -184,6 +192,10 @@ impl MessageId {
         MessageId::CmdSwitchOperation,
         MessageId::CmdClearLine,
         MessageId::CmdDifferentiateX,
+        MessageId::CmdRootsX,
+        MessageId::CmdFactorX,
+        MessageId::CmdExpandX,
+        MessageId::CmdShowCondition,
         MessageId::CmdScrollUp,
         MessageId::CmdScrollDown,
         MessageId::CmdPageUp,
@@ -240,6 +252,10 @@ impl MessageId {
             MessageId::CmdSwitchOperation => "cmd.switch_operation",
             MessageId::CmdClearLine => "cmd.clear_line",
             MessageId::CmdDifferentiateX => "cmd.differentiate_x",
+            MessageId::CmdRootsX => "cmd.roots_x",
+            MessageId::CmdFactorX => "cmd.factor_x",
+            MessageId::CmdExpandX => "cmd.expand_x",
+            MessageId::CmdShowCondition => "cmd.show_condition",
             MessageId::CmdScrollUp => "cmd.scroll_up",
             MessageId::CmdScrollDown => "cmd.scroll_down",
             MessageId::CmdPageUp => "cmd.page_up",
@@ -967,7 +983,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 48] = [
+        let simple_expected: [(MessageId, &str, &str); 52] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1003,6 +1019,22 @@ mod tests {
                 MessageId::CmdDifferentiateX,
                 "Differentiate x",
                 "Nach x ableiten",
+            ),
+            (
+                MessageId::CmdRootsX,
+                "Find Roots in x",
+                "Nullstellen in x finden",
+            ),
+            (MessageId::CmdFactorX, "Factor in x", "In x faktorisieren"),
+            (
+                MessageId::CmdExpandX,
+                "Expand in x",
+                "In x ausmultiplizieren",
+            ),
+            (
+                MessageId::CmdShowCondition,
+                "Show Condition",
+                "Bedingung anzeigen",
             ),
             (MessageId::CmdScrollUp, "Scroll Up", "Nach oben scrollen"),
             (

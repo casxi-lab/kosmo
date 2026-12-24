@@ -66,6 +66,7 @@ pub const UNRESPONSIVE_TIMEOUT_NS: u64 = 2_000_000_000;
 pub const SHELL_PEER_ID: u64 = 3;
 
 pub const HID_PAGE_KEYBOARD: u16 = 0x07;
+pub const HID_KEY_A: u16 = 0x0004;
 pub const HID_KEY_C: u16 = 0x0006;
 pub const HID_KEY_M: u16 = 0x0010;
 pub const HID_KEY_P: u16 = 0x0013;
@@ -84,6 +85,7 @@ pub const HID_KEY_9: u16 = 0x0026;
 pub const HID_KEY_0: u16 = 0x0027;
 pub const HID_KEY_ENTER: u16 = 0x0028;
 pub const HID_KEY_ESC: u16 = 0x0029;
+pub const HID_KEY_MINUS: u16 = 0x002D;
 pub const HID_KEY_EQUAL: u16 = 0x002E;
 pub const HID_KEY_LBRACKET: u16 = 0x002F;
 pub const HID_KEY_RBRACKET: u16 = 0x0030;
@@ -1586,7 +1588,24 @@ pub fn inject_key_packet(
     drive_quiescent(server, shell, calcs, extra_sent_msgs);
 }
 
-/// Injects a short ASCII expression (`0`–`9`, `+`, `*`) and optionally `Execute` (`Enter`).
+/// The key of the host key map that types `ch`, and whether it takes Shift.
+fn typed_key(ch: char) -> (u16, bool) {
+    match ch {
+        '0' => (HID_KEY_0, false),
+        '1'..='9' => (HID_KEY_1 + (ch as u16 - '1' as u16), false),
+        'a'..='z' => (HID_KEY_A + (ch as u16 - 'a' as u16), false),
+        '-' => (HID_KEY_MINUS, false),
+        '^' => (HID_KEY_6, true),
+        '*' => (HID_KEY_8, true),
+        '(' => (HID_KEY_9, true),
+        ')' => (HID_KEY_0, true),
+        '+' => (HID_KEY_EQUAL, true),
+        other => panic!("unsupported test character {other:?}"),
+    }
+}
+
+/// Injects a short expression of digits, small letters, `+`, `-`, `*`, `^` and
+/// brackets, and optionally `Execute` (`Enter`).
 pub fn type_expression(
     server: &Arc<Mutex<ServerProcess>>,
     mut shell: Option<&mut ShellClient<HostClientTransport>>,
@@ -1598,70 +1617,14 @@ pub fn type_expression(
 ) -> u64 {
     let mut seq: Vec<(u16, bool)> = Vec::new();
     for ch in expr.chars() {
-        match ch {
-            '0' => {
-                seq.push((HID_KEY_0, true));
-                seq.push((HID_KEY_0, false));
-            }
-            '1' => {
-                seq.push((HID_KEY_1, true));
-                seq.push((HID_KEY_1, false));
-            }
-            '2' => {
-                seq.push((HID_KEY_2, true));
-                seq.push((HID_KEY_2, false));
-            }
-            '3' => {
-                seq.push((HID_KEY_3, true));
-                seq.push((HID_KEY_3, false));
-            }
-            '4' => {
-                seq.push((HID_KEY_4, true));
-                seq.push((HID_KEY_4, false));
-            }
-            '5' => {
-                seq.push((HID_KEY_5, true));
-                seq.push((HID_KEY_5, false));
-            }
-            '6' => {
-                seq.push((HID_KEY_6, true));
-                seq.push((HID_KEY_6, false));
-            }
-            '7' => {
-                seq.push((HID_KEY_7, true));
-                seq.push((HID_KEY_7, false));
-            }
-            '8' => {
-                seq.push((HID_KEY_8, true));
-                seq.push((HID_KEY_8, false));
-            }
-            '9' => {
-                seq.push((HID_KEY_9, true));
-                seq.push((HID_KEY_9, false));
-            }
-            'x' => {
-                seq.push((HID_KEY_X, true));
-                seq.push((HID_KEY_X, false));
-            }
-            '^' => {
-                seq.push((HID_KEY_LEFT_SHIFT, true));
-                seq.push((HID_KEY_6, true));
-                seq.push((HID_KEY_6, false));
-                seq.push((HID_KEY_LEFT_SHIFT, false));
-            }
-            '+' => {
-                seq.push((HID_KEY_LEFT_SHIFT, true));
-                seq.push((HID_KEY_EQUAL, true));
-                seq.push((HID_KEY_EQUAL, false));
-                seq.push((HID_KEY_LEFT_SHIFT, false));
-            }
-            '*' => {
-                seq.push((HID_KEY_LEFT_SHIFT, true));
-                seq.push((HID_KEY_8, true));
-                seq.push((HID_KEY_8, false));
-                seq.push((HID_KEY_LEFT_SHIFT, false));
-            }
-            other => panic!("unsupported test character {other:?}"),
+        let (usage, shift) = typed_key(ch);
+        if shift {
+            seq.push((HID_KEY_LEFT_SHIFT, true));
+        }
+        seq.push((usage, true));
+        seq.push((usage, false));
+        if shift {
+            seq.push((HID_KEY_LEFT_SHIFT, false));
         }
     }
     if execute {

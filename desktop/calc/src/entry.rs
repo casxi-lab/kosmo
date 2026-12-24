@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use kosmo_sdk::kosmo_jobs::{JobId, Operation, StopReason, TerminalState};
+use kosmo_sdk::kosmo_jobs::{JobId, StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::{Item, Place};
 use kosmo_sdk::kosmo_scratchpad::Entry;
@@ -56,9 +56,11 @@ fn text(entry: &Entry) -> String {
             _ => char::REPLACEMENT_CHARACTER,
         })
         .collect();
-    let operation = match entry.operation() {
-        Operation::Eval => "eval".to_string(),
-        operation => format!("{} {}", operation.name(), entry.variable()),
+    let operation = entry.operation();
+    let operation = if operation.reads_variable() {
+        format!("{} {}", operation.name(), entry.variable())
+    } else {
+        operation.name().to_string()
     };
     let first = format!("{}: {operation} {input} => {}", entry.id(), outcome(entry));
     let details = shown_item(entry).map_or_else(Vec::new, |item| {

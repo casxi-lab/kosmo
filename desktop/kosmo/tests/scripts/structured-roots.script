@@ -1,0 +1,13 @@
+# The real roots of x^2-2, in the terminal and in the calculator.
+terminal :roots x x^2-2
+terminal :history
+submits roots x x^2-2
+type x^2-2
+key ctrl+m
+key down 5
+key right
+key down 2
+checkpoint choose
+key enter
+key enter
+checkpoint result

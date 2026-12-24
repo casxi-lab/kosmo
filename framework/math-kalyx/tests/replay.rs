@@ -567,7 +567,7 @@ fn the_default_limits_of_kosmo_keep_every_old_value_but_one() -> Checked {
 }
 
 #[test]
-fn the_operations_of_kosmo_write_only_values_and_errors() -> Checked {
+fn the_corpus_writes_only_values_and_errors() -> Checked {
     let mut replay = Replay::new()?;
     let mut kinds = BTreeSet::new();
     for row in &rows(CORPUS)? {

@@ -4,3 +4,7 @@ menu "Calculator" profile=Host
   submenu "Operation" enabled=true
     action calc.OpEval "Evaluate" enabled=true checked=false shortcut=none
     action calc.OpDiff "Differentiate x" enabled=true checked=true shortcut=none
+    action calc.OpRoots "Find Roots in x" enabled=true checked=false shortcut=none
+    action calc.OpFactor "Factor in x" enabled=true checked=false shortcut=none
+    action calc.OpExpand "Expand in x" enabled=true checked=false shortcut=none
+    action calc.OpFexpr "Show Condition" enabled=true checked=false shortcut=none

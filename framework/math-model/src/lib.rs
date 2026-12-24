@@ -4,7 +4,9 @@
 //! three versions of a computation request and judges whether a result is
 //! current, and the [`display`] module the display model of exact results,
 //! which renders each result as lines of text against the versions it was
-//! computed from, with the condition under which it holds.
+//! computed from, with the condition under which it holds. The
+//! [`presentation`] module holds the tree of a formula in two dimensions,
+//! which a layout engine sets.
 //!
 //! An [`EditBuffer`] holds one line as a root block of characters. Editing
 //! operations insert and delete characters, move the cursor, select and copy
@@ -48,9 +50,12 @@
 
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 mod buffer;
 pub mod display;
 mod parse;
+pub mod presentation;
 mod structure;
 mod tree;
 pub mod version;

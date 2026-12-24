@@ -78,22 +78,26 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 A line that starts with `:` is a command; any other line, an empty one
 included, is an expression. `:` is outside the character set of the line
 and in no expression of kalyx, so a command and an expression never mix;
-inside an expression, words such as `diff` and `expand` are ordinary names.
+inside an expression, words such as `diff` and `roots` are ordinary names.
 
 | Line | What it does | What it writes |
 | --- | --- | --- |
 | An expression | Evaluates it to an exact value, such as `1/2`, `pi` or `sqrt(2)` | One line: the result, or an input error |
 | `:expand <variable> <expression>` | Expands the expression as a polynomial in the variable | One line: the result, or an input error |
 | `:diff <variable> <expression>` | Differentiates that polynomial with respect to the variable | One line: the result, or an input error |
+| `:roots <variable> <expression>` | Finds the real roots of that polynomial, with their multiplicities | One line: the result, or an input error |
+| `:factor <variable> <expression>` | Factors that polynomial into irreducible factors | One line: the result, or an input error |
+| `:fexpr <expression>` | Reads the expression as a function, such as `log(x)`, and finds the condition under which the result equals it | The result, with a line for its condition if there is one, or an input error |
 | `:simplify <expression>` | Writes the expression in kalyx's simplified form | One line: the result, or an input error |
 | `:subs <expression>; <name> = <value>` | Replaces the name in the expression by the value. More bindings follow, each after its own `;`; all take effect at once | One line: the result, or an input error |
 | `:at <variable> <expression>; <value>` | Gives the value of the expression, a quotient of polynomials, where the variable has that value, a rational number | One line: the result, or an input error |
-| `:history` | Lists the history, oldest first | One line for each entry, and nothing when the history is empty |
+| `:history` | Lists the history, oldest first | The lines of each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
 
-- The command word runs to the first space. `:expand`, `:diff` and `:at` take
-  exactly one space, the variable, exactly one space and the expression;
-  `:simplify` and `:subs` take exactly one space and the expression.
+- The command word runs to the first space. `:expand`, `:diff`, `:roots`,
+  `:factor` and `:at` take exactly one space, the variable, exactly one space
+  and the expression. `:fexpr`, `:simplify` and `:subs` take no variable:
+  exactly one space and the expression.
   The variable is a run of bytes from `!` to `~`, 0x21 to 0x7E, which the
   terminal passes to kalyx as it is, and kalyx judges it: `:diff 2 x^2`
   gives the error `Syntax` and `:expand pi x` the error `Unsupported`, both
@@ -206,13 +210,12 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   that the job layer does not accept, and a job that the job layer gives no
   terminal state for, write `internal error: ` and the reason, the latter in
   the history too; with one live job, neither is expected.
-- `:history` writes `job <n>: <line> => <result>` for each entry: `<n>`
-  counts the jobs of the session from 1, `<line>` is the expression for an
-  evaluation and otherwise the command as it was typed, with its variable and
-  its operands, and `<result>` is the line that was written for it. A second
+- `:history` writes `job <n>: <line> => <result>` for each entry: `<n>` counts
+  the jobs of the session from 1, `<line>` is the expression for an evaluation
+  and otherwise the command as it was typed, with the variable and the operands
+  that it takes, and `<result>` is the line that was written for it. A second
   and a third line that were written for it follow, each after `job <n>: `. The
-  history is the
-  Scratchpad's own: the last 32 submissions, in memory.
+  history is the Scratchpad's own: the last 32 submissions, in memory.
 - Every character outside the bytes 0x20 to 0x7E is written as `\u{h}`, with
   `h` its code point in lower-case hexadecimal, so standard output holds only
   those bytes and line feeds. kalyx writes values, states and kinds in
@@ -415,10 +418,10 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `tests::no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version`,
    `tests::the_version_goes_to_the_output_and_the_usage_to_the_errors`.
 3. Each form of the syntax does what its row of the table says: an
-   expression is submitted as an evaluation with an empty variable,
-   `:expand` and `:diff` with their operation and variable and only the
-   expression entered, `:simplify`, `:subs` and `:at` with their operation and
-   operands, `:history` lists the entries with their lines and
+   expression is submitted as an evaluation with an empty variable, a command
+   that computes with its operation, its variable if it takes one, only the
+   expression entered into the current line and each operand in a line of its
+   own, `:history` lists the entries with their lines and
    results and changes neither the current line nor its source version, and
    `:quit` ends the terminal. The expression of `:at` is a quotient of
    polynomials in its variable and its value a rational number. Tests:
@@ -426,6 +429,7 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `an_expression_line_is_submitted_as_eval`,
    `expand_submits_its_expression_in_its_variable`,
    `diff_differentiates_in_the_variable_it_names`,
+   `roots_factor_and_fexpr_submit_their_expressions`,
    `history_lists_each_entry_with_its_line_and_result`,
    `history_without_entries_writes_nothing`,
    `quit_ends_the_terminal_without_reading_further`;
@@ -507,7 +511,9 @@ that always reads 0, so no test sleeps or reads the wall clock.
     through a pipe into the built `kosmo`, and its standard output equals
     `tests/data/session-output.txt` byte for byte, with nothing on standard
     error and exit code 0, in two runs. Test: `tests/session.rs`:
-    `the_session_writes_the_expected_output_in_two_runs`.
+    `the_session_writes_the_expected_output_in_two_runs`. Roots, a
+    factorization, a value with its condition and an error are compared with
+    the calculator, as its [requirements](calculator.md#requirements) say.
 11. A second script, `tests/data/typed-functions-input.txt`, with a function,
     a root, a call with two arguments, `:simplify`, `:subs`, `:at`, a call of
     a name that kalyx does not know and the history, gives

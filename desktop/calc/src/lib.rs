@@ -19,9 +19,10 @@
 //! Execute submits. The keys of the minimal key map edit the line, undo and
 //! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), Execute submits it
 //! and Cancel cancels the latest submission while its job runs; the
-//! application's binding table adds `Ctrl+D`, which switches the operation
-//! between evaluating the line and differentiating it with respect to `x`. The
-//! execution port [`Jobs`] submits, cancels and polls the jobs on a job
+//! application's binding table adds `Ctrl+D`, which switches from evaluating
+//! the line to differentiating it with respect to `x`, and from any other
+//! operation back to evaluating. The menu and the command palette select every
+//! [`Operation`]. The execution port [`Jobs`] submits, cancels and polls the jobs on a job
 //! layer of `kosmo-jobs`, over any backend of the job layer, and never
 //! waits for one: the program `kosmo` runs the calculator with the host
 //! stub and the kalyx runner, and tests with the controllable backend.
@@ -64,7 +65,8 @@
 //! [`Calculator::record`] gives the view model record, the lines that say
 //! what the calculator shows, from its own state alone:
 //!
-//! - `operation eval` or `operation diff x`, what Execute submits;
+//! - `operation <name>`, what Execute submits, with the
+//!   [name](Operation::name) of the operation, such as `eval` or `diff x`;
 //! - `input <value> cursor <index>`, the value of the formula editing
 //!   control, with U+25A1 for each hole, and the index of the cursor;
 //! - `result -` for an empty result view, or `result <text>` for each line
@@ -147,16 +149,23 @@ pub const HISTORY_SCROLL_NAME: &str = "History scroll";
 /// The name of the history grid.
 pub const HISTORY_NAME: &str = "History";
 
-/// The calculator's own command, which switches the operation that Execute
-/// submits between evaluating the line and differentiating it with respect
-/// to `x`.
+/// The calculator's own command, which [switches](Operation::switched) the
+/// operation that Execute submits.
 pub const SWITCH_OPERATION: CommandId = CommandId::new("calc", "SwitchOperation", false);
 /// Clears the current input line.
 pub const CLEAR_LINE: CommandId = CommandId::new("calc", "ClearLine", false);
-/// Selects the `Eval` calculation operation.
+/// Selects [`Operation::Eval`].
 pub const OP_EVAL: CommandId = CommandId::new("calc", "OpEval", false);
-/// Selects the `Diff x` calculation operation.
+/// Selects [`Operation::DiffX`].
 pub const OP_DIFF: CommandId = CommandId::new("calc", "OpDiff", false);
+/// Selects [`Operation::RootsX`].
+pub const OP_ROOTS: CommandId = CommandId::new("calc", "OpRoots", false);
+/// Selects [`Operation::FactorX`].
+pub const OP_FACTOR: CommandId = CommandId::new("calc", "OpFactor", false);
+/// Selects [`Operation::ExpandX`].
+pub const OP_EXPAND: CommandId = CommandId::new("calc", "OpExpand", false);
+/// Selects [`Operation::Fexpr`].
+pub const OP_FEXPR: CommandId = CommandId::new("calc", "OpFexpr", false);
 /// Reuses the input expression of a history entry in the current line.
 pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
 /// Reuses the value result of a history entry when `kosmo-math-kalyx::read_back` accepts it.

@@ -1,7 +1,8 @@
-//! Terminal states that only a controllable backend produces: a state line,
-//! a request that saw the cancellation, the race between a finished job and
-//! a cancel request, forced stops and CPU budgets, an echo of other
-//! versions, and a cancellation seen between two requests.
+//! Terminal states from a controllable backend: a state line, which the
+//! operations of the runner give only for few inputs, and what only this
+//! backend produces: a request that saw the cancellation, the race between a
+//! finished job and a cancel request, forced stops and CPU budgets, an echo
+//! of other versions, and a cancellation seen between two requests.
 
 mod support;
 

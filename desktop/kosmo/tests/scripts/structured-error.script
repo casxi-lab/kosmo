@@ -1,0 +1,14 @@
+# The roots of 0, for which every number is a root, in the terminal and in the
+# calculator.
+terminal :roots x 0
+terminal :history
+submits roots x 0
+type 0
+key ctrl+m
+key down 5
+key right
+key down 2
+checkpoint choose
+key enter
+key enter
+checkpoint result

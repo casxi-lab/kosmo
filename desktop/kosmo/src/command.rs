@@ -9,8 +9,9 @@ use kosmo_sdk::kosmo_math_kalyx::OperandRole;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
     /// Submit `expression` with `operation`, `variable` and `operands`: a
-    /// line that does not start with `:` is an expression to evaluate with
-    /// an empty variable and no operand.
+    /// line that does not start with `:` is an expression to evaluate, and a
+    /// command word names any other operation. The variable is empty for an
+    /// operation that reads none, and only `:subs` and `:at` have operands.
     Submit {
         /// The operation of the request.
         operation: Operation,
@@ -46,6 +47,9 @@ impl Fields {
         let (operation, operands) = match word {
             b"expand" => (Operation::Expand, None),
             b"diff" => (Operation::Diff, None),
+            b"roots" => (Operation::Roots, None),
+            b"factor" => (Operation::Factor, None),
+            b"fexpr" => (Operation::Fexpr, None),
             b"simplify" => (Operation::Simplify, None),
             b"subs" => {
                 let bindings = (OperandRole::Binding, 1..=usize::MAX);
@@ -94,11 +98,12 @@ impl Fields {
 /// A line that starts with `:` is a command, and any other line, an empty
 /// one included, is an expression: `:` is outside the character set and in
 /// no expression of kalyx, so the two never mix. The command word runs to the
-/// first space or the end of the line. `:expand`, `:diff` and `:at` take a
-/// variable and an expression, each after exactly one space, and `:simplify`
-/// and `:subs` an expression after exactly one space. The variable is a run
-/// of bytes from 0x21 to 0x7E, passed on as it is for kalyx to judge, and the
-/// expression is all the bytes after it, spaces included.
+/// first space or the end of the line. `:expand`, `:diff`, `:roots`,
+/// `:factor` and `:at` take a variable and an expression, each after exactly
+/// one space, and `:simplify`, `:fexpr` and `:subs` an expression after
+/// exactly one space. The variable is a run of bytes from 0x21 to 0x7E,
+/// passed on as it is for kalyx to judge, and the expression is all the bytes
+/// after it, spaces included.
 ///
 /// After the expression, `:subs` takes one binding or more and `:at` one
 /// value, each after a `;`, which is outside the character set too. An
@@ -178,6 +183,18 @@ mod tests {
             submit(Operation::Diff, "y", b"2*y^3")
         );
         assert_eq!(
+            parse(b":roots x x^2-2"),
+            submit(Operation::Roots, "x", b"x^2-2")
+        );
+        assert_eq!(
+            parse(b":factor t t^2-1"),
+            submit(Operation::Factor, "t", b"t^2-1")
+        );
+        assert_eq!(
+            parse(b":fexpr log(x)"),
+            submit(Operation::Fexpr, "", b"log(x)")
+        );
+        assert_eq!(
             parse(b":simplify x/x"),
             submit(Operation::Simplify, "", b"x/x")
         );
@@ -205,6 +222,12 @@ mod tests {
             "kalyx judges the variable"
         );
         assert_eq!(parse(b":diff 2 x"), submit(Operation::Diff, "2", b"x"));
+        // Without a variable, everything after the first space is the
+        // expression.
+        for expression in [&b""[..], b" log(x)", b"x log(x)"] {
+            let line = [b":fexpr ", expression].concat();
+            assert_eq!(parse(&line), submit(Operation::Fexpr, "", expression));
+        }
     }
 
     #[test]
@@ -248,6 +271,8 @@ mod tests {
             b": quit",
             b":dif x x^2",
             b":eval 1",
+            b":root x x",
+            b":rootsx x",
             b":QUIT",
             b"::",
         ] {
@@ -266,6 +291,9 @@ mod tests {
             b":diff \xce\xb1 x^2",
             b":diff \x1bx x^2",
             b":diff x\x7f x^2",
+            b":roots x^2-2",
+            b":factor  x x",
+            b":fexpr",
             b":history 1",
             b":history ",
             b":quit now",
