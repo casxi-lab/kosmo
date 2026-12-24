@@ -1227,10 +1227,10 @@ em apart and the `{` stands fx(3, $s$, 18) before the table. The distance of
 two baselines is the descent of the upper row plus 1 ex plus the ascent of the
 lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the font's
 `OS/2` table; both are those of the ink, and 0 in a row without ink. The ink of
-all rows is centered on the axis, by a whole number of pixels; a row without ink
-counts there as a point on its baseline. There is no right delimiter. A
-condition list is a table with one column and no delimiter at all, and its
-baseline is that of its first row.
+all rows is centered on the axis, by a whole number of pixels. A row without ink
+counts as a point on its baseline, there and in the ink of the whole table or
+list. There is no right delimiter. A condition list is a table with one column
+and no delimiter at all, and its baseline is that of its first row.
 
 ### Scripts, delimiters and roots
 

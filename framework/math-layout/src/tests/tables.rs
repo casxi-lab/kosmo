@@ -117,9 +117,10 @@ fn a_piecewise_value_in_an_exponent_has_all_lengths_in_the_size_there() {
     let across = [4, 5, 6, 7, 8].map(|index| place(&boxes, index).x);
     assert_eq!(across, [1009, 1009, 2122, 1009, 2122]);
     assert_eq!(place(&boxes, 4).width, 413 + 700 + 378);
-    // The b is 504 high, and with the 329 of the x height the rows are 896
-    // apart. The axis is at 175, so the first one is (350 - 350 + 896) / 2
-    // above the baseline of the exponent, which is 576 up.
+    // The glyphs for scripts are 10 higher. The b is 511 high, and with the 329
+    // of the x height the rows are 896 apart. The axis is at 175, so the first
+    // one is (350 - 357 + 896) / 2, or 448, above the baseline of the exponent,
+    // which is 576 up.
     let rises = [5, 6, 7, 8].map(|index| place(&boxes, index).rise);
     assert_eq!(rises, [1024, 1024, 128, 128]);
 }
@@ -161,7 +162,8 @@ fn a_list_of_conditions_starts_on_the_baseline_and_goes_down() {
     // 220 and 700 are 950.
     let boxes = set(list(vec![dots(), number("1")]));
     assert_eq!(place(&boxes, 2).rise, -960);
-    // A table is centered with it: (500 - 0 + 1216) / 2 is 858, or 832.
+    // A table is centered with a row without ink: (500 - 0 + 1216) / 2 is 858,
+    // or 832.
     let cells = vec![text(" "), text(" "), number("1"), number("2")];
     let boxes = set(table(2, cells));
     let rises = [1, 3].map(|index| place(&boxes, index).rise);
