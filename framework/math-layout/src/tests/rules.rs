@@ -482,6 +482,9 @@ fn missing_font_constants() {
         fn constant(&self, _constant: MathConstant) -> i32 {
             0
         }
+        fn x_height(&self) -> i32 {
+            0
+        }
         fn glyph(&self, c: char, level: u8) -> MathGlyph {
             self.0.glyph(c, level)
         }

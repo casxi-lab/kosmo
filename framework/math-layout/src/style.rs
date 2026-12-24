@@ -43,7 +43,12 @@ impl Style {
                 cramped: true,
                 ..self
             },
-            // A row keeps the style, and so does the base of a script.
+            (NodeKind::Table(_) | NodeKind::ConditionList(_), _) => Style {
+                compact: true,
+                ..self
+            },
+            // A row keeps the style, and so do the base of a script and what
+            // an error mark is around.
             _ => self,
         }
     }

@@ -242,6 +242,10 @@ impl MathMetrics for Extreme {
         self.length
     }
 
+    fn x_height(&self) -> i32 {
+        self.length
+    }
+
     fn glyph(&self, _c: char, _level: u8) -> MathGlyph {
         MathGlyph {
             font: 0,

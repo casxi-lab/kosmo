@@ -57,11 +57,11 @@ impl core::error::Error for TooLarge {}
 /// A tree with more than [`MAX_NODES`] nodes, with more than [`MAX_GLYPHS`]
 /// glyphs or deeper than [`MAX_DEPTH`] is not laid out. In the depth of a
 /// node, each fraction, root, superscript and subscript around it counts one,
-/// but a script does not count for its base. So does each pair of brackets or
-/// bars around it, but for brackets without a source, and each prefix sign −
-/// or ¬ whose operand it belongs to. The operand ends where the editing
-/// structure ends it, or before that where a left bracket has no partner, so
-/// what that structure may nest is not too deep here.
+/// but a script does not count for its base. So does each piecewise table and
+/// each pair of brackets or bars around it, but for brackets without a source,
+/// and each prefix sign − or ¬ whose operand it belongs to. The operand ends
+/// where the editing structure ends it, or before that where a left bracket has
+/// no partner, so what that structure may nest is not too deep here.
 pub fn layout(
     tree: &PresentationTree,
     sizes: MathSizes,
@@ -88,9 +88,11 @@ pub(crate) struct Cell {
     /// The place in the list after the last node below this one.
     pub(crate) end: usize,
     pub(crate) style: Style,
-    /// Whether it is a row inside a row, but no pair of brackets or bars and
-    /// no piecewise value. Its nodes stand in the outer row as if they were in
-    /// its place.
+    /// Whether it stands in a row, by itself or in an error mark that does.
+    pub(crate) in_a_row: bool,
+    /// Whether it is an error mark in a row or a row inside a row, but no pair
+    /// of brackets or bars and no piecewise value. Its nodes stand in the
+    /// outer row as if they were in its place.
     pub(crate) loose: bool,
     pub(crate) shape: Shape,
     /// How far its left end is from that of its parent.
@@ -214,7 +216,12 @@ fn is_set(kind: &NodeKind) -> bool {
             | NodeKind::Superscript { .. }
             | NodeKind::Subscript { .. }
             | NodeKind::SubSuperscript { .. }
+            | NodeKind::Table(_)
             | NodeKind::Hole(_)
+            | NodeKind::Ellipsis(_)
+            | NodeKind::ConditionList(_)
+            | NodeKind::Badge(_)
+            | NodeKind::ErrorMark(_)
     )
 }
 
@@ -223,7 +230,7 @@ fn cells_of(tree: &PresentationTree) -> Result<Vec<Cell>, TooLarge> {
     if tree.root().count() > MAX_NODES {
         return Err(TooLarge::Nodes);
     }
-    let mut cells = Vec::with_capacity(tree.root().count());
+    let mut cells: Vec<Cell> = Vec::with_capacity(tree.root().count());
     // The nodes that are still to be listed, the next one at the end.
     let mut waiting = vec![(tree.root(), None, Style::FORMULA)];
     while let Some((node, parent, style)) = waiting.pop() {
@@ -237,11 +244,16 @@ fn cells_of(tree: &PresentationTree) -> Result<Vec<Cell>, TooLarge> {
             );
             waiting[first..].reverse();
         }
+        let in_a_row = parent.is_some_and(|parent| {
+            let around = &cells[parent];
+            is_row(around) || is_mark(around) && around.in_a_row
+        });
         cells.push(Cell {
             node: node.clone(),
             parent,
             end: index + 1,
             style,
+            in_a_row,
             loose: false,
             shape: Shape::default(),
             left: 0,
@@ -251,7 +263,7 @@ fn cells_of(tree: &PresentationTree) -> Result<Vec<Cell>, TooLarge> {
     Ok(cells)
 }
 
-/// Finds where the nodes below each node end, and which rows are loose.
+/// Finds where the nodes below each node end, and which nodes are loose.
 fn link_rows(cells: &mut [Cell]) {
     for index in (0..cells.len()).rev() {
         let Some(parent) = cells[index].parent else {
@@ -260,13 +272,17 @@ fn link_rows(cells: &mut [Cell]) {
         let own = &cells[index];
         let holds_nodes = own.end > index + 1;
         cells[index].loose =
-            holds_nodes && is_row(own) && is_row(&cells[parent]) && !is_unit(cells, index);
+            own.in_a_row && holds_nodes && (is_mark(own) || is_row(own) && !is_unit(cells, index));
         cells[parent].end = cells[parent].end.max(cells[index].end);
     }
 }
 
 fn is_row(cell: &Cell) -> bool {
     matches!(cell.node.kind(), NodeKind::Row(_))
+}
+
+pub(crate) fn is_mark(cell: &Cell) -> bool {
+    matches!(cell.node.kind(), NodeKind::ErrorMark(_))
 }
 
 /// Whether the row `index` is a pair of brackets or bars or a piecewise value,
@@ -277,20 +293,34 @@ fn is_unit(cells: &[Cell], index: usize) -> bool {
     let Some(first) = next(index + 1) else {
         return false;
     };
-    let Some(opening) = growing(&cells[first]).filter(|sign| sign.form() == Form::Prefix) else {
+    if growing(&cells[first]).is_none_or(|sign| sign.form() != Form::Prefix) {
         return false;
-    };
-    let mut last = first;
-    let mut item = next(cells[first].end);
-    let is_table = |index: usize| matches!(cells[index].node.kind(), NodeKind::Table(_));
-    if opening.symbol() == Symbol::LeftBrace && item.is_some_and(is_table) {
+    }
+    if table_after(cells, first, end).is_some() {
         return true;
     }
+    let mut last = first;
+    let mut item = next(cells[first].end);
     while let Some(index) = item {
         last = index;
         item = next(cells[index].end);
     }
     growing(&cells[last]).is_some_and(|sign| sign.form() == Form::Postfix)
+}
+
+/// The table that follows the item `brace` of a row that ends before `end`,
+/// when it is the brace of a piecewise value.
+fn table_after(cells: &[Cell], brace: usize, end: usize) -> Option<usize> {
+    if !opens_table(&cells[brace]) {
+        return None;
+    }
+    let next = item_from(cells, cells[brace].end, end)?;
+    matches!(cells[next].node.kind(), NodeKind::Table(_)).then_some(next)
+}
+
+/// Whether `cell` is a brace that grows.
+pub(crate) fn opens_table(cell: &Cell) -> bool {
+    growing(cell).is_some_and(|sign| sign.symbol() == Symbol::LeftBrace)
 }
 
 /// The sign of a node that grows with what stands beside it in its row.
@@ -302,7 +332,7 @@ pub(crate) fn growing(cell: &Cell) -> Option<&Operator> {
 }
 
 /// The first node of the list from `from` on, but before `end`, that stands
-/// in a row by itself. A loose row gives way to its nodes, which follow it.
+/// in a row by itself. A loose node gives way to its nodes, which follow it.
 pub(crate) fn item_from(cells: &[Cell], from: usize, end: usize) -> Option<usize> {
     (from..end).find(|index| !cells[*index].loose)
 }
@@ -310,23 +340,26 @@ pub(crate) fn item_from(cells: &[Cell], from: usize, end: usize) -> Option<usize
 /// Fails when a node is deeper than [`MAX_DEPTH`].
 fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
     let mut depths = vec![0_usize; cells.len()];
+    // The table of a piecewise value, the last one that was met.
+    let mut piecewise = None;
     for (index, cell) in cells.iter().enumerate() {
         let depth = depths[index];
         if depth > MAX_DEPTH {
             return Err(TooLarge::Depth);
         }
+        if cell.loose {
+            continue;
+        }
         let kind = cell.node.kind();
         if !is_row(cell) {
+            let cells_nest = usize::from(piecewise == Some(index));
             let mut child = index + 1;
             let mut slot = 0;
             while child < cell.end {
-                depths[child] = depth + nested(kind, slot);
+                depths[child] = depth + nested(kind, slot) + cells_nest;
                 child = cells[child].end;
                 slot += 1;
             }
-            continue;
-        }
-        if cell.loose {
             continue;
         }
         // The signs whose operand comes next. It ends at a sign between two
@@ -336,6 +369,9 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
         let mut signs = 0;
         let mut next = item_from(cells, index + 1, cell.end);
         let depth = depth + next.map_or(0, |first| encloses(&cells[first]));
+        if let Some(table) = next.and_then(|first| table_after(cells, first, cell.end)) {
+            piecewise = Some(table);
+        }
         while let Some(item) = next {
             let (before, after) = match cells[item].node.kind() {
                 NodeKind::Operator(sign) => match (sign.form(), sign.symbol()) {
@@ -357,7 +393,8 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
 
 /// How many levels deeper than a row the nodes in it are when `first` is the
 /// first of them: one in brackets that are typed and in bars, but none in
-/// brackets that are only added and after a brace.
+/// brackets that are only added and after a brace, whose table counts for its
+/// cells.
 fn encloses(first: &Cell) -> usize {
     let counts = growing(first).is_some_and(|sign| match sign.symbol() {
         Symbol::Bar => true,
@@ -395,7 +432,7 @@ impl<'a> Engine<'a> {
 }
 
 impl Engine<'_> {
-    /// Gives every node its shape and its place in its parent. A loose row
+    /// Gives every node its shape and its place in its parent. A loose node
     /// gets both from the row that its nodes stand in, and a sign that grows
     /// its shape.
     fn measure(&mut self) -> Result<(), TooLarge> {
@@ -403,10 +440,7 @@ impl Engine<'_> {
             if self.cells[index].loose {
                 continue;
             }
-            let in_a_row = self.cells[index]
-                .parent
-                .is_some_and(|parent| is_row(&self.cells[parent]));
-            if in_a_row && growing(&self.cells[index]).is_some() {
+            if self.cells[index].in_a_row && growing(&self.cells[index]).is_some() {
                 continue;
             }
             let mut from = self.parts.len();
@@ -442,7 +476,18 @@ impl Engine<'_> {
                     let below = self.cells[index + 1].end;
                     self.scripts(index, Some(below), Some(self.cells[below].end))
                 }
+                NodeKind::Table(table) => self.table(index, table.columns(), true),
+                NodeKind::ConditionList(_) => self.table(index, 1, false),
                 NodeKind::Hole(kind) => self.hole(index, *kind)?,
+                NodeKind::Ellipsis(_) => self.token(index, "⋯")?,
+                NodeKind::Badge(text) => self.text(index, text)?,
+                NodeKind::ErrorMark(_) => {
+                    // Outside a row it takes the shape of what it is around.
+                    self.place(index + 1, 0, 0);
+                    let shape = self.cells[index + 1].shape;
+                    self.underline(index, &shape)?;
+                    shape
+                }
                 _ => self.text(index, &node.linear_text())?,
             };
             self.finish(index, from, shape);

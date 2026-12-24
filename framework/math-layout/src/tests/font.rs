@@ -7,7 +7,7 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 /// The signs of the font, each with its advance width, the bottom and the
 /// top of its ink. The glyph of a sign is its place here, from 1.
-const SIGNS: [(char, [i32; 3]); 31] = [
+const SIGNS: [(char, [i32; 3]); 32] = [
     (' ', [250, 0, 0]),
     ('.', [240, 0, 100]),
     (',', [240, -150, 100]),
@@ -40,6 +40,7 @@ const SIGNS: [(char, [i32; 3]); 31] = [
     // A glyph without an outline.
     ('☐', [300, 0, 0]),
     ('√', [500, -200, 700]),
+    ('⋯', [900, 220, 300]),
 ];
 
 /// The first glyphs of the digits, of the letters and of the letters in
@@ -266,6 +267,10 @@ impl MathMetrics for Font {
             Some((changed, value)) if changed == name => value,
             _ => constant(name),
         }
+    }
+
+    fn x_height(&self) -> i32 {
+        470
     }
 
     fn glyph(&self, c: char, level: u8) -> MathGlyph {

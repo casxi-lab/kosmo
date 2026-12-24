@@ -18,6 +18,10 @@ pub trait MathMetrics {
     /// The value of `constant`, a length or a percentage.
     fn constant(&self, constant: MathConstant) -> i32;
 
+    /// The height of a small letter without an ascender, which the table
+    /// `OS/2` of the font 0 has.
+    fn x_height(&self) -> i32;
+
     /// The glyph of `c` at the script level `level`, from 0 to 2, after the
     /// fallback and with the alternate that a script has.
     fn glyph(&self, c: char, level: u8) -> MathGlyph;

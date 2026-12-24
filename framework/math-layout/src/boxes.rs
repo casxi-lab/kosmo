@@ -72,13 +72,16 @@ pub enum Ink {
     /// A mark that the formula does not have, such as that an operator is
     /// missing.
     Secondary,
+    /// A part that an error is about, and the line below it.
+    Error,
 }
 
 impl Ink {
-    /// The ink of a node of `kind`.
+    /// The ink of a node of `kind` that no error mark is around.
     fn of(kind: &NodeKind) -> Ink {
         match kind {
-            NodeKind::Hole(_) => Ink::Secondary,
+            NodeKind::ErrorMark(_) => Ink::Error,
+            NodeKind::Hole(_) | NodeKind::Ellipsis(_) | NodeKind::Badge(_) => Ink::Secondary,
             _ => Ink::Text,
         }
     }
@@ -88,6 +91,7 @@ impl Ink {
         match self {
             Ink::Text => "text",
             Ink::Secondary => "secondary",
+            Ink::Error => "error",
         }
     }
 }
@@ -107,6 +111,7 @@ struct NodeBox {
     cell: Cell,
     x: i32,
     y: i32,
+    ink: Ink,
 }
 
 impl MathBoxes {
@@ -123,9 +128,13 @@ impl MathBoxes {
         // quarters of it above the baseline, so also a line of a sign alone.
         let (mut above, mut below) = (0, 0);
         for cell in cells {
-            let (x, rise) = match cell.parent.map(|parent| &boxes[parent]) {
-                Some(parent) => (bound(parent.x + cell.left), bound(parent.y + cell.rise)),
-                None => (0, 0),
+            let parent = cell.parent.map(|parent| &boxes[parent]);
+            let (x, rise) = parent.map_or((0, 0), |parent| {
+                (bound(parent.x + cell.left), bound(parent.y + cell.rise))
+            });
+            let ink = match parent {
+                Some(parent) if parent.ink == Ink::Error => Ink::Error,
+                _ => Ink::of(cell.node.kind()),
             };
             let size = sizes.at(cell.style.level).units();
             let room = fx(3, size, 4);
@@ -135,7 +144,19 @@ impl MathBoxes {
                 above = above.max(rise + reach.top);
                 below = below.max(-rise - reach.bottom);
             }
-            boxes.push(NodeBox { cell, x, y: rise });
+            // The line of an error mark is below the box of the mark.
+            let (from, to) = cell.shape.parts;
+            for part in &parts[from..to] {
+                if let Drawn::Rule(area) = part {
+                    below = below.max(area.height - area.top - rise);
+                }
+            }
+            boxes.push(NodeBox {
+                cell,
+                x,
+                y: rise,
+                ink,
+            });
         }
         // Up to here `y` was the height above the baseline of the formula.
         let baseline = bound(above);
@@ -145,7 +166,7 @@ impl MathBoxes {
         let mut draws = Vec::with_capacity(parts.len());
         let mut missing = 0;
         for own in &boxes {
-            let ink = Ink::of(own.cell.node.kind());
+            let ink = own.ink;
             let size = sizes.at(own.cell.style.level);
             let (from, to) = own.cell.shape.parts;
             for part in &parts[from..to] {
@@ -192,9 +213,9 @@ impl MathBoxes {
         }
     }
 
-    /// The size of the formula. It holds the box of every node, and on each
-    /// line one em of its size, three quarters of it above the baseline.
-    /// Ink may reach beyond it to the left and to the right.
+    /// The size of the formula. It holds the box of every node, the line below
+    /// each marked error, and on each line one em of its size, three quarters
+    /// of it above the baseline. Ink may reach beyond it to the left and to the right.
     pub fn size(&self) -> Size {
         self.size
     }
@@ -244,7 +265,7 @@ impl MathBoxes {
         let (width, height) = (self.size.width().units(), self.size.height().units());
         let baseline = self.baseline.units();
         writeln!(text, "size {width} {height} baseline {baseline}")?;
-        for (index, NodeBox { cell, x, y }) in self.boxes.iter().enumerate() {
+        for (index, NodeBox { cell, x, y, .. }) in self.boxes.iter().enumerate() {
             write!(text, "{index} parent ")?;
             match cell.parent {
                 Some(parent) => write!(text, "{parent}")?,

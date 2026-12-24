@@ -273,6 +273,9 @@ fn a_sign_without_parts_takes_its_largest_glyph() {
         fn constant(&self, constant: crate::MathConstant) -> i32 {
             self.font.constant(constant)
         }
+        fn x_height(&self) -> i32 {
+            self.font.x_height()
+        }
         fn glyph(&self, c: char, level: u8) -> MathGlyph {
             self.font.glyph(c, level)
         }
