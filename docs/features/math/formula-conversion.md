@@ -31,8 +31,9 @@ span of a kalyx error and gives the place in the line that the error is about.
 separate line, or the reason why the value cannot be reused, and
 `read_back_as` does so for a value of any kind, from the start symbol of that
 kind. `RequestLines` converts the lines of a request that has
-[operands](#operands-of-a-request) beside its input and maps the errors in
-them. The crate documentation has an example, which `cargo test` runs.
+[operands](#operands-of-a-request) beside its input, reads its output line and
+maps the errors in them. The crate documentation has an example, which
+`cargo test` runs.
 Run the library's tests from the repository root with:
 
 ```sh
@@ -143,7 +144,7 @@ of `1+` to the position of the missing operand; the error of `2(x+1)` to its
 Some operations need more than one formula: a substitution has its bindings,
 and the value at a point has the point. Each of them is a line of its own, with
 its own snapshot, and `RequestLines` holds these lines in order: the input,
-operand 0, and then the operands from 1 on, each with its role. It has two
+operand 0, and then the operands from 1 on, each with its role. It has three
 uses:
 
 - `request` converts each line and gives the request for the
@@ -155,6 +156,12 @@ uses:
 - `map_span` takes the operand and the span of an error and gives the place in
   the line of that operand, in the snapshot from which its text was converted.
   An operand that the request does not have is refused.
+- `read_output_line` reads the [output line](#output-lines) of the request and
+  places an error in the line of the operand that it is about. An error in a
+  text that is in none of the lines, one of a calculation that the request ran
+  inside itself, keeps its operand and span. A line that names an operand which
+  the request does not have, or a span outside the text of its operand, is an
+  internal error like any other line that cannot be read.
 
 In this table, the lines of the substitution are given in order:
 
@@ -167,9 +174,8 @@ In this table, the lines of the substitution are given in order:
 kosmo does not check whether an operation takes the operands that it is given,
 whether two bindings have the same name, nor whether a binding is one of a
 reserved name: kalyx reports all three, a missing operand without a place and
-the others at the operand. A request has
-the source version of its input. The operands belong to that request alone and
-have no version of their own in it.
+the others at the operand. A request has the source version of its input. The
+operands belong to that request alone and have no version of their own in it.
 
 ## What a result shows
 
@@ -556,10 +562,11 @@ are in `xtask/src/layout/tests.rs`.
     `only_what_says_nothing_is_left_out`.
 19. The five kinds of errors that kalyx 0.2.0 added have names, and an error
     in an operand or in a calculation inside the job says where it is. It is
-    placed in the line only when the text that it is about is the line.
+    placed in a line only when the text that it is about is that of the line.
     Tests: `tests/output_lines.rs`:
     `the_kinds_of_errors_that_kalyx_added_have_names`,
-    `an_error_inside_a_request_says_where_it_is`.
+    `an_error_inside_a_request_says_where_it_is`; in `kosmo-math-model`,
+    `display::tests::an_error_in_the_line_of_an_operand_names_the_operand`.
 20. The tables of [what a result shows](#what-a-result-shows) are those of
     the display model and of the message catalogs, row by row, and each test
     that they name exists. Tests: `tests/output_lines.rs`:

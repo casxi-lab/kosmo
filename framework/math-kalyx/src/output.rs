@@ -49,7 +49,10 @@ const ERROR_AT_FIELDS: usize = 12;
 ///   which operand and in which calculation inside the request the error
 ///   is. Its span is mapped when that text is the input. The span in the text
 ///   of another operand is kept as it is: `snapshot` does not hold that
-///   text.
+///   text. [`RequestLines::read_output_line`] has the lines of the operands
+///   and maps it too.
+///
+///   [`RequestLines::read_output_line`]: crate::RequestLines::read_output_line
 /// - Any other line gives [`Content::Unreadable`] with the reason, among
 ///   them a line of another kind, an answer whose value has a kind that
 ///   [`ValueKind`] does not have, a line that echoes other versions and an
