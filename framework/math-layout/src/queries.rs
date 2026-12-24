@@ -41,7 +41,7 @@ struct Around {
     after: Option<usize>,
     /// The first hole at the place.
     hole: Option<usize>,
-    /// Where the radicand of the last root before the place ends.
+    /// Where the radicand of the last root before the place on its line ends.
     radicand: Option<Position>,
 }
 
@@ -59,6 +59,8 @@ struct Finder<'a> {
     /// Where the next node in each node starts, if it covers items of the same
     /// block, and where the radicand of a root ends.
     next: Vec<Option<Position>>,
+    /// For each line, where the radicand of the last root on it ends.
+    roots: Vec<Option<Position>>,
 }
 
 /// The places for a cursor in the formula of `boxes`, whose lines and items
@@ -69,6 +71,7 @@ pub(crate) fn stops_of(boxes: &mut [NodeBox], sizes: MathSizes) -> Vec<Stop> {
         known: BTreeMap::new(),
         starts: vec![None; boxes.len()],
         next: vec![None; boxes.len()],
+        roots: vec![None; boxes.len()],
         boxes,
     };
     let mut open: Vec<usize> = Vec::new();
@@ -125,10 +128,6 @@ impl Finder<'_> {
             stop.beside[1] = entered;
         }
         if is_token && covers > 1 {
-            let around = Around {
-                radicand: self.root_before(start),
-                ..Around::default()
-            };
             let stop = Stop {
                 at: position(start.block, start.index + 1),
                 token: Some(index),
@@ -136,7 +135,7 @@ impl Finder<'_> {
                 line,
                 beside: [None; 2],
             };
-            self.places.push((stop, around));
+            self.places.push((stop, self.nothing_on(line)));
         }
     }
 
@@ -152,7 +151,9 @@ impl Finder<'_> {
             Origin::Frame if is_line(kind) || is_script(kind) => self.next[index],
             Origin::Frame => None,
         };
-        let end_inside = self.next[index].filter(|_| is_root(kind));
+        if is_root(kind) {
+            self.roots[line] = self.next[index];
+        }
         let entered = holder(self.boxes, index);
         let start = self.starts[index];
         let items = match (start, end) {
@@ -163,9 +164,9 @@ impl Finder<'_> {
         };
         self.boxes[index].items = items;
         let covered = items.filter(|items| !items.is_empty());
-        if let (Some(start), Some(end), Some(_)) = (start, end, covered) {
-            let radicand = end_inside.or_else(|| self.root_before(start));
+        if let (Some(end), Some(_)) = (end, covered) {
             let number = self.place(end, line);
+            let nothing = self.nothing_on(line);
             let (stop, around) = &mut self.places[number];
             // A cursor beside a hole stands before the hole.
             if around.hole.is_none() {
@@ -173,10 +174,9 @@ impl Finder<'_> {
                     // It ends with a node of a line in it.
                     stop.line = line;
                     stop.beside = [None; 2];
-                    *around = Around::default();
+                    *around = nothing;
                 }
                 around.before = Some(index);
-                around.radicand = radicand.or(around.radicand);
                 if entered.is_some() {
                     stop.beside[0] = entered;
                 }
@@ -201,6 +201,7 @@ impl Finder<'_> {
     /// The number of the place `at`, which is on the line `line` unless it was
     /// met before.
     fn place(&mut self, at: Position, line: usize) -> usize {
+        let nothing = self.nothing_on(line);
         let places = &mut self.places;
         *self.known.entry((at.block, at.index)).or_insert_with(|| {
             let stop = Stop {
@@ -210,15 +211,17 @@ impl Finder<'_> {
                 line,
                 beside: [None; 2],
             };
-            places.push((stop, Around::default()));
+            places.push((stop, nothing));
             places.len() - 1
         })
     }
 
-    /// Where the radicand of the last root before the place `start` ends.
-    fn root_before(&self, start: Position) -> Option<Position> {
-        let number = self.known.get(&(start.block, start.index))?;
-        self.places[*number].1.radicand
+    /// What is around a place on the line `line` that no node is at yet.
+    fn nothing_on(&self, line: usize) -> Around {
+        Around {
+            radicand: self.roots[line],
+            ..Around::default()
+        }
     }
 
     /// The places, each as far to the right as the nodes around it say.
@@ -576,17 +579,16 @@ impl MathBoxes {
 
     /// The position closest to `x` on the lines that are the least far, as
     /// `far` tells of a line, and how far from `x` it is. Of two that are as
-    /// close it is the left one, which is not always the first: after a root
-    /// the cursor can be to the right of the next one.
+    /// close it is the first one, which is the left one.
     fn nearest(&self, x: i64, far: impl Fn(usize) -> Option<i32>) -> Option<(u64, Position)> {
         let found = self.stops.iter().filter_map(|stop| {
             let far = far(stop.line)?;
             let (at, own) = self.closest(stop, x);
-            Some(((far, x.abs_diff(own.into()), own), at))
+            Some(((far, x.abs_diff(own.into())), at))
         });
         found
             .min_by_key(|(key, _)| *key)
-            .map(|((_, away, _), at)| (away, at))
+            .map(|((_, away), at)| (away, at))
     }
 
     /// Whether `own` is a base with scripts that are a template, which covers
