@@ -188,8 +188,10 @@ architecture. This is what the Scratchpad does:
   the request that you give. It has the session, the versions and the time limit
   of the exact job and the limits `Limits::APPROXIMATE`, and it goes first.
   Whether the line can be approximated directly, and what the request then is,
-  is up to you; the frontends of kosmo submit the exact job alone for now,
-  because kalyx 0.2.0 has no approximation.
+  is up to you, but its text and its operands have to be those of the exact job:
+  the result is read against the operation and the lines of the entry, so a
+  position in an error is one in the submitted line. The frontends of kosmo
+  submit the exact job alone for now, because kalyx 0.2.0 has no approximation.
 - **All or none.** The calculator and the line-mode terminal hand every group to
   the job layer through `GroupRequest::submit`, which calls
   [`submit_group`](job-layer.md#jobs-and-bounds). A pair needs two free places:

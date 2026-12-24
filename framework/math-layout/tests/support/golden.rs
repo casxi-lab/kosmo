@@ -43,7 +43,7 @@ pub fn laid_out(formula: &Formula) -> Result<String, String> {
     let mut font = Font::default();
     let sizes = MathSizes::scaled(SIZE, &font);
     let tree = PresentationTree::new((formula.tree)());
-    let boxes = layout(&tree, sizes, &mut font).map_err(failed)?;
+    let boxes = layout(&tree, sizes, &mut font, None).map_err(failed)?;
     Ok(boxes.text())
 }
 

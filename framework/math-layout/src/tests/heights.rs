@@ -396,7 +396,7 @@ fn the_last_part_ends_where_its_own_ink_does() {
     let mut engine = Engine::new(&mut font, sizes, Vec::new());
     let tall = engine.tall('(', 1001, 2300);
     assert!(engine.draw_tall(&tall, 1001, 0, 0).is_ok());
-    let last = engine.pieces.last().unwrap();
+    let last = engine.lists.pieces.last().unwrap();
     assert_eq!((last.top, tall.reach().top), (1502 + 801, 2302));
 }
 

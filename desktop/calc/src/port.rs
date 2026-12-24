@@ -187,8 +187,10 @@ impl<B: JobBackend> JobPort for Jobs<B> {
     /// Cancels every job of the group `id` whose terminal state has not been
     /// taken. The answer is that of the first of them that the job layer
     /// accepted to cancel. When it accepted none, the answer is
-    /// `AlreadyRequested` as long as one of them is still being cancelled. For
-    /// a group of one job it is the answer for the job.
+    /// `AlreadyRequested` as long as one of them is still being cancelled, and
+    /// `AlreadyTerminal` once all of them have ended. For a group of one job it
+    /// is the answer for the job, and `Unknown` for an identity that the job
+    /// layer never gave.
     fn cancel(&mut self, id: &GroupId) -> CancelAnswer {
         let of_group = self.open.iter().filter(|(group, _)| group == id);
         let jobs: Vec<JobId> = of_group.map(|(_, job)| *job).collect();
@@ -317,6 +319,15 @@ mod tests {
         assert_eq!(cancel(&running), "AlreadyRequested");
         assert_eq!(cancel(&queued), "Cancelled");
         assert_eq!(cancel(&queued), "AlreadyTerminal");
+
+        // The third job of another port is none of this one.
+        let backend = ControllableBackend::new();
+        let mut other = Jobs::new(JobLayer::new(backend, Box::new(Still))).unwrap();
+        for _ in 0..2 {
+            other.submit(one(&other)).unwrap();
+        }
+        let never = other.submit(one(&other)).unwrap();
+        assert_eq!(cancel(&never), "Unknown");
     }
 
     #[test]

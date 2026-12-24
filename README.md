@@ -189,7 +189,7 @@ superscripts](docs/features/math/two-dimensional-editing.md) in two dimensions,
 which no program offers yet, and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
 characters and will be typeset, `kosmo-math-layout`, which places the glyphs and
-lines of [formulas](docs/architecture.md#math-typesetting) with fractions, roots,
+lines of [formulas](docs/features/math/typesetting.md) with fractions, roots,
 scripts and tables and which no program uses yet, `kosmo-jobs`, which runs
 computations as [versioned jobs](docs/features/framework/job-layer.md),
 `kosmo-render`, which holds [display
