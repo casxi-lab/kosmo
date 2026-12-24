@@ -265,7 +265,7 @@ fn an_operation_computes_with_its_operands() -> Checked {
         value(Operation::At, "t", "1/t", &[(Point, "1/2 + 1/3")])?,
         "value\t1\t0\t0\t6/5"
     );
-    let ask = |input, property, answer: &str| {
+    let mut ask = |input, property, answer: &str| {
         let line = value(Operation::Ask, "", input, &[(Property, property)])?;
         assert_eq!(line, format!("answer\t1\t0\t0\tquery\t{answer}\t-\t-"));
         Checked::Ok(())
