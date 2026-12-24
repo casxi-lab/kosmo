@@ -37,7 +37,7 @@ use kosmo_types::{
 use kosmo_ui::{
     App, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext, EVALUATE_SELECTION, Event,
     Handling, Input, JobPort, Key, Kind, LayoutInput, Message, Node, Out, Output, Phase,
-    ResultSlot, Runtime, Stamp, SurfaceId, TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
+    ResultSlot, Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -340,20 +340,25 @@ impl App for Calc {
     }
 }
 
-/// The view of a formula at its place: a row of a blank as wide as the room
-/// on its left and a column of a blank as high as the room above it and the
-/// formula. The place is not negative.
+/// The view of a formula at its place: a row of a blank on its left and a
+/// column of a blank above it and the formula. The column has the padding
+/// `Space::S` around them, so it does not cut the formula off where it is
+/// moved onto whole pixels; the place is at least as far from the corner of
+/// the surface.
 fn placed(math: &Placed) -> View<Part> {
-    let blank = |width, height| {
-        let size = Size::new(width, height).unwrap_or(Size::ZERO);
+    let padding = TOKENS.space(Space::S);
+    let blank = |width: Fx, height: Fx| {
+        let beyond = |length: Fx| length.checked_sub(padding).unwrap_or(Fx::ZERO);
+        let size = Size::new(beyond(width), beyond(height)).unwrap_or(Size::ZERO);
         View::new(Key::new(0), Part::Blank(Blank(size)))
     };
     let formula = View::new(Key::new(1), Part::Math(MathView::new(math.tree.clone())));
-    let column = View::new(Key::new(1), Part::Stack(Stack::column()))
-        .child(blank(Fx::ZERO, math.at.y))
+    let column = Stack::column().padding(Space::S);
+    let column = View::new(Key::new(1), Part::Stack(column))
+        .child(blank(padding, math.at.y))
         .child(formula);
     View::new(Key::new(0), Part::Stack(Stack::row()))
-        .child(blank(math.at.x, Fx::ZERO))
+        .child(blank(math.at.x, padding))
         .child(column)
 }
 

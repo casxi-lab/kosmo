@@ -300,7 +300,7 @@ fn a_formula_has_the_same_pixels_wherever_its_box_lies_between_whole_pixels() ->
     const SURFACE: (u32, u32) = (40, 64);
     let mut fonts = font_set()?;
     let mut pixels = |place: Point| -> Checked<(Vec<u8>, Fx)> {
-        let app = Calc::with_math(PresentationTree::new(tree("half")?), place);
+        let app = Calc::with_math(PresentationTree::new(tree("squares-in-fraction")?), place);
         let (ran, output) = Ran::first_on(app, SURFACE.0, SURFACE.1, &mut fonts)?;
         let (formula, found) = ran.math()?;
         assert_eq!(found, place);
@@ -479,6 +479,11 @@ fn the_rule_of_a_root_meets_its_hook() -> Checked {
     for tier in TIERS {
         roots.push(("a glyph", tier, tree("square-root")?));
     }
+    // Two edges that share a pixel cover it a little less than one that goes
+    // through it. A gap of a quarter of a pixel takes 57 from the ink of a row
+    // that the rule covers.
+    let most = 16;
+    let mut lacking = Vec::new();
     for (what, tier, root) in roots {
         let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
         let canvas = Canvas::of(root, tokens, &mut fonts)?;
@@ -491,16 +496,21 @@ fn the_rule_of_a_root_meets_its_hook() -> Checked {
         let middle = (left + right).div_euclid(128);
         for y in top.div_euclid(64)..beyond(bottom) {
             let expected = canvas.ink(middle, y)?;
+            // The hook ends a quarter of a pixel behind the left end of the
+            // rule, so a gap would be in this column or the next one. To the
+            // left there is the slope of the hook alone.
             let join = left.div_euclid(64);
-            for x in join - 1..=join + 2 {
+            for x in [join, join + 1] {
                 let found = canvas.ink(x, y)?;
-                assert!(
-                    found >= expected,
-                    "{what} at {tier:?}: {found} in the column {x} of the row {y}, {expected} in the middle"
-                );
+                if found.saturating_add(most) < expected {
+                    lacking.push(format!(
+                        "{what} at {tier:?}: {found} in the column {x} of the row {y}, not {expected}"
+                    ));
+                }
             }
         }
     }
+    assert!(lacking.is_empty(), "{lacking:#?}");
     Ok(())
 }
 
