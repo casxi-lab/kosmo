@@ -57,8 +57,8 @@
 //! let output = b"error\t1\t0\t0\tDivisionByZero\t4..7\t-\t-\t-\t-\tdivision by zero\n";
 //! let item = read_output_line(output, versions, &snapshot);
 //! assert_eq!(
-//!     item.render(Freshness::Current),
-//!     "error (source 1, settings 0): DivisionByZero at items 3..7"
+//!     item.lines(Freshness::Current),
+//!     ["error (source 1, settings 0): DivisionByZero at items 3..7"]
 //! );
 //! # Ok::<(), kosmo_math_model::Rejected>(())
 //! ```

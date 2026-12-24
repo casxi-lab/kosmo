@@ -128,15 +128,14 @@ requirements rest on.
      because display bytes hold only for the locked version.
    - Size bound: the lines of a result show at most 65,536 bytes of its
      texts together; longer text is cut and states its length. An output line
-     is
-     bounded by the output limit of its request, 65,536 bytes by default. The
-     text of a value that can be read back for reuse holds at most 4,096
+     is bounded by the output limit of its request, 65,536 bytes by default.
+     The text of a value that can be read back for reuse holds at most 4,096
      bytes.
    - Unknown types: a state whose name kosmo does not know is shown by its
      name. A value of a kind that kosmo does not know, and any other output
-     line that cannot be read, becomes unreadable content,
-     which is shown as an internal error; reading a line never panics. The
-     kinds of result content only grow; their enum is `#[non_exhaustive]`.
+     line that cannot be read, becomes unreadable content, which is shown as
+     an internal error; reading a line never panics. The kinds of result
+     content only grow; their enum is `#[non_exhaustive]`.
    - Now: a value exists only as its display text, which is read back into an
      editing structure when the value is reused, as
      [reading back](../features/math/formula-conversion.md#reading-back)
@@ -145,9 +144,10 @@ requirements rest on.
      system defines, and how a result carries the version of the computer
      algebra system that computed it.
    - Types and tests: in `kosmo-math-model`, `DisplayItem`, `Content`,
-     `Answer`, `ValueKind` and `MAX_DISPLAY_BYTES`; in `kosmo-math-kalyx`, `read_output_line`. Tests in
-     `kosmo-math-model`: `display::tests::each_content_has_its_head`; in
-     `kosmo-math-kalyx`: `tests/displayed_values.rs`:
+     `Answer`, `ValueKind` and `MAX_DISPLAY_BYTES`; in `kosmo-math-kalyx`,
+     `read_output_line`. Tests in `kosmo-math-model`:
+     `display::tests::each_content_has_its_head`; in `kosmo-math-kalyx`:
+     `tests/displayed_values.rs`:
      `the_value_line_of_each_answer_renders_as_expected`,
      `tests/output_lines.rs`: `every_kind_of_value_is_read_by_its_name`,
      `a_condition_and_assumptions_are_lines_of_their_own`,
@@ -284,7 +284,9 @@ requirements rest on.
    - Unknown types: a value of a kind that kosmo does not know is kept: kosmo
      shows a placeholder, never drops the value and never reuses it as text.
    - Now: transitional, as requirement 3 states: a value exists only as its
-     display text, which is read back when the value is reused.
+     display text, which is read back when the value is reused. A value of a
+     kind that kosmo does not know is not kept yet: the line that holds it is
+     shown as an internal error.
    - Types and tests: in `kosmo-math-model`, `DisplayItem`; in
      `kosmo-math-kalyx`, `read_back`. Tests in `kosmo-math-model`:
      `display::tests::rendering_twice_gives_the_same_text`,

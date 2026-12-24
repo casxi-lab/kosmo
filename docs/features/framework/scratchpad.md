@@ -217,13 +217,14 @@ replacing the selection if there is one. `Part::Input` takes the range from
 the entry's input; `Part::Result` takes it from the entry's value, whose
 display text is read back into a line of its own when it is reused, as
 [reading back](../math/formula-conversion.md#reading-back) describes. The
-kind of the value decides whether it can be: an expression or an algebraic
-number can, the roots of a polynomial or its factors cannot. The condition
-and the assumptions of a value are no part of its text and do not come along.
-Any
-range of either line can be reused, not only one that forms an operand. The
-copy gets brackets when it is not a single operand and an operand is missing
-where it goes, as fragment insertion does.
+kind of the value comes first: the text of an expression or an algebraic
+number is read back, the roots of a polynomial or its factors never are. The
+text must then read as a complete line, which that of an algebraic number such
+as `root(-2 + x^2, 1)` does not, because a line cannot hold its comma. The
+condition and the assumptions of a value are no part of its text and do not
+come along. Any range of either line can be reused, not only one that forms an
+operand. The copy gets brackets when it is not a single operand and an operand
+is missing where it goes, as fragment insertion does.
 
 | Entry | Reused | Line before | Line after | Linear text |
 | --- | --- | --- | --- | --- |
@@ -297,10 +298,11 @@ history and of reuse, and finds them unchanged.
 - The variable of a submission holds at most 4,096 bytes.
 - Only a value can be reused as a result, and only when its display text
   fits one insertion of 4,096 bytes and its brackets and unary minus signs
-  nest at most 64 deep. Such a value of kalyx 0.2.0 reads back as the same
-  term: its text holds a comma, which a line cannot hold, only when the input
-  held one. A later kalyx version is checked again when kosmo moves to it, as
-  [formula conversion](../math/formula-conversion.md#limits) describes.
+  nest at most 64 deep. The value of an expression that kalyx 0.2.0 computed
+  then reads back as the same term: its text holds a comma, which a line
+  cannot hold, only when the input held one. A later kalyx version is checked
+  again when kosmo moves to it, as [formula
+  conversion](../math/formula-conversion.md#limits) describes.
 - The history keeps the last 32 submissions and evicts older ones without
   asking. It is lost when the Scratchpad is dropped.
 

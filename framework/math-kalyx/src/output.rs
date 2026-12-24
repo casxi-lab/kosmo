@@ -143,6 +143,10 @@ fn content_of(line: &[u8], versions: Versions, snapshot: &Snapshot) -> Result<Co
             let location = location_of(location)?;
             let place = if location.is_input() {
                 TextPlace::Input(place_of(snapshot, span)?)
+            } else if span.as_ref().is_some_and(|span| span.start > span.end) {
+                // The text is not here to compare the span with, but a span
+                // that runs backwards is in no text.
+                return Err(Unreadable::Malformed);
             } else {
                 TextPlace::Operand(span)
             };

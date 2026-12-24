@@ -10,7 +10,7 @@ mod support;
 use std::path::Path;
 
 use kosmo_math_controls::{MAX_VIEW_BYTES, ResultView, explanation_of};
-use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Unreadable};
+use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Location, TextPlace, Unreadable};
 use kosmo_math_model::version::Versions;
 use kosmo_platform::accesskit::{NodeId, Role};
 use kosmo_render::Command;
@@ -141,6 +141,22 @@ fn each_result_shows_its_rendering_in_the_colour_token_of_its_kind() -> Checked 
             ColorToken::Error,
         ),
         (
+            DisplayItem {
+                versions: Versions::default(),
+                content: Content::ErrorAt {
+                    kind: ErrorKind::Syntax,
+                    location: Location {
+                        operand: 1,
+                        frames: Vec::new(),
+                    },
+                    place: TextPlace::Operand(Some(0..1)),
+                },
+            },
+            Versions::default(),
+            "error (source 0, settings 0): Syntax at bytes 0..1 (location 1)",
+            ColorToken::Error,
+        ),
+        (
             division_by_zero()?,
             one,
             "error (source 0, settings 0, stale): DivisionByZero at items 3..6",
@@ -265,14 +281,22 @@ fn the_table_of_explained_errors_is_that_of_the_catalogs() -> Checked {
     let mut expected = Vec::new();
     for kind in EXPLAINED {
         expected.push(format!(
-            "| `{}` | {} | {} | `result_view.rs`: \
-             `each_error_with_an_explanation_shows_it_in_both_languages` |",
+            "| `{}` | {} | {} |",
             kind.name(),
             explanation(&kind, Locale::En)?,
             explanation(&kind, Locale::De)?
         ));
     }
-    assert_eq!(rows, expected);
+    assert_eq!(rows.len(), expected.len());
+    for (row, expected) in rows.into_iter().zip(expected) {
+        let test = row
+            .strip_prefix(&expected)
+            .and_then(|cell| cell.strip_prefix(" `result_view.rs`: `"))
+            .and_then(|cell| cell.strip_suffix("` |"))
+            .ok_or(format!("{row}\nis not\n{expected}"))?;
+        let test = format!("#[test]\nfn {test}()");
+        assert!(include_str!("result_view.rs").contains(&test), "{row}");
+    }
     Ok(())
 }
 

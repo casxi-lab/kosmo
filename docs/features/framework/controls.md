@@ -214,8 +214,9 @@ own constraint.
 ## Math controls
 
 The tokens are named as in the table of the [basic controls](#basic-controls).
-The linear text is the value of the accessibility node, the content of the
-control as one line of text.
+The linear text is the value of the accessibility node: the content of the
+control as text, on one line but for a result with a condition, assumptions or
+an explanation.
 
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
@@ -312,8 +313,9 @@ the assumptions of a value that has them:
 - The text of a value is its display text as kalyx writes it, and the text
   of a state its name. The text of an error is the name of its kind, with
   the limit, the value allowed and the amount for a `ResourceLimit`, and
-  then its place: ` at items a..b`, ` at position i` or
-  ` on the whole line`; kalyx's message is not shown. The text of an
+  then its place, such as ` at items a..b`, as [output
+  lines](../math/formula-conversion.md#output-lines) describes; kalyx's
+  message is not shown. The text of an
   output line that could not be read says why, in English.
 - `ResultView::explained(text)` adds a last line below an error of the kinds
   that `explanation_of` explains, such as `OutsideDomain`: `text` gives the
@@ -324,8 +326,10 @@ the assumptions of a value that has them:
   the longer ones. A text longer than its part keeps its longest beginning
   that ends on a UTF-8 character boundary within it, followed by
   ` ... (L bytes)` with its length `L`, as `DisplayItem::lines_within` writes
-  it; so a long value never pushes its condition out of sight. The bound
+  it, so the condition of a long value is always among the lines. The bound
   applies to the result's own texts before escaping, and `L` is their length.
+  It bounds bytes and not height: a view that is taller than its room is cut
+  off at the bottom, where the condition is.
   The display model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text,
   which `DisplayItem::lines` shows, as the [line-mode
   terminal](../desktop/line-mode-terminal.md#output) does; the view shows

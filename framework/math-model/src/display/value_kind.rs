@@ -133,7 +133,9 @@ impl ValueKind {
     /// The start symbol of the grammar of kalyx that reads the display text
     /// of a value of this kind back as the same value, or `None` for a kind
     /// whose text is only shown and copied. The text of such a kind may
-    /// happen to be an expression; the kind decides, not the text.
+    /// happen to be an expression; the kind decides, not the text. The symbol
+    /// is the name in kalyx's grammar, which the documentation gives too;
+    /// [`ValueKind::is_input`] answers whether it is that of a line of input.
     pub const fn start_symbol(self) -> Option<&'static str> {
         match self {
             ValueKind::Term

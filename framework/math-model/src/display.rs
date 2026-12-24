@@ -22,7 +22,7 @@
 //!     versions: Versions::default(),
 //!     content: Content::Value("1/2".to_string()),
 //! };
-//! assert_eq!(item.render(Freshness::Current), "value (source 0, settings 0): 1/2");
+//! assert_eq!(item.lines(Freshness::Current), ["value (source 0, settings 0): 1/2"]);
 //!
 //! // After the settings changed, the result is shown as stale.
 //! let current = Versions {
@@ -31,8 +31,8 @@
 //! };
 //! assert_ne!(item.versions, current);
 //! assert_eq!(
-//!     item.render(Freshness::Stale),
-//!     "value (source 0, settings 0, stale): 1/2"
+//!     item.lines(Freshness::Stale),
+//!     ["value (source 0, settings 0, stale): 1/2"]
 //! );
 //! ```
 
@@ -211,12 +211,14 @@ pub enum ErrorKind {
     /// Values that must belong to the same structure, such as one number
     /// field, belong to different ones.
     VariableMismatch,
-    /// The ends of an interval are in the wrong order, or a width that must
-    /// be positive is not.
+    /// An interval or a width that the operation cannot use: its ends are in
+    /// the wrong order, it is not a single interval, or the width is not
+    /// positive.
     InvalidInterval,
     /// The assumptions contradict each other.
     ContradictoryAssumptions,
-    /// A name is given a value twice, or cannot be given one.
+    /// A name is given a value twice or cannot have one, or the value is not
+    /// written as `name = value`.
     InvalidBinding,
     /// A kind that has no variant of its own here, by the name that the
     /// output line gives: a new kind of a later version.
@@ -415,8 +417,8 @@ impl DisplayItem {
     /// bounded by `bound` bytes together in place of [`MAX_DISPLAY_BYTES`].
     /// Each text may take an equal part of the bound, and what a short one
     /// leaves goes to the longer ones. A text that is longer than its part is
-    /// cut as [`DisplayItem::render_within`] cuts it, so a long value never
-    /// pushes its condition out of sight, and a cut condition says so.
+    /// cut as [`DisplayItem::render_within`] cuts it, so the condition of a
+    /// long value is always among the lines, and a cut condition says so.
     ///
     /// ```
     /// use kosmo_math_model::display::{Answer, Content, DisplayItem, Freshness, ValueKind};
@@ -464,9 +466,11 @@ impl DisplayItem {
             .collect()
     }
 
-    /// The first line of the item as text, with no line feed at its end.
-    /// When the item is read from an output line, its strings hold no ASCII
-    /// control character, so the line holds no line feed or carriage return:
+    /// The first line of the item as text, with no line feed at its end. The
+    /// condition and the assumptions of a value are not in it, so whoever
+    /// shows an item takes [`DisplayItem::lines`]. When the item is read from
+    /// an output line, its strings hold no ASCII control character, so the
+    /// line holds no line feed or carriage return:
     ///
     /// ```text
     /// <head> (source S, settings T[, stale]): <text>

@@ -396,6 +396,8 @@ fn an_error_inside_a_request_says_where_it_is() -> Checked {
         let reason = unreadable(&at("-", location))?;
         assert_eq!(reason, Unreadable::Malformed, "{location:?}");
     }
+    // A span that runs backwards is in no text.
+    assert_eq!(unreadable(&at("9..7", "2"))?, Unreadable::Malformed);
     assert_eq!(
         unreadable(&at("0..1", "0>ineq#0"))?,
         Unreadable::SpanOutside { span: 0..1, len: 0 }
@@ -499,6 +501,55 @@ impl SplitMix64 {
     }
 }
 
+/// Lines with a span, in the input and in another operand, and with a limit:
+/// more to damage.
+const WITH_SPANS: [&str; 2] = [
+    "error\t0\t0\t0\tResourceLimit\t1..3\tField(max_nodes)\tValue\t2\tRequired(3)\tm",
+    "error-at\t0\t0\t0\tSyntax\t7..9\t-\t-\t-\t-\tm\t1",
+];
+
+/// Whether `text` is a number as an output line writes it.
+fn is_decimal(text: &str) -> bool {
+    text.parse::<u64>().is_ok_and(|n| n.to_string() == text)
+}
+
+/// Whether the seven fields of an error from its kind on, `fields`, may give
+/// an error of the kind `kind`: its name, a span that runs forwards or none,
+/// and the fields of a limit, which only a `ResourceLimit` has.
+fn may_be_error(fields: &[&str], kind: &ErrorKind) -> bool {
+    let &[name, span, limit, scope, allowed, amount, ..] = fields else {
+        return false;
+    };
+    let in_brackets = |field: &str, names: &[&str]| {
+        field.strip_suffix(')').is_some_and(|field| {
+            let (name, _) = field.split_once('(').unwrap_or_default();
+            names.contains(&name)
+        })
+    };
+    let number_of = |amount: &str| {
+        let digits = amount.trim_end_matches(')').split('(').nth(1);
+        digits.is_some_and(is_decimal)
+    };
+    let a_span = span == "-"
+        || span.split_once("..").is_some_and(|(start, end)| {
+            let ends = start.parse::<u64>().ok().zip(end.parse::<u64>().ok());
+            is_decimal(start) && is_decimal(end) && ends.is_some_and(|(start, end)| start <= end)
+        });
+    let its_limits = match kind {
+        ErrorKind::ResourceLimit(_) => {
+            in_brackets(limit, &["Field", "Parameter"])
+                && !scope.is_empty()
+                && is_decimal(allowed)
+                && in_brackets(amount, &["Used", "Required", "Bound"])
+                && number_of(amount)
+        }
+        // What a later version writes for a kind of its own is not known.
+        ErrorKind::Other(_) => true,
+        _ => [limit, scope, allowed, amount] == ["-"; 4],
+    };
+    name == kind.name() && a_span && its_limits
+}
+
 /// Whether the bytes `written` may show `content`, judged from the bytes
 /// alone: a value, a state or an error comes from a line with the fields of
 /// its kind, the versions of the request and nothing that cannot be typed.
@@ -537,9 +588,11 @@ fn may_show(written: &[u8], content: &Content) -> bool {
                 && detail(fields[6], &["-", "true"], &answer.condition)
                 && detail(fields[7], &["-"], &answer.assumptions)
         }
-        Content::Error { kind, .. } => fields[4] == kind.name(),
+        Content::Error { kind, .. } => may_be_error(&fields[4..], kind),
         Content::ErrorAt { kind, location, .. } => {
-            fields[4] == kind.name() && fields[11] == location.to_string()
+            may_be_error(&fields[4..], kind)
+                && fields[11] == location.to_string()
+                && fields[11] != "0"
         }
         _ => true,
     };
@@ -562,7 +615,7 @@ fn random_and_damaged_lines_never_pass_for_a_result() -> Checked {
         );
         // Showing it does not panic either.
         assert!(!text(&item).is_empty());
-        !matches!(item.content, Content::Unreadable(_))
+        item.content
     };
 
     for _ in 0..LINES {
@@ -573,9 +626,14 @@ fn random_and_damaged_lines_never_pass_for_a_result() -> Checked {
         read(&written);
     }
 
-    let mut readable = 0;
+    let bases: Vec<&str> = KINDS
+        .iter()
+        .map(|&(written, _)| written)
+        .chain(WITH_SPANS)
+        .collect();
+    let (mut readable, mut limits, mut operands) = (0, 0, 0);
     for k in 0..LINES {
-        let mut written = format!("{}\n", KINDS[k % KINDS.len()].0).into_bytes();
+        let mut written = format!("{}\n", bases[k % bases.len()]).into_bytes();
         for _ in 0..=rng.below(3) {
             let at = rng.below(written.len());
             match rng.below(5) {
@@ -592,9 +650,23 @@ fn random_and_damaged_lines_never_pass_for_a_result() -> Checked {
                 }
             }
         }
-        readable += usize::from(read(&written));
+        match read(&written) {
+            Content::Unreadable(_) => continue,
+            Content::Error {
+                kind: ErrorKind::ResourceLimit(_),
+                ..
+            } => limits += 1,
+            Content::ErrorAt {
+                place: TextPlace::Operand(Some(_)),
+                ..
+            } => operands += 1,
+            _ => {}
+        }
+        readable += 1;
     }
-    // Both ways are taken often enough to say something.
+    // Both ways are taken often enough to say something, and so are the
+    // lines with a limit and with a span in another operand.
     assert!((500..LINES - 500).contains(&readable), "{readable}");
+    assert!(limits > 20 && operands > 20, "{limits}, {operands}");
     Ok(())
 }

@@ -35,11 +35,13 @@ impl std::error::Error for NotReusable {}
 ///
 /// The text is typed into a new editing buffer as one insertion, under the
 /// limits of the editing structure, and the line must be complete. kalyx
-/// 0.2.0 writes every value as text of its own grammar, with a comma only
-/// when the input had one. A line cannot hold a comma, so kosmo reads the
-/// value of every line that it converts as a complete line, and only a text
-/// that the editing structure rejects, such as one longer than one insertion
-/// or nested deeper than a line may be, is not reusable; the reason says why.
+/// 0.2.0 writes the value of an expression as text of its own grammar, with
+/// a comma only when the input had one. A line cannot hold a comma, so kosmo
+/// reads such a value of every line that it converts as a complete line, and
+/// only a text that the editing structure rejects, such as one longer than
+/// one insertion or nested deeper than a line may be, is not reusable; the
+/// reason says why. An algebraic number that is not rational is written with
+/// a comma, as `root(-2 + x^2, 1)`, and is not reusable either.
 ///
 /// With the feature `call-probes`, which only the command line turns on,
 /// each call records the call probe `kosmo-math-kalyx::read_back` of

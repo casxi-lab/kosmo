@@ -65,9 +65,9 @@ shows](../math/formula-conversion.md#what-a-result-shows) describes:
 | `DialogClose` | `dialog.close` | — | `Close` | `Schließen` |
 | `ErrorOutsideDomain` | `error.outside_domain` | — | `A function or the operation is not defined for this input` | `Eine Funktion oder die Operation ist für diese Eingabe nicht definiert` |
 | `ErrorVariableMismatch` | `error.variable_mismatch` | — | `The operands do not belong together, such as elements of two fields` | `Die Operanden passen nicht zusammen, etwa Elemente zweier Körper` |
-| `ErrorInvalidInterval` | `error.invalid_interval` | — | `The ends of an interval are in the wrong order, or a width is not positive` | `Die Enden eines Intervalls sind vertauscht, oder eine Breite ist nicht positiv` |
+| `ErrorInvalidInterval` | `error.invalid_interval` | — | `The operation cannot use this interval or width, for example because the ends are in the wrong order` | `Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind` |
 | `ErrorContradictoryAssumptions` | `error.contradictory_assumptions` | — | `The assumptions contradict each other` | `Die Annahmen widersprechen einander` |
-| `ErrorInvalidBinding` | `error.invalid_binding` | — | `A name is given a value twice, or cannot be given one` | `Ein Name erhält zweimal einen Wert oder kann keinen erhalten` |
+| `ErrorInvalidBinding` | `error.invalid_binding` | — | `A name is given a value twice or cannot have one, or the value is not written as name = value` | `Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert` |
 | `MenuCalculator` | `menu.calculator` | — | `Calculator menu` | `Rechnermenü` |
 | `MenuClipboard` | `menu.clipboard` | — | `Clipboard` | `Zwischenablage` |
 | `MenuHistoryEntry` | `menu.history_entry` | — | `History Entry` | `Verlaufseintrag` |
@@ -157,12 +157,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `1,872` bytes |
-| `framework/ui/assets/l10n/de.msg` | `2,068` bytes |
+| `framework/ui/assets/l10n/en.msg` | `1,938` bytes |
+| `framework/ui/assets/l10n/de.msg` | `2,139` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `3,955` bytes |
+| Architecture-independent raw asset + string payload | `4,092` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `4,147` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `4,284` bytes |
 
 ## Requirements
 
