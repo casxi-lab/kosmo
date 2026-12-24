@@ -5,7 +5,7 @@ use kosmo_math_model::HoleKind;
 use kosmo_math_model::presentation::{Elided, Ellipsis};
 
 use super::*;
-use crate::Ink;
+use crate::{Ink, MathConstant};
 
 fn half() -> Node {
     fraction(number("1"), number("2"))
@@ -364,6 +364,13 @@ fn an_error_mark_has_a_line_below_its_ink() {
     // with the script.
     let boxes = set(power(name("x"), mark(number("2"))));
     assert_eq!(rules_of(&boxes), [[570, 384 - 35, 406, 35]]);
+    // The line is not thinner than nothing.
+    let mut font = Font {
+        changed: Some((MathConstant::FractionRuleThickness, -100)),
+        ..Font::default()
+    };
+    let boxes = set_in(mark(name("y")), &mut font);
+    assert_eq!(rules_of(&boxes), [[0, -210, 540, 0]]);
     // Signs that are made of parts, the lines of fractions and marks that
     // kosmo adds have the ink of an error too.
     let inside = vec![half(), dots(), badge("a")];
