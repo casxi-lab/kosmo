@@ -926,7 +926,8 @@ not know formulas; `kosmo-math-controls` connects the two.
 So far the engine sets the tokens, `Row`, `Fraction`, the three scripts and
 `Hole`, and draws every other node as a line of its linear text. Planned are
 stretched brackets, roots, tables, the questions about cursor positions, the
-reuse of an earlier result, and the metrics of the bundled math font.
+reuse of an earlier result, and the metrics of the bundled math font. The
+[layout interface](#layout-interface) below shows the whole.
 
 ### Presentation tree
 
@@ -1018,10 +1019,10 @@ units, the size $s$ in $1/64$ pixel and $u$ units per em:
 
 It is computed in `i64` with `div_euclid`; ties go towards positive infinity,
 as in the [numeric representation](#numeric-representation). So fx(530, 1024,
-1000) is 543, fx(1, 500, 1000) is 1 and fx(−1, 500, 1000) is 0. A result that
-does not fit `Fx` is `None`; with $d$ in the range of `i16` and a size of at
-most 256 pixels nothing overflows. A length written as a fraction of an em uses
-the same formula with the denominator as $u$.
+1000) is 543, fx(1, 500, 1000) is 1 and fx(−1, 500, 1000) is 0. A result beyond
+the largest layout coordinate, $2^{18}$ pixels, is cut to it. Sizes are cut
+too, so nothing overflows. A length written as a fraction of an em uses the
+same formula with the denominator as $u$.
 
 - Several design-unit lengths at one size are added first and converted once. A
   sum with half the rule thickness doubles both sides of the division, so
