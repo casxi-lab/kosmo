@@ -557,7 +557,9 @@ fn neighbours_are_found_also_of_an_entry_that_is_gone() -> Checked {
                 pad.entry_after(*id)
             }
         };
-        std::iter::successors(Some(from), next).collect::<Vec<_>>()
+        let steps = std::iter::successors(Some(from), next);
+        // More than there are entries, so a walk that never ends fails.
+        steps.take(MAX_HISTORY_ENTRIES).collect::<Vec<_>>()
     };
     let backwards: Vec<GroupId> = ids.iter().rev().copied().collect();
     assert_eq!(walk(&pad, ids[3], true), backwards);
