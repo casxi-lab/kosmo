@@ -1191,9 +1191,10 @@ fn a_replaced_one_says_nothing_when_the_entry_leaves_the_new_one() -> Checked {
     let (mut bench, id, back) = replaced()?;
     bench.end(back)?;
     let back = bench.start((id, Approximate, 30))?;
-    bench.pad.withdraw(id);
+    assert!(bench.pad.delete_entry(id));
     assert_eq!(bench.cancels(), [back]);
     bench.end(back)?;
+    bench.pad.restore_entries();
     assert_eq!(bench.state(id), None);
     Ok(())
 }
@@ -1201,8 +1202,9 @@ fn a_replaced_one_says_nothing_when_the_entry_leaves_the_new_one() -> Checked {
 #[test]
 fn a_replaced_one_that_ends_after_its_entry_left_says_nothing() -> Checked {
     let (mut bench, id, back) = replaced()?;
-    bench.pad.withdraw(id);
+    assert!(bench.pad.delete_entry(id));
     bench.end(back)?;
+    bench.pad.restore_entries();
     assert_eq!(bench.state(id), None);
     Ok(())
 }
