@@ -1,5 +1,6 @@
 //! The execution port of the calculator, on the job layer.
 
+use core::fmt;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,6 +10,38 @@ use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, JobLayer, Rejected, SessionId, Te
 use kosmo_sdk::kosmo_scratchpad::{GroupId, GroupRequest};
 use kosmo_sdk::kosmo_ui::JobPort;
 
+/// What the calculator's execution port reports.
+///
+/// `Debug` writes a terminal state like the terminal state alone.
+#[derive(Clone, PartialEq, Eq)]
+pub enum JobReport {
+    /// A job has ended with this terminal state.
+    Ended(Terminal),
+    /// From now on this many jobs have ended and still hold a place in the job
+    /// layer, because the backend has not reported their end. A job that is
+    /// cancelled while it waits to start is one until the backend comes to it.
+    Unreported(usize),
+}
+
+impl JobReport {
+    /// The terminal state, when a job has ended.
+    pub const fn terminal(&self) -> Option<&Terminal> {
+        match self {
+            JobReport::Ended(terminal) => Some(terminal),
+            JobReport::Unreported(_) => None,
+        }
+    }
+}
+
+impl fmt::Debug for JobReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            JobReport::Ended(terminal) => fmt::Debug::fmt(terminal, f),
+            JobReport::Unreported(jobs) => f.debug_tuple("Unreported").field(jobs).finish(),
+        }
+    }
+}
+
 /// The calculator's execution port: a job layer of `kosmo-jobs` over the
 /// backend `B`, with the session in which the calculator submits.
 ///
@@ -17,7 +50,8 @@ use kosmo_sdk::kosmo_ui::JobPort;
 /// with `JobLayer::take`; it never calls `JobLayer::wait`, so no method of
 /// the execution port waits for a job. Its requests are the groups of jobs
 /// that the Scratchpad prepares, its submission identities the identities of
-/// those groups and its reports the terminal states of their jobs.
+/// those groups and its reports the terminal states of their jobs, with the
+/// [number of places](JobReport::Unreported) that ended jobs still hold.
 ///
 /// ```
 /// use kosmo_calc::Jobs;
@@ -49,7 +83,8 @@ use kosmo_sdk::kosmo_ui::JobPort;
 /// jobs.layer_mut().controllable().release(0, Gate::Finished);
 /// assert_eq!(jobs.take_reports(&mut reports), 0);
 /// assert_eq!(reports.len(), 1);
-/// assert_eq!(reports[0].id(), id.first());
+/// let terminal = reports[0].terminal().ok_or("no terminal state")?;
+/// assert_eq!(terminal.id(), id.first());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Jobs<B: JobBackend> {
@@ -58,6 +93,8 @@ pub struct Jobs<B: JobBackend> {
     /// The accepted jobs whose terminal states have not been taken, each
     /// after its group.
     open: BTreeSet<(GroupId, JobId)>,
+    /// The number of jobs of the latest [`JobReport::Unreported`].
+    unreported: usize,
     /// Optional cross-port session-cancel signal incremented by a transport
     /// cancel handler and drained on the holding thread inside `take_reports`.
     cancel_signal: Option<Arc<AtomicUsize>>,
@@ -75,6 +112,7 @@ impl<B: JobBackend> Jobs<B> {
             layer,
             session,
             open: BTreeSet::new(),
+            unreported: 0,
             cancel_signal: None,
         })
     }
@@ -95,6 +133,7 @@ impl<B: JobBackend> Jobs<B> {
             layer,
             session,
             open: BTreeSet::new(),
+            unreported: 0,
             cancel_signal: Some(cancel_signal),
         })
     }
@@ -135,7 +174,7 @@ impl<B: JobBackend> JobPort for Jobs<B> {
     type Submission = GroupId;
     type Rejection = Rejected;
     type CancelAnswer = CancelAnswer;
-    type Report = Terminal;
+    type Report = JobReport;
 
     fn submit(&mut self, group: GroupRequest) -> Result<GroupId, Rejected> {
         let submitted = group.submit(&mut self.layer)?;
@@ -165,19 +204,31 @@ impl<B: JobBackend> JobPort for Jobs<B> {
         answer
     }
 
-    fn take_reports(&mut self, out: &mut Vec<Terminal>) -> usize {
+    /// Appends the terminal states that have arrived. When the number of jobs
+    /// that have ended and still hold a place has changed, it comes before them,
+    /// so whoever reads the reports in their order never counts a place as free
+    /// too early. The answer counts these jobs too, since another report comes
+    /// once the backend is done with them.
+    fn take_reports(&mut self, out: &mut Vec<JobReport>) -> usize {
         if let Some(signal) = &self.cancel_signal
             && signal.swap(0, Ordering::AcqRel) > 0
         {
             let _ = self.layer.cancel_session(self.session);
         }
+        let mut ended = Vec::new();
         for id in self.layer.poll() {
             if let Some(terminal) = self.layer.take(id) {
                 self.open.retain(|(_, job)| *job != id);
-                out.push(terminal);
+                ended.push(JobReport::Ended(terminal));
             }
         }
-        self.open.len()
+        let unreported = self.layer.live_jobs().saturating_sub(self.open.len());
+        if unreported != self.unreported {
+            self.unreported = unreported;
+            out.push(JobReport::Unreported(unreported));
+        }
+        out.append(&mut ended);
+        self.open.len() + unreported
     }
 }
 
@@ -225,8 +276,9 @@ mod tests {
         jobs.layer_mut().controllable().release(0, Gate::Between(0));
         assert_eq!(jobs.take_reports(&mut reports), 0);
         assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].id(), id.first());
-        assert_eq!(reports[0].record().state(), TerminalState::Cancelled);
+        let terminal = reports[0].terminal().unwrap();
+        assert_eq!(terminal.id(), id.first());
+        assert_eq!(terminal.record().state(), TerminalState::Cancelled);
     }
 
     /// A pair of jobs of the session of `jobs`.
@@ -261,14 +313,19 @@ mod tests {
             cancels.iter().map(|job| job.get()).collect()
         };
         assert_eq!(cancels(&jobs), [1, 2]);
-        // Its queued job has ended; the running one ends once it is released.
-        assert_eq!(jobs.take_reports(&mut reports), 3);
+        // Its queued job has ended and holds its place until the backend comes
+        // to it; the running one ends once it is released.
+        assert_eq!(jobs.take_reports(&mut reports), 4);
+        assert_eq!(jobs.unfinished(), 3);
+        assert_eq!(reports[0], JobReport::Unreported(1));
         assert_eq!(jobs.cancel(&first), CancelAnswer::AlreadyRequested);
         jobs.layer_mut().controllable().release(0, Gate::Between(0));
         assert_eq!(jobs.take_reports(&mut reports), 2);
+        assert_eq!(reports[2], JobReport::Unreported(0));
         let ended: Vec<_> = reports
             .iter()
-            .map(|report| (report.id().get(), report.record().state()))
+            .filter_map(JobReport::terminal)
+            .map(|terminal| (terminal.id().get(), terminal.record().state()))
             .collect();
         let cancelled = TerminalState::Cancelled;
         assert_eq!(ended, [(2, cancelled), (1, cancelled)]);

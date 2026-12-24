@@ -12,12 +12,12 @@ use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
-use kosmo_sdk::kosmo_math_model::version::SourceVersion;
+use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
 use kosmo_sdk::kosmo_math_model::{Fragment, Items, Position, Start, Writing, linear_text};
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
 };
-use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId, GroupRequest, Pending, Prepared, Scratchpad};
+use kosmo_sdk::kosmo_scratchpad::{GroupId, GroupRequest, Pending, Prepared, Scratchpad};
 use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
     self, App, Appearance, Axis, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog,
@@ -299,6 +299,10 @@ pub struct ClipboardReadRequest {
 enum Blocked {
     /// No job runs that could be cancelled.
     NoJob,
+    /// Every job that runs has a request to cancel already.
+    Cancelling,
+    /// The job layer has no place for another job.
+    NoRoom,
     /// The undo stack is empty.
     NothingToUndo,
     /// The redo stack is empty.
@@ -314,6 +318,11 @@ impl Blocked {
     const fn reason(self) -> (MessageId, &'static str) {
         match self {
             Blocked::NoJob => (MessageId::ReasonNoJob, "No calculation is running"),
+            Blocked::Cancelling => (
+                MessageId::ReasonCancelling,
+                "The calculation is being cancelled",
+            ),
+            Blocked::NoRoom => (MessageId::ReasonNoRoom, "Too many calculations at once"),
             Blocked::NothingToUndo => (MessageId::ReasonNothingToUndo, "Nothing to undo"),
             Blocked::NothingToRedo => (MessageId::ReasonNothingToRedo, "Nothing to redo"),
             Blocked::LineEmpty => (MessageId::ReasonLineEmpty, "The line is empty"),
@@ -517,17 +526,21 @@ impl ActiveDialog {
 /// - Execute prepares the line with the operation, kosmo's default limits and
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
-///   holes. The cursor goes to the first hole of an incomplete line;
+///   holes. The cursor goes to the first hole of an incomplete line. While the
+///   job layer has no place for another job, no line is submitted;
 /// - the receipt of a submission hands the job's identity, or the refusal,
 ///   to the Scratchpad, which adds an entry for an accepted one;
-/// - Cancel cancels the latest accepted submission while its job has not
-///   ended, and does nothing otherwise;
-/// - a job report goes to the Scratchpad, which writes the outcome into the
-///   entry of its job, and the result of the outcome goes to the result
-///   slot, judged against the Scratchpad's versions and latest submission,
-///   so that only a current result replaces the one that the result view
-///   shows. A job without a result, such as a cancelled one, goes only to
-///   its entry. Neither changes the line or its cursor;
+/// - Cancel cancels what the Scratchpad gives as the target of a
+///   cancellation, which is the latest accepted submission while a job of it
+///   runs, or else the newest of the older ones that still run. It does nothing
+///   when there is none, or when all of them are being cancelled;
+/// - the terminal state of a job goes to the Scratchpad, which writes the
+///   outcome into the entry of its submission. The result that the entry then
+///   shows goes to the result slot when it is current for the Scratchpad's
+///   versions and latest submission; one that is not takes the place only of an
+///   earlier result of the same entry. A job without a result, such as a
+///   cancelled one, goes only to its entry. Neither changes the line or its
+///   cursor;
 /// - a command that the menus and the command palette show disabled does
 ///   not run, also when its key is pressed.
 pub struct Calculator<B> {
@@ -1586,10 +1599,10 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Why the command `id` cannot run now, or `None` when it can.
     ///
-    /// A running job blocks no command, because the line can be edited and
-    /// submitted again while it runs. The commands of the clipboard and of a
-    /// history entry have conditions of their own, which depend on their source
-    /// or target.
+    /// A running job blocks no command while the job layer has a place left,
+    /// because the line can be edited and submitted again while it runs. The
+    /// commands of the clipboard and of a history entry have conditions of their
+    /// own, which depend on their source or target.
     fn blocked(&self, id: CommandId) -> Option<Blocked> {
         let line = self.pad.line();
         match id {
@@ -1597,7 +1610,11 @@ impl<B: JobBackend> Calculator<B> {
             EVALUATE_SELECTION if convert(&line.snapshot()).is_err() => {
                 Some(Blocked::LineIncomplete)
             }
-            CANCEL_JOB if !self.has_running_job() => Some(Blocked::NoJob),
+            EVALUATE_SELECTION if !self.pad.has_room(1, self.unanswered()) => {
+                Some(Blocked::NoRoom)
+            }
+            CANCEL_JOB if self.pad.is_cancelling() => Some(Blocked::Cancelling),
+            CANCEL_JOB if self.pad.cancel_target().is_none() => Some(Blocked::NoJob),
             UNDO if !self.pad.can_undo() => Some(Blocked::NothingToUndo),
             REDO if !self.pad.can_redo() => Some(Blocked::NothingToRedo),
             _ => None,
@@ -1606,9 +1623,14 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Whether the current input line can be submitted for evaluation right
     /// now. A running job does not prevent it, because several jobs can run at
-    /// once.
+    /// once, up to the places of the job layer.
     pub fn can_evaluate(&self) -> bool {
         self.blocked(EVALUATE_SELECTION).is_none()
+    }
+
+    /// The number of jobs that were submitted and have no answer yet.
+    fn unanswered(&self) -> usize {
+        self.pending.iter().map(Pending::jobs).sum()
     }
 
     /// Whether the input expression of history entry `id` is non-empty and reusable.
@@ -1849,9 +1871,10 @@ impl<B: JobBackend> Calculator<B> {
         titled_menu(text(MessageId::MenuHistoryEntry, "History Entry"), items)
     }
 
-    /// Whether a job of any entry has not ended.
+    /// Whether a job of any submission has not ended, also when its entry has
+    /// left the history.
     pub fn has_running_job(&self) -> bool {
-        self.pad.history().iter().any(Entry::is_pending)
+        self.pad.has_running_job()
     }
 
     /// Current indeterminate progress indicator phase (`0..=100`) driven by
@@ -1945,13 +1968,6 @@ impl<B: JobBackend> Calculator<B> {
         Some(group)
     }
 
-    /// The latest accepted submission while a job of it has not ended.
-    fn running(&self) -> Option<GroupId> {
-        let id = self.pad.latest()?;
-        let entry = self.pad.entry(id)?;
-        entry.is_pending().then_some(id)
-    }
-
     /// The receipt of the oldest submission that waits for one: its group,
     /// or its refusal.
     fn receipt(&mut self, answer: Result<GroupId, kosmo_sdk::kosmo_jobs::Rejected>) {
@@ -1966,6 +1982,14 @@ impl<B: JobBackend> Calculator<B> {
             .is_some_and(|id| self.pad.entry(id).is_none())
         {
             self.focused_history_entry = None;
+        }
+    }
+
+    /// Takes a report of the execution port.
+    fn report(&mut self, report: &JobReport) {
+        match report {
+            JobReport::Ended(terminal) => self.deliver(terminal),
+            JobReport::Unreported(jobs) => self.pad.set_unreported(*jobs),
         }
     }
 
@@ -1984,12 +2008,17 @@ impl<B: JobBackend> Calculator<B> {
         let Some(value) = shown_item(entry) else {
             return;
         };
+        let submission = entry.id();
+        if delivery.judgement != Judgement::Current {
+            self.slot.replace(&submission, value);
+            return;
+        }
         let result = Tagged {
             value,
             versions: entry.versions(),
-            submission: entry.id(),
+            submission,
         };
-        // The entry holds the result already, current or not.
+        // The entry holds the result already.
         let _ = self
             .slot
             .deliver(result, self.pad.versions(), self.pad.latest().as_ref());
@@ -2247,10 +2276,13 @@ impl<B: JobBackend> App for Calculator<B> {
             }
             kosmo_ui::Message::Accepted(id) => self.receipt(Ok(id)),
             kosmo_ui::Message::Rejected(rejected) => self.receipt(Err(rejected)),
-            kosmo_ui::Message::Report(terminal) => self.deliver(&terminal),
+            kosmo_ui::Message::Report(report) => self.report(&report),
             // The calculator requests no timer, and kinds of messages that
             // later releases add change nothing.
             _ => {}
+        }
+        for id in self.pad.take_cancels() {
+            out.cancel(id);
         }
     }
 
@@ -2384,9 +2416,7 @@ impl<B: JobBackend> Calculator<B> {
                 }
             }
             CANCEL_JOB => {
-                if let Some(id) = self.running() {
-                    out.cancel(id);
-                }
+                self.pad.cancel();
             }
             UNDO => {
                 let _ = self.pad.undo();

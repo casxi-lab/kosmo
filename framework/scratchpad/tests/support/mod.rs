@@ -180,15 +180,17 @@ pub fn show<T: Clone>(
     let Some((entry, value)) = entry.and_then(|entry| Some((entry, value(entry)?))) else {
         return;
     };
+    if delivery.judgement != Judgement::Current {
+        slot.replace(&entry.id(), value);
+        return;
+    }
     let result = Tagged {
         value,
         versions: entry.versions(),
         submission: entry.id(),
     };
     let delivered = slot.deliver(result, pad.versions(), pad.latest().as_ref());
-    if delivered.judgement != Judgement::Current {
-        slot.replace(&entry.id(), delivered.result.value);
-    }
+    assert_eq!(delivered.judgement, delivery.judgement);
 }
 
 /// The exact and the approximate column of an entry, which a result slot

@@ -89,8 +89,8 @@ fn answer(fields: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
 fn deliver(app: &mut Calc, jobs: &mut Jobs<ControllableBackend>) {
     let mut reports = Vec::new();
     jobs.take_reports(&mut reports);
-    for terminal in &reports {
-        app.deliver(terminal);
+    for report in &reports {
+        app.report(report);
     }
 }
 
@@ -230,7 +230,7 @@ fn a_late_result_of_an_older_line_goes_only_to_its_entry() {
         "entry 2 job 1: diff x x^2 => value (source 1, settings 0): 2*x"
     );
     assert_eq!(app.pad.line(), &line);
-    assert_eq!(app.running(), None, "{second} has ended");
+    assert!(!app.has_running_job(), "{second} has ended");
 }
 
 #[test]
@@ -266,11 +266,11 @@ fn a_cancelled_job_shows_no_result() {
     let (mut app, mut jobs) = calculator();
     let id = submit(&mut app, &mut jobs, "1", value("1"), Some(Gate::Between(0)));
     deliver(&mut app, &mut jobs);
-    assert_eq!(app.running(), Some(id));
+    assert!(app.has_running_job());
     jobs.cancel(&id);
     jobs.layer_mut().controllable().release(0, Gate::Between(0));
     deliver(&mut app, &mut jobs);
-    assert_eq!(app.running(), None);
+    assert!(!app.has_running_job());
     assert_eq!(
         app.record()[2..],
         [
