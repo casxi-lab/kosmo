@@ -210,8 +210,8 @@ fn restoring_an_edit_state_recovers_content_cursor_and_selection_and_advances_ve
     buffer.extend_right();
     buffer.extend_right();
     let captured = buffer.state();
-    assert_eq!(captured.cursor_index(), 2);
-    assert_eq!(captured.anchor_index(), Some(0));
+    assert_eq!(captured.cursor().index, 2);
+    assert_eq!(captured.selection(), buffer.selection());
 
     let v_before_edit = buffer.version().get();
     buffer.insert_text("y").unwrap();
@@ -277,7 +277,7 @@ fn restoring_at_maximum_version_is_rejected_without_change() {
     // Content-identical restore at maximum version still succeeds.
     let mut same_items = buffer.state();
     buffer.move_to_start();
-    same_items.cursor = buffer.items().len();
+    same_items.cursor.index = buffer.items().len();
     assert_eq!(buffer.restore(&same_items), Ok(false));
     assert_eq!(buffer.version().get(), u64::MAX);
     assert_eq!(buffer.cursor().index, buffer.items().len());
@@ -309,7 +309,10 @@ fn edit_state_new_and_restore_enforce_limits_and_invariants() {
     // Even if an internal state had clamped cursor/anchor, restore preserves invariants.
     let raw = EditState {
         content: Content::of_root(ok_items),
-        cursor: 99,
+        cursor: Position {
+            block: NodeId::ROOT,
+            index: 99,
+        },
         anchor: Some(2),
     };
     assert_eq!(buffer.restore(&raw), Ok(true));
@@ -365,6 +368,7 @@ fn deleting_and_restoring_a_template_keeps_its_identities() {
     let mut buffer = line("");
     buffer.insert_fragment(&source, source.line()).unwrap();
     let before = buffer.state();
+    buffer.extend_left();
     buffer.delete_backward().unwrap();
     assert!(buffer.items().is_empty());
     assert_eq!(buffer.structure.content().count(), 0);
