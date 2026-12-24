@@ -351,27 +351,6 @@ impl<S> UndoStack<S> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn dropping_the_redo_steps_keeps_the_undo_steps_and_the_open_group() {
-        let mut stack = UndoStack::new().with_byte_limit(100, |_: &u8| 1);
-        for step in 0..3 {
-            stack.record(step, step + 1, EditKind::Atomic, ms(0));
-        }
-        let apply = |_: &u8| Ok::<(), ()>(());
-        assert_eq!(stack.undo(apply), Ok(UndoOutcome::Applied));
-        assert_eq!((stack.undo_len(), stack.redo_len()), (2, 1));
-        stack.drop_redo();
-        assert_eq!((stack.undo_len(), stack.redo_len()), (2, 0));
-        assert_eq!(stack.bytes(), 4);
-        assert_eq!(stack.redo(apply), Ok(UndoOutcome::Empty));
-
-        // Typing goes on in the same step.
-        stack.record(3, 4, EditKind::InsertChar, ms(0));
-        stack.drop_redo();
-        stack.record(4, 5, EditKind::InsertChar, ms(1));
-        assert_eq!(stack.undo_len(), 3);
-    }
-
     fn ms(n: u64) -> MonoTime {
         MonoTime::from_nanos(n * 1_000_000)
     }
@@ -612,6 +591,27 @@ mod tests {
             over_cap.undo(|_| -> Result<(), ()> { Ok(()) }),
             Ok(UndoOutcome::Empty)
         );
+    }
+
+    #[test]
+    fn dropping_the_redo_steps_keeps_the_undo_steps_and_the_open_group() {
+        let mut stack = UndoStack::new().with_byte_limit(100, |_: &u8| 1);
+        for step in 0..3 {
+            stack.record(step, step + 1, EditKind::Atomic, ms(0));
+        }
+        let apply = |_: &u8| Ok::<(), ()>(());
+        assert_eq!(stack.undo(apply), Ok(UndoOutcome::Applied));
+        assert_eq!((stack.undo_len(), stack.redo_len()), (2, 1));
+        stack.drop_redo();
+        assert_eq!((stack.undo_len(), stack.redo_len()), (2, 0));
+        assert_eq!(stack.bytes(), 4);
+        assert_eq!(stack.redo(apply), Ok(UndoOutcome::Empty));
+
+        // Typing goes on in the same step.
+        stack.record(3, 4, EditKind::InsertChar, ms(0));
+        stack.drop_redo();
+        stack.record(4, 5, EditKind::InsertChar, ms(1));
+        assert_eq!(stack.undo_len(), 3);
     }
 
     #[test]
