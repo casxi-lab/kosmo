@@ -141,8 +141,10 @@ condition (source 1, settings 0): x != 0
 The first line has the value, the state or the error. A condition under
 which a value holds has a line of its own, and so have the assumptions that
 the value was computed under. The line-mode terminal writes all of them, also
-in its history; the calculator shows all of them, in the result and in the
-history, and a copy of a value takes its condition and its assumptions along.
+in its history. The calculator has them among the lines of the result and of
+its entry in the history, which a small window can [cut
+off](../desktop/calculator.md#limits). A copy of a value takes its condition
+and its assumptions along.
 
 A line that is not written as one of the five kinds, for example with a field
 more or fewer, is shown as an internal error that says why. It is never left
@@ -164,9 +166,9 @@ last column of each names the test that checks the row, in
 | `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 
 The text of an error ends with its place. In the line that you typed that is
-` at items a..b`, ` at position i` or ` on the whole line`. When a request has
-other texts beside the line, or runs another calculation inside itself, a
-location follows, as in these two:
+` at items a..b`, ` at position i` or ` on the whole line`. When the error is
+in another text of the request, or in a calculation that the request runs
+inside itself, a location follows, as in these two:
 
 ```text
 OutsideDomain at items 0..6 (location 0>ineq#0)
