@@ -271,17 +271,19 @@ and `Find Roots in x` of `0`, for which every number is a root, gives
 
 ## Results
 
-A job's terminal state goes to the Scratchpad, which writes its outcome
-into the entry of its group, and its result goes to the result slot, which
-judges it against the line's versions and latest submission. Only a
-current result enters the slot and replaces the one that the result view
-shows, so a result that arrives after the line has changed since its
-submission, or after a later submission, goes only into its own entry. A
-job without a result, such as a cancelled one, goes only into its entry.
-Neither a result nor its delivery changes the line, its cursor or its
-versions. The result view shows a result as the display model writes it,
-with its source and settings versions, and marks the result that it shows
-`, stale` once the line or the settings change after it, as [the result
+A job's terminal state goes to the Scratchpad, which writes its outcome into the
+entry of its group, and its result goes to the result slot, which judges it
+against the line's versions and latest submission. Only a current result enters
+the slot and replaces the one that the result view shows, so a result that
+arrives after the line has changed since its submission, or after a later
+submission, goes only into its own entry. A job without a result, such as a
+cancelled one, goes only into its entry. When the entry was
+[deleted](../framework/scratchpad.md#deleting-and-bringing-back) in the
+meantime, both go on as before: the entry has its result when it comes back.
+Neither a result nor its delivery changes the line, its cursor or its versions.
+The result view shows a result as the display model writes it, with its source
+and settings versions, and marks the result that it shows `, stale` once the
+line or the settings change after it, as [the result
 view](../framework/controls.md#the-result-view) describes.
 
 A value that holds only under a condition shows it on a line of its own, as
@@ -640,8 +642,10 @@ subprocess startup and shutdown timeouts.
    its own entry, and the result view keeps the later result; the current
    line, its items, its cursor one place left of its end and its versions,
    is the same after each of the two rounds that deliver a result as before
-   it. Tests:
-   `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`;
+   it. The result view follows an entry that was deleted as it follows any
+   other. Tests:
+   `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`,
+   `app::tests::the_result_view_follows_an_entry_that_was_deleted`;
    `tests/resubmitted_line.rs`:
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
 6. Two runs of each of the two scripts, each with a new calculator, shell,

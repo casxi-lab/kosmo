@@ -215,8 +215,9 @@ requirements rest on.
      [history](../features/framework/scratchpad.md#history) describes.
    - Version marks: the three versions at which it was submitted. A late
      result goes only into the entry of its own versions.
-   - Size bound: the history holds at most 32 entries and evicts the oldest
-     first when it is full; a variable holds at most 4,096 bytes. There is no
+   - Size bound: the history holds at most 32 entries, those that were deleted
+     and can come back included, and evicts the oldest first when it is full; a
+     variable holds at most 4,096 bytes. There is no
      separate bound on bytes: an input and each operand hold at most 4,096
      items, and the output line of a result at most the larger of 65,536
      bytes and the output limit of its job. How many operands there are is up
