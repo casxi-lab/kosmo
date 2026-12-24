@@ -2,18 +2,21 @@
 
 use std::ops::Range;
 
-use kosmo_math_model::Snapshot;
 use kosmo_math_model::display::{
-    Content, DisplayItem, ErrorKind, LimitAmount, LimitExceeded, LimitId, LineKind, Unreadable,
+    Answer, Content, DisplayItem, ErrorKind, Frame, LimitAmount, LimitExceeded, LimitId, LineKind,
+    Location, TextPlace, Unreadable, ValueKind,
 };
 use kosmo_math_model::version::Versions;
+use kosmo_math_model::{Place, Snapshot};
 
 use crate::span::map_span;
 
-/// The number of fields of a value line, a state line and an error line.
+/// The number of fields of each kind of line.
 const VALUE_FIELDS: usize = 5;
 const STATE_FIELDS: usize = 5;
 const ERROR_FIELDS: usize = 11;
+const ANSWER_FIELDS: usize = 8;
+const ERROR_AT_FIELDS: usize = 12;
 
 /// Reads an output line of kalyx 0.2.0 into the display item of a result.
 ///
@@ -25,25 +28,31 @@ const ERROR_FIELDS: usize = 11;
 /// The line is read as the output lines of kalyx 0.2.0 are written: UTF-8,
 /// fields separated by tabs and one final line feed, with no other ASCII
 /// control character; decimal numbers without a sign or leading zeros; and
-/// the versions of the request echoed in the second to fourth fields. Three
-/// of its five kinds of lines are read. `eval`, `expand`, `diff` and
-/// `simplify` write no line of the other two, `answer` and `error-at`; `subs`
-/// and `at` write an `error-at` line for an error in an operand beside the
-/// input.
+/// the versions of the request echoed in the second to fourth fields.
 ///
 /// - A value line gives its display text, which is printable ASCII, and a
 ///   state line the name of its state, which may be a state that kalyx
 ///   0.2.0 does not have.
+/// - An answer line gives the kind of its value, its display text, its
+///   condition and its assumptions. A condition `-` or `true` and
+///   assumptions `-` say nothing and are left out. Anything else is kept,
+///   for every kind of value, so that no condition is lost.
 /// - An error line gives its kind. A `ResourceLimit` also gives its limit,
 ///   scope, allowed value and amount; the other kinds that [`ErrorKind`]
-///   names have `-` in these fields. A kind that it does not name, such as
-///   `OutsideDomain` or a new kind of a later version, is kept by its name,
-///   and these fields are not read. The span is mapped into `snapshot` by
-///   [`map_span`], so the error lies on the items of the line that kalyx
-///   read, never on a later state of the line being edited. The message is
-///   not read: its wording is not part of kalyx's interface.
+///   names have `-` in these fields. A kind that it does not name, a new
+///   kind of a later version, is kept by its name, and these fields are not
+///   read. The span is mapped into `snapshot` by [`map_span`], so the error
+///   lies on the items of the line that kalyx read, never on a later state
+///   of the line being edited. The message is not read: its wording is not
+///   part of kalyx's interface.
+/// - An `error-at` line is an error line with a location, which says in
+///   which operand and in which calculation inside the request the error
+///   is. Its span is mapped when that text is the input. The span in the text
+///   of another operand is kept as it is: `snapshot` does not hold that
+///   text.
 /// - Any other line gives [`Content::Unreadable`] with the reason, among
-///   them a line of another kind, a line that echoes other versions and an
+///   them a line of another kind, an answer whose value has a kind that
+///   [`ValueKind`] does not have, a line that echoes other versions and an
 ///   error whose span does not lie in the linear text of `snapshot`.
 ///
 /// It never panics.
@@ -73,6 +82,8 @@ fn content_of(line: &[u8], versions: Versions, snapshot: &Snapshot) -> Result<Co
         Some("value") => (LineKind::Value, VALUE_FIELDS),
         Some("state") => (LineKind::State, STATE_FIELDS),
         Some("error") => (LineKind::Error, ERROR_FIELDS),
+        Some("answer") => (LineKind::Answer, ANSWER_FIELDS),
+        Some("error-at") => (LineKind::ErrorAt, ERROR_AT_FIELDS),
         _ => return Err(Unreadable::UnknownKind),
     };
     if fields.len() != expected {
@@ -97,29 +108,113 @@ fn content_of(line: &[u8], versions: Versions, snapshot: &Snapshot) -> Result<Co
     match (kind, rest) {
         (LineKind::Value, &[text]) if is_display_text(text) => Ok(Content::Value(text.to_string())),
         (LineKind::State, &[name]) if is_name(name) => Ok(Content::State(name.to_string())),
+        (LineKind::Answer, &[kind, text, condition, assumptions]) if is_display_text(text) => {
+            let kind = ValueKind::from_name(kind)
+                .filter(|&kind| kind != ValueKind::Term)
+                .ok_or(Unreadable::UnknownValueKind)?;
+            Ok(Content::Answer(Answer {
+                kind,
+                text: text.to_string(),
+                // The condition that always holds.
+                condition: detail(condition)?.filter(|text| text != "true"),
+                assumptions: detail(assumptions)?,
+            }))
+        }
         (LineKind::Error, &[kind, span, limit, scope, allowed, amount, _message]) => {
-            let span = span_of(span)?;
-            let kind = match kind {
-                "ResourceLimit" => {
-                    ErrorKind::ResourceLimit(limit_exceeded(limit, scope, allowed, amount)?)
-                }
-                name => {
-                    let kind = fault(name)?;
-                    let known = !matches!(kind, ErrorKind::Other(_));
-                    if known && [limit, scope, allowed, amount] != ["-"; 4] {
-                        return Err(Unreadable::Malformed);
-                    }
-                    kind
-                }
-            };
-            let place = map_span(snapshot, span).map_err(|outside| Unreadable::SpanOutside {
-                span: outside.span,
-                len: outside.len,
-            })?;
+            let kind = error_kind(kind, [limit, scope, allowed, amount])?;
+            let place = place_of(snapshot, span_of(span)?)?;
             Ok(Content::Error { kind, place })
+        }
+        (
+            LineKind::ErrorAt,
+            &[
+                kind,
+                span,
+                limit,
+                scope,
+                allowed,
+                amount,
+                _message,
+                location,
+            ],
+        ) => {
+            let kind = error_kind(kind, [limit, scope, allowed, amount])?;
+            let span = span_of(span)?;
+            let location = location_of(location)?;
+            let place = if location.is_input() {
+                TextPlace::Input(place_of(snapshot, span)?)
+            } else if span.as_ref().is_some_and(|span| span.start > span.end) {
+                // The text is not here to compare the span with, but a span
+                // that runs backwards is in no text.
+                return Err(Unreadable::Malformed);
+            } else {
+                TextPlace::Operand(span)
+            };
+            Ok(Content::ErrorAt {
+                kind,
+                location,
+                place,
+            })
         }
         _ => Err(Unreadable::Malformed),
     }
+}
+
+/// A condition or assumptions, or `None` for the field `-`.
+fn detail(field: &str) -> Result<Option<String>, Unreadable> {
+    match field {
+        "-" => Ok(None),
+        text if is_display_text(text) => Ok(Some(text.to_string())),
+        _ => Err(Unreadable::Malformed),
+    }
+}
+
+/// The place of a span in `snapshot`.
+fn place_of(snapshot: &Snapshot, span: Option<Range<usize>>) -> Result<Place, Unreadable> {
+    map_span(snapshot, span).map_err(|outside| Unreadable::SpanOutside {
+        span: outside.span,
+        len: outside.len,
+    })
+}
+
+/// A location, `operand>name#operand>...`. An error in the input itself has
+/// an error line, so its location `0` is not one.
+fn location_of(field: &str) -> Result<Location, Unreadable> {
+    let mut parts = field.split('>');
+    let operand = number(parts.next().unwrap_or_default())?;
+    let frames = parts
+        .map(|frame| {
+            let (name, operand) = frame.split_once('#').ok_or(Unreadable::Malformed)?;
+            if !is_operation(name) {
+                return Err(Unreadable::Malformed);
+            }
+            Ok(Frame {
+                name: name.to_string(),
+                operand: number(operand)?,
+            })
+        })
+        .collect::<Result<Vec<Frame>, Unreadable>>()?;
+    if operand == 0 && frames.is_empty() {
+        return Err(Unreadable::Malformed);
+    }
+    Ok(Location { operand, frames })
+}
+
+/// The kind of an error, by its name and the fields `limits`: the limit, the
+/// scope, the allowed value and the amount of a `ResourceLimit`.
+fn error_kind(name: &str, limits: [&str; 4]) -> Result<ErrorKind, Unreadable> {
+    if name == "ResourceLimit" {
+        let [limit, scope, allowed, amount] = limits;
+        return Ok(ErrorKind::ResourceLimit(limit_exceeded(
+            limit, scope, allowed, amount,
+        )?));
+    }
+    let kind = fault(name)?;
+    let known = !matches!(kind, ErrorKind::Other(_));
+    if known && limits != ["-"; 4] {
+        return Err(Unreadable::Malformed);
+    }
+    Ok(kind)
 }
 
 /// The kind of an error other than `ResourceLimit`, by its name.
@@ -134,6 +229,11 @@ fn fault(name: &str) -> Result<ErrorKind, Unreadable> {
         "NotPolynomial" => ErrorKind::NotPolynomial,
         "Unsupported" => ErrorKind::Unsupported,
         "Internal" => ErrorKind::Internal,
+        "OutsideDomain" => ErrorKind::OutsideDomain,
+        "VariableMismatch" => ErrorKind::VariableMismatch,
+        "InvalidInterval" => ErrorKind::InvalidInterval,
+        "ContradictoryAssumptions" => ErrorKind::ContradictoryAssumptions,
+        "InvalidBinding" => ErrorKind::InvalidBinding,
         other if is_name(other) => ErrorKind::Other(other.to_string()),
         _ => return Err(Unreadable::Malformed),
     })
@@ -211,6 +311,15 @@ fn is_display_text(text: &str) -> bool {
 /// and digits, not empty.
 fn is_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// Whether `name` is the name of an operation: a lowercase ASCII letter,
+/// then such letters, digits and hyphens.
+fn is_operation(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 /// Whether `name` is the name of a field of the limits, such as `max_work`.

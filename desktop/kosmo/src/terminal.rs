@@ -147,7 +147,9 @@ impl<B: JobBackend> Terminal<'_, B> {
             } => self.submit(operation, variable, expression)?,
             Command::History => {
                 for entry in self.pad.history() {
-                    write_line(self.output, &output::history_entry(entry))?;
+                    for line in output::history_entry(entry) {
+                        write_line(self.output, &line)?;
+                    }
                 }
             }
             Command::Quit => return Ok(Next::Quit),
@@ -158,7 +160,7 @@ impl<B: JobBackend> Terminal<'_, B> {
     }
 
     /// Enters `expression` through [`line_to_key_events`] and `HOST_KEY_MAP`
-    /// resolution, submits it on [`EVALUATE_SELECTION`] and writes its line,
+    /// resolution, submits it on [`EVALUATE_SELECTION`] and writes its lines,
     /// then clears the current line.
     fn submit(
         &mut self,
@@ -174,10 +176,14 @@ impl<B: JobBackend> Terminal<'_, B> {
             {
                 self.compute(operation, variable)
             }
-            Ok(_) => "internal error: terminal line produced no execute command".to_string(),
-            Err(not) => output::not_entered(not),
+            Ok(_) => {
+                vec!["internal error: terminal line produced no execute command".to_string()]
+            }
+            Err(not) => vec![output::not_entered(not)],
         };
-        write_line(self.output, &written)?;
+        for line in &written {
+            write_line(self.output, line)?;
+        }
         if self.pad.line().items().is_empty() {
             return Ok(());
         }
@@ -191,8 +197,8 @@ impl<B: JobBackend> Terminal<'_, B> {
     }
 
     /// Prepares the current line, runs its job to its terminal state and
-    /// gives the line to write for it.
-    fn compute(&mut self, operation: Operation, variable: &str) -> String {
+    /// gives the lines to write for it.
+    fn compute(&mut self, operation: Operation, variable: &str) -> Vec<String> {
         let prepared = self.pad.prepare(
             self.session,
             operation,
@@ -202,15 +208,15 @@ impl<B: JobBackend> Terminal<'_, B> {
         );
         let (submission, pending) = match prepared {
             Ok(prepared) => prepared,
-            Err(not) => return output::not_prepared(&not),
+            Err(not) => return vec![output::not_prepared(&not)],
         };
         let answer = self.layer.submit(submission);
         let id = match self.pad.accept(pending, answer) {
             Ok(id) => id,
-            Err(not) => return format!("internal error: {not}"),
+            Err(not) => return vec![format!("internal error: {not}")],
         };
         let Some(terminal) = self.layer.wait(id) else {
-            return output::undelivered(id);
+            return vec![output::undelivered(id)];
         };
         let freshness = match self.pad.deliver(&terminal).judgement {
             Judgement::Current => Freshness::Current,
@@ -218,7 +224,7 @@ impl<B: JobBackend> Terminal<'_, B> {
         };
         match self.pad.entry(id) {
             Some(entry) => output::outcome(entry, freshness),
-            None => format!("internal error: {id} has no entry in the history"),
+            None => vec![format!("internal error: {id} has no entry in the history")],
         }
     }
 }

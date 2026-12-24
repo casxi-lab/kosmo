@@ -113,6 +113,17 @@ pub enum MessageId {
     DialogOk,
     /// Modal dialog close button label (`dialog.close`).
     DialogClose,
+    /// Explanation of the error `OutsideDomain` (`error.outside_domain`).
+    ErrorOutsideDomain,
+    /// Explanation of the error `VariableMismatch` (`error.variable_mismatch`).
+    ErrorVariableMismatch,
+    /// Explanation of the error `InvalidInterval` (`error.invalid_interval`).
+    ErrorInvalidInterval,
+    /// Explanation of the error `ContradictoryAssumptions`
+    /// (`error.contradictory_assumptions`).
+    ErrorContradictoryAssumptions,
+    /// Explanation of the error `InvalidBinding` (`error.invalid_binding`).
+    ErrorInvalidBinding,
     /// Calculator context menu accessible name (`menu.calculator`).
     MenuCalculator,
     /// Clipboard menu title (`menu.clipboard`).
@@ -151,7 +162,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 46] = [
+    pub const ALL: [MessageId; 51] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -181,6 +192,11 @@ impl MessageId {
         MessageId::CmdReuseResult,
         MessageId::DialogOk,
         MessageId::DialogClose,
+        MessageId::ErrorOutsideDomain,
+        MessageId::ErrorVariableMismatch,
+        MessageId::ErrorInvalidInterval,
+        MessageId::ErrorContradictoryAssumptions,
+        MessageId::ErrorInvalidBinding,
         MessageId::MenuCalculator,
         MessageId::MenuClipboard,
         MessageId::MenuHistoryEntry,
@@ -232,6 +248,11 @@ impl MessageId {
             MessageId::CmdReuseResult => "cmd.reuse_result",
             MessageId::DialogOk => "dialog.ok",
             MessageId::DialogClose => "dialog.close",
+            MessageId::ErrorOutsideDomain => "error.outside_domain",
+            MessageId::ErrorVariableMismatch => "error.variable_mismatch",
+            MessageId::ErrorInvalidInterval => "error.invalid_interval",
+            MessageId::ErrorContradictoryAssumptions => "error.contradictory_assumptions",
+            MessageId::ErrorInvalidBinding => "error.invalid_binding",
             MessageId::MenuCalculator => "menu.calculator",
             MessageId::MenuClipboard => "menu.clipboard",
             MessageId::MenuHistoryEntry => "menu.history_entry",
@@ -946,7 +967,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 43] = [
+        let simple_expected: [(MessageId, &str, &str); 48] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1003,6 +1024,31 @@ mod tests {
             ),
             (MessageId::DialogOk, "OK", "OK"),
             (MessageId::DialogClose, "Close", "Schließen"),
+            (
+                MessageId::ErrorOutsideDomain,
+                "A function or the operation is not defined for this input",
+                "Eine Funktion oder die Operation ist für diese Eingabe nicht definiert",
+            ),
+            (
+                MessageId::ErrorVariableMismatch,
+                "The operands do not belong together, such as elements of two fields",
+                "Die Operanden passen nicht zusammen, etwa Elemente zweier Körper",
+            ),
+            (
+                MessageId::ErrorInvalidInterval,
+                "The operation cannot use this interval or width, for example because the ends are in the wrong order",
+                "Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind",
+            ),
+            (
+                MessageId::ErrorContradictoryAssumptions,
+                "The assumptions contradict each other",
+                "Die Annahmen widersprechen einander",
+            ),
+            (
+                MessageId::ErrorInvalidBinding,
+                "A name is given a value twice or cannot have one, or the value is not written as name = value",
+                "Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert",
+            ),
             (MessageId::MenuCalculator, "Calculator menu", "Rechnermenü"),
             (MessageId::MenuClipboard, "Clipboard", "Zwischenablage"),
             (

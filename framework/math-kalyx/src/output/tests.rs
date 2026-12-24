@@ -108,7 +108,7 @@ fn an_error_line_gives_its_kind_and_place() {
 
 /// The kinds that [`ErrorKind`] names other than `ResourceLimit`, which have
 /// no limit, by their names.
-fn kinds_without_a_limit() -> [(&'static str, ErrorKind); 9] {
+fn kinds_without_a_limit() -> [(&'static str, ErrorKind); 14] {
     [
         ("Cancelled", ErrorKind::Cancelled),
         ("DeadlineExceeded", ErrorKind::DeadlineExceeded),
@@ -119,6 +119,14 @@ fn kinds_without_a_limit() -> [(&'static str, ErrorKind); 9] {
         ("NotPolynomial", ErrorKind::NotPolynomial),
         ("Unsupported", ErrorKind::Unsupported),
         ("Internal", ErrorKind::Internal),
+        ("OutsideDomain", ErrorKind::OutsideDomain),
+        ("VariableMismatch", ErrorKind::VariableMismatch),
+        ("InvalidInterval", ErrorKind::InvalidInterval),
+        (
+            "ContradictoryAssumptions",
+            ErrorKind::ContradictoryAssumptions,
+        ),
+        ("InvalidBinding", ErrorKind::InvalidBinding),
     ]
 }
 
@@ -384,10 +392,12 @@ fn an_unreadable_line_keeps_the_versions_of_the_request() {
 #[test]
 fn no_cut_or_changed_line_panics() {
     let (versions, snapshot) = request();
-    let lines: [&[u8]; 3] = [
+    let lines: [&[u8]; 5] = [
         b"error\t1\t2\t3\tResourceLimit\t0..3\tParameter(a\\x7f)\tValue\t7\tRequired(8)\tm\n",
         b"value\t1\t2\t3\t-2/3 + t^2\n",
         b"state\t1\t2\t3\tIterationLimit\n",
+        b"answer\t1\t2\t3\tfunction-value\tlog(x)\tx != 0\tx: real\n",
+        b"error-at\t1\t2\t3\tSyntax\t0..3\t-\t-\t-\t-\tm\t0>ineq#0>eq#12\n",
     ];
     let replacements = [
         b'\t', b'\n', b'\\', b'(', b')', b'.', b'0', b'9', b'-', 0x80, 0xff,

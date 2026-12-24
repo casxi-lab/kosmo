@@ -28,6 +28,11 @@ cmd.reuse_input = Reuse Input
 cmd.reuse_result = Reuse Result
 dialog.ok = OK
 dialog.close = Close
+error.outside_domain = A function or the operation is not defined for this input
+error.variable_mismatch = The operands do not belong together, such as elements of two fields
+error.invalid_interval = The operation cannot use this interval or width, for example because the ends are in the wrong order
+error.contradictory_assumptions = The assumptions contradict each other
+error.invalid_binding = A name is given a value twice or cannot have one, or the value is not written as name = value
 menu.calculator = Calculator menu
 menu.clipboard = Clipboard
 menu.history_entry = History Entry

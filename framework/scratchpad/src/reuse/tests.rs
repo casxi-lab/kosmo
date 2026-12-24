@@ -3,10 +3,11 @@ use std::ops::Range;
 use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{JobId, OutcomeKind, StopReason, TerminalState};
 use kosmo_math_kalyx::{NotReusable, convert};
+use kosmo_math_model::display::ValueKind;
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_math_model::{Item, MAX_ITEMS, Rejected};
 
-use crate::test_jobs::{Checked, Jobs, report, value};
+use crate::test_jobs::{Checked, Jobs, answer, report, tagged, value};
 use crate::{NotReused, Part, Scratchpad};
 
 /// A Scratchpad with one delivered entry: the line `line`, whose job is
@@ -59,6 +60,94 @@ fn a_result_without_a_value_is_not_reused_and_says_why() -> Checked {
     assert_eq!(
         refused(&mut exhausted, exhausted_id, Part::Result, 0..1)?,
         NotReused::NoLine(TerminalState::ResourceExhausted)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_kind_of_a_value_decides_whether_it_is_reused() -> Checked {
+    let mut jobs = Jobs::new()?;
+    // Each value has the text `2`, which every line can hold.
+    let mut reused = Vec::new();
+    for kind in ValueKind::ALL {
+        if kind == ValueKind::Term {
+            continue;
+        }
+        let (mut pad, id) = delivered(&mut jobs, "1", |versions| {
+            answer(versions, &format!("{}\t2\t-\t-", kind.name()))
+        })?;
+        if kind.is_input() {
+            pad.reuse(id, Part::Result, 0..1)?;
+            assert_eq!(convert(&pad.line().snapshot())?, "12");
+            reused.push(kind);
+        } else {
+            let reason = refused(&mut pad, id, Part::Result, 0..1)?;
+            assert_eq!(reason, NotReused::NotInput(kind));
+            assert_eq!(
+                reason.to_string(),
+                format!("a value of the kind {} is not an input", kind.name())
+            );
+        }
+    }
+    assert_eq!(
+        reused,
+        [
+            ValueKind::FunctionValue,
+            ValueKind::RealAlgebraic,
+            ValueKind::ComplexAlgebraic
+        ]
+    );
+
+    // An algebraic number is written as a call of two arguments.
+    for (kind, text) in [
+        ("real-algebraic", "root(-2 + x^2, 1)"),
+        ("complex-algebraic", "croot(3 - 2*x + x^2, 1)"),
+    ] {
+        let (mut root, id) = delivered(&mut jobs, "1", |versions| {
+            answer(versions, &format!("{kind}\t{text}\t-\t-"))
+        })?;
+        root.clear()?;
+        root.reuse(id, Part::Result, 0..text.len())?;
+        assert_eq!(convert(&root.line().snapshot())?, text);
+    }
+
+    // The kind alone is not enough: the text must read as a complete line.
+    let (mut open, id) = delivered(&mut jobs, "1", |versions| {
+        answer(versions, "real-algebraic\troot(-2 + x^2)\t-\t-")
+    })?;
+    assert!(matches!(
+        refused(&mut open, id, Part::Result, 0..1)?,
+        NotReused::NotReadBack(NotReusable::NotComplete(_))
+    ));
+
+    // An error inside the request is an error too.
+    let (mut inside, id) = delivered(&mut jobs, "1", |versions| {
+        let fields = "OutsideDomain\t0..1\t-\t-\t-\t-\tm\t0>ineq#0";
+        Plan::new().request(tagged("error-at", OutcomeKind::Fault, versions, fields))
+    })?;
+    assert_eq!(
+        refused(&mut inside, id, Part::Result, 0..1)?,
+        NotReused::Error
+    );
+    Ok(())
+}
+
+#[test]
+fn a_condition_does_not_come_along_with_the_text_of_a_value() -> Checked {
+    let mut jobs = Jobs::new()?;
+    // The value 0 holds only where the logarithm is defined.
+    let (mut pad, id) = delivered(&mut jobs, "log(x-1)*0", |versions| {
+        answer(versions, "function-value\t0\t-1 + x != 0\tx: real")
+    })?;
+    pad.clear()?;
+    pad.reuse(id, Part::Result, 0..1)?;
+    assert_eq!(convert(&pad.line().snapshot())?, "0");
+    // The entry still has it.
+    let item = pad.entry(id).and_then(|entry| entry.outcome()?.item());
+    let copied = item.and_then(|item| item.content.copied_text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("0\ncondition: -1 + x != 0\nassumptions: x: real")
     );
     Ok(())
 }

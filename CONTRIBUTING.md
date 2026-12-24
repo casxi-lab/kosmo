@@ -1810,7 +1810,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::restore` | `EditBuffer::restore`, restoring a line's content, cursor and selection for undo and redo |
   | `kosmo-math-model::completeness` | `EditBuffer::completeness` and `Snapshot::completeness`, parsing a line to find its holes or its invalid part |
   | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
-  | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering a display item as one line of text |
+  | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering the first line of a display item, with the value, the state or the error |
   | `kosmo-math-kalyx::convert` | `convert`, converting a complete line into linear text for kalyx |
   | `kosmo-math-kalyx::map_span` | `map_span`, mapping the span of a kalyx error back into the line |
   | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |

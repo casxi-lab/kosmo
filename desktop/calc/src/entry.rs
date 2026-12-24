@@ -16,10 +16,12 @@ use kosmo_sdk::kosmo_scratchpad::Entry;
 /// of one display list together.
 pub const MAX_SHOWN_ENTRIES: usize = 8;
 
-/// The most bytes of the text of an entry before it is escaped. A longer
-/// text keeps its longest beginning that ends on a UTF-8 character
-/// boundary within that many bytes, followed by ` ... (L bytes)` with its
-/// length `L`, as the result view bounds the text of its result.
+/// The most bytes of the text of an entry before it is escaped. The texts
+/// of the condition and the assumptions of its result take at most half of
+/// them, and its first line takes the rest. A longer text keeps its longest
+/// beginning that ends on a UTF-8 character boundary within its part,
+/// followed by ` ... (L bytes)` with its length `L`, as the result view
+/// bounds the texts of its result.
 ///
 /// The bound is 896 bytes so that the largest frame fits one display
 /// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
@@ -40,9 +42,10 @@ pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(JobId, String)> {
         .collect()
 }
 
-/// The text of `entry` in the history list:
-/// `job <n>: <operation> <input> => <outcome>`, cut to
-/// [`MAX_ENTRY_BYTES`] and escaped.
+/// The text of `entry` in the history list: the line
+/// `job <n>: <operation> <input> => <outcome>`, then the lines of the
+/// condition and the assumptions of its result, cut to
+/// [`MAX_ENTRY_BYTES`] together, each escaped and separated by line feeds.
 fn text(entry: &Entry) -> String {
     let input: String = entry
         .input()
@@ -57,13 +60,22 @@ fn text(entry: &Entry) -> String {
         Operation::Eval => "eval".to_string(),
         operation => format!("{} {}", operation.name(), entry.variable()),
     };
-    let full = format!("{}: {operation} {input} => {}", entry.id(), outcome(entry));
-    escape(&cut(&full, MAX_ENTRY_BYTES))
+    let first = format!("{}: {operation} {input} => {}", entry.id(), outcome(entry));
+    let details = shown_item(entry).map_or_else(Vec::new, |item| {
+        item.details_within(Freshness::Current, MAX_ENTRY_BYTES / 2)
+    });
+    let left = MAX_ENTRY_BYTES.saturating_sub(details.iter().map(String::len).sum());
+    let mut text = escape(&cut(&first, left));
+    for line in &details {
+        text.push('\n');
+        text.push_str(&escape(line));
+    }
+    text
 }
 
 /// The outcome of `entry`, as the result of its own versions, written as
-/// the history of the line-mode terminal of `kosmo` writes it: the
-/// rendering of its result; for a job that ended without one,
+/// the history of the line-mode terminal of `kosmo` writes it: the first
+/// line of its result; for a job that ended without one,
 /// `internal error (source S, settings T): ` with its versions and the
 /// reason, by its terminal state; or `pending` before its job has ended.
 fn outcome(entry: &Entry) -> String {

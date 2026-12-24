@@ -13,8 +13,9 @@ The text runs with kalyx as a job of the job layer `kosmo-jobs`, on the kalyx
 runner of this crate, as the [job layer](../framework/job-layer.md)
 describes. The function
 `read_output_line` of this crate reads an output line of kalyx into the
-display model of `kosmo-math-model`, which renders each result as one line
-of text; the documentation of both crates states the rules. The design rules
+display model of `kosmo-math-model`, which writes each result as one to three
+lines of text: [what a result shows](#what-a-result-shows) lists what it can
+be, and the documentation of both crates states the rules. The design rules
 are in [formula conversion](../../architecture.md#formula-conversion) and
 [holes and completeness](../../architecture.md#holes-and-completeness) in
 the architecture.
@@ -162,13 +163,127 @@ nor whether two bindings have the same name: kalyx reports both. A request has
 the source version of its input. The operands belong to that request alone and
 have no version of their own in it.
 
+## What a result shows
+
+kalyx 0.2.0 writes the outcome of a job as one output line of one of five
+kinds. kosmo reads the line and shows the result as lines of text:
+
+```text
+function-value (source 1, settings 0): log(x)
+condition (source 1, settings 0): x != 0
+```
+
+The first line has the value, the state or the error. A condition under
+which a value holds has a line of its own, and so have the assumptions that
+the value was computed under. The line-mode terminal writes all of them, also
+in its history; the calculator shows all of them, in the result and in the
+history, and a copy of a value takes its condition and its assumptions along.
+
+A line that is not written as one of the five kinds, for example with a field
+more or fewer, is shown as an internal error that says why. It is never left
+out, and never shown as a result.
+
+The tables below name everything that a line can hold as kalyx names it. The
+last column of each names the test that checks the row, in
+`framework/math-kalyx/tests/` or, for `result_view.rs`, in
+`framework/math-controls/tests/`.
+
+### Output lines
+
+| Line | Fields | Shown as | Checked by |
+| --- | --- | --- | --- |
+| `value` | 5 | `value` and the text of an expression | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+| `state` | 5 | `state` and the name of a mathematical state, such as `NotApplicable` | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+| `error` | 11 | `error`, the kind of the error and its place in the line that you typed | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+| `answer` | 8 | the kind of the value and its text, then its condition and its assumptions | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+| `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+
+The text of an error ends with its place. In the line that you typed that is
+` at items a..b`, ` at position i` or ` on the whole line`. When a request has
+other texts beside the line, or runs another calculation inside itself, a
+location follows, as in these two:
+
+```text
+OutsideDomain at items 0..6 (location 0>ineq#0)
+ContradictoryAssumptions at bytes 13..24 (location 1)
+```
+
+The first number of a location says which text the error is in: `0` is the
+line, `1` the first text after it, and so on. ` at bytes a..b` counts in such
+another text. `>ineq#0` adds that the error is in the first text of the
+calculation `ineq` inside the request.
+
+### Display items
+
+| Item | Shown | Checked by |
+| --- | --- | --- |
+| `condition` | when the value has a condition other than `-` and `true`, which say nothing | `output_lines.rs`: `a_condition_and_assumptions_are_lines_of_their_own` |
+| `assumptions` | when the value has assumptions other than `-` | `output_lines.rs`: `a_condition_and_assumptions_are_lines_of_their_own` |
+
+Several conditions are one text, as in `and(x != 0, y != 0)`. A condition is
+what kalyx states: a function such as `log` or `tan` adds one, and so does a
+factor that cancels. A power with a negative exponent that stays in the value
+adds none, so the value `x^(-1)` of `1/x` comes without a condition.
+
+### Value kinds
+
+A value of seven of the 23 kinds is text that kalyx reads back: the third
+column names the start symbol of kalyx's grammar that reads it. The other 16
+kinds can only be viewed and copied.
+
+| Kind | Value | Read back from | Checked by |
+| --- | --- | --- | --- |
+| `term` | an expression | `input` | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
+| `divrem` | a quotient and a remainder | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `gcdex` | a greatest common divisor and the two factors that give it | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `squarefree` | a factorization into squarefree parts | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `roots` | real roots with their multiplicities | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `root-count` | the number of real roots | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `function-value` | an expression, with the condition under which it equals the input | `input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `factorization` | a factorization into irreducible factors | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `partial-fractions` | a partial fraction decomposition | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `rational-function` | a quotient of two polynomials | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `query` | the answer to a question, and what it rests on | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `multivariate-ring` | a ring of polynomials in several variables | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `multivariate-polynomial` | a polynomial in several variables | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `multivariate-division` | the quotients and the remainder of a division by several polynomials | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `multivariate-factorization` | a factorization of a polynomial in several variables | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `series` | the beginning of a power series | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `real-algebraic` | a real algebraic number | `input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `complex-algebraic` | a complex algebraic number | `input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `complex-roots` | complex roots with their multiplicities | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `real-set` | a set of real numbers | `set_input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `relation` | the solutions of an inequality or a system, and what is left unsolved | view and copy only | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `number-field` | a number field | `field_input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+| `field-element` | an element of a number field | `element_input` | `output_lines.rs`: `every_kind_of_value_is_read_by_its_name` |
+
+### Error kinds with an explanation
+
+The calculator shows a line of explanation below an error of these kinds, in
+the language of its interface. The line-mode terminal, whose texts are not
+translated, shows the name of the kind alone, as both do for every other kind.
+
+| Kind | English | German | Checked by |
+| --- | --- | --- | --- |
+| `OutsideDomain` | A function or the operation is not defined for this input | Eine Funktion oder die Operation ist für diese Eingabe nicht definiert | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
+| `VariableMismatch` | The operands do not belong together, such as elements of two fields | Die Operanden passen nicht zusammen, etwa Elemente zweier Körper | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
+| `InvalidInterval` | The operation cannot use this interval or width, for example because the ends are in the wrong order | Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
+| `ContradictoryAssumptions` | The assumptions contradict each other | Die Annahmen widersprechen einander | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
+| `InvalidBinding` | A name is given a value twice or cannot have one, or the value is not written as name = value | Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert | `result_view.rs`: `each_error_with_an_explanation_shows_it_in_both_languages` |
+
 ## Reading back
+
+A copy of a value can be put back into a line when its kind is read from the
+start symbol `input`: `term`, `function-value`, `real-algebraic` and
+`complex-algebraic`. The kind decides, not the text, so a factorization is
+never put back although its text could be read. Only the text of the value is
+put back: a condition or an assumption of the value does not come along.
 
 The display text of a value is read back by typing it into a new line as one
 insertion. When that line is complete, its snapshot is returned, and a copy
 of it can be inserted into the line you are editing, with brackets where
 fragment insertion adds them. Its linear text is the display text itself, and
-kalyx 0.2.0 reads it as the same term.
+kalyx 0.2.0 reads it as the same value.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text
@@ -401,12 +516,38 @@ are in `xtask/src/layout/tests.rs`.
 16. A request whose texts have exactly 65,536 bytes together is computed, and
     one with a byte more is a resource limit. Test: `tests/job_requests.rs`:
     `the_texts_of_a_request_have_the_limit_of_its_input_together`.
+17. Each of the five kinds of output lines is read, and a line with a field
+    more or fewer, of another kind, with a kind of value that is not in the
+    table or with a byte that is not UTF-8 is an internal error. Of 10,000
+    random lines and 10,000 damaged ones, none stops the reader, and each
+    that reads as a result has the fields of its kind. Tests:
+    `tests/output_lines.rs`:
+    `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not`,
+    `a_line_of_another_kind_or_not_utf8_is_an_internal_error`,
+    `every_kind_of_value_is_read_by_its_name`,
+    `random_and_damaged_lines_never_pass_for_a_result`.
+18. A condition and assumptions are lines of their own, and only `-`, and
+    `true` for a condition, are left out. Tests: `tests/output_lines.rs`:
+    `a_condition_and_assumptions_are_lines_of_their_own`,
+    `only_what_says_nothing_is_left_out`.
+19. The five kinds of errors that kalyx 0.2.0 added have names, and an error
+    in an operand or in a calculation inside the job says where it is. It is
+    placed in the line only when the text that it is about is the line.
+    Tests: `tests/output_lines.rs`:
+    `the_kinds_of_errors_that_kalyx_added_have_names`,
+    `an_error_inside_a_request_says_where_it_is`.
+20. The tables of [what a result shows](#what-a-result-shows) are those of
+    the display model and of the message catalogs, row by row, and each test
+    that they name exists. Tests: `tests/output_lines.rs`:
+    `the_tables_of_the_documentation_are_what_the_reader_reads`;
+    `framework/math-controls/tests/result_view.rs`:
+    `the_table_of_explained_errors_is_that_of_the_catalogs`.
 
-The random lines start from a fixed seed: 1,000 complete lines written from
-the grammar, with numbers that start or end with a point, spaces, calls and
-reserved names, and 1,000 incomplete lines made from such lines by deleting,
-inserting or cutting off characters. The constant `LINES` in
-`tests/random_lines.rs` sets the number of cases. The lines of
+The random lines of `tests/random_lines.rs` start from a fixed seed: 1,000
+complete lines written from the grammar, with numbers that start or end with a
+point, spaces, calls and reserved names, and 1,000 incomplete lines made from
+such lines by deleting, inserting or cutting off characters. The constant
+`LINES` in that file sets the number of cases. The lines of
 `tests/typed_lines.rs` have every function, operator, comparison and binding
 too: 10,000 lines that are submitted, and 9,000 with one or two characters
 changed, of which those with a number that starts or ends with a point are left
