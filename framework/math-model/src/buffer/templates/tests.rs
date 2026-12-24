@@ -163,6 +163,47 @@ fn the_arrow_keys_of_the_table() {
 }
 
 #[test]
+fn a_selection_of_the_table_can_be_copied_alone() {
+    let actions = ["select all", "extend left", "extend right"];
+    let mut copied = 0;
+    for [case, _, _, after, _] in actions.into_iter().flat_map(rows) {
+        let line = buffer(after);
+        let Some(selection) = line.selection() else {
+            continue;
+        };
+        let mut alone = EditBuffer::new();
+        let copy = alone.insert_fragment(&line.snapshot(), selection.fragment());
+        copy.unwrap();
+        // Both ends stand in one block, so a whole formula is between them.
+        let selected = after.split(['#', '@']).nth(1).unwrap();
+        assert_eq!(written(&alone), format!("{selected}@"), "{case}");
+        copied += 1;
+    }
+    assert_eq!(copied, 17);
+}
+
+#[test]
+fn the_first_hole_is_that_of_the_start_symbol() {
+    for (before, start, expected) in [
+        // The first one and not the nearest, in a line that is invalid too.
+        ("1+{|}+@", Start::Input, Some("1+{@|}+")),
+        ("+{|2}@", Start::Input, Some("@+{|2}")),
+        ("@1)+", Start::Input, Some("1)+@")),
+        // `x+1` is a complete input, but a condition needs a comparison.
+        ("@x+1", Start::Condition, Some("x+1@")),
+        ("@x+1", Start::Input, None),
+        // Without a hole the selection stays.
+        ("#x@+1", Start::Input, None),
+        ("1+#2@", Start::Input, None),
+        ("#1@+", Start::Input, Some("1+@")),
+    ] {
+        let mut line = buffer(before);
+        assert_eq!(line.move_to_first_hole(start), expected.is_some());
+        assert_eq!(written(&line), expected.unwrap_or(before), "{before}");
+    }
+}
+
+#[test]
 fn formulas_are_typed_key_by_key() {
     // `>` is the right arrow key.
     for (keys, formula) in [

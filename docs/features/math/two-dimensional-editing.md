@@ -6,8 +6,9 @@ like the line itself, so formulas nest. There are two kinds now, the fraction
 and the superscript; roots, absolute values and piecewise functions come later.
 
 This page covers what the library does with a formula that has templates: how
-it is stored and read, how it is typed and taken apart, how it is written as a
-line of characters, and how such a line is read back into templates. The
+it is stored and read, how it is typed and taken apart, how the cursor and the
+selection move in it, how it is written as a line of characters, and how such a
+line is read back into templates. The
 calculator does not type in two dimensions yet: there `/` and `^` insert
 characters, and a line gets a template only as a copy from another formula. The
 controls and the calculator show and copy it as its [linear text](#linear-text).
@@ -81,9 +82,6 @@ completeness, which has to be compared on its own.
 `EditBuffer::type_char` types a character as a formula is edited in two
 dimensions. `insert_char` stays the way to insert `/` and `^` as characters. The
 cursor can stand in the line or in any slot, and all operations work there.
-`move_left` and `move_right` go through every position in reading order: from a
-place before a template into its first slot, from the end of a slot to the next
-one, and from the last to behind the template.
 
 | Typed | Result |
 | --- | --- |
@@ -139,6 +137,35 @@ formula. At the start and the end of a slot they take the template apart:
   with `UnpairedBracket` and changes nothing. A bracket in a template inside the
   slot does not matter.
 - Deleting a selection deletes its templates with all that their slots hold.
+
+## Moving and selecting
+
+`move_left` and `move_right` go through every position in reading order: from a
+place before a template into its first slot, from the end of a slot to the next
+one, and from the last to behind the template.
+
+`move_to_next_hole` goes to the nearest hole after the cursor in reading order,
+in whichever block it is, and `move_to_previous_hole` to the nearest before it.
+A hole at the cursor does not count, and neither goes on from the other end of
+the line. `move_to_first_hole` goes to the first hole that the line has when it
+is read from the start symbol that you give it. All three end the selection,
+also work in an invalid line, and answer `false` when there is no such hole;
+then nothing changes, and the selection stays too.
+
+A selection always lies in one block, so it can be copied and inserted as it
+is. `extend_left` and `extend_right` move its active end by these rules:
+
+- A template is selected as a whole. The active end never goes into a slot.
+- At the end of a slot `extend_right` selects the whole template in the block
+  around it, with the anchor before it, and at the start of a slot `extend_left`
+  does so with the anchor behind it. Going the other way then shrinks the
+  selection in that block and does not lead back into the slot.
+- A selection with a superscript has its base too: with the cursor between `12`
+  and its superscript, `extend_right` selects both. The anchor moves to the left
+  for that when it has to. When the left end is the active one and leaves the
+  base, it leaves the superscript as well; from the right the selection can
+  shrink to the base alone. A superscript without a base is selected alone.
+- `select_all` selects the line with all that it holds, wherever the cursor is.
 
 ## Linear text
 
@@ -218,8 +245,9 @@ in which each division is a fraction and each power a superscript:
   outside the [character set](one-line-editing.md#the-line) or nests too deep is
   rejected.
 
-No command uses this function yet: the text of a paste or a reused value still
-goes in as characters.
+[Reading a value back](formula-conversion.md#reading-back) with templates uses
+this function. No command of the calculator does yet: the text of a paste or a
+reused value still goes in as characters.
 
 ## Limits
 
@@ -228,8 +256,6 @@ goes in as characters.
   blocks: each adds a level for what it encloses. So $\frac{1}{2}$ has the depth
   1, and `(1+` before a fraction with the numerator `-2` the depth 3. Exponents
   that are written as characters add none.
-- `extend_left` and `extend_right` select within one block and stop at its ends.
-  Selecting out of a slot is planned.
 - The formula control draws a line with templates as its linear text, on one
   line. Drawing it in two dimensions is planned.
 
@@ -240,8 +266,7 @@ tests in the `tests` modules under `src/`, named here with their module, and the
 integration tests in `tests/`. Many of them read
 `tests/data/template-cases.tsv`, a table of what each operation makes of a
 formula at each place, which its
-[README](../../../framework/math-model/tests/data/README.md) describes. No test
-reads its rows for operations that are planned.
+[README](../../../framework/math-model/tests/data/README.md) describes.
 
 1. Each kind has one row with its slots, their reading order, its key, its
    operation and what goes back, and the columns agree. Tests:
@@ -327,6 +352,17 @@ reads its rows for operations that are planned.
     inside. Tests:
     `buffer::templates::tests::what_a_template_leaves_reads_as_before`,
     `buffer::templates::tests::templates_inside_keep_their_identities`.
-14. The arrow keys pass every position once, in either direction. Tests:
+14. The arrow keys pass every position once, in either direction: in each
+    formula of the table of cases and in the 2,906 of requirement 9, whose
+    blocks have 28,762 positions together. Tests:
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
-    `buffer::templates::tests::the_cursor_passes_every_position_once`.
+    `buffer::templates::tests::the_cursor_passes_every_position_once`;
+    `tests/templates.rs`:
+    `the_arrow_keys_pass_every_position_of_every_small_formula`.
+15. Extending a selection, selecting the line and going from hole to hole do
+    what the 29 rows of the table for them say, and none of them changes the
+    formula or its version. Inserted into an empty line, each selection that
+    comes of these rows is what was selected. Tests:
+    `buffer::templates::tests::the_arrow_keys_of_the_table`,
+    `buffer::templates::tests::a_selection_of_the_table_can_be_copied_alone`,
+    `buffer::templates::tests::the_first_hole_is_that_of_the_start_symbol`.

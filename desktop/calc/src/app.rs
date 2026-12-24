@@ -519,7 +519,7 @@ impl ActiveDialog {
 /// - Execute prepares the line with the operation, kosmo's default limits and
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
-///   holes;
+///   holes. The cursor goes to the first hole of an incomplete line;
 /// - the receipt of a submission hands the job's identity, or the refusal,
 ///   to the Scratchpad, which adds an entry for an accepted one;
 /// - Cancel cancels the latest accepted submission while its job has not
@@ -531,7 +531,7 @@ impl ActiveDialog {
 ///   shows. A job without a result, such as a cancelled one, goes only to
 ///   its entry. Neither changes the line or its cursor;
 /// - a command that the menus and the command palette show disabled does
-///   nothing, also when its key is pressed.
+///   not run, also when its key is pressed.
 pub struct Calculator<B> {
     pad: Scratchpad,
     slot: ResultSlot<DisplayItem, JobId>,

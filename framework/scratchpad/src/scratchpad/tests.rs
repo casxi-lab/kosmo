@@ -130,6 +130,35 @@ fn editing_operations_reach_the_current_line_as_they_are() -> Checked {
 }
 
 #[test]
+fn going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves() -> Checked {
+    let typed = |text| -> Checked<Scratchpad> {
+        let mut pad = Scratchpad::new();
+        pad.insert_text_at(text, MonoTime::ZERO)?;
+        pad.insert_char_at('+', MonoTime::ZERO)?;
+        Ok(pad)
+    };
+    // The cursor is at the only hole already.
+    let mut pad = typed("1")?;
+    assert!(pad.move_to_first_hole());
+    assert!(pad.is_undo_group_open());
+    assert_eq!(pad.line().cursor().index, 2);
+
+    let mut pad = typed("1+*2")?;
+    assert!(pad.is_undo_group_open());
+    assert!(pad.move_to_first_hole());
+    assert!(!pad.is_undo_group_open());
+    assert_eq!(pad.line().cursor().index, 2);
+
+    // Without a hole nothing changes.
+    let mut pad = Scratchpad::new();
+    pad.insert_char_at('1', MonoTime::ZERO)?;
+    assert!(!pad.move_to_first_hole());
+    assert!(pad.is_undo_group_open());
+    assert_eq!(pad.line().cursor().index, 1);
+    Ok(())
+}
+
+#[test]
 fn preparing_changes_neither_the_line_nor_its_version() -> Checked {
     let jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();

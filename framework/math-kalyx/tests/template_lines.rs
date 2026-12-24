@@ -12,8 +12,8 @@ use kosmo_math_kalyx::{
 };
 use kosmo_math_model::display::ValueKind;
 use kosmo_math_model::{
-    Completeness, EditBuffer, Fragment, Item, NodeId, OperationTree, Rejected, Snapshot, Start,
-    TemplateKind, parse,
+    Completeness, EditBuffer, Fragment, Item, Items, NodeId, OperationTree, Rejected, Snapshot,
+    Start, TemplateKind, parse,
 };
 use support::random::SplitMix64;
 use support::{Checked, eval_line, line, span_field};
@@ -229,6 +229,18 @@ fn type_operand(line: &mut EditBuffer, random: &mut SplitMix64, depth: usize) ->
     Ok(())
 }
 
+/// How many items all blocks of a formula have together.
+fn count(formula: &Items<'_>) -> usize {
+    let slots = formula.items().iter().map(|item| match *item {
+        Item::Template(template, _) => {
+            let slots = formula.slots(template);
+            slots.map(|slot| count(&slot)).sum::<usize>()
+        }
+        _ => 0,
+    });
+    formula.items().len() + slots.sum::<usize>()
+}
+
 #[test]
 fn random_formulas_keep_their_operations_in_the_converted_text() -> Checked {
     let mut random = SplitMix64::new(0x6b6f_736d_6f5f_3034);
@@ -245,6 +257,7 @@ fn random_formulas_keep_their_operations_in_the_converted_text() -> Checked {
             Err(other) => return Err(other.into()),
         };
         lines += 1;
+        assert!(text.len() <= 7 * count(&snapshot.content()), "{text}");
         let back = tree(&text, Start::Input)?;
         assert_eq!(back.completeness(), Completeness::Complete, "{text}");
         assert!(read.same_operations(&back), "{text}");

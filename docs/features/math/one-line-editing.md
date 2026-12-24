@@ -88,7 +88,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 The table is about a line of characters. In a line with templates the cursor can
 stand in a slot, and the operations work in the block of the cursor;
 [two-dimensional editing](two-dimensional-editing.md#deleting) describes what
-deleting and moving do at a template.
+deleting, moving and selecting do at a template.
 
 | Operation | What it does |
 | --- | --- |
@@ -99,6 +99,8 @@ deleting and moving do at a template.
 | `move_left()`, `move_right()` | Move the cursor one item; with a selection, to its start or end instead, ending the selection |
 | `move_to_start()`, `move_to_end()` | Move the cursor to the start or end of the line and end the selection |
 | `extend_left()`, `extend_right()` | Move the active end one item, starting a selection at the cursor when there is none; at the line's end in that direction nothing changes, and coming back to the anchor ends the selection |
+| `move_to_next_hole()`, `move_to_previous_hole()` | Move the cursor to the nearest [hole](#holes) after or before it and end the selection; without one nothing changes |
+| `move_to_first_hole(start)` | Moves the cursor to the first hole that the line has when it is read from `start` and ends the selection; without one nothing changes |
 | `select_all()` | Puts the anchor at the start of the line and the cursor at its end; an empty line has no selection |
 | `clear()` | Empties the line and puts the cursor at its start |
 | `insert_fragment(snapshot, fragment)` | Inserts a copy of a fragment of a snapshot, replacing the selection, in brackets where it needs them |

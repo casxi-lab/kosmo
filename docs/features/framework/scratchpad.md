@@ -89,13 +89,15 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   Scratchpad's content-mutating operations (`insert_char`, `insert_text`,
   `delete_backward`, `delete_forward` and `clear`, plus their `*_at(..., time)`
   variants taking an injected `MonoTime`) and cursor/selection moves
-  (`move_left`, `move_right`, `move_to_start`, `move_to_end`, `extend_left`,
+  (`move_left`, `move_right`, `move_to_start`, `move_to_end`,
+  `move_to_first_hole`, which reads the line as an input, `extend_left`,
   `extend_right` and `select_all`) pass each edit on to it unchanged, with the
   results that
   [one-line editing](../math/one-line-editing.md#editing-operations)
   describes. Fragments come into the line only through reuse (`reuse` /
   `reuse_at`). Cursor and selection moves, `close_undo_group()`, selection
-  replacements and atomic edits close the active undo grouping window.
+  replacements and atomic edits close the active undo grouping window;
+  `move_to_first_hole` does so only when something moves.
 - `undo()` and `redo()` step the local undo stack and return
   `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `with_undo_capacity`,
   `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity` and
