@@ -1816,7 +1816,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest local edit of the current line |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the latest undone edit of the current line |
   | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), copying the input or the result of a history entry into the current line |
-  | `kosmo-scratchpad::prepare` | `Scratchpad::prepare`, the first step of a submission, which converts the current line into a job |
+  | `kosmo-scratchpad::prepare` | `Scratchpad::prepare_with_operands`, which `Scratchpad::prepare` calls: the first step of a submission, which converts the current line and the operands beside it into a job |
   | `kosmo-scratchpad::accept` | `Scratchpad::accept`, the second step of a submission, which takes the job layer's answer |
   | `kosmo-scratchpad::deliver` | `Scratchpad::deliver`, the delivery of a job's terminal state into its history entry |
   | `kosmo-jobs::open_session` | `JobLayer::open_session`, opening a session for a submitter |

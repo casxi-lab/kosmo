@@ -534,3 +534,50 @@ fn reasons_name_what_was_not_accepted() -> Checked {
     );
     Ok(())
 }
+
+#[test]
+fn operands_are_prepared_from_lines_of_their_own() -> Checked {
+    let jobs = Jobs::new()?;
+    let operand = |text: &str| -> Checked<Snapshot> {
+        let mut line = EditBuffer::new();
+        line.insert_text(text)?;
+        Ok(line.snapshot())
+    };
+    let mut pad = Scratchpad::new();
+    pad.insert_text("x+y")?;
+    let prepare = |pad: &Scratchpad, operands| {
+        let limits = Limits::new();
+        pad.prepare_with_operands(jobs.session, Operation::Subs, "", operands, limits, None)
+    };
+    let bindings = vec![
+        (OperandRole::Binding, operand("x = .5")?),
+        (OperandRole::Binding, operand("y = x")?),
+    ];
+    let (submission, pending) = prepare(&pad, bindings.clone())?;
+    let texts: Vec<&str> = submission.requests()[0]
+        .operands()
+        .iter()
+        .map(|operand| operand.text())
+        .collect();
+    assert_eq!(texts, ["x = 0.5", "y = x"]);
+    assert_eq!(pending.lines().operands(), bindings);
+    assert_eq!(pending.input(), &pad.line().snapshot());
+    assert_eq!(pending.versions(), pad.versions());
+
+    // The first operand that is not complete is named by its number.
+    let incomplete = vec![
+        (OperandRole::Binding, operand("x = 1")?),
+        (OperandRole::Binding, operand("y")?),
+    ];
+    let Err(NotPrepared::Operand(line)) = prepare(&pad, incomplete.clone()) else {
+        return Err("an incomplete operand was prepared".into());
+    };
+    assert_eq!(line.operand, 2);
+    // The current line comes first.
+    pad.insert_char('+')?;
+    assert!(matches!(
+        prepare(&pad, incomplete),
+        Err(NotPrepared::NotConverted(_))
+    ));
+    Ok(())
+}

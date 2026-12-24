@@ -144,6 +144,14 @@ after the update pass and brings each answer back in the next round.
    unless it is the job of an entry already, as for a second answer, cancel
    it or take its terminal state without delivering it to the Scratchpad.
 
+`prepare_with_operands` does the same for a request that has
+[operands](../math/formula-conversion.md#operands-of-a-request) beside the
+current line, such as the bindings of a substitution. You give each operand as
+its role and the snapshot of its line, which is not the current line. The
+lines are checked after the current one, in their order, and the first that is
+not complete gives `NotPrepared::Operand` with its number. The versions stay
+those of the current line.
+
 You keep the pending value until the answer comes; the Scratchpad keeps no
 pending submissions. An edit of the line between the two steps does not
 change the entry, which keeps the line as it was prepared, and the job's
@@ -158,18 +166,19 @@ arrives after it is stale and goes only into its entry.
 
 `history()` lists the entries, oldest first, and `entry(id)` finds the entry
 of a job. An entry holds the job identity, the snapshot of the submitted
-line, the three versions of the submission, the operation, the variable
-and, once the job's terminal state has been delivered, its outcome. An
-entry is a snapshot of its own: editing the current line, reusing the entry
-and later results change none of its input, versions, operation and
-variable, and its outcome is written once.
+line and those of its operands, the three versions of the submission, the
+operation, the variable and, once the job's terminal state has been delivered,
+its outcome. An entry is a snapshot of its own: editing the current line,
+reusing the entry and later results change none of its input, operands,
+versions, operation and variable, and its outcome is written once.
 
 - The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries. Accepting a
   submission when it holds 32 evicts the oldest entry first. There is no
-  separate bound on its bytes: an entry's input holds at most 4,096 items,
-  its variable at most 4,096 bytes, and the output line of its result at
+  separate bound on its bytes: an entry's input and each of its operands hold
+  at most 4,096 items, its variable at most 4,096 bytes, and the output line of its result at
   most the larger of 65,536 bytes and the `max_output_bytes` of its job's
-  limits, which is 65,536 by default.
+  limits, which is 65,536 by default. How many operands there are is up to
+  whoever submits; those of the terminal come from one typed line.
 - The job of an evicted entry is not cancelled. It runs to its end and
   counts toward the job layer's live jobs until its terminal state is
   taken; delivering that terminal state counts toward the discard count.

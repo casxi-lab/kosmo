@@ -85,21 +85,31 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
 | An expression | Evaluates it to an exact value, such as `1/2`, `pi` or `sqrt(2)` | One line: the result, or an input error |
 | `:expand <variable> <expression>` | Expands the expression as a polynomial in the variable | One line: the result, or an input error |
 | `:diff <variable> <expression>` | Differentiates that polynomial with respect to the variable | One line: the result, or an input error |
+| `:simplify <expression>` | Writes the expression in kalyx's simplified form | One line: the result, or an input error |
+| `:subs <expression>; <name> = <value>` | Replaces the name in the expression by the value. More bindings follow, each after its own `;`; all take effect at once | One line: the result, or an input error |
+| `:at <variable> <expression>; <value>` | Gives the value of the expression where the variable has that value | One line: the result, or an input error |
 | `:history` | Lists the history, oldest first | One line for each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
 
-- The command word runs to the first space. `:expand` and `:diff` take
-  exactly one space, the variable, exactly one space and the expression.
+- The command word runs to the first space. `:expand`, `:diff` and `:at` take
+  exactly one space, the variable, exactly one space and the expression;
+  `:simplify` and `:subs` take exactly one space and the expression.
   The variable is a run of bytes from `!` to `~`, 0x21 to 0x7E, which the
   terminal passes to kalyx as it is, and kalyx judges it: `:diff 2 x^2`
   gives the error `Syntax` and `:expand pi x` the error `Unsupported`, both
   on the whole line, because the variable is not part of the expression. The
   expression is the rest of the line, spaces included, and may be empty.
+- `:subs` takes one operand or more after the expression, and `:at` exactly
+  one. An operand is all the bytes between its `;` and the next one or the end
+  of the line, spaces included. `;` is outside the character set of a line,
+  so it is in no expression; in a line without operands it is a character
+  that the expression cannot hold.
 - `:history` and `:quit` take nothing after them, not even a space.
 - A command word that is not in the table writes
   `input error: UnknownCommand`, and a command whose fields do not fit it,
   such as `:diff x` without an expression, `:diff  x x^2` with two spaces,
-  a variable with a byte outside 0x21 to 0x7E or `:quit now`, writes
+  `:subs x+1` without a binding, `:at x x^2; 1; 2` with two values, a variable
+  with a byte outside 0x21 to 0x7E or `:quit now`, writes
   `input error: MalformedCommand`. Neither enters anything into the current
   line or submits anything, and the terminal reads the next line.
 - The syntax is the terminal's own for now, and it can change: it has no
@@ -137,6 +147,14 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   those of the [holes](../math/one-line-editing.md#holes) and of the [invalid
   parts](../math/one-line-editing.md#invalid-parts) of a line. An empty line and a line of spaces are expressions with the hole `EmptyLine`,
   at position 0 and at the end of the spaces.
+- Each operand of `:subs` and `:at` is entered in the same way into a line of
+  its own, not into the current line, once the expression is entered whole. A
+  binding is read as a name, `=` and a value, and the value of `:at` as an
+  expression. An input error of an operand ends with ` of operand <k>`, where
+  `<k>` counts the operands from 1 and the position counts from the first
+  byte after its `;`: `:subs x; x = ` writes
+  `input error: MissingOperand at position 5 of operand 1`. The expression is
+  checked first, and then the operands in their order.
 - A complete line is submitted on the job layer with kosmo's [default
   limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
   the terminal waits until the job has reached its terminal state before it
@@ -170,8 +188,8 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   the history too; with one live job, neither is expected.
 - `:history` writes `job <n>: <line> => <result>` for each entry: `<n>`
   counts the jobs of the session from 1, `<line>` is the expression for an
-  evaluation and `:<operation> <variable> <expression>` otherwise, and
-  `<result>` is the line that was written for it. The history is the
+  evaluation and otherwise the command as it was typed, with its variable and
+  its operands, and `<result>` is the line that was written for it. The history is the
   Scratchpad's own: the last 32 submissions, in memory.
 - Every character outside the bytes 0x20 to 0x7E is written as `\u{h}`, with
   `h` its code point in lower-case hexadecimal, so standard output holds only
@@ -378,7 +396,8 @@ that always reads 0, so no test sleeps or reads the wall clock.
 3. Each form of the syntax does what its row of the table says: an
    expression is submitted as an evaluation with an empty variable,
    `:expand` and `:diff` with their operation and variable and only the
-   expression entered, `:history` lists the entries with their lines and
+   expression entered, `:simplify`, `:subs` and `:at` with their operation and
+   operands, `:history` lists the entries with their lines and
    results and changes neither the current line nor its source version, and
    `:quit` ends the terminal. Tests: `tests/terminal.rs`:
    `an_expression_line_is_submitted_as_eval`,
@@ -387,7 +406,10 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `history_lists_each_entry_with_its_line_and_result`,
    `history_without_entries_writes_nothing`,
    `quit_ends_the_terminal_without_reading_further`;
+   `tests/typed_functions.rs`:
+   `an_entry_keeps_the_lines_of_its_operands`;
    `command::tests::each_form_of_the_syntax_gives_its_command`,
+   `command::tests::operands_come_after_semicolons_with_their_spaces`,
    `command::tests::every_line_without_a_colon_first_is_an_expression`,
    `command::tests::the_expression_keeps_its_spaces_and_may_be_empty`.
 4. A line outside the syntax writes `UnknownCommand` or `MalformedCommand`,
@@ -407,7 +429,10 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `an_entered_line_has_the_structure_written_out_directly`.
 6. A line that is not entered whole or not complete writes the position of
    the rejected byte, every hole or the first invalid part, and submits
-   nothing. Tests: `tests/terminal.rs`:
+   nothing; for an operand it writes which one. Tests:
+   `tests/typed_functions.rs`:
+   `an_operand_that_is_not_complete_is_named_and_nothing_is_submitted`;
+   `tests/terminal.rs`:
    `an_incomplete_line_writes_its_holes_and_is_not_submitted`,
    `empty_lines_and_lines_of_spaces_give_the_empty_line_hole`,
    `an_invalid_line_writes_its_first_invalid_part`,
@@ -454,10 +479,16 @@ that always reads 0, so no test sleeps or reads the wall clock.
     `tests/data/session-output.txt` byte for byte, with nothing on standard
     error and exit code 0, in two runs. Test: `tests/session.rs`:
     `the_session_writes_the_expected_output_in_two_runs`.
-11. The clock of the program never goes back, and its forks read the same
+11. A second script, `tests/data/typed-functions-input.txt`, with a function,
+    a root, a call with two arguments, `:simplify`, `:subs`, `:at`, a call of
+    a name that kalyx does not know and the history, gives
+    `tests/data/typed-functions-output.txt` byte for byte in the same way.
+    Test: `tests/typed_functions.rs`:
+    `a_session_with_functions_and_operands_writes_the_expected_output`.
+12. The clock of the program never goes back, and its forks read the same
     clock. Test:
     `clock::tests::readings_never_decrease_and_a_fork_reads_the_same_clock`.
-12. The crates of `desktop/` depend on the framework only through
+13. The crates of `desktop/` depend on the framework only through
     `kosmo-sdk`, and the packages that `desktop/` resolves are exactly those
     of its allowlist: the layout and deps steps of `cargo xtask check`. That
     `kosmo-sdk` only re-exports is checked by review (see Limits). The
