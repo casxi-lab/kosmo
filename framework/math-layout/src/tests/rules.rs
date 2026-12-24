@@ -359,6 +359,19 @@ fn radical_excess() {
     let boxes = set(fraction(root(number("2")), number("1")));
     let compact = place(&boxes, 1);
     assert_eq!(rules_of(&boxes)[1][1] - compact.rise, 700 + 192);
+    // The need is rounded up to a design unit. With a gap of 160 it is 900,
+    // the height of the sign, but at the size 1024 the ink and the gap are
+    // 717 and 205: 900.4 units, for which the sign is too low.
+    let gap = MathConstant::RadicalDisplayStyleVerticalGap;
+    let first = |size: i32| {
+        let mut font = Font {
+            changed: Some((gap, 160)),
+            ..Font::default()
+        };
+        let sizes = MathSizes::scaled(Fx::from_units(size), &font);
+        glyphs(&lay_out(root(number("2")), sizes, &mut font).unwrap())[0].0
+    };
+    assert_eq!([1000, 1024].map(first), [31, 340]);
 }
 
 #[test]
@@ -396,6 +409,14 @@ fn script_horizontal_fit() {
     // A bracket is a glyph with its own baseline, 64 below.
     let boxes = set(power(brackets(vec![name("b")]), name("a")));
     assert_eq!(place(&boxes, 5).x, 1250 + 7);
+    // Its kerns are looked up from there: the bottom of the a is 384 + 64
+    // high, where this one has 33.
+    let mut font = Font {
+        kerned: true,
+        ..Font::default()
+    };
+    let raised = power(brackets(vec![name("b")]), name("a"));
+    assert_eq!(place(&set_in(raised, &mut font), 5).x, 1250 + 33 + 7);
     // A side without a glyph has no kern: neither a fraction as the base,
     assert_eq!(left(power(half(), name("a")), 4), 800 + 7);
     // nor one as the exponent, whose bottom is 448 - 320 = 128 high.
@@ -498,4 +519,8 @@ fn missing_font_constants() {
     let boxes = lay_out(brackets(vec![half()]), sizes, &mut bare).unwrap();
     assert_eq!(assemblies(&boxes), []);
     assert_eq!(place(&boxes, 1).width, 340);
+    // A radical sign that is too low stands with its top at the top of what
+    // is needed, as one of the right height does.
+    let boxes = lay_out(root(half()), sizes, &mut bare).unwrap();
+    assert_eq!(rules_of(&boxes)[0], [484, 700, 816, 0]);
 }

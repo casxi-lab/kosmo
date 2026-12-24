@@ -187,6 +187,8 @@ fn parts_are_stacked_as_the_page_says() {
     assert_eq!(stacked(&ends, 20, 1500), (3, heights, 1500, false));
     assert_eq!(stacked(&ends, 20, 700), (0, vec![0, 300], 700, false));
     assert_eq!(stacked(&ends, 20, 0), (0, vec![0, 300], 700, false));
+    // Without extenders they are at most 780 high, at the least overlap.
+    assert_eq!(stacked(&ends, 20, 780), (0, vec![0, 380], 780, false));
     // With 1022 extenders: 1060 and 1021 times 280.
     let heights = vec![0, 380, 660, 940, 1220];
     assert_eq!(
@@ -211,6 +213,27 @@ fn parts_are_stacked_as_the_page_says() {
     assert_eq!(stacked(&brace, 40, 2000), (4, heights, 2000, false));
     let alone = [part(50, 50, 300, true)];
     assert_eq!(stacked(&alone, 20, 250), (1, vec![0], 300, false));
+    // An extender alone is there once, however low the sign may be.
+    assert_eq!(stacked(&alone, 20, 0), (1, vec![0], 300, false));
+}
+
+#[test]
+fn two_parts_overlap_by_the_shorter_connector_and_no_more_than_either() {
+    // 800 high together, and 300 too much for the height 500.
+    let joined = |lower: Part, upper: Part, target| {
+        let (_, bottoms, height, _) = stacked(&[lower, upper], 20, target);
+        (bottoms, height)
+    };
+    let (lower, upper) = (part(0, 100, 400, false), part(30, 0, 400, true));
+    assert_eq!(joined(lower, upper, 500), (vec![0, 370], 770));
+    let (lower, upper) = (part(0, 30, 400, false), part(100, 0, 400, true));
+    assert_eq!(joined(lower, upper, 500), (vec![0, 370], 770));
+    // The connectors are longer than the lower of the two parts, of 400 and
+    // 450, which may lie wholly in the other, at its bottom or its top.
+    let (lower, upper) = (part(0, 500, 400, false), part(500, 0, 450, true));
+    assert_eq!(joined(lower, upper, 410), (vec![0, 0], 450));
+    let (lower, upper) = (part(0, 500, 450, true), part(500, 0, 400, false));
+    assert_eq!(joined(lower, upper, 410), (vec![0, 50], 450));
 }
 
 #[test]

@@ -322,6 +322,7 @@ fn the_lengths_of_a_shift_are_added_before_they_are_converted() {
 fn a_fraction_line_is_not_thinner_than_nothing() {
     let mut font = Font {
         changed: Some((MathConstant::FractionRuleThickness, -100)),
+        ..Font::default()
     };
     let boxes = set_in(fraction(text(" "), text(" ")), &mut font);
     assert_eq!(rules_of(&boxes), [[120, 250, 0, 0]]);
@@ -401,6 +402,13 @@ fn a_pair_of_brackets_is_one_item_with_its_own_box() {
     let sum = || vec![name("a"), infix(Symbol::Plus), half()];
     let nested = set(brackets(vec![row(sum())]));
     assert_eq!(nested.draws(), set(brackets(sum())).draws());
+    // The highest of the nodes counts, wherever it stands: the a after the
+    // fraction leaves the brackets as high as that needs.
+    let boxes = set(brackets(vec![half(), infix(Symbol::Plus), name("a")]));
+    assert_eq!(
+        assemblies(&boxes),
+        [(4, [0, 1312, -768]), (4, [2854, 1312, -768])]
+    );
 }
 
 #[test]
@@ -437,11 +445,22 @@ fn a_degree_stands_in_the_corner_of_the_radical_sign() {
     let boxes = set(root_of(name("x"), number("333")));
     assert_eq!(place(&boxes, 1).width, 990);
     assert_eq!(place(&boxes, 2).x, 850 + 500);
+    // One that leans takes its lean as well: 655 and 17.
+    let wide = row(vec![name("n"), name("n")]);
+    let boxes = set(root_of(name("x"), wide));
+    assert_eq!(place(&boxes, 1).width, 655);
+    assert_eq!(place(&boxes, 4).x, 280 + 672 - 420 + 500);
+    // The bottom of its ink counts and not its baseline: the sign of the x
+    // ends 72 below the baseline, and the y reaches 115 below its own, so
+    // 558 - 72 + 115 = 601. A digit takes 486.
+    let rise = |degree| place(&set(root_of(name("x"), degree)), 1).rise;
+    assert_eq!([rise(name("y")), rise(number("2"))], [640, 512]);
     // One without ink leaves the root as high as its line and 35, also at
     // 56 + 1080 above the baseline.
     let raise = MathConstant::RadicalDegreeBottomRaisePercent;
     let mut font = Font {
         changed: Some((raise, 120)),
+        ..Font::default()
     };
     let boxes = set_in(root_of(number("2"), text(" ")), &mut font);
     assert_eq!(place(&boxes, 1).rise, 1152);

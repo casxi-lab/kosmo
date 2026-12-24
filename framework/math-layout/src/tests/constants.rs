@@ -276,6 +276,7 @@ fn every_constant_changes_the_formula_that_reads_it() {
         assert_eq!(number(&set(formula())), before, "{name:?}");
         let mut font = Font {
             changed: Some((name, value)),
+            ..Font::default()
         };
         assert_eq!(number(&set_in(formula(), &mut font)), after, "{name:?}");
     }

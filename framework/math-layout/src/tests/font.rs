@@ -113,11 +113,14 @@ const FALLBACK: MathGlyph = MathGlyph {
     missing: false,
 };
 
-/// The font, with the constants of [`constant`] but for one.
+/// The font, with the constants of [`constant`] but for one, and with
+/// kerns that can be turned on.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Font {
     /// A constant with another value.
     pub changed: Option<(MathConstant, i32)>,
+    /// Whether the right bracket has kerns, which no golden needs.
+    pub kerned: bool,
 }
 
 /// The constants of the font, no two of them equal.
@@ -302,6 +305,9 @@ impl MathMetrics for Font {
                 Corner::TopRight => 512,
                 _ => 0,
             };
+        }
+        if self.kerned && Some(glyph.id) == id_of(')') && corner == Corner::TopRight {
+            return if height < 400 { -60 } else { 33 };
         }
         match (glyph.id % LEVEL, corner) {
             (ITALIC_F, Corner::TopRight) if height < 300 => -80,
