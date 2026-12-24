@@ -911,6 +911,7 @@ impl Scratchpad {
                 if asked != Some(Cause::Gone) && !replaced {
                     entry.note_no_value(column, NoValue::of(&outcome));
                 }
+                // One that ended by itself was tried, also when it was replaced.
                 if asked.is_none() {
                     entry.note_in_vain(column);
                 }
