@@ -24,9 +24,13 @@ impl PresentationTree {
     /// `rootn`, `abs` and `piecewise` as roots, bars and a table, and `and`,
     /// `or` and `not` as ∧, ∨ and ¬. Every other operation keeps its sign,
     /// and every other function its name and its brackets. Nothing is
-    /// computed or put in another order. The terms of a sum stand in one
-    /// row, and so do the factors of a product. The origin of the root is the
-    /// whole line.
+    /// computed, and no terms or factors change places. The terms of a sum
+    /// stand in one row, and so do the factors of a product. The origin of the
+    /// root is the whole line.
+    ///
+    /// The children of a node are in reading order, which is that of the line
+    /// but for two shapes: a piecewise value has each value before its
+    /// condition, and a root its degree before its radicand.
     ///
     /// The line is one [`NodeKind::Text`] of all its characters when it is
     /// not complete, and when its tree would have more than [`MAX_NODES`]
@@ -66,7 +70,7 @@ impl PresentationTree {
 
     /// The characters of `items` as one [`NodeKind::Text`], without a look
     /// at what they mean.
-    pub fn of_text(items: &Items<'_>) -> PresentationTree {
+    pub(crate) fn of_text(items: &Items<'_>) -> PresentationTree {
         let kind = NodeKind::Text(characters(items, 0..items.items.len()));
         // A node without children is never too deep.
         PresentationTree::new(Node(Arc::new(Parts {
@@ -415,7 +419,7 @@ impl<'a> Transform<'a> {
 
     /// `drawn` as a numerator, a denominator or an exponent: its position
     /// groups it, so one pair of brackets around the whole is not drawn. The
-    /// row that they were around still shows them.
+    /// origin of the row still includes them.
     fn slot(&mut self, drawn: Drawn) -> Option<Node> {
         match drawn.together {
             Together::Brackets(_) => self.node(NodeKind::Row(drawn.nodes), drawn.origin),
@@ -423,8 +427,8 @@ impl<'a> Transform<'a> {
         }
     }
 
-    /// `drawn` as what brackets or bars hold: the nodes of a row, unless they
-    /// stretch with each other.
+    /// `drawn` as what brackets or bars hold: the nodes of a row. A piecewise
+    /// value and another pair of brackets stay a row of their own.
     fn inside(&mut self, drawn: Drawn) -> Option<Vec<Node>> {
         match drawn.together {
             Together::Piecewise | Together::Brackets(_) => Some(vec![self.one_node(drawn)?]),

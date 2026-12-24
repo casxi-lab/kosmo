@@ -960,12 +960,14 @@ not know formulas; `kosmo-math-controls` connects the two.
   [operation tree](#one-parser). The terms of a sum and their signs stand in
   one `Row`, and so do the factors of a product; a product in a sum is a `Row`
   of its own. A pair of brackets is one `Row` that holds what is inside
-  directly, unless that is a piecewise value or another pair. So the levels of
-  a tree grow with the nesting of the line and not with its length. The source
-  of the root is the whole line, with the spaces around the formula.
-- A line that is not complete is one `Text`, and so is one whose tree would
-  have more than 65,536 nodes, as many as the longest display text has bytes,
-  or more than 512 levels.
+  directly, unless that is a piecewise value or another pair. So a long sum or a
+  long product adds no levels, while each `/` and each `^` of a chain adds one.
+  A pair that a fraction or a superscript does not draw leaves its `Row`, also
+  around a single node. The source of the root is the whole line, with the
+  spaces around the formula.
+- `PresentationTree::of_line` makes one `Text` of a line that is not complete,
+  and of one whose tree would have more than 65,536 nodes, as many as the
+  longest display text has bytes, or more than 512 levels.
 - A node that merges several sources takes their smallest common enclosing
   origin. For a result the block is its [display
   block](#display-block-of-a-result). Version annotations and badges have no
