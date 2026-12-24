@@ -325,7 +325,7 @@ struct Content {
 #[derive(Debug, PartialEq, Eq)]
 enum Shown {
     Formula {
-        boxes: MathBoxes,
+        boxes: Box<MathBoxes>,
         drawing: Drawing,
     },
     /// The line of text, `None` when the font set does not lay it out.
@@ -339,7 +339,7 @@ impl Content {
             return None;
         }
         let previous = match cx.previous::<Content>() {
-            Some((_, Shown::Formula { boxes, .. })) => Some(boxes),
+            Some((_, Shown::Formula { boxes, .. })) => Some(&**boxes),
             _ => None,
         };
         let boxes = typeset(&self.tree, size, previous, cx)?;
@@ -357,7 +357,10 @@ impl Content {
         Some(Measured {
             size: Size::new(width, boxes.size().height())?,
             baseline: boxes.baseline(),
-            boxes: Shown::Formula { boxes, drawing },
+            boxes: Shown::Formula {
+                boxes: Box::new(boxes),
+                drawing,
+            },
         })
     }
 }
