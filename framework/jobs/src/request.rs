@@ -88,6 +88,15 @@ impl Operation {
             Operation::At => "at",
         }
     }
+
+    /// Whether the operation reads the variable of its request. `eval`,
+    /// `simplify` and `subs` do not: their requests can have an empty one.
+    pub const fn reads_variable(self) -> bool {
+        match self {
+            Operation::Expand | Operation::Diff | Operation::At => true,
+            Operation::Eval | Operation::Simplify | Operation::Subs => false,
+        }
+    }
 }
 
 /// An operand of a request beside its input: the name that the computation
@@ -128,8 +137,8 @@ impl Operand {
 /// the input counts as operand 0, and the one that was added first is
 /// operand 1.
 /// The variable is passed on unchanged too, and the computation library
-/// judges it, as it judges the roles; `eval`, `simplify` and `subs` do not
-/// read the variable.
+/// judges it, as it judges the roles, if the operation
+/// [reads it](Operation::reads_variable).
 ///
 /// ```
 /// use kosmo_jobs::{Operand, Operation, Request};

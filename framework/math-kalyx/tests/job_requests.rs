@@ -202,6 +202,32 @@ fn an_operation_computes_with_its_operands() -> Checked {
 }
 
 #[test]
+fn an_operation_reads_its_variable_where_kalyx_does() -> Checked {
+    use OperandRole::{Binding, Point};
+    let mut jobs = KalyxJobs::new()?;
+    let cases: [(Operation, &[(OperandRole, &str)]); 6] = [
+        (Operation::Eval, &[]),
+        (Operation::Expand, &[]),
+        (Operation::Diff, &[]),
+        (Operation::Simplify, &[]),
+        (Operation::Subs, &[(Binding, "x = 1")]),
+        (Operation::At, &[(Point, "1")]),
+    ];
+    for (operation, operands) in cases {
+        // No variable has this name, so whoever reads it reports it.
+        let lines = lines("2", operands)?;
+        let line = jobs.line_of(lines.request(operation, "!")?, lines.input())?;
+        let start = if operation.reads_variable() {
+            "error\t1\t0\t0\tSyntax\t-\t"
+        } else {
+            "value\t1\t0\t0\t2"
+        };
+        assert!(line.starts_with(start), "{operation:?}: {line}");
+    }
+    Ok(())
+}
+
+#[test]
 fn the_texts_of_a_request_have_the_limit_of_its_input_together() -> Checked {
     // Sixteen full lines: the input and one binding for each of 15 names.
     let full = |text: &str| format!("{text:<MAX_ITEMS$}");

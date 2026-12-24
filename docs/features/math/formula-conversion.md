@@ -505,14 +505,16 @@ are in `xtask/src/layout/tests.rs`.
 14. Each line of a request with operands is converted from the start symbol of
     its role, and the first that is not complete is named by its operand.
     kalyx gets the operands unchanged and in their order, computes with them,
-    and takes every binding that kosmo submits as one. A request without
+    takes every binding that kosmo submits as one, and reads the variable of an
+    operation that kosmo says reads it, and of no other. A request without
     operands has the text of `convert` and an empty table. Tests:
     `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`,
     `request_lines::tests::the_first_line_that_is_not_complete_is_named_by_its_operand`,
     `request_lines::tests::lines_without_operands_give_the_request_of_the_input`,
     `runner::tests::a_kalyx_request_has_the_operands_of_the_job_in_their_order`,
     `runner::tests::a_kalyx_request_carries_the_operation_text_and_versions_of_the_job`;
-    `tests/job_requests.rs`: `an_operation_computes_with_its_operands`;
+    `tests/job_requests.rs`: `an_operation_computes_with_its_operands`,
+    `an_operation_reads_its_variable_where_kalyx_does`;
     `tests/typed_lines.rs`:
     `a_submitted_binding_is_one_for_a_substitution_too`.
 15. An error in any operand maps back into the line of that operand: in the

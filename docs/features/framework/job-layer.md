@@ -265,7 +265,7 @@ computation jobs and the fields of kalyx's `Request`:
 | Job identity of a `JobRequest` (`JobId`, `u64`) | Request or job identity | None | Assigned on acceptance, never reused or wrapping, refused when exhausted; kalyx's `Outcome` carries no identity either |
 | Session of a `JobRequest` (`SessionId`) | None | None | Issued by `open_session`, opaque, never reused; only the job layer has it |
 | Operation of a request (`Operation`: `Eval`, `Expand`, `Diff`, `Simplify`, `Subs`, `At`, `#[non_exhaustive]`) | None | `operation` | The kalyx runner writes `eval`, `expand`, `diff`, `simplify`, `subs` or `at`; no other name can be submitted |
-| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it |
+| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it if the operation reads it, as `Operation::reads_variable` says: `expand`, `diff` and `at` do |
 | Linear text of a request | None | `input` | What formula conversion produced, passed on unchanged; mapping ranges back stays with the submitter |
 | Operands of a request (`Operand`: a role and a linear text) | None | `operands` | An ordered table, empty for most operations; passed on unchanged and in order. kalyx judges the roles, and counts the texts together with the input against `max_input_bytes`. What each role holds is in [formula conversion](../math/formula-conversion.md#operands-of-a-request) |
 | `versions.source` | Input or context version | `input_version` | The version of the converted snapshot, at least 1; passed on unchanged and checked against the echo |
