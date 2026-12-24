@@ -301,7 +301,7 @@ fn the_signs_are_those_that_the_architecture_page_lists() {
         .filter(is_sign)
         .collect();
     let expected = "\u{b1}\u{d7}\u{ac}\u{2212}\u{2227}\u{2228}\u{2248}\u{2260}\u{2264}\u{2265}\u{22c5}\u{22ef}";
-    assert_eq!(spaced, expected.chars().collect());
+    assert_eq!(spaced, expected.chars().collect::<BTreeSet<char>>());
     assert!(spaced.is_subset(&drawn), "{drawn:?}");
     assert!("+,(){|=<>".chars().all(|c| drawn.contains(&c)), "{drawn:?}");
     // With `/` and `^`, which only a line that is being typed has.
