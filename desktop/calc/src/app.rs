@@ -1999,7 +1999,9 @@ impl<B: JobBackend> Calculator<B> {
         if !self.has_running_job() {
             self.progress_phase = None;
         }
-        let entry = delivery.entry.and_then(|id| self.pad.entry(id));
+        // The user may have deleted the entry, and the result view follows it all
+        // the same.
+        let entry = delivery.entry.and_then(|id| self.pad.kept_entry(id));
         let Some(entry) = entry else {
             return;
         };

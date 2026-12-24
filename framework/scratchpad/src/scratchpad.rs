@@ -20,6 +20,7 @@ use crate::history::{
     Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
 };
 use crate::open::{CancelTarget, OpenGroups};
+use crate::removed::Removed;
 use crate::reuse::{NotReused, Part, read_result};
 use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
 
@@ -54,9 +55,13 @@ pub struct Scratchpad {
     back: Back,
     /// The jobs that hold a place only until the backend has reported them.
     unreported: usize,
+    /// Oldest first.
     history: Vec<Entry>,
-    /// The most entries of the history.
+    removed: Removed,
+    /// The most entries of the history and the deleted ones together.
     capacity: usize,
+    /// The newest entry that was evicted.
+    evicted: Option<GroupId>,
     discarded: u64,
 }
 
@@ -73,7 +78,9 @@ impl Default for Scratchpad {
             back: Back::default(),
             unreported: 0,
             history: Vec::new(),
+            removed: Removed::default(),
             capacity: MAX_HISTORY_ENTRIES,
+            evicted: None,
             discarded: 0,
         }
     }
@@ -109,9 +116,9 @@ impl Scratchpad {
         Some(self)
     }
 
-    /// Sets the most entries of the history, returning `None` when
-    /// `capacity == 0`. Outside tests it is [`MAX_HISTORY_ENTRIES`], as
-    /// [`Scratchpad::new`] has it.
+    /// Sets the most entries of the history, those that were deleted and can
+    /// come back included, returning `None` when `capacity == 0`. Outside
+    /// tests it is [`MAX_HISTORY_ENTRIES`], as [`Scratchpad::new`] has it.
     pub fn with_history_capacity(mut self, capacity: usize) -> Option<Scratchpad> {
         self.capacity = capacity;
         (capacity > 0).then_some(self)
@@ -249,13 +256,111 @@ impl Scratchpad {
         &self.history
     }
 
-    /// The entry of the group `id`, unless it was evicted or never accepted.
+    /// The entry of the group `id`, unless it was evicted, deleted or never
+    /// accepted.
     pub fn entry(&self, id: GroupId) -> Option<&Entry> {
         find(&self.history, id)
     }
 
-    /// The number of delivered terminal states whose entry was not in the
-    /// history.
+    /// The entry of the group `id` in the history or among the deleted ones
+    /// that can still come back.
+    ///
+    /// Terminal states reach both. So whoever keeps a result slot the same as
+    /// its entry reads the entry here, also when the user has deleted it.
+    pub fn kept_entry(&self, id: GroupId) -> Option<&Entry> {
+        self.entry(id).or_else(|| find(self.removed.entries(), id))
+    }
+
+    /// The group of the newest entry of the history that is older than `id`,
+    /// which need not have an entry itself.
+    pub fn entry_before(&self, id: GroupId) -> Option<GroupId> {
+        let mut ids = self.history.iter().map(Entry::id);
+        ids.rfind(|entry| *entry < id)
+    }
+
+    /// The group of the oldest entry of the history that is newer than `id`,
+    /// which need not have an entry itself.
+    pub fn entry_after(&self, id: GroupId) -> Option<GroupId> {
+        let mut ids = self.history.iter().map(Entry::id);
+        ids.find(|entry| *entry > id)
+    }
+
+    /// Deletes the entry of the group `id` from the history and tells whether
+    /// there was one. [`restore_entries`](Scratchpad::restore_entries) brings
+    /// it back.
+    ///
+    /// Its jobs run on, and their results still go into it. Its
+    /// back-computation is cancelled, and those of it that wait leave the
+    /// queue, which goes on without them. The current line, the versions and
+    /// the latest submission stay as they are, and so does a result slot that
+    /// shows the entry.
+    pub fn delete_entry(&mut self, id: GroupId) -> bool {
+        let entries = self.history.extract_if(.., |entry| entry.id() == id);
+        let entries = entries.collect();
+        self.remove(entries) > 0
+    }
+
+    /// Deletes every entry of the history, as
+    /// [`delete_entry`](Scratchpad::delete_entry) deletes one, and gives their
+    /// number. [`restore_entries`](Scratchpad::restore_entries) brings all of
+    /// them back at once.
+    pub fn clear_history(&mut self) -> usize {
+        let entries = core::mem::take(&mut self.history);
+        self.remove(entries)
+    }
+
+    /// Keeps `entries`, which left the history, for one deletion.
+    fn remove(&mut self, entries: Vec<Entry>) -> usize {
+        for entry in &entries {
+            self.back.withdraw(entry.id());
+        }
+        let removed = entries.len();
+        self.removed.remove(entries);
+        removed
+    }
+
+    /// Brings back the entries of the latest deletion that was not brought
+    /// back yet, one entry or a whole history, and gives their number. Each
+    /// comes back to its place with its identity, its versions and its results,
+    /// those that arrived in the meantime included. An entry that was evicted
+    /// in the meantime does not come back.
+    pub fn restore_entries(&mut self) -> usize {
+        let entries = self.removed.restore();
+        let restored = entries.len();
+        self.history.extend(entries);
+        self.history.sort_by_key(Entry::id);
+        restored
+    }
+
+    /// Evicts the oldest entries, in the history or deleted, until no more are
+    /// left than the history holds. An entry that is evicted takes its
+    /// back-computations along.
+    fn evict(&mut self) {
+        while self.history.len() + self.removed.entries().len() > self.capacity {
+            let entries = self.history.iter().chain(self.removed.entries());
+            let Some(oldest) = entries.map(Entry::id).min() else {
+                return;
+            };
+            self.history.retain(|entry| entry.id() != oldest);
+            self.removed.evict(oldest);
+            self.back.withdraw(oldest);
+            self.evicted = Some(oldest);
+        }
+    }
+
+    /// Why the group `id` has no entry in the history.
+    fn missing(&self, id: GroupId) -> NotReused {
+        if self.kept_entry(id).is_some() {
+            NotReused::Deleted(id)
+        } else if self.evicted.is_some_and(|evicted| id <= evicted) {
+            NotReused::Evicted(id)
+        } else {
+            NotReused::NotFound(Some(id))
+        }
+    }
+
+    /// The number of delivered terminal states whose entry was neither in the
+    /// history nor among the deleted ones that can come back.
     pub const fn discarded(&self) -> u64 {
         self.discarded
     }
@@ -418,6 +523,28 @@ impl Scratchpad {
         self.reuse_at(id, part, items, MonoTime::ZERO)
     }
 
+    /// Inserts a copy of the whole result of the newest entry of the history,
+    /// as [`reuse_whole_at`](Scratchpad::reuse_whole_at) does with
+    /// [`Part::Result`].
+    pub fn reuse_last_result_at(&mut self, time: MonoTime) -> Result<(), NotReused> {
+        let newest = self.history.last().ok_or(NotReused::NotFound(None))?;
+        self.reuse_whole_at(newest.id(), Part::Result, time)
+    }
+
+    /// Inserts a copy of the whole input or of the whole result of the entry
+    /// of the group `id`, as [`reuse_at`](Scratchpad::reuse_at) does with a
+    /// range of it: at the cursor or in place of the selection, templates
+    /// included, in brackets where the line needs them, and as one step for
+    /// undo. What the line held beside the selection stays.
+    pub fn reuse_whole_at(
+        &mut self,
+        id: GroupId,
+        part: Part,
+        time: MonoTime,
+    ) -> Result<(), NotReused> {
+        self.copy(id, part, None, time)
+    }
+
     /// Inserts a copy of a history entry's input or result fragment and
     /// records an atomic local undo step at `time`.
     ///
@@ -431,9 +558,20 @@ impl Scratchpad {
         items: Range<usize>,
         time: MonoTime,
     ) -> Result<(), NotReused> {
+        self.copy(id, part, Some(items), time)
+    }
+
+    /// Copies the items `items` of `part` into the line, or all of them.
+    fn copy(
+        &mut self,
+        id: GroupId,
+        part: Part,
+        items: Option<Range<usize>>,
+        time: MonoTime,
+    ) -> Result<(), NotReused> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::reuse");
-        let entry = find(&self.history, id).ok_or(NotReused::NotInHistory(id))?;
+        let entry = self.entry(id).ok_or_else(|| self.missing(id))?;
         let read;
         let snapshot = match part {
             Part::Input => entry.input().clone(),
@@ -442,8 +580,11 @@ impl Scratchpad {
                 read
             }
         };
-        let fragment = Fragment::new(snapshot.root(), items)
-            .ok_or(NotReused::Rejected(Rejected::NotInSnapshot))?;
+        let fragment = match items {
+            None => snapshot.line(),
+            Some(items) => Fragment::new(snapshot.root(), items)
+                .ok_or(NotReused::Rejected(Rejected::NotInSnapshot))?,
+        };
         self.record_edit(EditKind::Atomic, time, |line| {
             line.insert_fragment(&snapshot, fragment)
                 .map_err(NotReused::Rejected)
@@ -585,8 +726,7 @@ impl Scratchpad {
         self.open.accept(members);
         self.drop_back_computations();
         self.history.push(Entry::new(members, pending));
-        let evicted = self.history.len().saturating_sub(self.capacity);
-        self.history.drain(..evicted);
+        self.evict();
         self.undo.commit();
         Ok(id)
     }
@@ -645,9 +785,7 @@ impl Scratchpad {
             return self.deliver_back(terminal, &running);
         }
         self.open.end(job);
-        let found = self
-            .history
-            .iter_mut()
+        let found = kept_mut(&mut self.history, &mut self.removed)
             .find_map(|entry| entry.members().role(job).map(|role| (entry, role)));
         // The group of a job without an entry is not the latest, whose entry
         // is the newest, so the job can stand for it in the judgement.
@@ -688,7 +826,8 @@ impl Scratchpad {
         if asked.is_none() && outcome.state() == TerminalState::Cancelled {
             self.back.empty();
         }
-        let entry = find_mut(&mut self.history, group);
+        let entry =
+            kept_mut(&mut self.history, &mut self.removed).find(|entry| entry.id() == group);
         let found = entry.is_some();
         match entry {
             None => self.discarded = self.discarded.saturating_add(1),
@@ -848,7 +987,8 @@ impl Scratchpad {
                         Some(Cause::Gone) => {}
                         Some(Cause::User | Cause::Dropped) => {
                             let Wanted { group, column, .. } = running.wanted;
-                            if let Some(entry) = find_mut(&mut self.history, group) {
+                            let mut kept = kept_mut(&mut self.history, &mut self.removed);
+                            if let Some(entry) = kept.find(|entry| entry.id() == group) {
                                 entry.note_no_value(column, NoValue::Cancelled);
                             }
                         }
@@ -872,13 +1012,6 @@ impl Scratchpad {
         let entry = self.entry(id)?;
         let no_value = || entry.no_value(column).cloned().map(BackState::NoValue);
         self.back.state(id, column).or_else(no_value)
-    }
-
-    /// Withdraws the back-computations of the entry of the group `id`, which
-    /// leaves the history. The queue goes on without them.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deleting an entry will use it"))]
-    pub(crate) fn withdraw(&mut self, id: GroupId) {
-        self.back.withdraw(id);
     }
 
     /// Whether a job of a submission has not ended, also one whose
@@ -922,7 +1055,8 @@ impl Scratchpad {
         match target {
             CancelTarget::Group(id) => {
                 self.open.cancel(id);
-                if let Some(entry) = find_mut(&mut self.history, id) {
+                let mut kept = kept_mut(&mut self.history, &mut self.removed);
+                if let Some(entry) = kept.find(|entry| entry.id() == id) {
                     entry.cancelled();
                 }
             }
@@ -980,6 +1114,14 @@ fn find(history: &[Entry], id: GroupId) -> Option<&Entry> {
 /// The same, to change it.
 fn find_mut(history: &mut [Entry], id: GroupId) -> Option<&mut Entry> {
     history.iter_mut().find(|entry| entry.id() == id)
+}
+
+/// The entries that results still go into, to change them.
+fn kept_mut<'a>(
+    history: &'a mut [Entry],
+    removed: &'a mut Removed,
+) -> impl Iterator<Item = &'a mut Entry> {
+    history.iter_mut().chain(removed.entries_mut())
 }
 
 #[cfg(test)]

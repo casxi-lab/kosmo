@@ -37,6 +37,8 @@
 //! oldest; a terminal state whose entry was evicted counts toward the
 //! discard count. [`Scratchpad::reuse`] inserts a copy of a range of an
 //! entry's input, or of its value read back into a line, at the cursor.
+//! [`Scratchpad::delete_entry`] and [`Scratchpad::clear_history`] delete
+//! entries, and [`Scratchpad::restore_entries`] brings them back.
 //!
 //! The example runs one job on the controllable backend of the job layer,
 //! which answers with the line that kalyx 0.2.0 writes for differentiating
@@ -92,6 +94,7 @@ mod back;
 mod group;
 mod history;
 mod open;
+mod removed;
 mod reuse;
 mod scratchpad;
 
@@ -108,8 +111,9 @@ pub use open::CancelTarget;
 pub use reuse::{NotReused, Part};
 pub use scratchpad::Scratchpad;
 
-/// The most entries of the history. Accepting a submission when the
-/// history holds this many evicts the oldest entry first.
+/// The most entries of the history, those that were deleted and can come back
+/// included. Accepting a submission when there are this many evicts the oldest
+/// one, wherever it is.
 ///
 /// There is no separate bound on the bytes of the history, because each
 /// entry is bounded already: its input and each of its operands hold at most

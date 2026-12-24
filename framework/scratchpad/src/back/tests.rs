@@ -495,21 +495,49 @@ fn the_other_column_waits_for_the_one_that_runs() -> Checked {
 fn an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along() -> Checked {
     let mut bench = Bench::new()?;
     let [older, newer] = bench.entries()?;
+    let whole = bench.pad.entry(newer).cloned();
     bench.pad.ask(older, Approximate, 12)?;
     bench.pad.ask(newer, Approximate, 12)?;
     let back = bench.start((newer, Approximate, 12))?;
-    bench.pad.withdraw(newer);
+    assert!(bench.pad.delete_entry(newer));
     assert_eq!(bench.cancels(), [back]);
-    bench.end(back)?;
+    let delivery = bench.ended(back)?;
+    assert_eq!(delivery.destination, Destination::Entry);
+    assert_eq!(delivery.entry, Some(newer));
     // It says nothing about the approximation, and counts as no attempt.
+    assert_eq!(bench.pad.restore_entries(), 1);
+    assert_eq!(bench.pad.entry(newer), whole.as_ref());
     assert_eq!(bench.state(newer), None);
     assert!(bench.pad.want(newer, Approximate, 6));
     bench.start((older, Approximate, 12))?;
 
     // One that waits leaves the queue, and the one that runs goes on.
-    bench.pad.withdraw(newer);
+    assert!(bench.pad.delete_entry(newer));
     assert!(bench.cancels().is_empty());
+    assert_eq!(bench.pad.restore_entries(), 1);
     assert_eq!(bench.state(newer), None);
+    Ok(())
+}
+
+#[test]
+fn clearing_the_history_withdraws_every_back_computation() -> Checked {
+    let mut bench = Bench::new()?;
+    let [older, newer] = bench.entries()?;
+    bench.pad.ask(older, Approximate, 12)?;
+    bench.pad.ask(newer, Approximate, 12)?;
+    let back = bench.start((newer, Approximate, 12))?;
+    assert_eq!(bench.pad.clear_history(), 2);
+    assert_eq!(bench.cancels(), [back]);
+    assert_eq!(bench.pad.cancel_target(), None);
+    // A value that came before the cancellation goes into the deleted entry.
+    let delivery = bench.ended(back)?;
+    assert_eq!(delivery.entry, Some(newer));
+    assert!(bench.hand()?.is_none());
+    assert_eq!(bench.pad.restore_entries(), 2);
+    for id in [older, newer] {
+        assert_eq!(bench.state(id), None);
+        assert_eq!(bench.approximation(id), None);
+    }
     Ok(())
 }
 

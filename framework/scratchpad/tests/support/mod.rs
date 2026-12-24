@@ -176,7 +176,7 @@ pub fn show<T: Clone>(
     slot: &mut ResultSlot<T, GroupId>,
     value: impl FnOnce(&Entry) -> Option<T>,
 ) {
-    let entry = delivery.entry.and_then(|id| pad.entry(id));
+    let entry = delivery.entry.and_then(|id| pad.kept_entry(id));
     let Some((entry, value)) = entry.and_then(|entry| Some((entry, value(entry)?))) else {
         return;
     };

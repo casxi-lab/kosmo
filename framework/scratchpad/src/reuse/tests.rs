@@ -337,7 +337,13 @@ fn reasons_name_what_could_not_be_reused() -> Checked {
     let mut jobs = Jobs::new()?;
     let (_, id) = delivered(&mut jobs, "1", |versions| value(versions, "1"))?;
     let reasons = [
-        (NotReused::NotInHistory(id), "job 1 is not in the history"),
+        (
+            NotReused::NotFound(Some(id)),
+            "job 1 has no entry in the history",
+        ),
+        (NotReused::NotFound(None), "the history is empty"),
+        (NotReused::Evicted(id), "job 1 was evicted from the history"),
+        (NotReused::Deleted(id), "job 1 was deleted from the history"),
         (NotReused::NoResultYet, "the entry has no result yet"),
         (
             NotReused::NoLine(TerminalState::Cancelled),
