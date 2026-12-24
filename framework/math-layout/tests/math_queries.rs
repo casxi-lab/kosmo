@@ -37,7 +37,7 @@ struct Case {
 
 fn set(root: &Node, mut font: Font) -> MathBoxes {
     let sizes = MathSizes::scaled(Fx::from_units(SIZE), &font);
-    layout(&PresentationTree::new(root.clone()), sizes, &mut font).unwrap()
+    layout(&PresentationTree::new(root.clone()), sizes, &mut font, None).unwrap()
 }
 
 fn case_in(expr: &Expr, font: Font) -> Case {
@@ -1037,7 +1037,7 @@ fn queries_of_the_deepest_formulas_need_little_stack() {
         let deeper = PresentationTree::new(nested(MAX_DEPTH / levels + 1).root);
         let mut font = Font::default();
         let sizes = MathSizes::scaled(Fx::from_units(SIZE), &font);
-        let refused = layout(&deeper, sizes, &mut font).err();
+        let refused = layout(&deeper, sizes, &mut font, None).err();
         assert_eq!(refused, Some(TooLarge::Depth));
     }
 }

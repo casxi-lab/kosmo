@@ -29,7 +29,7 @@ const fn formula(name: &'static str, line: &'static str, tree: fn() -> Node) -> 
 }
 
 /// Every formula, in the order of the goldens.
-pub const FORMULAS: [Formula; 44] = [
+pub const FORMULAS: [Formula; 48] = [
     formula("sum", "a + b - c", sum),
     formula("product", "2*x*y", product),
     formula("scientific", "1.5*10^4", scientific),
@@ -94,6 +94,18 @@ pub const FORMULAS: [Formula; 44] = [
     formula("elided-digits", "31415... (90 digits)2653", elided_digits),
     formula("stale-badge", "1/2[stale]", stale_badge),
     formula("marked-denominator", "x/(y - 1)", marked_denominator),
+    formula(
+        "quadratic-formula",
+        "(-b + sqrt(b^2 - 4*a*c))/(2*a)",
+        quadratic_formula,
+    ),
+    formula(
+        "piecewise-power",
+        "(piecewise(x > 0, x, 0))^2",
+        piecewise_power,
+    ),
+    formula("marked-operator", "a + b[error]", marked_operator),
+    formula("continued-text", "a b\u{202e}cx", continued_text),
 ];
 
 /// The node of `kind` that shows `origin`. The formulas are far from as deep
@@ -789,4 +801,71 @@ fn marked_denominator() -> Node {
     ];
     let marked = NodeKind::ErrorMark(row(difference, at(2..7)));
     fraction(name("x", at(0..1)), node(marked, Origin::Frame), at(0..7))
+}
+
+/// `(-b+sqrt(b^2-4*a*c))/(2*a)`.
+fn quadratic_formula() -> Node {
+    let product = vec![
+        number("4", at(13..14)),
+        infix(Symbol::Times, at(14..15)),
+        name("a", at(15..16)),
+        infix(Symbol::Times, at(16..17)),
+        name("c", at(17..18)),
+    ];
+    let inside = vec![
+        power(name("b", at(9..10)), number("2", at(11..12)), at(9..12)),
+        infix(Symbol::Minus, at(12..13)),
+        row(product, at(13..18)),
+    ];
+    let negated = vec![minus_sign(at(1..2)), name("b", at(2..3))];
+    let above = vec![
+        row(negated, at(1..3)),
+        infix(Symbol::Plus, at(3..4)),
+        root(row(inside, at(9..18)), at(4..19)),
+    ];
+    let below = vec![
+        number("2", at(22..23)),
+        infix(Symbol::Times, at(23..24)),
+        name("a", at(24..25)),
+    ];
+    fraction(row(above, at(0..20)), row(below, at(21..26)), at(0..26))
+}
+
+/// `piecewise(x>0,x,0)^2`. The brackets around the base are added and have the
+/// items of the value.
+fn piecewise_power() -> Node {
+    let positive = relation(
+        name("x", at(10..11)),
+        Symbol::Greater,
+        number("0", at(12..13)),
+        at(10..13),
+    );
+    let bracket = |sign| node(NodeKind::Operator(sign), Origin::Frame);
+    let base = vec![
+        bracket(Operator::opening(Symbol::LeftBracket)),
+        cases(
+            name("x", at(14..15)),
+            positive,
+            number("0", at(16..17)),
+            Origin::Frame,
+        ),
+        bracket(Operator::closing(Symbol::RightBracket)),
+    ];
+    power(row(base, at(0..18)), number("2", at(19..20)), at(0..20))
+}
+
+/// `a+b` with an error in the sign and what follows it, and a note beside it,
+/// which is no part of the line.
+fn marked_operator() -> Node {
+    let marked = vec![infix(Symbol::Plus, at(1..2)), name("b", at(2..3))];
+    let marked = node(NodeKind::ErrorMark(row(marked, at(1..3))), Origin::Frame);
+    let sum = row(vec![name("a", at(0..1)), marked], at(0..3));
+    let note = node(NodeKind::Badge("error".into()), Origin::Frame);
+    row(vec![sum, note], Origin::Frame)
+}
+
+/// A text of five characters, of which the fourth cannot be seen, and a name.
+fn continued_text() -> Node {
+    let text = node(NodeKind::Text("a b\u{202e}c".into()), at(0..5));
+    row(vec![text, name("x", at(5..6))], at(0..6))
 }

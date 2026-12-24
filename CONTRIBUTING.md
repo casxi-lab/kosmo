@@ -79,9 +79,9 @@ order and stops at the first one that fails:
    `kosmo-text/call-probes`, `kosmo-client/call-probes`,
    `kosmo-ui/call-probes`, `kosmo-controls/call-probes`,
    `kosmo-math-model/call-probes`, `kosmo-math-kalyx/call-probes`,
-   `kosmo-math-controls/call-probes`, `kosmo-scratchpad/call-probes`,
-   `kosmo-jobs/call-probes`, `kosmo-backend-headless/test-hooks`,
-   `kosmo-backend-headless/call-probes`,
+   `kosmo-math-layout/call-probes`, `kosmo-math-controls/call-probes`,
+   `kosmo-scratchpad/call-probes`, `kosmo-jobs/call-probes`,
+   `kosmo-backend-headless/test-hooks`, `kosmo-backend-headless/call-probes`,
    `kosmo-backend-display/call-probes`, and `kosmo-sdk/call-probes`; and
    `desktop` with `kosmo-calc/call-probes`, `kosmo-calc/test-hooks`,
    `kosmo-shell/call-probes`, `kosmo/call-probes`, and `kosmo/test-hooks`.
@@ -101,8 +101,9 @@ order and stops at the first one that fails:
    `tests/clipboard_call_relations.rs` of `kosmo`, alongside VM suites
    including `tests/clipboard_vm.rs`), as
    [call probes](#call-probes) describes, and those of the counts of layout
-   visits (`tests/layout_visits.rs` of `kosmo-ui`) and of shaping and line
-   breaking (`tests/layout_counts.rs` of `kosmo-text`);
+   visits (`tests/layout_visits.rs` of `kosmo-ui`), of shaping and line
+   breaking (`tests/layout_counts.rs` of `kosmo-text`) and of laying a formula
+   out again (`tests/math_relayout.rs` of `kosmo-math-layout`);
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
    the rules of the commit message hook. The base is the commit that the
@@ -1681,10 +1682,11 @@ build turns them on. kosmo uses no coverage tools, neither
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
   included, because Cargo's resolver also merges the features of
-  dev-dependencies into ordinary test builds. Six crates in `framework/`
+  dev-dependencies into ordinary test builds. Seven crates in `framework/`
   and `desktop/` have a feature `call-probes` of another kind. The one of
   `kosmo-testkit` turns on nothing and compiles the probes of the crate's
-  own entries. The one of `kosmo-backend-headless`, a crate without probes,
+  own entries. The one of `kosmo-math-layout`, a crate without probes, turns
+  on nothing either and compiles the counts of a layout, `MathBoxes::work`. The one of `kosmo-backend-headless`, a crate without probes,
   turns on the `call-probes` of its dev-dependencies `kosmo-testkit` and
   `kosmo-ui` for its test of call relations. The one of the facade
   `kosmo-sdk`, which has no probes either, turns on the `call-probes` of

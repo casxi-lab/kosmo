@@ -1,0 +1,439 @@
+//! Laying a formula out again after a change: the boxes are those of a layout
+//! without an earlier one, and only what changed is laid out. Every build
+//! checks the boxes, and one with the feature `call-probes` the counts too.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a check fails the test that calls it"
+)]
+
+#[path = "../src/tests/font.rs"]
+mod font;
+#[path = "support/formulas.rs"]
+#[allow(dead_code, reason = "each test file uses some of the helpers")]
+mod formulas;
+#[path = "support/trees.rs"]
+#[allow(dead_code, reason = "each test file uses some of the helpers")]
+mod trees;
+
+use std::thread;
+
+use font::Font;
+use formulas::FORMULAS;
+#[cfg(feature = "call-probes")]
+use kosmo_math_layout::MathWork;
+use kosmo_math_layout::{
+    MAX_DEPTH, MAX_GLYPHS, MathBoxes, MathConstant, MathDraw, MathSizes, TooLarge, layout,
+};
+use kosmo_math_model::Origin;
+use kosmo_math_model::presentation::{Elided, Node, NodeKind, PresentationTree, Symbol, Table};
+use kosmo_types::Fx;
+use trees::{Binary, Expr, binary, up_to, write};
+
+/// The size of the formulas, at which a design unit of the font is 1/64
+/// pixel.
+const SIZE: i32 = 1000;
+
+/// The boxes of `root` at the size `size`, after `previous` if there is any.
+fn lay_out(root: &Node, size: i32, previous: Option<&MathBoxes>) -> Result<MathBoxes, TooLarge> {
+    let mut font = Font::default();
+    let sizes = MathSizes::scaled(Fx::from_units(size), &font);
+    let tree = PresentationTree::new(root.clone());
+    layout(&tree, sizes, &mut font, previous)
+}
+
+fn set(root: &Node) -> MathBoxes {
+    lay_out(root, SIZE, None).unwrap()
+}
+
+/// The boxes of `root` after those of `previous`, which are the same as
+/// without them.
+fn set_after(root: &Node, previous: &MathBoxes) -> MathBoxes {
+    let boxes = lay_out(root, SIZE, Some(previous)).unwrap();
+    let fresh = set(root);
+    let line = root.linear_text();
+    assert_eq!(boxes.text(), fresh.text(), "{line}");
+    assert_eq!(boxes, fresh, "{line}");
+    boxes
+}
+
+/// Turns the leaf of `expr` with the number `leaf` from 1 to x or from x to 1.
+/// Whether there is one, and otherwise `leaf` less the leaves there are.
+fn turn(expr: &mut Expr, leaf: &mut usize) -> bool {
+    match expr {
+        Expr::One | Expr::X if *leaf > 0 => {
+            *leaf -= 1;
+            false
+        }
+        Expr::One => {
+            *expr = Expr::X;
+            true
+        }
+        Expr::X => {
+            *expr = Expr::One;
+            true
+        }
+        Expr::Negate(inside) => turn(inside, leaf),
+        Expr::Binary(_, left, right) => turn(left, leaf) || turn(right, leaf),
+        _ => false,
+    }
+}
+
+#[test]
+fn a_leaf_that_changes_leaves_the_rest_as_it_is() {
+    let formulas = up_to(3);
+    assert_eq!(formulas.len(), 2906);
+    let part = formulas.len().div_ceil(4);
+    let changes: usize = thread::scope(|scope| {
+        let parts: Vec<_> = formulas
+            .chunks(part)
+            .map(|formulas| scope.spawn(move || formulas.iter().map(turn_each).sum::<usize>()))
+            .collect();
+        parts.into_iter().map(|part| part.join().unwrap()).sum()
+    });
+    assert_eq!(changes, 10_606);
+}
+
+/// Checks the layout after each change of one leaf of `formula`, and tells how
+/// many leaves there are.
+fn turn_each(formula: &Expr) -> usize {
+    let before = write(formula).root;
+    let previous = set(&before);
+    let mut leaves = 0;
+    loop {
+        let mut changed = formula.clone();
+        if !turn(&mut changed, &mut leaves.clone()) {
+            return leaves;
+        }
+        let after = write(&changed).root;
+        let boxes = set_after(&after, &previous);
+        #[cfg(feature = "call-probes")]
+        check_work(&before, &after, boxes.work());
+        #[cfg(not(feature = "call-probes"))]
+        drop(boxes);
+        leaves += 1;
+    }
+}
+
+/// Checks that after the change of one leaf from `before` to `after` no more
+/// nodes were laid out than the slot has in which the leaf stands, and one for
+/// each node around that slot. In fact it is only the leaf and what is around
+/// it.
+#[cfg(feature = "call-probes")]
+fn check_work(before: &Node, after: &Node, work: MathWork) {
+    let line = after.linear_text();
+    let (old, new) = (nodes_of(before), nodes_of(after));
+    let is_changed = |index: &usize| old[*index].0.kind() != new[*index].0.kind();
+    // Everything around the leaf differs too, but comes before it.
+    let leaf = (0..new.len()).rfind(is_changed).unwrap();
+    let around: Vec<usize> = std::iter::successors(Some(leaf), |index| new[*index].1).collect();
+    let block = |index: usize| match new[index].0.origin() {
+        Origin::Fragment(items) => Some(items.block()),
+        _ => None,
+    };
+    let slot = around
+        .iter()
+        .rposition(|index| block(*index) == block(leaf))
+        .unwrap();
+    let bound = new[around[slot]].0.count() + around.len() - 1 - slot;
+    assert!(work.laid_out <= bound, "{line}: {work:?}, not {bound}");
+
+    // A row in a row gives way to its nodes, but not one in brackets, whose
+    // two signs grow.
+    let is_row = |index: usize| matches!(new[index].0.kind(), NodeKind::Row(_));
+    let in_brackets = |index: usize| {
+        let first = new[index].0.children().next().map(Node::kind);
+        matches!(first, Some(NodeKind::Operator(sign)) if sign.is_stretchy())
+    };
+    let gives_way = |index: usize| {
+        let parent = new[index].1;
+        is_row(index) && !in_brackets(index) && parent.is_some_and(is_row)
+    };
+    let units = around.iter().filter(|index| in_brackets(**index)).count();
+    let expected = MathWork {
+        // Each node once for its partner and once for its place.
+        visited: 2 * new.len(),
+        laid_out: around.iter().filter(|index| !gives_way(**index)).count(),
+        glyphs: 1 + 2 * units,
+    };
+    assert_eq!(work, expected, "{line}");
+}
+
+/// The nodes below `root` and itself in reading order, each with the number of
+/// its parent.
+#[cfg(feature = "call-probes")]
+fn nodes_of(root: &Node) -> Vec<(Node, Option<usize>)> {
+    let mut nodes = Vec::new();
+    let mut waiting = vec![(root.clone(), None)];
+    while let Some((node, parent)) = waiting.pop() {
+        let first = waiting.len();
+        let index = nodes.len();
+        waiting.extend(node.children().map(|child| (child.clone(), Some(index))));
+        waiting[first..].reverse();
+        nodes.push((node, parent));
+    }
+    nodes
+}
+
+/// Checks the layout of `after` after `before`, of which `laid_out` nodes are
+/// new or around what is new.
+fn check(before: &Node, after: &Node, laid_out: usize) -> MathBoxes {
+    let boxes = set_after(after, &set(before));
+    #[cfg(feature = "call-probes")]
+    assert_eq!(boxes.work().laid_out, laid_out, "{}", after.linear_text());
+    // The counts are not compiled without the feature.
+    #[cfg(not(feature = "call-probes"))]
+    let _ = laid_out;
+    boxes
+}
+
+fn half() -> Expr {
+    binary(Binary::Divide, &Expr::One, &Expr::X)
+}
+
+fn plus() -> Expr {
+    Expr::Sign(Symbol::Plus)
+}
+
+fn line(parts: Vec<Expr>) -> Node {
+    write(&Expr::Line(parts)).root
+}
+
+/// A formula with a pair of bars that are assembled from parts.
+fn tall() -> Expr {
+    let deep = (0..4).fold(half(), |inside, _| {
+        binary(Binary::Divide, &inside, &Expr::Token("37"))
+    });
+    Expr::Absolute(Box::new(deep))
+}
+
+#[test]
+fn what_is_put_in_or_taken_out_moves_the_rest() {
+    let root = || Expr::Root(Box::new(half()));
+    let both = || vec![half(), plus(), root()];
+    let with = |place: usize, parts: [Expr; 2]| {
+        let mut all = both();
+        all.splice(place..place, parts);
+        line(all)
+    };
+    let before = line(both());
+    // The row and the two new nodes, at the start, in the middle and at the
+    // end. All origins after the place are new.
+    let first = with(0, [Expr::X, plus()]);
+    let middle = with(2, [Expr::X, plus()]);
+    let last = with(3, [plus(), Expr::X]);
+    for after in [&first, &middle, &last] {
+        check(&before, after, 3);
+        // The row alone.
+        check(after, &before, 1);
+    }
+    // An assembled sign is the same in its new place.
+    let bars = |parts: Vec<Expr>| line([parts, vec![tall()]].concat());
+    let boxes = check(&bars(vec![]), &bars(vec![Expr::X, plus()]), 3);
+    let assembled = |draw: &MathDraw| matches!(draw, MathDraw::Assembly { .. });
+    assert_eq!(
+        boxes.draws().iter().filter(|draw| assembled(draw)).count(),
+        2
+    );
+    // Also after another one that has other parts.
+    let two = |second: Expr| {
+        line(vec![
+            tall(),
+            plus(),
+            Expr::Absolute(Box::new(second)),
+            tall(),
+        ])
+    };
+    check(&two(half()), &two(Expr::X), 3);
+}
+
+#[test]
+fn one_node_and_a_row_with_it_share_the_node() {
+    let one = write(&Expr::One).root;
+    let sum = line(vec![Expr::One, plus(), Expr::X]);
+    // The row, the sign and the x; and then nothing at all.
+    check(&one, &sum, 3);
+    check(&sum, &one, 0);
+    // In a slot, with the fraction and the row of the block around it.
+    let over = |below: Expr| write(&binary(Binary::Divide, &Expr::X, &below)).root;
+    let sum = binary(Binary::Plus, &Expr::X, &half());
+    check(&over(half()), &over(sum), 5);
+    check(&over(Expr::X), &over(Expr::Line(vec![])), 3);
+    // A pair of bars is one item, not a row of three.
+    let bars = Expr::Absolute(Box::new(half()));
+    let inside = |part: Expr| write(&Expr::Root(Box::new(part))).root;
+    let sum = binary(Binary::Plus, &bars, &Expr::X);
+    check(&inside(bars), &inside(sum), 5);
+}
+
+#[test]
+fn a_mark_around_nodes_leaves_them_as_they_are() {
+    let [first, sign, second] = [half(), plus(), tall()].map(|part| write(&part).root);
+    let row = |nodes| formulas::node(NodeKind::Row(nodes), Origin::Frame);
+    let mark = |inside| formulas::node(NodeKind::ErrorMark(inside), Origin::Frame);
+    let plain = row(vec![first.clone(), sign.clone(), second.clone()]);
+    let last = row(vec![
+        first.clone(),
+        mark(row(vec![sign.clone(), second.clone()])),
+    ]);
+    let other = row(vec![mark(row(vec![first, sign])), second]);
+    // The row draws the line of the mark.
+    check(&plain, &last, 1);
+    check(&last, &plain, 1);
+    check(&last, &other, 1);
+    // The same mark around the same nodes.
+    let after = row(vec![last.clone(), write(&Expr::X).root]);
+    check(&last, &after, 2);
+    // Around all of it: the mark and the row, and then the row again.
+    let all = mark(plain.clone());
+    check(&plain, &all, 2);
+    check(&all, &plain, 1);
+    check(&all, &mark(last.clone()), 2);
+    check(&mark(last), &mark(row(vec![])), 2);
+    let x = write(&Expr::X).root;
+    check(&x, &mark(mark(x.clone())), 2);
+    check(&mark(mark(x.clone())), &x, 0);
+}
+
+#[test]
+fn a_node_of_another_kind_is_laid_out_with_all_in_it() {
+    // A subscript instead of a superscript, with another size of its script.
+    let x = write(&Expr::X).root;
+    let with = |kind| formulas::node(kind, Origin::Frame);
+    let above = with(NodeKind::Superscript {
+        base: x.clone(),
+        exponent: x.clone(),
+    });
+    let below = with(NodeKind::Subscript {
+        base: x.clone(),
+        subscript: x.clone(),
+    });
+    check(&above, &below, 3);
+    // The same cells in one column and in two, and with a row less.
+    let table = |columns, count| {
+        let cells = Table::new(columns, vec![x.clone(); count]).unwrap();
+        with(NodeKind::Table(cells))
+    };
+    check(&table(1, 4), &table(2, 4), 5);
+    check(&table(2, 4), &table(2, 2), 1);
+    check(&table(2, 2), &table(2, 4), 3);
+    // Another name, and an ellipsis for another number, which is not drawn.
+    check(&x, &write(&Expr::Token("xy")).root, 1);
+    let left_out = |count| formulas::ellipsis(count, Elided::Terms, Origin::Frame);
+    check(&left_out(37), &left_out(36), 1);
+}
+
+#[test]
+fn an_earlier_layout_of_another_formula_does_no_harm() {
+    let trees: Vec<Node> = FORMULAS.iter().map(|formula| (formula.tree)()).collect();
+    let boxes: Vec<MathBoxes> = trees.iter().map(set).collect();
+    for tree in &trees {
+        for previous in &boxes {
+            set_after(tree, previous);
+        }
+    }
+}
+
+#[test]
+fn in_other_sizes_everything_is_laid_out() {
+    let root = line(vec![half(), plus(), tall()]);
+    let previous = set(&root);
+    let fresh = lay_out(&root, 977, None).unwrap();
+    let boxes = lay_out(&root, 977, Some(&previous)).unwrap();
+    assert_eq!(boxes, fresh);
+    #[cfg(feature = "call-probes")]
+    assert_eq!(boxes.work(), fresh.work());
+    // In the same ones nothing is.
+    let again = set_after(&root, &previous);
+    assert_eq!(again, previous);
+    #[cfg(feature = "call-probes")]
+    {
+        let nodes = root.count();
+        let work = |visited, laid_out, glyphs| MathWork {
+            visited,
+            laid_out,
+            glyphs,
+        };
+        // The two bars and the row between them come with the row of the
+        // bars. There are 8 digits in five fractions, and 1/x + and the bars.
+        assert_eq!(previous.work(), work(nodes, nodes - 3, 15));
+        assert_eq!(again.work(), work(2 * nodes, 0, 0));
+    }
+}
+
+#[test]
+fn boxes_are_equal_only_when_all_is_the_same() {
+    let sum = |left: Expr, right: Expr| line(vec![left, plus(), right]);
+    let one = set(&sum(Expr::One, Expr::X));
+    assert_eq!(one, set(&sum(Expr::One, Expr::X)));
+    // Other nodes, other origins and another size.
+    assert_ne!(one, set(&sum(Expr::X, Expr::X)));
+    let moved = formulas::node(sum(Expr::One, Expr::X).kind().clone(), Origin::Frame);
+    assert_eq!(set(&moved).draws(), one.draws());
+    assert_ne!(one, set(&moved));
+    assert_ne!(one, lay_out(&sum(Expr::One, Expr::X), 999, None).unwrap());
+    // The same tree with another font.
+    let root = write(&half()).root;
+    let in_font = |changed| {
+        let mut font = Font {
+            changed,
+            ..Font::default()
+        };
+        let sizes = MathSizes::scaled(Fx::from_units(SIZE), &font);
+        layout(&PresentationTree::new(root.clone()), sizes, &mut font, None).unwrap()
+    };
+    let thicker = in_font(Some((MathConstant::FractionRuleThickness, 90)));
+    assert_eq!(in_font(None), set(&root));
+    assert_ne!(in_font(None), thicker);
+}
+
+#[test]
+fn glyphs_from_an_earlier_layout_count_too() {
+    let text = |count: usize| formulas::node(NodeKind::Text("x".repeat(count)), Origin::Frame);
+    let row = |nodes| formulas::node(NodeKind::Row(nodes), Origin::Frame);
+    let some = text(MAX_GLYPHS - 1);
+    let previous = set(&some);
+    let all = row(vec![some.clone(), text(1)]);
+    assert!(lay_out(&all, SIZE, Some(&previous)).unwrap() == set(&all));
+    let more = row(vec![some, text(2)]);
+    let refused = lay_out(&more, SIZE, Some(&previous)).err();
+    assert_eq!(refused, Some(TooLarge::Glyphs));
+}
+
+/// Puts something around a formula.
+type Wrap = fn(Expr) -> Expr;
+
+#[test]
+fn the_deepest_formulas_need_little_stack_again() {
+    // Each with the number of levels that it adds.
+    let around: [(Wrap, usize); 3] = [
+        (|inside| binary(Binary::Divide, &inside, &Expr::X), 1),
+        (
+            |inside| Expr::Root(Box::new(Expr::Absolute(Box::new(inside)))),
+            2,
+        ),
+        (
+            |inside| {
+                let cases = Expr::Cases(Box::new([inside, Expr::X, Expr::One]));
+                binary(Binary::Power, &cases, &Expr::X)
+            },
+            1,
+        ),
+    ];
+    for (wrap, levels) in around {
+        let nested = |innermost| {
+            let formula = (0..MAX_DEPTH / levels).fold(innermost, |inside, _| wrap(inside));
+            write(&formula).root
+        };
+        let (before, after) = (nested(Expr::One), nested(Expr::X));
+        let work = move || {
+            let previous = set(&before);
+            let boxes = set_after(&after, &previous);
+            assert_ne!(boxes, previous);
+        };
+        // An eighth of what a thread has by default.
+        let small = thread::Builder::new().stack_size(256 * 1024);
+        assert!(small.spawn(work).unwrap().join().is_ok());
+    }
+}

@@ -21,6 +21,9 @@
 //! A node of a kind that this crate does not know is drawn as the line of text
 //! that [`Node::linear_text`] writes.
 //!
+//! After a change of the formula, [`layout`] takes the boxes from before the
+//! change as well and lays out only what is new.
+//!
 //! ```
 //! use kosmo_math_layout::{
 //!     Corner, MathConstant, MathDraw, MathGlyph, MathMetrics, MathSizes, Part, Variant, layout,
@@ -81,7 +84,7 @@
 //! // top, since a line has three quarters of an em above its baseline.
 //! let number = Node::new(NodeKind::Number("12".into()), Origin::Frame)?;
 //! let sizes = MathSizes::scaled(Fx::from_units(1024), &Squares);
-//! let boxes = layout(&PresentationTree::new(number), sizes, &mut Squares)?;
+//! let boxes = layout(&PresentationTree::new(number), sizes, &mut Squares, None)?;
 //! assert_eq!(boxes.size().width(), Fx::from_units(1024));
 //! assert_eq!(boxes.baseline(), Fx::from_units(768));
 //! let places: Vec<Point> = boxes
@@ -115,6 +118,7 @@ mod marks;
 mod metrics;
 mod queries;
 mod radicals;
+mod reuse;
 mod row;
 mod scripts;
 mod sizes;
@@ -129,5 +133,7 @@ mod tests;
 
 pub use boxes::{AssemblyPiece, Ink, MathBoxes, MathDraw};
 pub use metrics::{Corner, MathConstant, MathGlyph, MathMetrics, Part, Variant};
+#[cfg(feature = "call-probes")]
+pub use reuse::MathWork;
 pub use sizes::MathSizes;
 pub use tree::{MAX_DEPTH, MAX_GLYPHS, MAX_NODES, TooLarge, layout};

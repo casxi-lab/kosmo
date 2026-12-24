@@ -5,7 +5,7 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::thread;
@@ -247,6 +247,26 @@ fn an_error_mark_in_a_fraction_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn a_solution_of_a_quadratic_equation_matches_its_golden() -> Checked {
+    matches_golden("quadratic-formula")
+}
+
+#[test]
+fn a_piecewise_value_to_a_power_matches_its_golden() -> Checked {
+    matches_golden("piecewise-power")
+}
+
+#[test]
+fn an_error_mark_around_a_part_of_a_sum_matches_its_golden() -> Checked {
+    matches_golden("marked-operator")
+}
+
+#[test]
+fn a_text_with_a_character_that_cannot_be_seen_matches_its_golden() -> Checked {
+    matches_golden("continued-text")
+}
+
+#[test]
 #[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
 fn write_goldens() -> Checked {
     golden::write(golden::GOLDENS)
@@ -265,6 +285,34 @@ fn each_formula_has_its_own_name_and_the_tree_of_its_line() {
     for formula in &FORMULAS {
         let tree = PresentationTree::new((formula.tree)());
         assert_eq!(tree.linear_text(), formula.line, "{}", formula.name);
+    }
+}
+
+#[test]
+fn each_kind_of_node_is_in_two_formulas() {
+    // Nothing makes these two yet; the unit tests have them.
+    let left_out = ["Subscript", "SubSuperscript"];
+    let mut formulas_with = BTreeMap::new();
+    for formula in &FORMULAS {
+        let root = (formula.tree)();
+        let mut kinds = BTreeSet::new();
+        let mut waiting = vec![&root];
+        while let Some(node) = waiting.pop() {
+            kinds.insert(node.kind().name());
+            waiting.extend(node.children());
+        }
+        for kind in kinds {
+            *formulas_with.entry(kind).or_insert(0) += 1;
+        }
+    }
+    for kind in NodeKind::NAMES {
+        let count = formulas_with.get(kind).copied().unwrap_or(0);
+        let expected = if left_out.contains(kind) {
+            0..=0
+        } else {
+            2..=48
+        };
+        assert!(expected.contains(&count), "{kind}: {count}");
     }
 }
 
@@ -321,7 +369,7 @@ fn boxes_in_a_small_thread(levels: usize, wrap: Wrap) -> Option<Result<usize, To
         let tree = PresentationTree::new((0..levels).fold(digit, |node, _| wrap(node)));
         let mut font = Font::default();
         let sizes = MathSizes::scaled(Fx::from_units(1024), &font);
-        let boxes = layout(&tree, sizes, &mut font)?;
+        let boxes = layout(&tree, sizes, &mut font, None)?;
         Ok(boxes.text().matches(" parent ").count())
     };
     let small = thread::Builder::new().stack_size(256 * 1024);
