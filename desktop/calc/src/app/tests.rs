@@ -497,6 +497,33 @@ fn the_largest_frame_fits_one_display_list() {
 }
 
 #[test]
+fn execute_goes_to_the_first_hole_of_an_unfinished_line() {
+    for (text, cursor) in [
+        // The first of two holes, not the nearest one.
+        ("1+*2/", 2),
+        ("2x", 1),
+        ("sin(x", 5),
+        // What is wrong is no hole, so the cursor stays at the end.
+        ("1+*2)", 5),
+    ] {
+        let (mut app, _jobs) = calculator();
+        let mut runtime = Runtime::new();
+        app.pad.insert_text(text).unwrap();
+        let before = app.pad.line().snapshot();
+        let execute = Command {
+            id: EVALUATE_SELECTION,
+            text: None,
+        };
+        let effects = runtime.dispatch_command(&mut app, &execute, MonoTime::from_nanos(1));
+        // Nothing is submitted, and the line does not change.
+        assert!(effects.unwrap().is_empty(), "{text}");
+        assert!(!app.can_evaluate(), "{text}");
+        assert_eq!(app.pad.line().snapshot(), before, "{text}");
+        assert_eq!(app.pad.line().cursor().index, cursor, "{text}");
+    }
+}
+
+#[test]
 fn ctrl_z_ctrl_y_ctrl_shift_z_and_focus_out_drive_time_grouped_undo() {
     let (mut app, _jobs) = calculator();
     let surface = SurfaceId::new(1);

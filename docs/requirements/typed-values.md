@@ -177,7 +177,8 @@ requirements rest on.
      in the source version of the submitted snapshot and is never marked on
      input of another source version.
    - Size bound: the range lies within the linear text, which holds at most
-     5,461 bytes for one line; the item index of a position is at most 4,096.
+     28,672 bytes for one line, and 5,461 for one without templates; the item
+     index of a position is at most 4,096.
    - Unknown types: a kind that kosmo does not name is kept by its name, and
      its limit fields are not read. A range that runs backwards or past the
      end of the text, and a line whose fields are malformed, give unreadable
