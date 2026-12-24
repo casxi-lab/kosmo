@@ -228,19 +228,22 @@ fn kalyx_judges_the_variable() {
     assert_eq!(ran.pad.history().len(), 2);
 }
 
-/// A line of 89 characters with all 72 characters of the character set, a
-/// space first, two spaces in a row, a unary minus and two levels of
-/// brackets.
-const ENTERED: &str =
-    " -(x^2 - .5)*(y/3) +  0.123456789 + abcdefghijklmnopqrstuvwxyz_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+/// A line of 148 characters with all 77 characters of the character set, a
+/// space first, two spaces in a row, a unary minus, brackets in brackets,
+/// calls with several arguments, comparisons and a binding.
+const ENTERED: &str = concat!(
+    " -(x^2 - .5)*(y/3) +  0.123456789",
+    " + abcdefghijklmnopqrstuvwxyz_ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    " + piecewise(or(x<1, x>2, x != 3), substitute(y, y = 2), 4)",
+);
 
 #[test]
 fn an_entered_line_has_the_structure_written_out_directly() {
-    assert_eq!(ENTERED.len(), 89);
+    assert_eq!(ENTERED.len(), 148);
     let mut set: Vec<char> = ENTERED.chars().collect();
     set.sort_unstable();
     set.dedup();
-    assert_eq!(set.len(), 72);
+    assert_eq!(set.len(), 77);
 
     // The function that the terminal enters each expression with.
     let mut pad = Scratchpad::new();
@@ -254,17 +257,17 @@ fn an_entered_line_has_the_structure_written_out_directly() {
         line.cursor(),
         Position {
             block: root,
-            index: 89
+            index: 148
         }
     );
     assert_eq!(line.selection(), None);
     assert_eq!(line.completeness(), Completeness::Complete);
     // One edit for each character, where one insertion of the text would
     // be one edit.
-    assert_eq!(line.version().get(), 89);
+    assert_eq!(line.version().get(), 148);
     assert_eq!(
         convert(&line.snapshot()).unwrap(),
-        " -(x^2 - 0.5)*(y/3) +  0.123456789 + abcdefghijklmnopqrstuvwxyz_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        ENTERED.replace(" .5", " 0.5")
     );
 
     // The same line through the terminal: the entry keeps the snapshot of
@@ -272,7 +275,7 @@ fn an_entered_line_has_the_structure_written_out_directly() {
     let ran = run_on(format!("{ENTERED}\n").as_bytes()).unwrap();
     assert_eq!(
         ran.output(),
-        "error (source 89, settings 0): UnknownSymbol on the whole line\n"
+        "error (source 148, settings 0): UnknownSymbol on the whole line\n"
     );
     assert_done(&ran);
     let [entry] = ran.pad.history() else {
@@ -280,8 +283,8 @@ fn an_entered_line_has_the_structure_written_out_directly() {
     };
     assert_entry(entry, Operation::Eval, "", ENTERED);
     assert_eq!(entry.input().completeness(), Completeness::Complete);
-    assert_eq!(entry.input().version().get(), 89);
-    assert_eq!(entry.versions().source.get(), 89);
+    assert_eq!(entry.input().version().get(), 148);
+    assert_eq!(entry.versions().source.get(), 148);
 }
 
 #[test]
@@ -322,6 +325,21 @@ fn an_invalid_line_writes_its_first_invalid_part() {
 }
 
 #[test]
+fn calls_and_conditions_write_their_holes_and_invalid_parts() {
+    let ran = run_on(b"rootn(8)\npiecewise(x, 1, 2)\nsin(x, y)\nx > 0\nx = 1\n").unwrap();
+    assert_eq!(
+        ran.output(),
+        "input error: MissingArgument at position 7\n\
+         input error: MissingRelation at position 11\n\
+         input error: SurplusComma at items 5..6\n\
+         input error: MisplacedCondition at items 2..3\n\
+         input error: MisplacedEquals at items 2..3\n"
+    );
+    assert_done(&ran);
+    assert!(ran.pad.history().is_empty());
+}
+
+#[test]
 fn a_character_outside_the_character_set_is_an_error() {
     let ran = run_on("x²+1\n".as_bytes()).unwrap();
     // The `x` before it was entered; the character itself is not echoed.
@@ -334,7 +352,7 @@ fn a_character_outside_the_character_set_is_an_error() {
     // The line was cleared after the error.
     assert!(ran.pad.line().items().is_empty());
 
-    let ran = run_on(b"\xff1\n=\n").unwrap();
+    let ran = run_on(b"\xff1\n;\n").unwrap();
     assert_eq!(
         ran.output(),
         "input error: OutsideCharacterSet at position 0\n\

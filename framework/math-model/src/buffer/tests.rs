@@ -27,15 +27,15 @@ fn assert_rejected(
 }
 
 #[test]
-fn the_character_set_has_72_characters() {
+fn the_character_set_has_77_characters() {
     let ascii: Vec<char> = (0u8..=127).map(char::from).collect();
     let set: String = ascii.iter().filter(|&&c| in_character_set(c)).collect();
-    assert_eq!(set.len(), 72);
+    assert_eq!(set.len(), 77);
     assert_eq!(
         set,
-        " ()*+-./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ^_abcdefghijklmnopqrstuvwxyz"
+        " !()*+,-./0123456789<=>ABCDEFGHIJKLMNOPQRSTUVWXYZ^_abcdefghijklmnopqrstuvwxyz"
     );
-    for outside in ['\t', '\n', ',', '=', '□', 'λ', '\u{a0}'] {
+    for outside in ['\t', '\n', ';', ':', '[', '□', 'λ', '\u{a0}'] {
         assert!(!in_character_set(outside), "{outside:?}");
     }
 }
@@ -49,7 +49,7 @@ fn text_of_the_byte_limit_is_accepted_and_longer_text_is_rejected() {
     });
     // The byte limit comes before the character set.
     assert_rejected(&buffer, Rejected::InsertTooLong, |b| {
-        b.insert_text(&",".repeat(MAX_INSERT_BYTES + 1))
+        b.insert_text(&";".repeat(MAX_INSERT_BYTES + 1))
     });
     buffer.insert_text(&longest).unwrap();
     assert_eq!(buffer.items().len(), MAX_INSERT_BYTES);
@@ -192,8 +192,8 @@ fn clearing_keeps_the_root_and_the_identity_counter() {
 #[test]
 fn rejections_have_messages() {
     assert_eq!(
-        Rejected::Character(',').to_string(),
-        "the character ',' cannot be typed"
+        Rejected::Character(';').to_string(),
+        "the character ';' cannot be typed"
     );
     assert_eq!(
         Rejected::TooManyItems.to_string(),
@@ -292,8 +292,8 @@ fn edit_state_new_and_restore_enforce_limits_and_invariants() {
     let mut buffer = line("x+1");
     let before = buffer.clone();
 
-    let bad_char = EditState::new(vec![Item::Char(',')], 1, None).unwrap();
-    assert_eq!(buffer.restore(&bad_char), Err(Rejected::Character(',')));
+    let bad_char = EditState::new(vec![Item::Char(';')], 1, None).unwrap();
+    assert_eq!(buffer.restore(&bad_char), Err(Rejected::Character(';')));
     assert_eq!(buffer, before);
 
     let too_long = EditState::new(vec![Item::Char('1'); MAX_ITEMS + 1], 0, None).unwrap();

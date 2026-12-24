@@ -9,13 +9,14 @@
 //! An [`EditBuffer`] holds one line as a root block of characters. Editing
 //! operations insert and delete characters, move the cursor, select and copy
 //! fragments; each checks its limits first and changes nothing when it is
-//! rejected. Holes are not stored: [`EditBuffer::completeness`] derives them
-//! by parsing the line with the part of the grammar of kalyx 0.2.0 that has
-//! no commas, without looking up the names of functions, so incomplete input
-//! such as `1/□` stays representable. A computation receives a
-//! [`Snapshot`], never the buffer, so its result cannot change what is being
-//! edited; [`Snapshot::tokens`] gives the tokens that the parser reads,
-//! from which the line is converted for kalyx.
+//! rejected. Holes are not stored: [`parse`] derives them from the line with
+//! the grammar of kalyx 0.2.0, so incomplete input such as `1/□` stays
+//! representable. It gives the [`OperationTree`] of the line, which says
+//! which operation works on which operands and where each of them stands;
+//! [`EditBuffer::completeness`] is the state of that tree. A computation
+//! receives a [`Snapshot`], never the buffer, so its result cannot change
+//! what is being edited; [`Snapshot::tokens`] gives the tokens that the
+//! parser reads, from which the line is converted for kalyx.
 //!
 //! ```
 //! use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Item};
@@ -51,10 +52,13 @@ mod buffer;
 pub mod display;
 mod parse;
 mod structure;
+mod tree;
 pub mod version;
 
 pub use buffer::{EditBuffer, EditState, Rejected, Snapshot};
+pub use parse::parse;
 pub use structure::{Fragment, Item, NodeId, Place, Position, Selection, TemplateKind};
+pub use tree::{BinaryOp, Brackets, Items, OpId, OpKind, OperationTree, Origin, RelationOp, Start};
 
 /// The most items a line holds. Every character is one item and one byte.
 pub const MAX_ITEMS: usize = 4096;
@@ -76,8 +80,8 @@ pub enum Completeness {
     /// The line misses something; filling its holes can complete it. The
     /// holes are in reading order.
     Incomplete(Vec<Hole>),
-    /// No filling of holes can complete the line. The first invalid part in
-    /// reading order is given.
+    /// No filling of holes can complete the line. The invalid part that
+    /// starts first is given.
     Invalid(Invalid),
 }
 
@@ -97,11 +101,19 @@ pub struct Hole {
 pub enum HoleKind {
     /// The line holds no token, only spaces or nothing.
     EmptyLine,
-    /// An operand is missing, as in `1/`, `+1` or `()`.
+    /// An operand is missing, as in `1/`, `+1` or `()`, or a whole condition,
+    /// binding or name, as after the comma of `substitute(x, )`.
     MissingOperand,
     /// Two operands follow each other without an operator, as in `2x` or
     /// `2(x+1)`.
     MissingOperator,
+    /// A condition is only a value, as in `piecewise(x, 1, 2)`, and misses
+    /// its comparison and the right side; or a binding is only a name, as in
+    /// `substitute(x, y)`, and misses its `=` and the value.
+    MissingRelation,
+    /// A call has fewer arguments than its head takes, as in `rootn(8)`;
+    /// there is one hole for each missing argument, at the end of the call.
+    MissingArgument,
     /// A left bracket is not closed; the hole is at the end of the line.
     MissingRightBracket,
 }
@@ -124,6 +136,27 @@ pub enum InvalidKind {
     MalformedNumber,
     /// A right bracket without a left bracket before it.
     SurplusRightBracket,
+    /// A comma outside the brackets of a call, as in `1, 2`, or after the
+    /// last argument that the head takes, as in `sin(x, y)`.
+    SurplusComma,
+    /// A condition where a value must stand: the comparison sign of `x > 0`
+    /// as an input, the second sign of `1 < x < 2`, or the name of a call
+    /// such as `not(x > 0)`. Also what follows a condition that is whole, as
+    /// the `+` of `true + 1`.
+    MisplacedCondition,
+    /// An equals sign that does not follow the name of a binding.
+    MisplacedEquals,
+    /// Something other than one bare name where a name must stand, as in
+    /// `derivative(x, x+1, 1)` or `substitute(x, 2 = 1)`.
+    NotAName,
+    /// The name of a binding that an earlier binding of the same call has,
+    /// once its `=` is there.
+    RepeatedName,
+    /// A character that no formula holds, or a `!` without `=` after it.
+    UnreadableCharacter,
+    /// A token that the start symbol of a set, a number field or a field
+    /// element does not allow where it stands.
+    UnexpectedToken,
 }
 
 /// A token of a line as the parser reads it, from
@@ -148,8 +181,17 @@ pub enum TokenKind {
     Name,
     /// One of `+`, `-`, `*`, `/` and `^`.
     Operator,
+    /// One of `==`, `!=`, `<`, `<=`, `>` and `>=`.
+    Relation,
+    /// `=`.
+    Equals,
+    /// `,`.
+    Comma,
     /// `(`.
     LeftBracket,
     /// `)`.
     RightBracket,
+    /// Any other character, such as a `!` without `=` after it, which makes
+    /// the line invalid.
+    Unreadable,
 }

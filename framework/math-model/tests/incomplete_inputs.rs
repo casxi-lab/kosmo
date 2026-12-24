@@ -3,7 +3,10 @@
 
 mod support;
 
-use kosmo_math_model::HoleKind::{EmptyLine, MissingOperand, MissingOperator, MissingRightBracket};
+use kosmo_math_model::HoleKind::{
+    EmptyLine, MissingArgument, MissingOperand, MissingOperator, MissingRelation,
+    MissingRightBracket,
+};
 use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Rejected};
 use support::{holes, put_cursor, text};
 
@@ -122,5 +125,48 @@ fn a_left_bracket_typed_before_a_closed_pair() -> Result<(), Rejected> {
     buffer.move_to_start();
     type_keys(&mut buffer, "(")?;
     assert_incomplete(&buffer, "((1)", &[(MissingRightBracket, 4)]);
+    Ok(())
+}
+
+#[test]
+fn a_call_after_deleting_its_last_argument() -> Result<(), Rejected> {
+    let mut buffer = EditBuffer::new();
+    type_keys(&mut buffer, "rootn(8,3)")?;
+    put_cursor(&mut buffer, 9);
+    buffer.delete_backward()?;
+    assert_incomplete(&buffer, "rootn(8,)", &[(MissingOperand, 8)]);
+    buffer.delete_backward()?;
+    assert_incomplete(&buffer, "rootn(8)", &[(MissingArgument, 7)]);
+    Ok(())
+}
+
+#[test]
+fn a_name_and_a_left_bracket_before_a_hole() -> Result<(), Rejected> {
+    let mut buffer = EditBuffer::new();
+    type_keys(&mut buffer, "sin(")?;
+    assert_incomplete(
+        &buffer,
+        "sin(",
+        &[(MissingOperand, 4), (MissingRightBracket, 4)],
+    );
+    Ok(())
+}
+
+#[test]
+fn a_condition_while_it_is_typed() -> Result<(), Rejected> {
+    // Three arguments are needed, so two more are missing at every step.
+    let rest = |hole, index| {
+        [
+            (hole, index),
+            (MissingArgument, index),
+            (MissingArgument, index),
+            (MissingRightBracket, index),
+        ]
+    };
+    let mut buffer = EditBuffer::new();
+    type_keys(&mut buffer, "piecewise(x")?;
+    assert_incomplete(&buffer, "piecewise(x", &rest(MissingRelation, 11));
+    type_keys(&mut buffer, ">")?;
+    assert_incomplete(&buffer, "piecewise(x>", &rest(MissingOperand, 12));
     Ok(())
 }

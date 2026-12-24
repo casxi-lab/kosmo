@@ -5,7 +5,10 @@
 mod support;
 
 use kosmo_math_kalyx::{NotConverted, convert};
-use kosmo_math_model::HoleKind::{EmptyLine, MissingOperand, MissingOperator, MissingRightBracket};
+use kosmo_math_model::HoleKind::{
+    EmptyLine, MissingArgument, MissingOperand, MissingOperator, MissingRelation,
+    MissingRightBracket,
+};
 use kosmo_math_model::{EditBuffer, HoleKind, Rejected};
 use support::text;
 
@@ -137,5 +140,21 @@ fn a_left_bracket_typed_before_a_closed_pair() -> Result<(), Rejected> {
     buffer.move_to_start();
     type_keys(&mut buffer, "(")?;
     assert_not_converted(&buffer, "((1)", &[(MissingRightBracket, 4)]);
+    Ok(())
+}
+
+#[test]
+fn a_call_without_its_last_argument() -> Result<(), Rejected> {
+    let mut buffer = EditBuffer::new();
+    type_keys(&mut buffer, "rootn(8)")?;
+    assert_not_converted(&buffer, "rootn(8)", &[(MissingArgument, 7)]);
+    Ok(())
+}
+
+#[test]
+fn a_condition_without_its_comparison() -> Result<(), Rejected> {
+    let mut buffer = EditBuffer::new();
+    type_keys(&mut buffer, "piecewise(x,1,2)")?;
+    assert_not_converted(&buffer, "piecewise(x,1,2)", &[(MissingRelation, 11)]);
     Ok(())
 }

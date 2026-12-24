@@ -38,10 +38,10 @@ fn insert_char_adds_a_digit_after_plus() -> Result<(), Rejected> {
 }
 
 #[test]
-fn insert_char_rejects_a_comma() -> Result<(), Rejected> {
+fn insert_char_rejects_a_semicolon() -> Result<(), Rejected> {
     let mut buffer = line("1")?;
     assert_unchanged(&mut buffer, |b| {
-        assert_eq!(b.insert_char(','), Err(Rejected::Character(',')));
+        assert_eq!(b.insert_char(';'), Err(Rejected::Character(';')));
     });
     Ok(())
 }
@@ -79,10 +79,10 @@ fn insert_text_into_an_empty_line() -> Result<(), Rejected> {
 }
 
 #[test]
-fn insert_text_rejects_text_with_a_comma_as_a_whole() -> Result<(), Rejected> {
+fn insert_text_rejects_text_with_a_semicolon_as_a_whole() -> Result<(), Rejected> {
     let mut buffer = line("x")?;
     assert_unchanged(&mut buffer, |b| {
-        assert_eq!(b.insert_text("1,2"), Err(Rejected::Character(',')));
+        assert_eq!(b.insert_text("1,2;3"), Err(Rejected::Character(';')));
     });
     Ok(())
 }
@@ -507,6 +507,33 @@ fn insert_fragment_keeps_a_single_operand_as_it_is() -> Result<(), Rejected> {
         buffer.insert_char('*')?;
     }
     assert_eq!(text(buffer.items()), "2*12*f(x)*");
+    Ok(())
+}
+
+#[test]
+fn insert_fragment_keeps_what_no_brackets_can_hold_as_it_is() -> Result<(), Rejected> {
+    for (before, fragment) in [
+        ("piecewise(x > ", "0, x+1"),
+        ("substitute(x+", "y, y = 2"),
+        ("2*", "x > 0"),
+    ] {
+        let snapshot = line(fragment)?.snapshot();
+        let mut buffer = line(before)?;
+        buffer.insert_fragment(&snapshot, snapshot.line())?;
+        assert_eq!(text(buffer.items()), format!("{before}{fragment}"));
+    }
+    // Inside its own brackets they do not matter.
+    let snapshot = line("f(x, y)+1")?.snapshot();
+    let mut buffer = line("2*")?;
+    buffer.insert_fragment(&snapshot, snapshot.line())?;
+    assert_eq!(text(buffer.items()), "2*(f(x, y)+1)");
+    // A condition goes into an empty condition as it is.
+    let snapshot = line("x > 0")?.snapshot();
+    let mut buffer = line("piecewise(, x, -x)")?;
+    put_cursor(&mut buffer, 10);
+    buffer.insert_fragment(&snapshot, snapshot.line())?;
+    assert_eq!(text(buffer.items()), "piecewise(x > 0, x, -x)");
+    assert_eq!(buffer.completeness(), Completeness::Complete);
     Ok(())
 }
 

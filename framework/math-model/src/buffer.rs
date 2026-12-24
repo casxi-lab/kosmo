@@ -2,16 +2,21 @@
 
 use std::fmt;
 
-use crate::parse::{self, Analysis};
+use crate::parse::{self, parse};
 use crate::structure::{Fragment, Item, NodeId, Position, Selection, Structure, copy_item};
+use crate::tree::{Items, OperationTree, Start};
 use crate::version::SourceVersion;
 use crate::{Completeness, MAX_INSERT_BYTES, MAX_ITEMS, MAX_PARSE_DEPTH, Token};
 
 /// Whether a character may be typed into a line: an ASCII letter or digit,
-/// `_`, `.`, `+`, `-`, `*`, `/`, `^`, `(`, `)` or a space.
+/// `_`, `.`, `,`, `+`, `-`, `*`, `/`, `^`, `=`, `<`, `>`, `!`, `(`, `)` or a
+/// space.
 pub(crate) const fn in_character_set(c: char) -> bool {
     c.is_ascii_alphanumeric()
-        || matches!(c, '_' | '.' | '+' | '-' | '*' | '/' | '^' | '(' | ')' | ' ')
+        || matches!(
+            c,
+            '_' | '.' | ',' | '+' | '-' | '*' | '/' | '^' | '=' | '<' | '>' | '!' | '(' | ')' | ' '
+        )
 }
 
 /// Why an edit was rejected. A rejected edit changes nothing: not the
@@ -123,7 +128,7 @@ impl EditBuffer {
     pub fn completeness(&self) -> Completeness {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::completeness");
-        self.analysis_of(self.items()).completeness
+        self.tree_of(self.items()).completeness()
     }
 
     /// An immutable copy of the content and the source version, which does
@@ -174,7 +179,7 @@ impl EditBuffer {
         }
         let changed = state.items.as_slice() != self.items();
         if changed {
-            if self.analysis_of(&state.items).depth > MAX_PARSE_DEPTH {
+            if self.tree_of(&state.items).depth() > MAX_PARSE_DEPTH {
                 return Err(Rejected::TooDeep);
             }
             let next = self.version.next().ok_or(Rejected::VersionExhausted)?;
@@ -260,7 +265,9 @@ impl EditBuffer {
         }
         let mut inserted: Vec<Item> = source.iter().map(copy_item).collect();
         let (items, at) = self.without_selection();
-        if parse::needs_grouping(&inserted) && self.analysis_of(&items).needs_operand_at(at) {
+        if parse::needs_grouping(self.root(), &inserted)
+            && self.tree_of(&items).needs_operand_at(at)
+        {
             inserted.insert(0, Item::Char('('));
             inserted.push(Item::Char(')'));
         }
@@ -387,8 +394,10 @@ impl EditBuffer {
         }
     }
 
-    fn analysis_of(&self, items: &[Item]) -> Analysis {
-        parse::analyse(self.root(), items)
+    /// The tree of `items` as the content of the line.
+    fn tree_of(&self, items: &[Item]) -> OperationTree {
+        let block = self.root();
+        parse(&Items { block, items }, Start::Input)
     }
 
     /// The selected item range, if any.
@@ -447,7 +456,7 @@ impl EditBuffer {
             if items.len() > MAX_ITEMS {
                 return Err(Rejected::TooManyItems);
             }
-            if self.analysis_of(&items).depth > MAX_PARSE_DEPTH {
+            if self.tree_of(&items).depth() > MAX_PARSE_DEPTH {
                 return Err(Rejected::TooDeep);
             }
             self.version = self.version.next().ok_or(Rejected::VersionExhausted)?;
@@ -533,6 +542,14 @@ impl Snapshot {
         self.structure.root_items()
     }
 
+    /// The items of the line as [`parse`](crate::parse()) reads them.
+    pub fn content(&self) -> Items<'_> {
+        Items {
+            block: self.root(),
+            items: self.items(),
+        }
+    }
+
     /// The source version when the snapshot was taken.
     pub fn version(&self) -> SourceVersion {
         self.version
@@ -546,7 +563,7 @@ impl Snapshot {
     pub fn completeness(&self) -> Completeness {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::completeness");
-        parse::analyse(self.root(), self.items()).completeness
+        parse(&self.content(), Start::Input).completeness()
     }
 
     /// The tokens of the line in reading order, as the parser reads them

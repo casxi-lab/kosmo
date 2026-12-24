@@ -45,13 +45,13 @@ fn inserting_into_a_full_line_is_rejected() -> Result<(), Rejected> {
 }
 
 #[test]
-fn a_comma_is_rejected() -> Result<(), Rejected> {
+fn a_semicolon_is_rejected() -> Result<(), Rejected> {
     let mut buffer = line("f(x")?;
-    assert_rejected(&mut buffer, Rejected::Character(','), |b| {
-        b.insert_char(',')
+    assert_rejected(&mut buffer, Rejected::Character(';'), |b| {
+        b.insert_char(';')
     });
-    assert_rejected(&mut buffer, Rejected::Character(','), |b| {
-        b.insert_text(",y)")
+    assert_rejected(&mut buffer, Rejected::Character(';'), |b| {
+        b.insert_text(", y; z)")
     });
     assert_eq!(text(buffer.items()), "f(x");
     Ok(())

@@ -110,10 +110,10 @@ fn a_character_outside_the_character_set_is_an_edit_that_the_line_rejects() -> C
     let mut fonts = font_set()?;
     let (mut ran, _) = Ran::first(Calc::over(typed("1")?), &mut fonts)?;
     let before = ran.app.line.clone();
-    ran.round(vec![press(KeyMeaning::Char(','))], &mut fonts)?;
+    ran.round(vec![press(KeyMeaning::Char(';'))], &mut fonts)?;
     assert_eq!(
         ran.app.edits,
-        [(Edit::InsertChar(','), Err(Rejected::Character(',')))]
+        [(Edit::InsertChar(';'), Err(Rejected::Character(';')))]
     );
     assert_eq!(ran.app.line, before);
     assert_eq!(ran.app.line.version().get(), 1);

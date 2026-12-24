@@ -1,0 +1,515 @@
+//! Lines with every form that kosmo reads, against kalyx 0.2.0, from a fixed
+//! seed. A line that kosmo submits is no syntax error for kalyx: its calls
+//! have the arguments that kalyx wants, each of the form that kalyx reads
+//! there. The one exception is a call of a name that kosmo does not know,
+//! which it leaves to kalyx, and which kalyx reports at that name. The other
+//! way round, a line that kosmo holds back is a syntax error for kalyx, so
+//! kosmo holds back nothing that kalyx would compute. The lines of that test
+//! have no reserved names: kalyx reports one in the place of a variable
+//! first, as unsupported.
+//!
+//! The generator reports its seed and how many values it had drawn when a
+//! check fails, which identifies the failing line.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use kalyx::syntax::{parse_binding, parse_condition};
+use kalyx::{ErrorKind, FaultKind, Limits, parse};
+use kosmo_math_kalyx::convert;
+use kosmo_math_model::{Completeness, InvalidKind, Start};
+use support::random::SplitMix64;
+use support::{Checked, context, line};
+
+/// The seed of the first line; each line has the next one.
+const SEED: u64 = 0x6b6f_736d_6f00_0301;
+
+/// The number of lines that kosmo submits.
+const SUBMITTED: u64 = 10_000;
+
+/// The number of lines of each other kind.
+const OTHERS: u64 = 1_000;
+
+/// The most operands of one line.
+const MAX_OPERANDS: usize = 16;
+
+/// The deepest nesting of brackets, calls and unary minus signs, well within
+/// the parse depth limit of a line.
+const MAX_NESTING: usize = 6;
+
+/// What an argument has to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Value,
+    Condition,
+    /// A bare name.
+    Name,
+    Binding,
+}
+use Form::{Binding, Condition, Name, Value};
+
+/// The functions and operators of kalyx 0.2.0 that stand in a value, with
+/// their arguments.
+const VALUE_HEADS: [(&str, &[Form]); 17] = [
+    ("sin", &[Value]),
+    ("cos", &[Value]),
+    ("tan", &[Value]),
+    ("asin", &[Value]),
+    ("acos", &[Value]),
+    ("atan", &[Value]),
+    ("exp", &[Value]),
+    ("log", &[Value]),
+    ("sqrt", &[Value]),
+    ("abs", &[Value]),
+    ("rootn", &[Value, Value]),
+    ("root", &[Value, Value]),
+    ("croot", &[Value, Value]),
+    ("piecewise", &[Condition, Value, Value]),
+    ("derivative", &[Value, Name, Value]),
+    ("substitute", &[Value, Binding]),
+    ("substitute", &[Value, Binding, Binding]),
+];
+
+/// Those that stand in a condition.
+const CONDITION_HEADS: [(&str, &[Form]); 15] = [
+    ("not", &[Condition]),
+    ("and", &[Condition, Condition]),
+    ("and", &[Condition, Condition, Condition]),
+    ("or", &[Condition, Condition]),
+    ("or", &[Condition, Condition, Condition]),
+    ("defined", &[Value]),
+    ("is_complex", &[Value]),
+    ("is_real", &[Value]),
+    ("is_integer", &[Value]),
+    ("is_positive", &[Value]),
+    ("is_negative", &[Value]),
+    ("is_nonnegative", &[Value]),
+    ("is_nonpositive", &[Value]),
+    ("is_zero", &[Value]),
+    ("is_nonzero", &[Value]),
+];
+
+const COMPARISONS: [&str; 6] = ["==", "!=", "<", "<=", ">", ">="];
+
+/// Names of which kalyx knows no function, some of them only without a
+/// bracket after them or in another place.
+const UNKNOWN: [&str; 9] = [
+    "f",
+    "ln",
+    "Sin",
+    "is_even",
+    "pi",
+    "undefined",
+    "true",
+    "reals",
+    "field",
+];
+
+/// A line as it is typed, and the text that conversion writes for it.
+#[derive(Default)]
+struct Written {
+    line: String,
+    text: String,
+    /// The bytes of the text with the first name of a call that kosmo does
+    /// not know.
+    unknown: Option<Range<usize>>,
+    /// How often each head and each comparison came up.
+    used: BTreeMap<&'static str, u64>,
+}
+
+/// Writes random complete lines.
+struct Generator<'r> {
+    rng: &'r mut SplitMix64,
+    written: Written,
+    /// The operands still to write; when none are left, every form takes its
+    /// shortest writing.
+    operands: usize,
+    /// Whether numbers may start or end with a point.
+    points: bool,
+    /// Whether the reserved names come up.
+    reserved: bool,
+    /// Whether calls of unknown names come up.
+    calls_unknown: bool,
+}
+
+impl Generator<'_> {
+    fn new(rng: &mut SplitMix64) -> Generator<'_> {
+        let operands = 1 + rng.below(MAX_OPERANDS);
+        Generator {
+            rng,
+            written: Written::default(),
+            operands,
+            points: true,
+            reserved: true,
+            calls_unknown: false,
+        }
+    }
+
+    /// A whole line of `form`.
+    fn line(mut self, form: Form) -> Written {
+        self.space();
+        self.form(form, MAX_NESTING, 0);
+        self.space();
+        self.written
+    }
+
+    fn both(&mut self, s: &str) {
+        self.written.line.push_str(s);
+        self.written.text.push_str(s);
+    }
+
+    /// Writes one of `texts`.
+    fn one_of(&mut self, texts: &[&'static str]) -> &'static str {
+        let text = texts[self.rng.below(texts.len())];
+        self.both(text);
+        text
+    }
+
+    /// Mostly nothing, sometimes one or two spaces.
+    fn space(&mut self) {
+        if self.rng.one_in(6) {
+            let spaces = if self.rng.one_in(4) { "  " } else { " " };
+            self.both(spaces);
+        }
+    }
+
+    /// Something of `form`; `index` is its place among the arguments.
+    fn form(&mut self, form: Form, nesting: usize, index: usize) {
+        match form {
+            Value => self.value(nesting),
+            Condition => self.condition(nesting),
+            Name => self.name(),
+            Binding => {
+                // The names that one call binds differ by their ends.
+                let name = format!("{}{index}", self.rng.pick("abxyz_"));
+                self.both(&name);
+                self.space();
+                self.both("=");
+                self.space();
+                self.value(nesting);
+            }
+        }
+    }
+
+    /// A call of `head`, whose name is written already.
+    fn arguments(&mut self, forms: &[Form], nesting: usize) {
+        self.space();
+        self.both("(");
+        for (index, &form) in forms.iter().enumerate() {
+            if index > 0 {
+                self.both(",");
+            }
+            self.space();
+            self.form(form, nesting, index);
+            self.space();
+        }
+        self.both(")");
+    }
+
+    fn call(&mut self, heads: &[(&'static str, &[Form])], nesting: usize) {
+        let (head, forms) = heads[self.rng.below(heads.len())];
+        *self.written.used.entry(head).or_default() += 1;
+        self.both(head);
+        self.arguments(forms, nesting);
+    }
+
+    /// A call of a name that kosmo does not know, with some values.
+    fn unknown_call(&mut self, nesting: usize) {
+        let start = self.written.text.len();
+        self.one_of(&UNKNOWN);
+        let name = start..self.written.text.len();
+        self.written.unknown.get_or_insert(name);
+        let forms = [Value; 3];
+        let count = 1 + self.rng.below(forms.len());
+        self.arguments(&forms[..count], nesting);
+    }
+
+    fn condition(&mut self, nesting: usize) {
+        if self.calls_unknown && nesting > 0 && self.rng.one_in(6) {
+            self.unknown_call(nesting - 1);
+        } else if nesting > 0 && self.operands > 0 && self.rng.one_in(3) {
+            self.call(&CONDITION_HEADS, nesting - 1);
+        } else if self.rng.one_in(8) {
+            self.one_of(&["true", "false"]);
+        } else {
+            self.value(nesting);
+            self.space();
+            let comparison = self.one_of(&COMPARISONS);
+            *self.written.used.entry(comparison).or_default() += 1;
+            self.space();
+            self.value(nesting);
+        }
+    }
+
+    /// Operands joined by the binary operators, some of them after a unary
+    /// minus.
+    fn value(&mut self, nesting: usize) {
+        self.operand(nesting);
+        while self.operands > 0 && self.rng.one_in(2) {
+            self.space();
+            let operator = self.rng.pick("+-*/^");
+            self.both(&operator.to_string());
+            self.space();
+            // kalyx computes few powers with any other exponent.
+            if operator == '^' && !self.rng.one_in(4) {
+                let exponent = self.rng.pick("0123");
+                self.both(&exponent.to_string());
+            } else {
+                self.operand(nesting);
+            }
+        }
+    }
+
+    fn operand(&mut self, nesting: usize) {
+        self.operands = self.operands.saturating_sub(1);
+        let nested = nesting > 0 && self.operands > 0;
+        if nested && self.rng.one_in(6) {
+            self.both("-");
+            self.space();
+            self.operand(nesting - 1);
+        } else if nested && self.rng.one_in(6) {
+            self.both("(");
+            self.space();
+            self.value(nesting - 1);
+            self.space();
+            self.both(")");
+        } else if nested && self.rng.one_in(3) {
+            self.call(&VALUE_HEADS, nesting - 1);
+        } else if nested && self.calls_unknown && self.rng.one_in(6) {
+            self.unknown_call(nesting - 1);
+        } else if self.reserved && self.rng.one_in(12) {
+            self.one_of(&["pi", "i", "undefined"]);
+        } else if self.rng.one_in(2) {
+            self.number();
+        } else {
+            self.name();
+        }
+    }
+
+    fn digits(&mut self) -> String {
+        let count = 1 + self.rng.below(2);
+        (0..count).map(|_| self.rng.pick("0123456789")).collect()
+    }
+
+    fn number(&mut self) {
+        let digits = self.digits();
+        match self.rng.below(if self.points { 5 } else { 3 }) {
+            0 | 1 => self.both(&digits),
+            2 => {
+                let fraction = self.digits();
+                self.both(&format!("{digits}.{fraction}"));
+            }
+            3 => {
+                self.written.line.push_str(&format!(".{digits}"));
+                self.written.text.push_str(&format!("0.{digits}"));
+            }
+            _ => {
+                self.written.line.push_str(&format!("{digits}."));
+                self.written.text.push_str(&digits);
+            }
+        }
+    }
+
+    /// A bare name that is not reserved, sometimes that of a function.
+    fn name(&mut self) {
+        self.one_of(&["x", "y", "x_1", "_a", "Pi", "e", "sin", "and", "root"]);
+    }
+}
+
+/// How kalyx's reading of `text` as `form` ends.
+fn reading(text: &str, form: Form) -> Result<(), (ErrorKind, Option<Range<usize>>)> {
+    let mut context = context(Limits::new());
+    let read = match form {
+        Value => parse(text, &mut context).map(drop),
+        Condition => parse_condition(text, &mut context).map(drop),
+        Binding => parse_binding(text, &mut context).map(drop),
+        Name => panic!("kalyx reads no bare name"),
+    };
+    read.map_err(|error| {
+        let span = error.span().map(|span| span.start()..span.end());
+        (error.kind(), span)
+    })
+}
+
+const SYNTAX: ErrorKind = ErrorKind::Fault(FaultKind::Syntax);
+
+/// The state of `line` as `form`.
+fn state(typed: &str, form: Form) -> Checked<Completeness> {
+    let start = match form {
+        Condition => Start::Condition,
+        Binding => Start::Binding,
+        _ => Start::Input,
+    };
+    let snapshot = line(typed)?.snapshot();
+    Ok(kosmo_math_model::parse(&snapshot.content(), start).completeness())
+}
+
+#[test]
+fn no_submitted_line_is_a_syntax_error() -> Checked {
+    let mut used: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
+    for n in 0..SUBMITTED {
+        let mut rng = SplitMix64::new(SEED + n);
+        let written = Generator::new(&mut rng).line(Value);
+        let typed = &written.line;
+        let snapshot = line(typed)?.snapshot();
+        assert_eq!(snapshot.completeness(), Completeness::Complete, "{typed:?}");
+        let text = convert(&snapshot)?;
+        assert_eq!(text, written.text, "{typed:?}");
+        let kind = reading(&text, Value).err().map(|(kind, _)| kind);
+        assert_ne!(kind, Some(SYNTAX), "{text:?}");
+        let outcome = kind.map_or("term".to_string(), |kind| format!("{kind:?}"));
+        *outcomes.entry(outcome).or_default() += 1;
+        for (name, count) in written.used {
+            *used.entry(name).or_default() += count;
+        }
+    }
+    // Every head and every comparison came up, and many lines have a value.
+    let heads = VALUE_HEADS.iter().chain(&CONDITION_HEADS);
+    for name in heads.map(|(name, _)| name).chain(&COMPARISONS) {
+        assert!(used.get(name).is_some_and(|&n| n >= 50), "{name}: {used:?}");
+    }
+    assert!(
+        outcomes.get("term").is_some_and(|&n| n > SUBMITTED / 4),
+        "{outcomes:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn conditions_and_bindings_are_no_syntax_errors_from_their_start_symbols() -> Checked {
+    for form in [Condition, Binding] {
+        for n in 0..OTHERS {
+            let mut rng = SplitMix64::new(SEED + n);
+            let written = Generator::new(&mut rng).line(form);
+            let (typed, text) = (&written.line, &written.text);
+            assert_eq!(state(typed, form)?, Completeness::Complete, "{typed:?}");
+            let kind = reading(text, form).err().map(|(kind, _)| kind);
+            assert_ne!(kind, Some(SYNTAX), "{text:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_of_an_unknown_name_is_a_syntax_error_at_the_name() -> Checked {
+    let mut found = 0;
+    for n in 0..OTHERS * 3 {
+        let mut rng = SplitMix64::new(SEED + n);
+        let mut generator = Generator::new(&mut rng);
+        generator.calls_unknown = true;
+        let written = generator.line(Value);
+        let Some(name) = written.unknown else {
+            continue;
+        };
+        found += 1;
+        let snapshot = line(&written.line)?.snapshot();
+        let text = convert(&snapshot)?;
+        assert_eq!(reading(&text, Value), Err((SYNTAX, Some(name))), "{text:?}");
+    }
+    assert!(found >= OTHERS, "{found}");
+    Ok(())
+}
+
+/// Whether `line` has a number that starts or ends with a point, which
+/// kosmo reads and kalyx does not.
+fn has_a_bare_point(line: &str) -> bool {
+    let digit = |c: Option<&u8>| c.is_some_and(u8::is_ascii_digit);
+    let bytes = line.as_bytes();
+    let bare = |(at, &c): (usize, &u8)| {
+        let before = at.checked_sub(1).and_then(|before| bytes.get(before));
+        c == b'.' && !(digit(before) && digit(bytes.get(at + 1)))
+    };
+    bytes.iter().enumerate().any(bare)
+}
+
+/// A complete line of `form` with one or two characters changed.
+fn spoiled(rng: &mut SplitMix64, form: Form) -> String {
+    let mut generator = Generator::new(rng);
+    (generator.points, generator.reserved) = (false, false);
+    let mut chars: Vec<char> = generator.line(form).line.chars().collect();
+    for _ in 0..1 + rng.below(2) {
+        let at = rng.below(chars.len() + 1);
+        match rng.below(4) {
+            0 if at < chars.len() => {
+                chars.remove(at);
+            }
+            1 => chars.truncate(at),
+            2 => chars.insert(at, rng.pick("x2")),
+            _ => chars.insert(at, rng.pick("+-*/^(),=<>! ")),
+        }
+    }
+    chars.into_iter().collect()
+}
+
+#[test]
+fn a_line_that_is_held_back_is_a_syntax_error() -> Checked {
+    let mut incomplete = 0;
+    let mut invalid: BTreeMap<String, u64> = BTreeMap::new();
+    for form in [Value, Condition, Binding] {
+        for n in 0..OTHERS * 3 {
+            let mut rng = SplitMix64::new(SEED + n);
+            let typed = spoiled(&mut rng, form);
+            if has_a_bare_point(&typed) {
+                continue;
+            }
+            match state(&typed, form)? {
+                Completeness::Complete => continue,
+                Completeness::Incomplete(_) => incomplete += 1,
+                Completeness::Invalid(part) => {
+                    *invalid.entry(format!("{:?}", part.kind)).or_default() += 1;
+                }
+            }
+            let kind = reading(&typed, form).err().map(|(kind, _)| kind);
+            assert_eq!(kind, Some(SYNTAX), "{typed:?} as {form:?}");
+        }
+    }
+    assert!(incomplete > OTHERS, "{incomplete}");
+    for kind in [
+        InvalidKind::SurplusRightBracket,
+        InvalidKind::SurplusComma,
+        InvalidKind::MisplacedCondition,
+        InvalidKind::MisplacedEquals,
+        InvalidKind::NotAName,
+        InvalidKind::RepeatedName,
+        InvalidKind::UnreadableCharacter,
+    ] {
+        let name = format!("{kind:?}");
+        assert!(invalid.contains_key(&name), "{name}: {invalid:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_invalid_part_is_where_kalyx_reports_the_error() -> Checked {
+    for (typed, form, part) in [
+        ("x > 0", Value, 2..3),
+        ("(x > 0)", Value, 3..4),
+        ("sin(x > 0)", Value, 6..7),
+        ("1 + not(x > 0)", Value, 4..7),
+        ("piecewise(x > 0, x > 1, 2)", Value, 19..20),
+        ("piecewise(0 < x < 1, 2, 3)", Value, 16..17),
+        ("true + 1 > 0", Condition, 5..6),
+        ("is_real(x) == 1", Condition, 11..13),
+        ("1, 2", Value, 1..2),
+        ("(x, y)", Value, 2..3),
+        ("x = 1", Value, 2..3),
+        ("sin(x = 1)", Value, 6..7),
+        ("!x", Value, 0..1),
+        ("1)", Value, 1..2),
+        ("derivative(x, 2, 1)", Value, 14..15),
+        ("derivative(x, x+1, 1)", Value, 15..16),
+        ("derivative(x, sin(x), 1)", Value, 17..18),
+        ("substitute(x, x+1 = 2)", Value, 15..16),
+        ("substitute(x, x = 1, x = 2)", Value, 21..22),
+    ] {
+        let Completeness::Invalid(invalid) = state(typed, form)? else {
+            return Err(format!("{typed:?} is not invalid").into());
+        };
+        assert_eq!(invalid.fragment.range(), part, "{typed:?}");
+        assert_eq!(reading(typed, form), Err((SYNTAX, Some(part))), "{typed:?}");
+    }
+    Ok(())
+}

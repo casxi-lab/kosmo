@@ -61,7 +61,7 @@ fn rejected_edits_keep_the_version() -> Result<(), Rejected> {
     let snapshot = buffer.snapshot();
     let outside = Fragment::new(snapshot.root(), 0..9).unwrap();
     assert_same_version(&mut buffer, |b| {
-        assert_eq!(b.insert_char('='), Err(Rejected::Character('=')));
+        assert_eq!(b.insert_char(':'), Err(Rejected::Character(':')));
         assert_eq!(b.insert_text("x\t"), Err(Rejected::Character('\t')));
         assert_eq!(
             b.insert_fragment(&snapshot, outside),
@@ -122,7 +122,7 @@ fn run_edits() -> Result<Vec<Step>, Rejected> {
             b.insert_char('^')?;
             b.insert_fragment(&snapshot, snapshot.line())
         },
-        &|b| b.insert_char(','),
+        &|b| b.insert_char(';'),
         &EditBuffer::delete_backward,
         &|b| {
             b.extend_left();
@@ -157,6 +157,6 @@ fn the_same_edits_twice_give_the_same_structure_identities_and_versions() -> Res
     assert_eq!(versions, [1, 1, 4, 4, 5, 5, 6, 7, 8]);
     assert!(first.iter().all(|step| step.root == 0));
     assert_eq!(first[2].content, "2*x+1^(x+1) Ok(())");
-    assert_eq!(first[3].content, "2*x+1^(x+1) Err(Character(','))");
+    assert_eq!(first[3].content, "2*x+1^(x+1) Err(Character(';'))");
     Ok(())
 }

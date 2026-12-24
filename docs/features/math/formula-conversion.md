@@ -38,7 +38,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-kalyx
 
 Only a complete line is converted. An incomplete line gives its holes and an
 invalid line its first invalid part, as
-[holes and completeness](one-line-editing.md#holes-and-completeness)
+[reading a line](one-line-editing.md#reading-a-line)
 describes, and neither gives any text, so nothing is computed from them.
 
 The linear text of a complete line is its characters as you typed them,
@@ -52,6 +52,7 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | `.5+1.` | `0.5+1` |
 | `x^.5` | `x^0.5` |
 | `2*(x+1)`, after inserting the line `x+1` after `2*` | `2*(x+1)` |
+| `piecewise(x >= .5, x, 1.)` | `piecewise(x >= 0.5, x, 1)` |
 | `pi(x)` | `pi(x)` |
 
 - Names are split as text: letters, digits and `_` that follow a letter or
@@ -59,22 +60,27 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
   case-sensitive, and `Pi`, `ii`, `pi2`, `e` and command words such as `diff`
   are ordinary names.
 - Calls, a name followed by a bracket with spaces allowed between, and the
-  reserved names `pi`, `i` and `undefined` are written as typed. kalyx 0.2.0
-  reads `pi` and `i` as constants, and calls of `sin`, `cos`, `tan`, `asin`,
-  `acos`, `atan`, `exp`, `log`, `sqrt` and `abs`, its functions of one
-  argument, as these functions. A call of a name that it does not know is a
-  syntax error with the range of the name alone, and so is a reserved name
-  before a bracket, as in `pi(x)`. The names `rootn`, `root`, `croot`,
-  `piecewise`, `derivative` and `substitute` take several arguments, and a
-  line holds no comma, so a call of one of them is a syntax error too.
-  `undefined` has no value: evaluating it is an error outside the domain,
-  with the range of the name.
+  reserved names `pi`, `i` and `undefined` are written as typed. The table
+  below says what kalyx reads and what kosmo judges itself before it submits
+  a line.
 - A complete line holds no juxtaposition such as `2x`, no unary plus and only
-  ASCII characters, so apart from the calls that are syntax errors its text
-  uses only the grammar of kalyx 0.2.0, and kalyx reads it with the
+  ASCII characters, so apart from the calls of names that kalyx does not know
+  its text uses only the grammar of kalyx 0.2.0, and kalyx reads it with the
   precedence and associativity that the editing structure reads: `1+2*3` is
   7, `2^3^2` is 512, `-2^2` is $-4$, `2^-1^2` is $1/2$ and `-2^2 + 2^3^2` is
   508.
+
+### What a line can say to kalyx
+
+| Subject | Rule | Tests |
+| --- | --- | --- |
+| Applicable version | kalyx 0.2.0, the version that `framework/Cargo.lock` locks. A later version is checked against every row of this table | `tests/replay.rs`: `each_input_gives_the_frozen_output_or_a_listed_difference` |
+| Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name itself, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
+| Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
+
+kalyx reads more than an expression in some places: an operation can take a
+condition as its input, and the names `true` and `false` are truth values there.
+In the place of a value they are ordinary names for kosmo and kalyx alike.
 
 ## Error ranges
 
@@ -199,7 +205,9 @@ are in `xtask/src/layout/tests.rs`.
    `a_number_before_a_name_misses_an_operator`,
    `a_number_before_a_bracket_misses_an_operator`,
    `a_unary_minus_before_a_hole`, `one_plus_a_unary_minus_before_a_hole`,
-   `a_left_bracket_typed_before_a_closed_pair`; `tests/random_lines.rs`:
+   `a_left_bracket_typed_before_a_closed_pair`,
+   `a_call_without_its_last_argument`,
+   `a_condition_without_its_comparison`; `tests/random_lines.rs`:
    `random_incomplete_lines_convert_to_their_holes_only`;
    `conversion::tests::incomplete_lines_give_their_holes_and_no_text`,
    `conversion::tests::invalid_lines_give_their_invalid_part_and_no_text`.
@@ -217,7 +225,7 @@ are in `xtask/src/layout/tests.rs`.
    `a_unary_minus_and_a_tower_of_powers_in_one_line`,
    `brackets_added_by_fragment_insertion_are_written`.
 4. Calls and reserved names are written as typed. kalyx 0.2.0 reads `pi`,
-   `i` and the calls of its functions of one argument as terms. It reports a
+   `i` and the calls of its functions as terms. It reports a
    call of a name that it does not know, a reserved name included, as a
    syntax error with the range of the name, and `undefined` and a call
    outside the domain of its function as an error outside the domain, with
@@ -305,11 +313,32 @@ are in `xtask/src/layout/tests.rs`.
     `each_input_gives_the_frozen_output_or_a_listed_difference`,
     `the_default_limits_of_kosmo_keep_every_old_value_but_one`,
     `the_operations_of_kosmo_write_only_values_and_errors`,
-    `the_comparison_finds_each_kind_of_problem`.
+    `the_comparison_finds_each_kind_of_problem`. Typing the text of each of
+    them gives the same line, holes and invalid part as before, except for
+    the five that hold a comparison sign or a comma and could not be typed
+    then. Test: `tests/replay.rs`:
+    `typing_each_text_gives_the_same_line_as_before_or_a_listed_one`.
+13. No line that kosmo submits is a syntax error for kalyx 0.2.0, except for a
+    call of a name that kosmo does not know, whose range is that of the first
+    such name; and every line that kosmo holds back is a syntax error for
+    kalyx, apart from a number such as `.5`, which kosmo reads, and a reserved
+    name in the place of a variable, which kalyx reports first and as
+    unsupported. The same holds for a
+    condition and a binding that are read from their start symbols. Where a
+    line is invalid, kalyx reports the error at the invalid part, except for a
+    surplus argument, for which it gives the range of the whole call. Tests:
+    `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
+    `conditions_and_bindings_are_no_syntax_errors_from_their_start_symbols`,
+    `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`,
+    `a_line_that_is_held_back_is_a_syntax_error`,
+    `an_invalid_part_is_where_kalyx_reports_the_error`.
 
 The random lines start from a fixed seed: 1,000 complete lines written from
 the grammar, with numbers that start or end with a point, spaces, calls and
 reserved names, and 1,000 incomplete lines made from such lines by deleting,
 inserting or cutting off characters. The constant `LINES` in
-`tests/random_lines.rs` sets the number of cases. When a check fails, the
+`tests/random_lines.rs` sets the number of cases. The lines of
+`tests/typed_lines.rs` have every function, operator, comparison and binding
+too: 10,000 lines that are submitted, and 9,000 with one or two characters
+changed, of which those that are complete are left out. When a check fails, the
 test reports the seed of the line and how many random values it had drawn.

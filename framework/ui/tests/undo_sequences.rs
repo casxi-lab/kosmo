@@ -24,10 +24,10 @@ const MAX_STEPS: usize = 64;
 
 /// Characters of the one-line editing character set.
 const CHARACTER_SET: &str =
-    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.+-*/^() ";
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.,+-*/^=<>!() ";
 
 /// Characters outside the character set for rejection checks.
-const OUTSIDE: [char; 6] = [',', '=', '\t', '\n', '□', 'λ'];
+const OUTSIDE: [char; 6] = [';', ':', '\t', '\n', '□', 'λ'];
 
 struct SplitMix64 {
     seed: u64,
@@ -583,9 +583,9 @@ fn no_ops_and_rejected_edits_leave_undo_and_redo_stacks_unchanged() {
     // Rejected edits: Character, InsertTooLong, TooManyItems, TooDeep, NotInSnapshot.
     assert_eq!(
         record_edit(&mut buffer, &mut stack, EditKind::InsertChar, ms(31), |b| {
-            b.insert_char(',')
+            b.insert_char(';')
         }),
-        Err(Rejected::Character(','))
+        Err(Rejected::Character(';'))
     );
     let over_insert = "1".repeat(MAX_INSERT_BYTES + 1);
     assert_eq!(

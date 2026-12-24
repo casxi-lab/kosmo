@@ -31,7 +31,7 @@ use kosmo_ui::{
 /// Edit::DeleteBackward.apply(&mut line)?;
 /// assert_eq!(line.items().len(), 1);
 /// assert_eq!(line.cursor().index, 0);
-/// assert!(Edit::InsertChar(',').apply(&mut line).is_err());
+/// assert!(Edit::InsertChar(';').apply(&mut line).is_err());
 /// # Ok::<(), kosmo_math_model::Rejected>(())
 /// ```
 #[non_exhaustive]
@@ -264,8 +264,8 @@ fn hole_mark(hole: &Hole) -> (Mark, char) {
     match hole.kind {
         HoleKind::MissingOperator => (Mark::Bar, PLACE),
         HoleKind::MissingRightBracket => (Mark::Bracket, ')'),
-        // A missing operand, an empty line, and a kind that a later
-        // release adds.
+        // An empty line, a missing operand, argument or comparison, and a
+        // kind that a later release adds.
         _ => (Mark::Box, PLACE),
     }
 }

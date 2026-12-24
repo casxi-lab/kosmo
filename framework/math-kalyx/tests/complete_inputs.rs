@@ -3,9 +3,9 @@
 //! reads in kalyx 0.2.0 as the same term as a fully bracketed writing of
 //! the intended reading. Where a misreading is listed, its term differs.
 //! Calls and reserved names are converted as typed, whatever kalyx makes of
-//! them: `pi`, `i` and the calls of its functions of one argument give terms,
-//! a call of a name that it does not know is a syntax error with the span of
-//! the name alone, and evaluating `undefined` is an error outside the domain.
+//! them: `pi`, `i` and the calls of its functions give terms, a call of a
+//! name that it does not know is a syntax error with the span of the name
+//! alone, and evaluating `undefined` is an error outside the domain.
 
 mod support;
 
@@ -118,10 +118,16 @@ fn reserved_names_and_calls_are_passed_on_unchanged() -> Checked {
         ("2*i", Made::Term("sqrt(-4)")),
         ("sqrt(4)", Made::Term("2")),
         ("sin (pi)", Made::Term("0")),
+        // Functions of several arguments, with a condition and a binding.
+        ("rootn(8, 3)", Made::Term("2")),
+        ("piecewise(1 < 2, x, -x)", Made::Term("x")),
+        ("derivative(x^2, x, 1)", Made::Term("2*x")),
+        ("substitute(x+y, x = 1)", Made::Term("1+y")),
         // kalyx knows no function of these names, and a reserved name
         // before a bracket is no function either. The span is that of the
         // name, without the bracket.
         ("f(x)", Made::Error(FaultKind::Syntax, 0..1)),
+        ("f(x, y)", Made::Error(FaultKind::Syntax, 0..1)),
         ("pi(x)", Made::Error(FaultKind::Syntax, 0..2)),
         // `undefined` is read, and is an error when it is evaluated.
         ("-undefined", Made::Error(FaultKind::OutsideDomain, 1..10)),
