@@ -725,7 +725,8 @@ subprocess startup and shutdown timeouts.
    `entry::tests::a_long_text_keeps_its_beginning_on_a_character_boundary`,
    `entry::tests::characters_outside_printable_ascii_are_escaped`.
 8. The frame of the largest model, eight entries and the result at their
-   bounds and a full input line, fits one display list. Test:
+   bounds and a full input line, fits one display list, with a result that is
+   text and with one in two dimensions. Test:
    `app::tests::the_largest_frame_fits_one_display_list`.
 9. At the end of each script, the query by role and name finds the window
    at the root of the accessibility tree, the input line with the line and
@@ -945,3 +946,26 @@ subprocess startup and shutdown timeouts.
     `app::tests::evaluate_is_disabled_and_says_why_while_no_place_is_free`,
     `app::tests::two_presses_of_execute_in_one_round_submit_only_what_has_a_place`,
     `app::tests::a_cancelled_job_holds_its_place_until_the_backend_is_done_with_it`.
+28. Values are shown in two dimensions: `5/6` as a fraction, `sqrt(2)` as a root,
+    also when it is stale, a piecewise value with its condition, and three
+    conditions below each other; an error is a line of text. A change of the
+    text size or of the contrast sets the result again and submits nothing. The
+    scripts `two-dimensional-eval.script` and `two-dimensional-conditions.script`
+    in `desktop/kosmo/tests/scripts/` run twice, with kalyx and the display
+    server, and what they show equals the expected records, with the digests of
+    the frames. Tests: in `desktop/kosmo`, `tests/structured_results.rs`:
+    `a_formula_stays_until_the_next_result_and_an_error_is_a_line_of_text`,
+    `functions_are_shown_with_the_conditions_that_they_have`;
+    `app::tests::a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_nothing`.
+29. `Solve Inequality in x` reads the line as a condition. With `x^2` the input
+    line shows a hole, and Execute moves the cursor there and submits nothing;
+    `(x-1)*(x-2) > 0` gives its solution. A comparison is no line for the other
+    operations. An entry of the history is shown and copied as its own operation
+    reads it, a line as the current one does, and a text is pasted as the current
+    operation reads it, or else as an expression. Tests: in `desktop/kosmo`,
+    `tests/structured_results.rs`:
+    `an_inequality_is_solved_once_its_comparison_is_there`;
+    `app::tests::a_line_is_complete_or_not_as_the_chosen_operation_reads_it`,
+    `app::tests::a_paste_is_read_as_the_operation_reads_its_line_and_else_as_an_expression`,
+    `app::clipboard_tests::an_entry_is_shown_and_copied_as_its_own_operation_reads_it`,
+    `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`.
