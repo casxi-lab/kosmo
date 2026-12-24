@@ -62,7 +62,7 @@ fn a_control_character_is_an_error() {
 fn a_text_has_at_most_65536_bytes() {
     let ones = "1".repeat(65_536);
     let block = DisplayBlock::new(&ones).unwrap();
-    assert_eq!(block.items().items.len(), 65_536);
+    assert_eq!(block.items().items().len(), 65_536);
     let longer = DisplayBlock::new(&(ones + "1")).unwrap_err();
     assert_eq!(longer, DisplayBlockError::TooLong { bytes: 65_537 });
     assert_eq!(
