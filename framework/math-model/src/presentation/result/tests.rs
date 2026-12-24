@@ -108,6 +108,12 @@ fn what_is_no_value_has_no_parts() {
     }
 }
 
+/// How many lists of conditions there are at `node` and below it.
+fn lists(node: &Node) -> usize {
+    let here = usize::from(matches!(node.kind(), NodeKind::ConditionList(_)));
+    here + node.children().map(lists).sum::<usize>()
+}
+
 #[test]
 fn only_the_outermost_and_is_a_list() {
     let condition = |text: &str| last(&answer("x", Some(text), None));
@@ -121,6 +127,7 @@ fn only_the_outermost_and_is_a_list() {
     let either = condition("or(x > 0, and(y > 0, z > 0))");
     assert_eq!(either.tree().root().children().count(), 3);
     assert!(matches!(either.tree().root().kind(), NodeKind::Row(_)));
+    assert_eq!(lists(either.tree().root()), 0);
 
     // An `and` or `or` inside is a row with its sign, which needs no brackets
     // on a line of its own.
@@ -135,6 +142,7 @@ fn only_the_outermost_and_is_a_list() {
     assert_eq!(nodes[0].children().count(), 3);
     assert_eq!(nodes[0].linear_text(), "or(x > 0, y > 0)");
     assert_eq!(nodes[1].linear_text(), "not(and(x > 1, y > 1))");
+    assert_eq!(lists(nested.tree().root()), 1);
 }
 
 #[test]

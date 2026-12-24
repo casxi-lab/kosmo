@@ -127,6 +127,21 @@ fn a_value_is_drawn_as_it_is_written() -> Checked {
 }
 
 #[test]
+fn a_set_is_read_as_a_set() -> Checked {
+    // Only a set can be a call without an argument. Read as an input, each of
+    // the two would miss one and be a text.
+    for (input, text) in [("reals()", "union()"), ("union()", "reals()")] {
+        let parts = parts(&computed(&Request::new("set-complement", "", input))?)?;
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].role(), ResultRole::Value(ValueKind::RealSet));
+        assert_eq!(parts[0].block().text(), text);
+        // The name and the pair of brackets.
+        assert_eq!(parts[0].tree().root().children().count(), 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_value_with_semicolons_and_colons_is_one_text() -> Checked {
     for (operation, start) in [
         ("roots", "root(-2 + x^2, (-2, -1)); multiplicity: 1; 0; "),
