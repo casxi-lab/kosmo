@@ -472,11 +472,12 @@ are in `xtask/src/layout/tests.rs`.
     such name; and every line that kosmo holds back is a syntax error for
     kalyx, apart from one with a reserved name in the place of a variable,
     which kalyx reports first and as unsupported. The same holds for a
-    condition and a binding that are read from their start symbols. Where a
-    line is invalid, nothing is missing before the invalid part and no unknown
-    name is called there, kalyx reports the error at that part, with two
-    exceptions: for a surplus argument it gives the range of the whole call,
-    and in a run that forms no number the first character that does not fit.
+    condition and a binding that are read from their start symbols. In the
+    lines of the last test below the invalid part is the first fault, and
+    kalyx reports the error at that part, or, in three of them, at the whole
+    call `sin(x, y)`, at the second point of `1.2.3` and at `2b` in
+    `derivative(x, 2b, 1)`. In other lines that kosmo holds back it can report
+    the error elsewhere: in `sin(x, y` at the end.
     Tests: `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`,
     `each_head_takes_the_arguments_that_kalyx_takes`,
     `a_head_stands_only_where_kalyx_takes_it`,
@@ -545,5 +546,6 @@ inserting or cutting off characters. The constant `LINES` in
 `tests/random_lines.rs` sets the number of cases. The lines of
 `tests/typed_lines.rs` have every function, operator, comparison and binding
 too: 10,000 lines that are submitted, and 9,000 with one or two characters
-changed, of which those that are complete are left out. When a check fails, the
-test reports the seed of the line and how many random values it had drawn.
+changed, of which those with a number that starts or ends with a point are left
+out: kosmo reads such a number and kalyx does not. When a check fails, the test
+reports the seed of the line and how many random values it had drawn.

@@ -657,8 +657,8 @@ fn a_line_that_is_held_back_is_a_syntax_error() -> Checked {
     Ok(())
 }
 
-/// Where nothing is missing before the invalid part and no unknown name is
-/// called there. For two kinds kalyx reports another range.
+/// Lines whose first fault is the invalid part. For three of them kalyx
+/// reports another range.
 #[test]
 fn an_invalid_part_is_where_kalyx_reports_the_error() -> Checked {
     let same = [
@@ -683,10 +683,12 @@ fn an_invalid_part_is_where_kalyx_reports_the_error() -> Checked {
         ("substitute(x, x = 1, x = 2)", Value, 21..22),
     ];
     let same = same.map(|(typed, form, part)| (typed, form, part.clone(), part));
-    // The whole call, and the first character that does not fit.
+    // The whole call, the first character that does not fit, and the letters
+    // after the number too.
     let other = [
         ("sin(x, y)", Value, 5..6, 0..9),
         ("1.2.3", Value, 0..5, 3..4),
+        ("derivative(x, 2b, 1)", Value, 14..15, 14..16),
     ];
     for (typed, form, part, reported) in same.into_iter().chain(other) {
         let Completeness::Invalid(invalid) = state(typed, form)? else {
