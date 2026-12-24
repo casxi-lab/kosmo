@@ -4,12 +4,14 @@ The presentation tree of `kosmo-math-model` in the `framework/` workspace is
 what a formula looks like in two dimensions, before it is laid out: fractions,
 superscripts, roots, tables and signs, each with the part of the source that it
 shows. It is made from a line of text or from a result. Whatever draws formulas
-reads the tree and nothing else about them.
+reads the tree and nothing else about them. The character grid draws it in rows
+of characters.
 
 The rules are in the architecture: [the kinds of nodes and their
 origins](../../architecture.md#presentation-tree), [what a presentation may
-rewrite](../../architecture.md#what-a-presentation-may-rewrite) and [the
-display block of a result](../../architecture.md#display-block-of-a-result).
+rewrite](../../architecture.md#what-a-presentation-may-rewrite), [the display
+block of a result](../../architecture.md#display-block-of-a-result) and [the
+characters and the places of the grid](../../architecture.md#character-grid).
 The documentation of the module `presentation` states what holds for rows.
 
 ## Using it
@@ -28,6 +30,14 @@ assumptions.
 | The condition `and(x != 0, y != 0)` | Two conditions, one below the other |
 
 `linear_text` writes a tree in one line, in the characters of the input.
+`CharacterGrid::draw` draws it in ASCII or with the signs of mathematical
+notation. The line `(x + 1)/2 <= pi`, read as a condition, in both:
+
+```text
+ x + 1             x + 1
+------- <= pi     ─────── ≤ π
+   2                 2
+```
 
 ## Limits
 
@@ -38,6 +48,9 @@ assumptions.
   result](formula-conversion.md#what-a-result-shows). What is cut is one text.
 - Trees are not made from [templates](two-dimensional-editing.md) yet. A line
   that has some is one text, with U+FFFD for each of them.
+- A grid is drawn whole or not at all: when it needs more columns or rows than
+  it is given, there is none. It is never broken into lines.
+- A character outside ASCII in a piece of text is drawn as its code point.
 - No program draws these trees yet.
 
 ## Requirements
@@ -69,8 +82,8 @@ with kalyx 0.2.0.
    `a_root_with_a_degree_is_drawn_for_rootn_only`,
    `bars_are_drawn_for_abs_only`, `a_table_is_drawn_for_piecewise_only`.
 4. A tree changes signs, drops brackets and adds brackets only where the table
-   of rewritings says so. The list of conditions of a result (10) is the only
-   other change. Tests in `from_tree::tests`:
+   of rewritings says so. The lists of conditions and of assumptions of a
+   result (10) are the only other changes. Tests in `from_tree::tests`:
    `signs_and_constants_change_their_characters_and_nothing_else`,
    `a_fraction_and_a_superscript_drop_one_pair_of_brackets`,
    `a_piecewise_base_gets_brackets_that_have_its_origin`,
@@ -119,3 +132,35 @@ with kalyx 0.2.0.
     `result::tests::a_condition_that_is_not_read_is_a_text`,
     `result::tests::each_assumption_is_a_text`; `tests/presented_results.rs`:
     `conditions_and_assumptions_stand_one_below_the_other`.
+11. A grid has the frozen rows for each of 24 formulas in both character sets,
+    and its signs and parts are those of the architecture page. Tests:
+    `tests/character_grids.rs`:
+    `twenty_four_formulas_are_drawn_as_they_were_written_down`,
+    `the_signs_are_those_that_the_architecture_page_lists`,
+    `the_parts_are_those_that_the_architecture_page_lists`;
+    `cells::tests::a_typed_sign_is_drawn_as_it_is_typed`,
+    `cells::tests::signs_are_parted_from_what_stands_beside_them_only`,
+    `cells::tests::a_bracket_is_as_tall_as_what_it_encloses`,
+    `cells::tests::what_follows_a_piecewise_value_is_parted_from_its_conditions`,
+    `cells::tests::a_table_with_an_odd_number_of_rows_has_the_baseline_of_the_middle_one`,
+    `cells::tests::conditions_are_parted_by_a_blank_row_when_one_of_them_is_tall`,
+    `cells::tests::a_fraction_keeps_its_line_beside_other_parts`,
+    `cells::tests::a_degree_stands_beside_the_hook_and_reaches_above_the_root`.
+12. Every row of a grid has as many characters as the grid has columns, and a
+    grid in ASCII has only printable characters of ASCII. A tree that needs more
+    columns or rows than it is given is not drawn. Tests:
+    `tests/character_grids.rs`: `every_formula_of_three_levels_fills_its_grid`;
+    `cells::tests::a_grid_of_exactly_the_size_is_drawn_and_a_larger_one_is_not`,
+    `cells::tests::what_draws_nothing_has_no_rows`,
+    `cells::tests::a_character_outside_ascii_is_shown_by_its_code_point`.
+13. The deepest tree is drawn in a thread with a stack of 1 MB. Test:
+    `tests/character_grids.rs`:
+    `the_deepest_tree_is_drawn_in_a_thread_with_a_stack_of_one_megabyte`.
+14. The line of a real or complex algebraic number, of a set, of a number field
+    or of an element of one can be typed again without its beginning: it is read
+    from the start symbol of its kind, and kalyx takes it for the same value and
+    writes the same text. Test: `tests/presented_results.rs`:
+    `a_line_typed_again_is_the_same_value_with_the_same_text`.
+15. A value of the 16 kinds that are only shown is one row in both character
+    sets and is not read back. Test: `tests/presented_results.rs`:
+    `a_kind_that_is_only_shown_is_one_row_and_is_not_read_back`.

@@ -259,14 +259,23 @@ pub const VALUES: [Computed; 30] = [
     ),
 ];
 
-/// The output line that kalyx 0.2.0 writes for the request of `case`.
-pub fn output_line(case: &Computed) -> Checked<Vec<u8>> {
+/// The request of `case`.
+pub fn request(case: &Computed) -> Request {
     let &(_, operation, variable, input, operands, _) = case;
-    let request = operands.iter().fold(
+    operands.iter().fold(
         Request::new(operation, variable, input),
         |request, &(role, text)| request.with_operand(role, text),
-    );
+    )
+}
+
+/// The output line that kalyx 0.2.0 writes for `request`.
+pub fn output_of(request: &Request) -> Checked<Vec<u8>> {
     let mut context = context(wide());
-    let outcome = execute(&request, &mut context);
+    let outcome = execute(request, &mut context);
     Ok(serialize(&outcome, &mut context)?)
+}
+
+/// The output line that kalyx 0.2.0 writes for the request of `case`.
+pub fn output_line(case: &Computed) -> Checked<Vec<u8>> {
+    output_of(&request(case))
 }

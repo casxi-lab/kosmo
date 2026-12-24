@@ -149,6 +149,21 @@ impl Operator {
         self.stretchy
     }
 
+    /// Whether the sign is parted from its operands by spaces when it is
+    /// written in characters: an infix sign that binds looser than a product.
+    pub(super) fn is_spaced(&self) -> bool {
+        self.form == Form::Infix
+            && !matches!(
+                self.symbol,
+                Symbol::Times
+                    | Symbol::Cross
+                    | Symbol::InvisibleTimes
+                    | Symbol::Application
+                    | Symbol::Slash
+                    | Symbol::Caret
+            )
+    }
+
     /// The characters that are drawn, none for an invisible sign.
     pub const fn drawn(&self) -> &'static str {
         match self.notation {

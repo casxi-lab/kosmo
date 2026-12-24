@@ -1,20 +1,26 @@
 //! Results in two dimensions: the value that kalyx 0.2.0 computes for a
 //! request, with its condition and its assumptions, becomes blocks of
 //! characters and trees. Values of every kind are computed: seven kinds have a
-//! structure, and the other 16 are one text. Every number, name and text that
-//! is taken from the output line says where it stands there.
+//! structure, and the other 16 are one text and one row of characters. Every
+//! number, name and text that is taken from the output line says where it
+//! stands there. The line of a value of five of the seven kinds is typed again,
+//! and kalyx takes it for the same value.
 
 mod support;
 
-use kalyx::command::serialize;
-use kalyx::{Limits, Request, execute};
-use kosmo_math_kalyx::{NotReusable, read_back, read_output_line};
+use kalyx::coefficient::CoefficientRing;
+use kalyx::command::{Answer, serialize};
+use kalyx::syntax::{parse_field_element, parse_number_field};
+use kalyx::{Evidence, Limits, Request, Settled, execute};
+use kosmo_math_kalyx::{NotReusable, convert_from, read_back, read_back_as, read_output_line};
 use kosmo_math_model::display::{Content, DisplayItem, Freshness, MAX_DISPLAY_BYTES, ValueKind};
-use kosmo_math_model::presentation::{Node, NodeKind, ResultPart, ResultRole};
+use kosmo_math_model::presentation::{
+    CharacterGrid, Charset, Node, NodeKind, ResultPart, ResultRole,
+};
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{MAX_INSERT_BYTES, Origin, Rejected};
-use support::values::{VALUES, output_line};
-use support::{Checked, TOO_LONG, answers, context, line};
+use support::values::{Computed, VALUES, output_line, output_of, request};
+use support::{Checked, TOO_LONG, answers, context, line, wide};
 
 /// What an output line shows. Its request has the versions 0, and no error is
 /// among these lines, so the snapshot does not matter.
@@ -95,6 +101,110 @@ fn seven_kinds_have_a_structure_and_the_other_sixteen_are_a_text() -> Checked {
     assert_eq!((structured.len(), texts.len()), (7, 16));
     assert!(structured.iter().all(|kind| kind.start().is_some()));
     assert!(texts.iter().all(|kind| kind.start().is_none()));
+    Ok(())
+}
+
+#[test]
+fn a_kind_that_is_only_shown_is_one_row_and_is_not_read_back() -> Checked {
+    let mut shown_only = 0;
+    for case in &VALUES {
+        let (name, .., text) = *case;
+        let kind = ValueKind::from_name(name).ok_or("a kind")?;
+        if kind.start().is_some() {
+            continue;
+        }
+        let parts = parts(&shown(&output_line(case)?)?)?;
+        let tree = parts.first().ok_or("a value")?.tree();
+        for charset in [Charset::Ascii, Charset::Unicode] {
+            let draw = |columns| CharacterGrid::draw(tree, charset, columns, 1);
+            let grid = draw(text.len()).ok_or("one row")?;
+            assert_eq!(grid.rows(), [text]);
+            assert_eq!(draw(text.len() - 1), None);
+        }
+        assert_eq!(read_back_as(kind, text), Err(NotReusable::Kind(kind)));
+        shown_only += 1;
+    }
+    assert_eq!(shown_only, 16);
+    Ok(())
+}
+
+/// The text of the value of `case` as a person types it again: the line that
+/// shows it without its beginning, read from the start symbol of the kind.
+fn typed_again(case: &Computed, kind: ValueKind) -> Checked<String> {
+    let lines = shown(&output_line(case)?)?.lines(Freshness::Current);
+    let line = lines.first().ok_or("a line")?;
+    assert!(line.bytes().all(|byte| matches!(byte, b' '..=b'~')));
+    let (_, typed) = line.split_once("): ").ok_or("a beginning")?;
+    let start = kind.start().ok_or("a kind that is read back")?;
+    Ok(convert_from(&read_back_as(kind, typed)?, start)?)
+}
+
+/// Whether kalyx reads `typed` as the field, or as the element of a field, that
+/// it computed for `case`.
+fn is_the_same_in_a_field(case: &Computed, typed: &str) -> Checked<bool> {
+    let mut context = context(wide());
+    let outcome = execute(&request(case), &mut context);
+    match outcome.result() {
+        Ok(Settled::Value(Answer::NumberField(field))) => {
+            let read = parse_number_field(typed, &mut context)?;
+            Ok(field.same_parent(&read, &mut context)?)
+        }
+        Ok(Settled::Value(Answer::FieldElement(element))) => {
+            let read = parse_field_element(typed, &mut context)?;
+            Ok(element.equals(&read, &mut context)? == Evidence::Proved)
+        }
+        other => Err(format!("{typed}: {other:?}").into()),
+    }
+}
+
+// The terminal takes no value of these five kinds, so they are given to kalyx
+// here.
+#[test]
+fn a_line_typed_again_is_the_same_value_with_the_same_text() -> Checked {
+    let mut read = Vec::new();
+    for case in &VALUES {
+        let (name, .., text) = *case;
+        let kind = ValueKind::from_name(name).ok_or("a kind")?;
+        let operation = match kind {
+            ValueKind::RealAlgebraic => "alg",
+            ValueKind::ComplexAlgebraic => "complex",
+            ValueKind::RealSet => "set",
+            ValueKind::NumberField | ValueKind::FieldElement => "field-element",
+            _ => continue,
+        };
+        let typed = typed_again(case, kind)?;
+        assert_eq!(typed, text);
+        // kalyx has no operation that takes a field or an element alone. It
+        // writes a field as part of an element: `a` stands for its generator.
+        let (request, expected) = match kind {
+            ValueKind::NumberField => (
+                Request::new(operation, "", "a").with_operand("field", &typed),
+                format!("field_element({text}, a)"),
+            ),
+            ValueKind::FieldElement => {
+                let (field, element) = typed
+                    .strip_prefix("field_element(")
+                    .and_then(|rest| rest.strip_suffix(')')?.rsplit_once(", "))
+                    .ok_or("a field and an element")?;
+                let request = Request::new(operation, "", element).with_operand("field", field);
+                (request, text.to_string())
+            }
+            _ => (Request::new(operation, "", &typed), text.to_string()),
+        };
+        let again = parts(&shown(&output_of(&request)?)?)?;
+        let value = again.first().ok_or("a value")?;
+        assert_eq!(value.block().text(), expected);
+        if operation == "field-element" {
+            assert!(is_the_same_in_a_field(case, &typed)?, "{typed}");
+        } else {
+            // One of these values has one text only.
+            assert_eq!(value.role(), ResultRole::Value(kind));
+        }
+        read.push(kind);
+    }
+    assert_eq!(read.len(), 10);
+    read.dedup();
+    assert_eq!(read.len(), 5);
     Ok(())
 }
 
