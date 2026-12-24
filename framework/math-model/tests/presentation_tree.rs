@@ -818,12 +818,13 @@ fn sign_of_a_call(nodes: &[Node]) -> Option<Symbol> {
 /// node, one after the other, and that no other node has the same.
 fn write_back(node: &Node, is_grouped: bool, line: &mut Vec<Option<char>>) {
     let (start, end) = items_shown(node);
-    // The sign of a connective is at the comma.
+    // The sign of a connective is at the comma, and that of `not` is the name.
     let written = match node.kind() {
         NodeKind::Number(digits) => digits.as_str(),
         NodeKind::Identifier(name) => name.written(),
         NodeKind::Operator(sign) => match sign.symbol() {
             Symbol::And | Symbol::Or => ",",
+            Symbol::Not => "not",
             symbol => symbol.written(),
         },
         NodeKind::Fraction { .. } => "/",
