@@ -1045,6 +1045,91 @@ written, so that what the screen shows can be typed.
   of a superscript or an operand of a connective. `otherwise` is mathematical
   notation like a function name and is not translated.
 
+### Character grid
+
+`CharacterGrid::draw` draws a presentation tree in rows of characters, each of
+which takes one cell of a terminal. It uses no font and nothing of the layout
+engine. There are two character sets: the printable characters of ASCII, and
+the signs of mathematical notation with box-drawing characters. Some of those
+are of ambiguous width in Unicode, such as `≤` and `─`; a terminal that is set
+to draw them in two cells needs the ASCII set. A tree that needs more columns or
+rows than it is given is not drawn. The signs are:
+
+| Sign | Unicode | ASCII | Spaces |
+| --- | --- | --- | --- |
+| `Plus` | `+` | `+` | Both sides |
+| `Minus` | `−` | `-` | Both sides; none before a single operand |
+| `Times` | `⋅` | `*` | None |
+| `Cross` | `×` | `*` | None |
+| `Slash` | `/` | `/` | None |
+| `Caret` | `^` | `^` | None |
+| `Equal` | `=` | `=` | Both sides |
+| `NotEqual` | `≠` | `!=` | Both sides |
+| `Less` | `<` | `<` | Both sides |
+| `LessOrEqual` | `≤` | `<=` | Both sides |
+| `Greater` | `>` | `>` | Both sides |
+| `GreaterOrEqual` | `≥` | `>=` | Both sides |
+| `Binding` | `=` | `=` | Both sides |
+| `And` | `∧` | `and` | Both sides |
+| `Or` | `∨` | `or` | Both sides |
+| `Not` | `¬` | `not` | After the word |
+| `Comma` | `,` | `,` | After |
+| `LeftBracket` | `(` | `(` | None |
+| `RightBracket` | `)` | `)` | None |
+| `LeftBrace` | `{` | `{` | After |
+| `Bar` | `\|` | `\|` | None |
+| `PlusMinus` | `±` | `+/-` | Both sides |
+| `AlmostEqual` | `≈` | `~` | Both sides |
+| `Application` | — | — | Not drawn |
+| `InvisibleTimes` | — | — | Not drawn |
+
+In ASCII a sign is written as it is typed, unless what is drawn is an ASCII
+character already, as the `=` for `==` is. The connectives have no typed sign
+of their own and are words, since `/\` would look like a part of a tall
+bracket. ± and ≈, which cannot be typed, are `+/-` and `~`. A sign has no space
+where nothing stands beside it, and except after a piecewise value there is
+never more than one space between two parts.
+
+| Part | Unicode | ASCII |
+| --- | --- | --- |
+| The constant `pi` | `π` | `pi` |
+| Line of a fraction | `─` | `-` |
+| Root: its hook, the rows above the hook, and the line over the radicand | `√`, `│`, `┌─` | `\/`, `\|` in its second column, `_` |
+| Brackets of two or more rows | `⎛⎜⎝` and `⎞⎟⎠` | `/\|\` and `\\|/` |
+| Brace of two or more rows | `⎧` and `⎩`, `⎨` in the row of the baseline and `⎪` in the others | `{` in each row |
+| Hole | `□` | `[]` |
+| Ellipsis | `⋯` | `...` |
+| Error mark, as long as what it marks | `^` in a row below | `^` in a row below |
+| Badge, with a space before it | `[text]` | `[text]` |
+| Any other character outside ASCII | `\u{h}` | `\u{h}` |
+
+- Parts beside each other have their baselines in one row. The baseline of a
+  fraction is its line, that of a table the blank row between its two middle
+  rows, or, with an odd number of rows, the baseline of its middle row, and that
+  of a list of conditions the baseline of the first. Everything else has the
+  baseline of what it holds.
+- The line of a fraction is two characters longer than the longer one of its
+  sides, so the line of a fraction is always longer than those inside it. The
+  sides are centered; an odd space goes to the right. A minus sign before a
+  fraction has a space after it, or it would look like a part of the line.
+- An exponent stands to the right of its base and wholly above it, and a
+  subscript wholly below it. So `x^2` takes two rows.
+- The line over a radicand is as long as the radicand. A degree stands to the
+  left of the hook, its last row above that of the hook.
+- Brackets, bars and the brace are as tall as what they enclose.
+- The cells of a table stand at the left of their columns, with two spaces
+  between columns and a blank row between rows. A blank row parts conditions one
+  below the other only when one of them has more than one row.
+- Nothing closes a piecewise value at its right side, so what follows could look
+  like a part of a condition. A sign after it stands beside the blank row in the
+  middle, and three spaces part it from everything to its right, also when it is
+  under a root, the degree of a root, in a fraction or the value of another one.
+  A fraction or a root with a degree does reach into the rows of the conditions,
+  but not close to them. A right bracket or a bar follows without a space.
+- How many cells a character outside ASCII takes is not known, so a text shows
+  it by its code point. A piece of text from a result is the only place where
+  one can occur.
+
 ### Units and rounding
 
 A length in design units becomes 26.6 in one way only, with $d$ in design
@@ -6132,7 +6217,7 @@ A component is a unit with its own role, contract and level.
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
-| Presentation tree (node kinds, origins, linear text, the trees of lines of text and of results) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back and whose origins cover the line; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |
+| Presentation tree (node kinds, origins, linear text, the trees of lines of text and of results, the character grid) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree), those of the [character grid](#character-grid) among them; tests in `framework/math-model/src/presentation/`, `framework/math-model/tests/presentation_tree.rs` and `framework/math-model/tests/character_grids.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back, whose origins cover the line and whose grids all differ; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |

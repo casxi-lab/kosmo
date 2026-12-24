@@ -167,7 +167,7 @@ fn run_seeded_sequence(seed: u64, sample_snapshot: &Snapshot) -> Result<Vec<u64>
 
         let before_state = buffer.state();
         let before_version = buffer.version();
-        let had_selection = before_state.anchor_index().is_some();
+        let had_selection = before_state.selection().is_some();
 
         let op_kind: Option<EditKind> = match rng.below(14) {
             0 => {
