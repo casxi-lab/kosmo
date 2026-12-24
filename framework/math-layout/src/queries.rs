@@ -3,7 +3,8 @@
 //!
 //! A line here is what stands on one baseline side by side: the nodes of a
 //! row, those of the rows in it, and the base of a script. A numerator, an
-//! exponent, a radicand and a cell of a table each have a line of their own.
+//! exponent, a radicand, a cell of a table and a condition of a list each have a
+//! line of their own.
 //! The number of a line is that of its first node.
 
 use alloc::collections::BTreeMap;
@@ -41,8 +42,8 @@ struct Around {
     after: Option<usize>,
     /// The first hole at the place.
     hole: Option<usize>,
-    /// Where the radicand of the last root before the place on its line ends.
-    radicand: Option<Position>,
+    /// The last root or table before the place on its line.
+    shape: Option<usize>,
 }
 
 /// Finds the places for a cursor in a formula, in reading order.
@@ -57,10 +58,12 @@ struct Finder<'a> {
     /// Where each node starts, if it is known.
     starts: Vec<Option<Position>>,
     /// Where the next node in each node starts, if it covers items of the same
-    /// block, and where the radicand of a root ends.
+    /// block.
     next: Vec<Option<Position>>,
-    /// For each line, where the radicand of the last root on it ends.
-    roots: Vec<Option<Position>>,
+    /// For each line, the last root or table on it.
+    shapes: Vec<Option<usize>>,
+    /// For each root and table, the numbers of the places where its slots end.
+    ends: Vec<Vec<usize>>,
 }
 
 /// The places for a cursor in the formula of `boxes`, whose lines and items
@@ -71,7 +74,8 @@ pub(crate) fn stops_of(boxes: &mut [NodeBox], sizes: MathSizes) -> Vec<Stop> {
         known: BTreeMap::new(),
         starts: vec![None; boxes.len()],
         next: vec![None; boxes.len()],
-        roots: vec![None; boxes.len()],
+        shapes: vec![None; boxes.len()],
+        ends: vec![Vec::new(); boxes.len()],
         boxes,
     };
     let mut open: Vec<usize> = Vec::new();
@@ -112,6 +116,8 @@ impl Finder<'_> {
         let is_token = self.boxes[index].cell.end == index + 1;
         let entered = holder(self.boxes, index);
         let covers = match origin {
+            // The conditions of a list cover its items, each on its own line.
+            _ if is_list(kind) => 0,
             Origin::Fragment(items) => items.len(),
             Origin::Template(_) => 1,
             Origin::Frame => 0,
@@ -122,7 +128,12 @@ impl Finder<'_> {
         let number = self.place(start, line);
         let (stop, around) = &mut self.places[number];
         if is_hole {
-            around.hole.get_or_insert(index);
+            // The first one is what the cursor stands at, also in a slot of
+            // the node that starts here.
+            if around.hole.is_none() {
+                self.move_to(number, line);
+                self.places[number].1.hole = Some(index);
+            }
         } else if stop.line == line {
             around.after.get_or_insert(index);
             // Of several nodes the innermost, which is the base of a script.
@@ -152,13 +163,14 @@ impl Finder<'_> {
             Origin::Frame if is_line(kind) || is_script(kind) => self.next[index],
             Origin::Frame => None,
         };
-        if is_root(kind) {
-            self.roots[line] = self.next[index];
+        if ends_with_slot(kind) {
+            self.shapes[line] = Some(index);
         }
         let entered = holder(self.boxes, index);
         let start = self.starts[index];
         let items = match (start, end) {
-            (Some(start), Some(end)) if origin != Origin::Frame && start.block == end.block => {
+            _ if origin == Origin::Frame || is_list(kind) => None,
+            (Some(start), Some(end)) if start.block == end.block => {
                 Fragment::new(start.block, start.index..end.index)
             }
             _ => None,
@@ -167,16 +179,11 @@ impl Finder<'_> {
         let covered = items.filter(|items| !items.is_empty());
         if let (Some(end), Some(_)) = (end, covered) {
             let number = self.place(end, line);
-            let nothing = self.nothing_on(line);
-            let (stop, around) = &mut self.places[number];
             // A cursor beside a hole stands before the hole.
-            if around.hole.is_none() {
-                if stop.line != line {
-                    // It ends with a node of a line in it.
-                    stop.line = line;
-                    stop.beside = [None; 2];
-                    *around = nothing;
-                }
+            if self.places[number].1.hole.is_none() {
+                // The node can end with one of a line in it.
+                self.move_to(number, line);
+                let (stop, around) = &mut self.places[number];
                 around.before = Some(index);
                 if entered.is_some() {
                     stop.beside[0] = entered;
@@ -189,13 +196,29 @@ impl Finder<'_> {
         };
         let around = &self.boxes[parent];
         let kind = around.cell.node.kind();
+        let number = self.known.get(&(end.block, end.index)).copied();
         if is_script(kind) && index == parent + 1 {
             self.next[parent] = Some(end);
-            if let Some(number) = self.known.get(&(end.block, end.index)) {
-                self.places[*number].0.beside[1] = Some(parent);
+            // Not from a hole in a slot of the base.
+            if let Some(number) = number.filter(|number| self.places[*number].0.line == line) {
+                self.places[number].0.beside[1] = Some(parent);
             }
-        } else if is_root(kind) || is_line(kind) && !is_shape(around) {
+        } else if ends_with_slot(kind) {
+            self.ends[parent].extend(number);
+        } else if is_line(kind) && !is_shape(around) {
             self.next[parent] = Some(end);
+        }
+    }
+
+    /// Moves the place with the number `number` to the line `line`, on which
+    /// no node is at it yet, unless it is there.
+    fn move_to(&mut self, number: usize, line: usize) {
+        let nothing = self.nothing_on(line);
+        let (stop, around) = &mut self.places[number];
+        if stop.line != line {
+            stop.line = line;
+            stop.beside = [None; 2];
+            *around = nothing;
         }
     }
 
@@ -220,7 +243,7 @@ impl Finder<'_> {
     /// What is around a place on the line `line` that no node is at yet.
     fn nothing_on(&self, line: usize) -> Around {
         Around {
-            radicand: self.roots[line],
+            shape: self.shapes[line],
             ..Around::default()
         }
     }
@@ -238,16 +261,14 @@ impl Finder<'_> {
                 (None, None, Some(after)) => left(after),
                 (None, None, None) => 0,
             };
-            // A cursor after a root, or after what follows it, is apart from
-            // one at the end of the radicand, which was met before.
-            let inside = around
-                .radicand
-                .and_then(|end| self.known.get(&(end.block, end.index)))
-                .and_then(|number| stops.get(*number));
-            if let Some(inside) = inside {
+            // A cursor after a root or a table, or after what follows it, is
+            // apart from those at the ends of its slots, which were met before.
+            let ends = around.shape.into_iter().flat_map(|shape| &self.ends[shape]);
+            let inside = ends.filter_map(|number| stops.get(*number));
+            if let Some(inside) = inside.map(|stop| stop.x).max() {
                 let level = self.boxes[stop.line].cell.style.level;
                 let apart = fx(1, sizes.at(level).units(), 18);
-                stop.x = stop.x.max(bound(inside.x + apart));
+                stop.x = stop.x.max(bound(inside + apart));
             }
             stops.push(stop);
         }
@@ -268,8 +289,18 @@ fn is_script(kind: &NodeKind) -> bool {
     )
 }
 
+fn is_list(kind: &NodeKind) -> bool {
+    matches!(kind, NodeKind::ConditionList(_))
+}
+
 fn is_root(kind: &NodeKind) -> bool {
     matches!(kind, NodeKind::SquareRoot(_) | NodeKind::NthRoot { .. })
+}
+
+/// Whether nothing is drawn after the last slot of a node of `kind`, which
+/// can be as high as the line of the node.
+fn ends_with_slot(kind: &NodeKind) -> bool {
+    is_root(kind) || matches!(kind, NodeKind::Table(_))
 }
 
 /// Whether `own` is a row that is a template, bars or a piecewise value. The
@@ -324,9 +355,9 @@ impl MathBoxes {
     /// Between two nodes the cursor is in the middle of the space between them
     /// and beside a hole before the hole. Inside a node of several characters
     /// it is between two of them, or, when it draws another number of
-    /// characters than it has, at an equal part of its width. After a root it
-    /// is at least 1/18 em behind the end of the radicand, so that it is seen
-    /// whether it is in the root.
+    /// characters than it has, at an equal part of its width. After a root or
+    /// a table it is at least 1/18 em behind the cursors at the ends of its
+    /// slots, so that it is seen whether it is in there.
     pub fn caret(&self, at: Position) -> Option<Rect> {
         let (stop, x) = self.stop_at(at)?;
         let (top, bottom) = self.room(stop.line);
@@ -429,13 +460,15 @@ impl MathBoxes {
 
     /// The position to which the cursor moves from `from` when it goes one line
     /// up or down and stays as close to `x` as it can. `None` when no line of
-    /// the formula is there: the cursor leaves the formula.
+    /// the formula is there: the cursor leaves the formula. It is also `None`
+    /// when [`caret`](Self::caret) has no cursor at `from`.
     ///
     /// The cursor enters a fraction, a root, a script or a table right beside
-    /// it when one of its slots is on that side. Otherwise it goes from the slot
-    /// that it is in to the next one of the same node, or to the line of that
-    /// node, or does the same from the slot around it. Which side something is
-    /// on goes by the baselines.
+    /// it when one of its slots is on that side, and with one on each side of
+    /// it the one with the position closer to `x`. Otherwise it goes from the
+    /// slot that it is in to the next one of the same node, or to the line of
+    /// that node, or does the same from the slot around it. Which side
+    /// something is on goes by its baseline and that of the line of `from`.
     pub fn vertical(&self, from: Position, x: Fx, up: bool) -> Option<Position> {
         let (from, _) = self.stop_at(from)?;
         let height = self.boxes[from.line].y;
@@ -493,7 +526,7 @@ impl MathBoxes {
     /// The origin of the innermost node whose box holds `point`, of two that
     /// lie over each other the one that is drawn later. On a part without a
     /// source it is that of the node around it. `None` outside of the box of
-    /// the whole formula.
+    /// the whole formula, and where no node around the point has a source.
     pub fn origin_at(&self, point: Point) -> Option<Origin> {
         // The box of the formula holds all others.
         let holds = |own: &NodeBox| own.outline().contains(point) == Some(true);
@@ -518,11 +551,16 @@ impl MathBoxes {
     /// The place for the cursor at `at`, or those inside the token that it is
     /// in, and how far to the right the cursor is.
     fn stop_at(&self, at: Position) -> Option<(&Stop, i32)> {
-        let stop = self.stops.iter().find(|stop| {
-            let last = stop.at.index + self.steps(stop);
-            stop.at.block == at.block && (stop.at.index..last).contains(&at.index)
-        })?;
-        Some((stop, self.x_of(stop, at.index - stop.at.index)))
+        let step_of = |stop: &Stop| {
+            let step = at.index.checked_sub(stop.at.index)?;
+            (stop.at.block == at.block && step < self.steps(stop)).then_some(step)
+        };
+        let mut found = self
+            .stops
+            .iter()
+            .filter_map(|stop| Some((stop, step_of(stop)?)));
+        let (stop, step) = found.next()?;
+        Some((stop, self.x_of(stop, step)))
     }
 
     /// The number of the positions of `stop`.
@@ -636,7 +674,8 @@ impl NodeBox {
     /// The box of the node. It has no height when nothing of it is drawn.
     fn outline(&self) -> Rect {
         let Reach { top, bottom } = self.cell.shape.reach.unwrap_or(Reach { top: 0, bottom: 0 });
-        let corner = point(self.x, bound(self.y - top));
-        Rect::new(corner, size_of(self.cell.shape.width, top - bottom))
+        let [top, bottom] = [top, bottom].map(|edge| bound(self.y - edge));
+        let size = size_of(self.right() - self.x, bottom - top);
+        Rect::new(point(self.x, top), size)
     }
 }

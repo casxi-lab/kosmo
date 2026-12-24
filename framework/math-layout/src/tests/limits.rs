@@ -1,7 +1,7 @@
 //! The limits on a tree, and lengths that are cut.
 
 use kosmo_math_model::presentation::{Elided, Ellipsis};
-use kosmo_math_model::{Fragment, HoleKind, NodeId};
+use kosmo_math_model::{Fragment, HoleKind, NodeId, Position};
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
@@ -412,6 +412,77 @@ fn every_coordinate_is_cut_to_the_largest() {
     // So are the scripts, 70 and 55 percent of the size after the cut.
     let sizes = MathSizes::scaled(Fx::MAX, &Font::default());
     assert_eq!(units(sizes), [1 << 24, 11_744_051, 9_227_469]);
+}
+
+#[test]
+fn every_answer_is_cut_to_the_largest() {
+    let items = |block, items| Fragment::new(NodeId::new(block), items).unwrap();
+    let shown =
+        |kind, block, range| Node::new(kind, Origin::Fragment(items(block, range))).unwrap();
+    let template = |kind, id| Node::new(kind, Origin::Template(NodeId::new(id))).unwrap();
+    let digit = |block| shown(NodeKind::Number("1".into()), block, 0..1);
+    let plus = |at| {
+        shown(
+            NodeKind::Operator(Operator::infix(Symbol::Plus)),
+            0,
+            at..at + 1,
+        )
+    };
+    // `sqrt(1) +37+1/1`, where the root and the fraction are templates.
+    let quotient = NodeKind::Fraction {
+        numerator: digit(4),
+        denominator: digit(5),
+    };
+    let nodes = vec![
+        template(NodeKind::SquareRoot(digit(2)), 1),
+        shown(NodeKind::Text(" ".into()), 0, 1..2),
+        plus(2),
+        shown(NodeKind::Number("37".into()), 0, 3..5),
+        plus(5),
+        template(quotient, 3),
+    ];
+    let formula = shown(NodeKind::Row(nodes), 0, 0..7);
+    let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
+    for (length, advance) in lengths
+        .into_iter()
+        .flat_map(|length| [(length, length), (length, 1), (length, i32::MAX)])
+    {
+        let mut font = Extreme { length, advance };
+        let sizes = MathSizes::new([Fx::MAX; 3]);
+        let boxes = lay_out(formula.clone(), sizes, &mut font).unwrap();
+        let check = |rect: Rect| {
+            let (corner, size) = (rect.origin(), rect.size());
+            let starts = [corner.x, corner.y].map(|start| i64::from(start.units()));
+            let lengths = [size.width(), size.height()].map(|long| i64::from(long.units()));
+            for (start, long) in starts.into_iter().zip(lengths) {
+                assert!(
+                    (-MOST..=MOST).contains(&start),
+                    "{length} {advance} {rect:?}"
+                );
+                let end = start + long;
+                assert!((-MOST..=MOST).contains(&end), "{length} {advance} {rect:?}");
+            }
+        };
+        for (block, count) in [(0, 7), (2, 1), (4, 1), (5, 1)] {
+            for index in 0..=count {
+                let block = NodeId::new(block);
+                check(boxes.caret(Position { block, index }).unwrap());
+            }
+            for index in 0..count {
+                let selected = items(block, index..index + 1);
+                let found = boxes.selection(selected);
+                assert_eq!(found.len(), 1);
+                found.into_iter().for_each(check);
+                let of_node = boxes.boxes_of(&Origin::Fragment(selected));
+                of_node.into_iter().for_each(check);
+            }
+        }
+        for id in [1, 3] {
+            let found = boxes.boxes_of(&Origin::Template(NodeId::new(id)));
+            assert_eq!(found.len(), 1);
+            found.into_iter().for_each(check);
+        }
+    }
 }
 
 #[test]
