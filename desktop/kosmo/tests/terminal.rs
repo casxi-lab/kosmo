@@ -8,7 +8,10 @@ use std::io::{self, Write};
 
 use kosmo::{Ended, MAX_LINE_BYTES, enter, job_layer, run};
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
-use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer, Operation, StopReason, TerminalState};
+use kosmo_sdk::kosmo_jobs::{
+    EchoedVersions, ErrorClass, JobClock, JobLayer, Operation, OutcomeKind, RequestReport,
+    SerializeFailure, StopReason, TerminalState,
+};
 use kosmo_sdk::kosmo_math_kalyx::convert;
 use kosmo_sdk::kosmo_math_model::{Completeness, EditBuffer, Item, Position};
 use kosmo_sdk::kosmo_scratchpad::{Entry, Scratchpad};
@@ -415,17 +418,28 @@ fn a_job_past_its_deadline_writes_deadline_exceeded() {
 
 #[test]
 fn jobs_that_end_without_a_line_write_an_internal_error_with_their_versions() {
-    // The controllable backend ends each job with a stop and no request
-    // report, as the host stub with the kalyx runner never does.
+    // The controllable backend ends the first three jobs with a stop and no
+    // request report, as the host stub with the kalyx runner never does. The
+    // request of the last one has a value whose output line does not fit
+    // the limits of the job.
     let mut backend = ControllableBackend::new();
     backend.plan(0, Plan::new().stop(StopReason::Cancellation));
     backend.plan(1, Plan::new().stop(StopReason::BackendInternalError));
     backend.plan(2, Plan::new().stop(StopReason::ForcedStop));
+    backend.plan(
+        3,
+        Plan::new().request(RequestReport::new(
+            OutcomeKind::Value,
+            ErrorClass::Serialize(SerializeFailure::ResourceLimit),
+            None,
+            EchoedVersions::new(13, 0, 0),
+        )),
+    );
     let mut layer = JobLayer::new(backend, Box::new(Still));
     let session = layer.open_session().unwrap();
     let mut pad = Scratchpad::new();
     let mut output = Vec::new();
-    let input = b"1/3+1/6\n2\n3\n";
+    let input = b"1/3+1/6\n2\n3\n4\n";
     let ended = run(
         &mut &input[..],
         &mut output,
@@ -439,10 +453,59 @@ fn jobs_that_end_without_a_line_write_an_internal_error_with_their_versions() {
         String::from_utf8(output).unwrap(),
         "internal error (source 7, settings 0): the job was cancelled\n\
          internal error (source 9, settings 0): the job failed with an internal error\n\
-         internal error (source 11, settings 0): the job was stopped by force\n"
+         internal error (source 11, settings 0): the job was stopped by force\n\
+         internal error (source 13, settings 0): the result does not fit the limits of the job\n"
     );
     assert!(layer.backend().is_shut_down());
-    assert_eq!(pad.history().len(), 3);
+    assert_eq!(pad.history().len(), 4);
+}
+
+#[test]
+fn a_condition_and_assumptions_are_written_on_lines_of_their_own() {
+    let mut backend = ControllableBackend::new();
+    for (order, fields) in [
+        "answer\t6\t0\t0\tfunction-value\tlog(x)\tx != 0\tx: real",
+        "answer\t8\t0\t0\troots\t[]\t-\t-",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = [6, 8][order];
+        backend.plan(
+            order,
+            Plan::new().request(RequestReport::new(
+                OutcomeKind::Value,
+                ErrorClass::NoError,
+                Some(format!("{fields}\n").into_bytes()),
+                EchoedVersions::new(source, 0, 0),
+            )),
+        );
+    }
+    let mut layer = JobLayer::new(backend, Box::new(Still));
+    let session = layer.open_session().unwrap();
+    let mut pad = Scratchpad::new();
+    let mut output = Vec::new();
+    let input = b"log(x)\n1\n:history\n";
+    let ended = run(
+        &mut &input[..],
+        &mut output,
+        &mut pad,
+        &mut layer,
+        session,
+        None,
+    );
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "function-value (source 6, settings 0): log(x)\n\
+         condition (source 6, settings 0): x != 0\n\
+         assumptions (source 6, settings 0): x: real\n\
+         roots (source 8, settings 0): []\n\
+         job 1: log(x) => function-value (source 6, settings 0): log(x)\n\
+         job 1: condition (source 6, settings 0): x != 0\n\
+         job 1: assumptions (source 6, settings 0): x: real\n\
+         job 2: 1 => roots (source 8, settings 0): []\n"
+    );
 }
 
 #[test]
