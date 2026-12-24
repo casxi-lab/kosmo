@@ -13,6 +13,7 @@ use kosmo_jobs::{
 };
 use kosmo_math_kalyx::{OperandRole, RequestLines};
 use kosmo_math_model::MAX_ITEMS;
+use kosmo_math_model::version::Versions;
 use support::jobs::{KalyxJobs, typed};
 use support::{Checked, line};
 
@@ -92,7 +93,11 @@ fn each_operation_writes_the_line_of_its_result() -> Checked {
              solutions=union(Iio(1), Ioi(2)); domain=reals()\t-\t-",
         ),
     ] {
-        let line = typed(input)?;
+        let lines = RequestLines::new(line(input)?.snapshot());
+        let versions = Versions {
+            source: lines.input().version(),
+            ..Versions::default()
+        };
         // An operation that does not read the variable writes the same line
         // for every one.
         let variables = if operation.reads_variable() {
@@ -101,10 +106,10 @@ fn each_operation_writes_the_line_of_its_result() -> Checked {
             vec![variable, "x", "2"]
         };
         for variable in variables {
-            let request = Request::new(operation, variable, line.text.as_str());
+            let request = lines.request(operation, variable)?;
             let id = jobs
                 .layer
-                .submit(Submission::new(session, line.versions, request))?;
+                .submit(Submission::new(session, versions, request))?;
             let terminal = jobs.layer.wait(id).ok_or("no terminal state")?;
             assert_eq!(terminal.record().state(), TerminalState::Completed);
             assert_eq!(
