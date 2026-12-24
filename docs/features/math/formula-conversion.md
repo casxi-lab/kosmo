@@ -296,6 +296,9 @@ insertion. The line must be complete from the start symbol of the [kind of the
 value](#value-kinds). Its snapshot is then returned, and its linear text is the
 display text itself, which kalyx 0.2.0 reads as the same value. `read_back_as`
 takes the kind and the text; `read_back` takes the text of an expression.
+Reading back is only for reusing a value. What is shown in two dimensions is
+made from the display text itself, as [presentation tree](presentation-tree.md)
+describes, without a line in between.
 
 The kind decides, not the text. A copy of a value can be inserted into the line
 you are editing when its kind is read from `input`: `term`, `function-value`,
@@ -331,6 +334,8 @@ minus signs nest more than 64 deep. Nothing is inserted anywhere.
   be nested deeper than the line that it was computed from, since kalyx
   writes `1/pi` as `pi^(-1)` and `sin(1)-exp(1)` as `-exp(1) + sin(1)`, so
   the value of a deeply nested line can be nested too deep to be reused.
+  Neither bound holds for what is shown: a value is shown whole up to 65,536
+  bytes.
 - Conversion adds one byte for each number that starts with a point, so the
   text of a full line of 4,096 items has at most 5,461 bytes, far within
   kalyx's default limit of 65,536 input bytes. The operands of a request count
