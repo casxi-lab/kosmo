@@ -329,13 +329,13 @@ impl CalcHarness {
         self.settle();
     }
 
-    fn submit_and_deliver_value(&mut self, expr: &str, value_text: &str) -> JobId {
+    fn submit_and_deliver_value(&mut self, expr: &str, value_text: &str) -> GroupId {
         self.submit_and_deliver(expr, "value", value_text)
     }
 
     /// Submits `expr`, whose job answers with a line of the kind `head` with
     /// the fields `fields` after its versions.
-    fn submit_and_deliver(&mut self, expr: &str, head: &str, fields: &str) -> JobId {
+    fn submit_and_deliver(&mut self, expr: &str, head: &str, fields: &str) -> GroupId {
         self.shell.app_mut().pad.clear().unwrap();
         self.shell.app_mut().pad.insert_text(expr).unwrap();
         let versions = self.shell.app().pad.versions();

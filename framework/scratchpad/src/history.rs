@@ -4,11 +4,13 @@
 
 use core::fmt;
 
-use kosmo_jobs::{JobId, Operation, StopReason, Terminal, TerminalState};
+use kosmo_jobs::{Operation, StopReason, Terminal, TerminalState};
 use kosmo_math_kalyx::{LineNotConverted, NotConverted, RequestLines};
 use kosmo_math_model::Snapshot;
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::version::{Judgement, Versions};
+
+use crate::group::{GroupId, Members, Role};
 
 /// A submission that the job layer has not answered yet: the snapshots of
 /// the lines that it was converted from, its three versions, its operation
@@ -25,6 +27,8 @@ pub struct Pending {
     versions: Versions,
     operation: Operation,
     variable: String,
+    /// Whether an approximate job goes with the exact one.
+    pub(crate) pair: bool,
 }
 
 impl Pending {
@@ -39,6 +43,7 @@ impl Pending {
             versions,
             operation,
             variable: variable.to_string(),
+            pair: false,
         }
     }
 
@@ -70,38 +75,77 @@ impl Pending {
     }
 }
 
-/// One entry of the history: an accepted submission, found by its job
-/// identity, with the snapshots and the versions it was prepared from, and
-/// the outcome of its job once it was delivered.
+/// One column of an entry: the result of its exact job or of its
+/// approximate one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Column {
+    /// The submission had no job for this column.
+    Absent,
+    /// The terminal state of its job has not been delivered.
+    Pending,
+    /// Its job ended.
+    Ended(Outcome),
+}
+
+impl Column {
+    /// The outcome of its job, once it has ended.
+    pub const fn outcome(&self) -> Option<&Outcome> {
+        match self {
+            Column::Ended(outcome) => Some(outcome),
+            Column::Absent | Column::Pending => None,
+        }
+    }
+
+    /// Whether its job has not ended.
+    pub const fn is_pending(&self) -> bool {
+        matches!(self, Column::Pending)
+    }
+}
+
+/// One entry of the history: an accepted submission, found by the identity
+/// of its group, with the snapshots and the versions it was prepared from,
+/// and a column for the outcome of each of its jobs.
 ///
 /// An entry is a snapshot of its own: editing the current line, reusing the
 /// entry and later results change none of its input, operands, versions,
-/// operation and variable, and its outcome is written once.
+/// operation and variable, and the outcome of each job is written once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    id: JobId,
+    members: Members,
     lines: RequestLines,
     versions: Versions,
     operation: Operation,
     variable: String,
-    outcome: Option<Outcome>,
+    exact: Column,
+    approximate: Column,
 }
 
 impl Entry {
-    pub(crate) fn new(id: JobId, pending: Pending) -> Entry {
+    pub(crate) fn new(members: Members, pending: Pending) -> Entry {
+        let approximate = if members.pair {
+            Column::Pending
+        } else {
+            Column::Absent
+        };
         Entry {
-            id,
+            members,
             lines: pending.lines,
             versions: pending.versions,
             operation: pending.operation,
             variable: pending.variable,
-            outcome: None,
+            exact: Column::Pending,
+            approximate,
         }
     }
 
-    /// The identity of its job.
-    pub const fn id(&self) -> JobId {
-        self.id
+    /// The identity of its group.
+    pub const fn id(&self) -> GroupId {
+        self.members.id
+    }
+
+    /// The jobs of its group.
+    pub(crate) const fn members(&self) -> Members {
+        self.members
     }
 
     /// The snapshot of the line that was submitted.
@@ -129,25 +173,45 @@ impl Entry {
         &self.variable
     }
 
-    /// How its job ended, once its terminal state was delivered; `None`
-    /// while the job has not been delivered.
-    pub const fn outcome(&self) -> Option<&Outcome> {
-        self.outcome.as_ref()
+    /// The column of the exact result, which every entry has.
+    pub const fn exact(&self) -> &Column {
+        &self.exact
     }
 
-    /// Writes the outcome of `terminal` into the entry; false, changing
-    /// nothing, when the entry has an outcome already.
-    pub(crate) fn finish(&mut self, terminal: &Terminal) -> bool {
-        if self.outcome.is_some() {
+    /// The column of the approximate result.
+    pub const fn approximate(&self) -> &Column {
+        &self.approximate
+    }
+
+    /// How its exact job ended, once the terminal state was delivered;
+    /// `None` until then.
+    pub const fn outcome(&self) -> Option<&Outcome> {
+        self.exact.outcome()
+    }
+
+    /// Whether a job of its group has not ended.
+    pub const fn is_pending(&self) -> bool {
+        self.exact.is_pending() || self.approximate.is_pending()
+    }
+
+    /// Writes the outcome of `terminal`, of the job with the role `role`,
+    /// into its column; false, changing nothing, when that job has an
+    /// outcome already.
+    pub(crate) fn finish(&mut self, role: Role, terminal: &Terminal) -> bool {
+        let column = match role {
+            Role::Exact => &mut self.exact,
+            Role::Approximate => &mut self.approximate,
+        };
+        if !column.is_pending() {
             return false;
         }
         let outcome = Outcome::read(terminal, self.operation, &self.lines, self.versions);
-        self.outcome = Some(outcome);
+        *column = Column::Ended(outcome);
         true
     }
 }
 
-/// How the job of an entry ended: its terminal state and stop, whether it
+/// How a job of an entry ended: its terminal state and stop, whether it
 /// failed with an internal error, and the display item read from its output
 /// line, if it has one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,23 +276,27 @@ impl Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Delivery {
     /// The judgement of the result against the Scratchpad's current
-    /// versions and latest submission when it was delivered.
+    /// versions and latest submission when it was delivered. The results of
+    /// both jobs of a pair are judged as results of their group.
     pub judgement: Judgement,
     /// Where the terminal state went.
     pub destination: Destination,
+    /// The entry of the job, unless the terminal state was discarded.
+    pub entry: Option<GroupId>,
 }
 
 /// Where a delivered terminal state went.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Destination {
-    /// Into the entry of its job, which had no outcome before.
+    /// Into its column of the entry of its group, which had no outcome
+    /// before.
     Entry,
-    /// Toward the discard count: no entry of the history has its job's
-    /// identity, because the entry was evicted or the job was never
-    /// accepted here.
+    /// Toward the discard count: no entry of the history is of its job's
+    /// group, because the entry was evicted or the job was never accepted
+    /// here.
     Discarded,
-    /// Nowhere: the entry of its job has an outcome already, which stays.
+    /// Nowhere: its column has an outcome already, which stays.
     AlreadyFinished,
 }
 
@@ -273,17 +341,17 @@ impl core::error::Error for NotPrepared {}
 pub enum NotAccepted {
     /// The job layer refused the submission.
     Refused(kosmo_jobs::Rejected),
-    /// The job identity does not come after the identity of the latest
-    /// accepted submission, so it is not a new job of the same job layer,
-    /// as a second answer for one submission or an answer of another job
-    /// layer gives. The job layer did accept that job, and it runs on;
-    /// unless it is the job of an entry already, the caller cancels it or
-    /// takes its terminal state without delivering it here.
+    /// The identity does not come after the last job of the latest accepted
+    /// submission, so it is not a new group of the same job layer, as a
+    /// second answer for one submission or an answer of another job layer
+    /// gives. The job layer did accept those jobs, and they run on; unless
+    /// they are the jobs of an entry already, the caller cancels them or
+    /// takes their terminal states without delivering them here.
     NotAfterLatest {
         /// The identity that was given.
-        id: JobId,
+        id: GroupId,
         /// The identity of the latest accepted submission.
-        latest: JobId,
+        latest: GroupId,
     },
 }
 
@@ -295,7 +363,7 @@ impl fmt::Display for NotAccepted {
             }
             NotAccepted::NotAfterLatest { id, latest } => write!(
                 f,
-                "{id} does not come after the latest accepted submission, {latest}"
+                "{id} is not a new submission; the latest accepted one is {latest}"
             ),
         }
     }

@@ -191,3 +191,41 @@ fn a_cancel_request_marks_only_its_job_in_the_controllable_backend() -> Checked 
     assert_eq!(layer.live_jobs(), 0);
     Ok(())
 }
+
+#[test]
+fn a_group_reads_the_clock_once_and_a_refused_group_not_at_all() -> Checked {
+    const NOW: u64 = 1_000;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let clock = Counting {
+        reading: NOW,
+        reads: Arc::clone(&reads),
+    };
+    let mut layer = JobLayer::new(ControllableBackend::new(), Box::new(clock));
+    let tagged = versions(1, 0, 0)?;
+    let session = layer.open_session()?;
+    let plain = || eval(session, tagged, "1");
+
+    // Equal time limits give equal deadlines, from one reading.
+    layer.submit_group(vec![
+        plain().with_time_limit(250),
+        plain(),
+        plain().with_time_limit(250),
+        plain().with_time_limit(u64::MAX),
+    ])?;
+    let deadlines: Vec<_> = (0..4)
+        .filter_map(|order| layer.backend().request(order))
+        .map(JobRequest::deadline)
+        .collect();
+    let same = Some(NOW + 250);
+    assert_eq!(deadlines, [same, None, same, Some(u64::MAX)]);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // Without a time limit the clock is not read, and a group that is
+    // refused reads none either.
+    layer.submit_group(vec![plain(), plain(), plain()])?;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let pair = vec![plain().with_time_limit(1), plain().with_time_limit(1)];
+    assert_eq!(layer.submit_group(pair), Err(Rejected::Full { live: 7 }));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    Ok(())
+}

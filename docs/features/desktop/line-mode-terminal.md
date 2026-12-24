@@ -254,10 +254,12 @@ The empty set stands here for no solution found, not for no solution: only with
   `:at x 1/x; 1/0` writes `error (source 3, settings 0): DivisionByZero at
   items 1..4 of operand 1`.
 - A complete line is submitted on the job layer with kosmo's [default
-  limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
-  the terminal waits until the job has reached its terminal state before it
-  reads the next line. So at most one job is live, and the output of an input
-  does not depend on when results arrive.
+  limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and the
+  terminal waits until the job has reached its terminal state before it reads
+  the next line. The submission is a [group of
+  jobs](../framework/scratchpad.md#submission-groups), here of the exact job
+  alone, and the terminal waits for every job of it. So at most one job is live,
+  and the output of an input does not depend on when results arrive.
 - After the result of an expression is written, the current line is cleared
   when it is not empty, which is an edit of its own. So source versions
   count up over a session: above, `x^2` is entered at source version 3,
@@ -572,9 +574,11 @@ that always reads 0, so no test sleeps or reads the wall clock.
    line of its own, `:history` lists the entries with their lines and results
    and changes neither the current line nor its source version, and `:quit` ends
    the terminal. The expression of `:at` is a quotient of polynomials in its
-   variable and its value a rational number. Tests:
+   variable and its value a rational number. Each submission reaches the job
+   layer as a group. Tests:
    `tests/terminal.rs`:
    `an_expression_line_is_submitted_as_eval`,
+   `a_line_reaches_the_job_layer_as_a_group`,
    `expand_submits_its_expression_in_its_variable`,
    `diff_differentiates_in_the_variable_it_names`,
    `roots_factor_and_fexpr_submit_their_expressions`,

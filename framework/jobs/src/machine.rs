@@ -5,8 +5,8 @@
 //! The core has no threads, channels, clock readings, input or output,
 //! interior mutability or types of the computation library. It is a step
 //! function: [`Machine::step`] takes one [`Input`] (open a session,
-//! submit, cancel, cancel a session, a backend's report, take a terminal
-//! state) and returns an [`Output`], the answer to that input with the
+//! submit a job or a group, cancel, cancel a session, a backend's report,
+//! take a terminal state) and returns an [`Output`], the answer to that input with the
 //! [`Command`]s that the shell carries out (hand a job to the backend, set
 //! a job's cancel handle). The typed methods, such as [`Machine::submit`],
 //! take the same steps. The order of the results depends only on the order
@@ -100,6 +100,9 @@ pub enum Input {
         /// The absolute deadline, if the submission has a time limit.
         deadline: Option<u64>,
     },
+    /// Submit a group of jobs, each with its absolute deadline as in
+    /// [`Input::Submit`]: all of them or none.
+    SubmitGroup(Vec<(Submission, Option<u64>)>),
     /// Cancel one job.
     Cancel(JobId),
     /// Cancel every job of a session that has not reached its terminal
@@ -130,6 +133,8 @@ pub enum Answer {
     Session(Result<SessionId, Rejected>),
     /// The answer to [`Input::Submit`].
     Submitted(Result<JobId, Rejected>),
+    /// The answer to [`Input::SubmitGroup`].
+    GroupSubmitted(Result<Vec<JobId>, Rejected>),
     /// The answer to [`Input::Cancel`].
     Cancel(CancelAnswer),
     /// The answer to [`Input::CancelSession`].
@@ -457,6 +462,10 @@ impl Machine {
                 let (answer, commands) = self.submit(submission, deadline);
                 (Answer::Submitted(answer), commands)
             }
+            Input::SubmitGroup(group) => {
+                let (answer, commands) = self.submit_group(group);
+                (Answer::GroupSubmitted(answer), commands)
+            }
             Input::Cancel(id) => {
                 let (answer, commands) = self.cancel(id);
                 (Answer::Cancel(answer), commands)
@@ -479,18 +488,20 @@ impl Machine {
         Ok(SessionId::new(value))
     }
 
-    /// Whether a submission would be accepted now: `Ok` unless
-    /// [`MAX_LIVE_JOBS`] jobs are live or every job identity has been
-    /// used. The shell asks before it reads the clock for the deadline.
-    pub(crate) fn admits(&self) -> Result<(), Rejected> {
+    /// Whether a group of `jobs` jobs would be accepted now: `Ok` unless
+    /// fewer than `jobs` places are free among [`MAX_LIVE_JOBS`] or fewer
+    /// than `jobs` job identities are left. The shell asks before it reads
+    /// the clock for the deadlines.
+    pub(crate) fn admits(&self, jobs: usize) -> Result<(), Rejected> {
         let live = self.jobs.len();
-        if live >= MAX_LIVE_JOBS {
+        if jobs > MAX_LIVE_JOBS.saturating_sub(live) {
             return Err(Rejected::Full { live });
         }
-        match self.next_job {
-            Some(_) => Ok(()),
-            None => Err(Rejected::Exhausted),
+        let left = self.next_job.map_or(0, |next| u64::MAX - next + 1);
+        if jobs as u64 > left {
+            return Err(Rejected::Exhausted);
         }
+        Ok(())
     }
 
     /// Submits a job with the absolute deadline `deadline`. On acceptance
@@ -501,27 +512,48 @@ impl Machine {
         submission: Submission,
         deadline: Option<u64>,
     ) -> (Result<JobId, Rejected>, Vec<Command>) {
-        if let Err(rejected) = self.admits() {
+        let (accepted, commands) = self.submit_group(vec![(submission, deadline)]);
+        let id = accepted.and_then(|ids| ids.first().copied().ok_or(Rejected::Exhausted));
+        (id, commands)
+    }
+
+    /// Submits a group of jobs, each with its absolute deadline: accepts
+    /// all of them, with consecutive identities in the given order, or none.
+    /// On acceptance every job is queued, and the commands hand them to the
+    /// backend in that order in the same step. A refusal, for too few free
+    /// places first and too few identities second, uses no identity and
+    /// changes no job. An empty group is accepted and gives an empty list.
+    pub fn submit_group(
+        &mut self,
+        group: Vec<(Submission, Option<u64>)>,
+    ) -> (Result<Vec<JobId>, Rejected>, Vec<Command>) {
+        if let Err(rejected) = self.admits(group.len()) {
             return (Err(rejected), Vec::new());
         }
-        let Some(value) = self.next_job else {
-            return (Err(Rejected::Exhausted), Vec::new());
-        };
-        self.next_job = value.checked_add(1);
-        let id = JobId::new(value);
-        self.jobs.insert(
-            id,
-            Entry {
-                session: submission.session(),
-                versions: submission.versions(),
-                requests: submission.requests().len(),
-                phase: Phase::Queued,
-                finished: false,
-                taken: false,
-            },
-        );
-        let request = JobRequest::accepted(id, submission, deadline);
-        (Ok(id), vec![Command::Hand(request)])
+        let mut ids = Vec::with_capacity(group.len());
+        let mut commands = Vec::with_capacity(group.len());
+        for (submission, deadline) in group {
+            // `admits` counted the identities, so there is one for each job.
+            let Some(value) = self.next_job else { break };
+            self.next_job = value.checked_add(1);
+            let id = JobId::new(value);
+            self.jobs.insert(
+                id,
+                Entry {
+                    session: submission.session(),
+                    versions: submission.versions(),
+                    requests: submission.requests().len(),
+                    phase: Phase::Queued,
+                    finished: false,
+                    taken: false,
+                },
+            );
+            ids.push(id);
+            commands.push(Command::Hand(JobRequest::accepted(
+                id, submission, deadline,
+            )));
+        }
+        (Ok(ids), commands)
     }
 
     /// Cancels one job, as the module documentation describes.

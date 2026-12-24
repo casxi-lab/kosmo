@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use kosmo_sdk::kosmo_jobs::{JobId, Operation, StopReason, TerminalState};
+use kosmo_sdk::kosmo_jobs::{Operation, StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_kalyx::NotConverted;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::presentation::{CharacterGrid, Charset};
@@ -11,7 +11,7 @@ use kosmo_sdk::kosmo_math_model::version::Versions;
 use kosmo_sdk::kosmo_math_model::{
     HoleKind, InvalidKind, Place, Snapshot, Start, Writing, linear_text,
 };
-use kosmo_sdk::kosmo_scratchpad::{Entry, NotPrepared};
+use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId, NotPrepared};
 
 use crate::enter::NotEntered;
 
@@ -154,9 +154,9 @@ fn invalid_name(kind: InvalidKind) -> &'static str {
     }
 }
 
-/// The line for job `id` when the job layer gives no terminal state for it,
-/// at submission and in the history alike.
-pub(crate) fn undelivered(id: JobId) -> String {
+/// The line for the group `id` when the job layer gives no terminal state
+/// for a job of it, at submission and in the history alike.
+pub(crate) fn undelivered(id: GroupId) -> String {
     format!("internal error: the job layer gave no terminal state for {id}")
 }
 

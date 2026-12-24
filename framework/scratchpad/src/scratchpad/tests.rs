@@ -1,6 +1,7 @@
 use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{
-    JobState, Limits, Operation, OutcomeKind, Rejected as Refusal, StopReason, TerminalState,
+    JobState, Limits, Operation, OutcomeKind, Rejected as Refusal, Request, StopReason,
+    TerminalState,
 };
 use kosmo_math_kalyx::NotConverted;
 use kosmo_math_model::display::{Content, ErrorKind};
@@ -8,9 +9,10 @@ use kosmo_math_model::version::{ContextVersion, Judgement, SettingsVersion};
 use kosmo_math_model::{
     Completeness, EditBuffer, Fragment, HoleKind, InvalidKind, MAX_ITEMS, Place, Rejected,
 };
+use kosmo_ui::{ResultSlot, Shown, Tagged};
 
 use super::*;
-use crate::history::Outcome;
+use crate::history::{Column, Outcome};
 use crate::test_jobs::{Checked, Jobs, report, value};
 
 #[test]
@@ -22,6 +24,7 @@ fn a_new_scratchpad_is_empty_at_version_zero() {
     assert!(pad.history().is_empty());
     assert_eq!(pad.discarded(), 0);
     assert_eq!(MAX_HISTORY_ENTRIES, 32);
+    assert_eq!(Scratchpad::new().with_history_capacity(0), None);
 
     let built = Scratchpad::with_versions(ContextVersion::new(2), SettingsVersion::new(3));
     assert_eq!(built.versions().source.get(), 0);
@@ -264,14 +267,18 @@ fn a_prepared_job_carries_the_line_its_versions_limits_and_time_limit() -> Check
     pad.insert_text(".5*x^2")?;
     let mut limits = Limits::new();
     limits.max_work = 1_000;
-    let (submission, pending) =
+    let Prepared { group, pending } =
         pad.prepare(jobs.session, Operation::Diff, "x", limits, Some(25))?;
 
-    assert_eq!(submission.session(), jobs.session);
-    assert_eq!(submission.versions(), pad.versions());
-    assert_eq!(submission.limits(), limits);
-    assert_eq!(submission.time_limit(), Some(25));
-    let [request] = submission.requests() else {
+    let jobs_of_group = group.into_jobs();
+    let [job] = jobs_of_group.as_slice() else {
+        return Err("not one job".into());
+    };
+    assert_eq!(job.session(), jobs.session);
+    assert_eq!(job.versions(), pad.versions());
+    assert_eq!(job.limits(), limits);
+    assert_eq!(job.time_limit(), Some(25));
+    let [request] = job.requests() else {
         return Err("not one request".into());
     };
     assert_eq!(request.operation(), Operation::Diff);
@@ -284,9 +291,10 @@ fn a_prepared_job_carries_the_line_its_versions_limits_and_time_limit() -> Check
     assert_eq!(pending.operation(), Operation::Diff);
     assert_eq!(pending.variable(), "x");
 
-    let (untimed, _) = pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
-    assert_eq!(untimed.time_limit(), None);
-    assert_eq!(untimed.limits(), Limits::new());
+    let untimed = pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
+    let untimed = untimed.group.into_jobs();
+    assert_eq!(untimed[0].time_limit(), None);
+    assert_eq!(untimed[0].limits(), Limits::new());
     Ok(())
 }
 
@@ -375,9 +383,9 @@ fn a_variable_longer_than_its_bound_is_not_prepared() -> Checked {
 
     // A variable of exactly the bound is submitted and kept in its entry.
     let longest = "x".repeat(MAX_VARIABLE_BYTES);
-    let (submission, pending) =
+    let Prepared { group, pending } =
         pad.prepare(jobs.session, Operation::Diff, &longest, Limits::new(), None)?;
-    let id = pad.accept(pending, jobs.layer.submit(submission))?;
+    let id = pad.accept(pending, jobs.hand(group))?;
     let entry = pad.entry(id).ok_or("no entry")?;
     assert_eq!(entry.variable().len(), MAX_VARIABLE_BYTES);
     Ok(())
@@ -388,9 +396,9 @@ fn an_accepted_submission_becomes_the_latest_and_appends_its_entry() -> Checked 
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();
     pad.insert_text("x^2")?;
-    let (submission, pending) =
+    let Prepared { group, pending } =
         pad.prepare(jobs.session, Operation::Diff, "x", Limits::new(), None)?;
-    let id = pad.accept(pending.clone(), jobs.layer.submit(submission))?;
+    let id = pad.accept(pending.clone(), jobs.hand(group))?;
 
     assert_eq!(pad.latest(), Some(id));
     let [entry] = pad.history() else {
@@ -413,13 +421,14 @@ fn a_refused_submission_changes_nothing() -> Checked {
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();
     pad.insert_text("1")?;
-    let (submission, pending) =
+    let Prepared { group, pending } =
         pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
-    pad.accept(pending, jobs.layer.submit(submission))?;
+    pad.accept(pending, jobs.hand(group))?;
     let before = pad.clone();
 
     for refusal in [Refusal::Full { live: 8 }, Refusal::Exhausted] {
-        let (_, pending) = pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
+        let Prepared { pending, .. } =
+            pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
         assert_eq!(
             pad.accept(pending, Err(refusal)),
             Err(NotAccepted::Refused(refusal))
@@ -434,10 +443,10 @@ fn an_identity_that_does_not_come_after_the_latest_is_not_accepted() -> Checked 
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();
     pad.insert_text("1")?;
-    let (submission, pending) =
+    let Prepared { group, pending } =
         pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
-    let first = jobs.layer.submit(submission.clone())?;
-    let second = jobs.layer.submit(submission)?;
+    let first = jobs.hand(group.clone())?;
+    let second = jobs.hand(group)?;
     pad.accept(pending.clone(), Ok(second))?;
     let before = pad.clone();
 
@@ -484,6 +493,104 @@ fn a_result_goes_into_its_own_entry_whatever_its_judgement() -> Checked {
     Ok(())
 }
 
+/// Changes one component of the versions of a Scratchpad.
+type Change = fn(&mut Scratchpad) -> Result<(), Rejected>;
+
+/// A change of each component: an edit, and for the context and the
+/// settings, which no operation changes yet, the version itself.
+const CHANGES: [(&str, Change); 3] = [
+    ("source", |pad| pad.insert_char('0')),
+    ("context", |pad| {
+        pad.context = ContextVersion::new(1);
+        Ok(())
+    }),
+    ("settings", |pad| {
+        pad.settings = SettingsVersion::new(1);
+        Ok(())
+    }),
+];
+
+/// A Scratchpad whose line was submitted as a pair, with its job layer and
+/// the terminal states of the approximate and of the exact job, not
+/// delivered yet.
+fn ended_pair() -> Checked<(Scratchpad, [Terminal; 2])> {
+    let mut jobs = Jobs::new()?;
+    let mut pad = Scratchpad::new();
+    pad.insert_text("1/3+1/6")?;
+    let versions = pad.versions();
+    let limits = Limits::new();
+    let prepared = pad.prepare(jobs.session, Operation::Eval, "", limits, None)?;
+    let pair = prepared.with_approximate(Request::new(Operation::Eval, "", "0.5"));
+    jobs.layer.controllable().plan(0, value(versions, "0.5"));
+    jobs.layer.controllable().plan(1, value(versions, "1/2"));
+    let submitted = pair.group.submit(&mut jobs.layer)?;
+    pad.accept(pair.pending, Ok(submitted.group))?;
+    let [approximate, exact] = submitted.jobs.as_slice() else {
+        return Err("not a pair".into());
+    };
+    let mut take = |job| jobs.layer.wait(job).ok_or("no terminal state");
+    Ok((pad, [take(*approximate)?, take(*exact)?]))
+}
+
+/// How many columns of the only entry of `pad` have ended.
+fn ended(pad: &Scratchpad) -> usize {
+    let columns = |entry: &Entry| [entry.exact().clone(), entry.approximate().clone()];
+    let columns = pad.history().iter().flat_map(columns);
+    columns.filter(|column| column.outcome().is_some()).count()
+}
+
+/// Delivers `terminal`, and what the entry then shows to `slot`.
+fn deliver_to(
+    slot: &mut ResultSlot<usize, GroupId>,
+    pad: &mut Scratchpad,
+    terminal: &Terminal,
+) -> Checked<Delivery> {
+    let delivery = pad.deliver(terminal);
+    let result = Tagged {
+        value: ended(pad),
+        versions: terminal.versions(),
+        submission: delivery.entry.ok_or("no entry")?,
+    };
+    let delivered = slot.deliver(result, pad.versions(), pad.latest().as_ref());
+    assert_eq!(delivered.judgement, delivery.judgement);
+    Ok(delivery)
+}
+
+#[test]
+fn a_pair_that_arrives_before_a_version_changes_is_current_until_then() -> Checked {
+    for (component, change) in CHANGES {
+        let (mut pad, terminals) = ended_pair()?;
+        let mut slot = ResultSlot::new();
+        for (k, terminal) in (1..).zip(&terminals) {
+            let delivery = deliver_to(&mut slot, &mut pad, terminal)?;
+            assert_eq!(delivery.judgement, Judgement::Current, "{component}");
+            let shown = slot.shown(pad.versions(), pad.latest().as_ref());
+            assert_eq!(shown, Shown::Current(&k), "{component}");
+        }
+        change(&mut pad)?;
+        let shown = slot.shown(pad.versions(), pad.latest().as_ref());
+        assert_eq!(shown, Shown::Stale(&2), "{component}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pair_that_arrives_after_a_version_changed_goes_into_its_entry_only() -> Checked {
+    for (component, change) in CHANGES {
+        let (mut pad, terminals) = ended_pair()?;
+        let mut slot = ResultSlot::new();
+        change(&mut pad)?;
+        for terminal in &terminals {
+            let delivery = deliver_to(&mut slot, &mut pad, terminal)?;
+            assert_eq!(delivery.judgement, Judgement::Stale, "{component}");
+            assert_eq!(delivery.destination, Destination::Entry, "{component}");
+        }
+        assert_eq!(ended(&pad), 2, "{component}");
+        assert_eq!(slot, ResultSlot::new(), "{component}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_second_delivery_of_a_terminal_state_leaves_the_entry_as_it_was() -> Checked {
     let mut jobs = Jobs::new()?;
@@ -498,7 +605,12 @@ fn a_second_delivery_of_a_terminal_state_leaves_the_entry_as_it_was() -> Checked
     let delivery = pad.deliver(&terminal);
     assert_eq!(delivery.destination, Destination::AlreadyFinished);
     assert_eq!(delivery.judgement, Judgement::Current);
+    assert_eq!(delivery.entry, Some(id));
     assert_eq!(pad, before);
+    // The group has no approximate job, so nothing of it is pending.
+    let entry = pad.entry(id).ok_or("no entry")?;
+    assert_eq!(entry.approximate(), &Column::Absent);
+    assert!(!entry.is_pending());
     Ok(())
 }
 
@@ -509,13 +621,15 @@ fn a_terminal_state_without_an_entry_counts_toward_the_discard_count() -> Checke
     pad.insert_text("2")?;
     let versions = pad.versions();
     // A job that reached the job layer but was never accepted here.
-    let (submission, _) = pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
+    let Prepared { group, .. } =
+        pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
     jobs.layer.controllable().plan(0, value(versions, "2"));
-    let stranger = jobs.layer.submit(submission)?;
+    let stranger = jobs.hand(group)?;
     let before = pad.clone();
 
     let delivery = pad.deliver(&jobs.wait(stranger)?);
     assert_eq!(delivery.destination, Destination::Discarded);
+    assert_eq!(delivery.entry, None);
     assert_eq!(delivery.judgement, Judgement::Superseded);
     assert_eq!(pad.discarded(), 1);
     assert_eq!(pad.history(), before.history());
@@ -531,12 +645,12 @@ fn jobs_that_end_without_a_line_keep_their_state_and_stop() -> Checked {
     let versions = pad.versions();
 
     // Cancelled while it waits before it starts.
-    let (submission, pending) =
+    let Prepared { group, pending } =
         pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
-    let cancelled = pad.accept(pending, jobs.layer.submit(submission))?;
-    jobs.layer.cancel(cancelled);
+    let cancelled = pad.accept(pending, jobs.hand(group))?;
+    jobs.layer.cancel(cancelled.first());
     assert_eq!(
-        jobs.layer.state(cancelled),
+        jobs.layer.state(cancelled.first()),
         Some(JobState::Terminal(TerminalState::Cancelled))
     );
     assert_eq!(
@@ -630,12 +744,17 @@ fn reasons_name_what_was_not_accepted() -> Checked {
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();
     pad.insert_text("1")?;
-    let (submission, _) = pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
-    let first = jobs.layer.submit(submission.clone())?;
-    let second = jobs.layer.submit(submission)?;
+    let Prepared { group, .. } =
+        pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
+    let first = jobs.hand(group.clone())?;
+    let second = jobs.hand(group)?;
     assert_eq!(
         NotAccepted::Refused(Refusal::Full { live: 8 }).to_string(),
         "the job layer refused the submission: full: 8 jobs are live"
+    );
+    assert_eq!(
+        NotAccepted::Refused(Refusal::Exhausted).to_string(),
+        "the job layer refused the submission: too few identities are left"
     );
     assert_eq!(
         NotAccepted::NotAfterLatest {
@@ -643,7 +762,7 @@ fn reasons_name_what_was_not_accepted() -> Checked {
             latest: second
         }
         .to_string(),
-        "job 1 does not come after the latest accepted submission, job 2"
+        "job 1 is not a new submission; the latest accepted one is job 2"
     );
     Ok(())
 }
@@ -666,8 +785,9 @@ fn operands_are_prepared_from_lines_of_their_own() -> Checked {
         (OperandRole::Binding, operand("x = .5")?),
         (OperandRole::Binding, operand("y = x")?),
     ];
-    let (submission, pending) = prepare(&pad, bindings.clone())?;
-    let texts: Vec<&str> = submission.requests()[0]
+    let Prepared { group, pending } = prepare(&pad, bindings.clone())?;
+    let job = group.into_jobs().remove(0);
+    let texts: Vec<&str> = job.requests()[0]
         .operands()
         .iter()
         .map(|operand| operand.text())

@@ -470,6 +470,13 @@ submission and passes them in.
   the slot as it was. The `Delivered` value carries the judgement and the
   result, for the caller to write into the record of its submission or to
   count toward the region's discard count; it is `#[must_use]`.
+- `replace(submission, value)` puts a new value in the place of the held one
+  when that is the result of `submission`, and answers whether it did. The
+  versions and the submission in the slot stay, so the result is shown as
+  current or stale as before. An application whose submission has more than one
+  result, or whose record of a submission changes later, keeps the slot the same
+  as the record this way, also after an edit; a delivery would not write a
+  result that is no longer current.
 - `shown(current, latest)` gives the display value: `Shown::Empty`,
   `Current` with the held result, or `Stale` once the region's versions or
   latest submission have changed, until a current result is written.
@@ -1411,6 +1418,10 @@ wall clock.
    `an_older_result_that_arrives_after_a_newer_one_does_not_replace_it`,
    `a_written_result_is_shown_as_stale_after_an_edit`,
    `a_written_result_is_shown_as_stale_after_a_new_submission`.
+   A replaced value keeps the versions and the submission of the held one, and
+   an empty slot or one with the result of another submission stays as it is.
+   Test: `tests/result_slot.rs`:
+   `a_replaced_value_keeps_the_versions_and_the_submission_of_the_held_one`.
 5. Writing a result leaves the editing structure, its cursor and its source
    version as they were, and the slot's operations take no editing
    structure or cursor. Test: `tests/result_slot.rs`:

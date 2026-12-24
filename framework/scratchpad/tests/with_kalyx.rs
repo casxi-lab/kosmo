@@ -12,12 +12,12 @@
 mod support;
 
 use kosmo_jobs::stub::HostStub;
-use kosmo_jobs::{JobClock, JobId, JobLayer, Limits, Operation, SessionId};
+use kosmo_jobs::{JobClock, JobLayer, Limits, Operation, SessionId};
 use kosmo_math_kalyx::{KalyxPreparer, KalyxRunner, NotReusable};
 use kosmo_math_model::display::{Content, TextPlace};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion};
 use kosmo_math_model::{EditBuffer, Fragment, Place, Rejected};
-use kosmo_scratchpad::{Destination, NotReused, Part, Scratchpad};
+use kosmo_scratchpad::{Destination, GroupId, NotReused, Part, Prepared, Scratchpad};
 use kosmo_types::MonoTime;
 use support::{
     Checked, DERIVATIVE, DIVISION_BY_ZERO, EXPANDED, NEWER, OLDER, SUM, Still, ones, text, value_of,
@@ -36,18 +36,20 @@ fn kalyx() -> Checked<(Layer, SessionId)> {
 }
 
 /// Submits the current line of `pad` with `operation` and `variable` as a
-/// terminal does, waits for its job and delivers it. Gives the job and its
-/// output line without the final line feed.
+/// terminal does, waits for its job and delivers it. Gives the group and
+/// its output line without the final line feed.
 fn run(
     layer: &mut Layer,
     session: SessionId,
     pad: &mut Scratchpad,
     operation: Operation,
     variable: &str,
-) -> Checked<(JobId, String)> {
-    let (submission, pending) = pad.prepare(session, operation, variable, Limits::new(), None)?;
-    let id = pad.accept(pending, layer.submit(submission))?;
-    let terminal = layer.wait(id).ok_or("no terminal state")?;
+) -> Checked<(GroupId, String)> {
+    let Prepared { group, pending } =
+        pad.prepare(session, operation, variable, Limits::new(), None)?;
+    let submitted = group.submit(layer)?;
+    let id = pad.accept(pending, Ok(submitted.group))?;
+    let terminal = layer.wait(id.first()).ok_or("no terminal state")?;
     let [line] = terminal.record().lines() else {
         return Err("not one line".into());
     };

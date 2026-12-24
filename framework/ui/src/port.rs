@@ -12,22 +12,22 @@ use std::fmt;
 pub trait JobPort {
     /// A job request, which the application builds.
     type Request: fmt::Debug;
-    /// The identity that an accepted submission gets; a cancellation names
-    /// a job by it.
+    /// The identity that an accepted submission gets, of one job or of several
+    /// together; a cancellation names the submission by it.
     type Submission: Clone + PartialEq + fmt::Debug;
     /// Why the port refused a submission.
     type Rejection: fmt::Debug;
     /// The port's answer to a cancellation, which only the event handling
-    /// record keeps; the terminal state of the job comes as a report.
+    /// record keeps; the terminal states of the jobs come as reports.
     type CancelAnswer: fmt::Debug;
     /// A job report, such as a terminal state with its result.
     type Report: fmt::Debug;
 
-    /// Submits a job and answers at once: its identity, or why it was
-    /// refused.
+    /// Submits the job of `request`, or all of its jobs together, and answers
+    /// at once: with the identity of the submission, or why it was refused.
     fn submit(&mut self, request: Self::Request) -> Result<Self::Submission, Self::Rejection>;
 
-    /// Cancels the job of `submission`.
+    /// Cancels every job of `submission` that has not ended.
     fn cancel(&mut self, submission: &Self::Submission) -> Self::CancelAnswer;
 
     /// Appends the reports that have arrived to `out` and returns the
@@ -41,9 +41,9 @@ pub trait JobPort {
 /// they were produced. A new kind of effect is a new variant.
 #[non_exhaustive]
 pub enum Effect<P: JobPort> {
-    /// Submit a job with this request.
+    /// Submit this request, of one job or of several together.
     Submit(P::Request),
-    /// Cancel the job of this submission.
+    /// Cancel every job of this submission.
     Cancel(P::Submission),
 }
 

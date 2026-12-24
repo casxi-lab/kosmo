@@ -2710,8 +2710,8 @@ impl<A: App, S> Context<'_, A, S> {
   built on it, `kosmo-math-controls` included, do not depend on them even
   indirectly. In the first release the application's assembly, in
   `kosmo-calc` and never in `kosmo-ui` or a control crate, implements the
-  execution port on the job layer with `submit`, `cancel` and `poll`; it never
-  calls `wait`. The execution port is not part of the platform interface.
+  execution port on the job layer with `submit_group`, `cancel` and `poll`; it
+  never calls `wait`. The execution port is not part of the platform interface.
 - The result slot, provisionally `ResultSlot`, is in `kosmo-ui` and generic
   over the result value and the submission identity. It holds at most one
   result with its three versions and its submission identity. Each region has
@@ -2744,6 +2744,9 @@ impl<A: App, S> Context<'_, A, S> {
     stale;
   - the slot holds the result of another group, or none: only the entry
     changes, and `replace` answers `false`.
+
+  An entry that was evicted takes no more results, so a slot that shows it stays
+  as it was at the eviction until the next current result.
 - The region's holder, expected to be the Scratchpad, keeps the region's current
   versions and latest accepted submission and passes them to the slot at
   delivery and at display.

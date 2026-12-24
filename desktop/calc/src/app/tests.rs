@@ -46,7 +46,7 @@ fn submit(
     text: &str,
     (kind, class, head, rest): (OutcomeKind, ErrorClass, &str, &str),
     gate: Option<Gate>,
-) -> JobId {
+) -> GroupId {
     app.pad.clear().unwrap();
     app.pad.insert_text(text).unwrap();
     let submission = app.submission().unwrap();
@@ -231,6 +231,25 @@ fn a_late_result_of_an_older_line_goes_only_to_its_entry() {
     );
     assert_eq!(app.pad.line(), &line);
     assert_eq!(app.running(), None, "{second} has ended");
+}
+
+#[test]
+fn a_result_that_arrives_after_an_edit_goes_only_to_its_entry() {
+    let (mut app, mut jobs) = calculator();
+    let gate = Some(Gate::Finished);
+    submit(&mut app, &mut jobs, "1+2", value("3"), gate);
+    // No later submission: the line alone has changed since.
+    app.pad.insert_char('0').unwrap();
+    jobs.layer_mut().controllable().release(0, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    let expected = [
+        "operation eval",
+        "input 1+20 cursor 4",
+        "result -",
+        "history 1",
+        "entry 1 job 1: eval 1+2 => value (source 1, settings 0): 3",
+    ];
+    assert_eq!(app.record(), expected);
 }
 
 #[test]

@@ -2,21 +2,22 @@
 
 The library `kosmo-scratchpad` in the `framework/` workspace is the
 Scratchpad of the first release: one line of formula input that you edit,
-the submission of that line as a versioned job, a bounded history of what
-you submitted with the results, and the reuse of inputs and results of the
-history in the line. Its state is only in memory: it reads and writes no
-file and refers to no document.
+the submission of that line as a versioned group of one or two jobs, a bounded
+history of what you submitted with the results, and the reuse of inputs and
+results of the history in the line. Its state is only in memory: it reads and
+writes no file and refers to no document.
 
 It builds on the [one-line editing](../math/one-line-editing.md) structure
 of `kosmo-math-model`, on [formula conversion](../math/formula-conversion.md)
 and the reading of output lines in `kosmo-math-kalyx`, and on the
 [job layer](job-layer.md) `kosmo-jobs`. It holds no job layer itself:
-whoever holds the job layer submits each job, takes its terminal state and
-hands it to the Scratchpad. The
+whoever holds the job layer submits each group, takes the terminal states of its
+jobs and hands them to the Scratchpad. The
 [line-mode terminal](../desktop/line-mode-terminal.md) of the `kosmo`
 program uses it, and so does the one-line calculator `kosmo-calc`, which
 connects it to a result slot. The design rules that it follows are in
 [versions](../../architecture.md#versions),
+[submission groups](../../architecture.md#submission-groups),
 [results that are not current](../../architecture.md#results-that-are-not-current)
 and [effects and the result slot](../../architecture.md#effects-and-the-result-slot)
 in the architecture.
@@ -58,9 +59,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut pad = Scratchpad::new();
     pad.insert_text("x^2")?;
-    let (submission, pending) = pad.prepare(session, Operation::Diff, "x", Limits::new(), None)?;
-    let id = pad.accept(pending, layer.submit(submission))?;
-    let terminal = layer.wait(id).ok_or("no terminal state")?;
+    let prepared = pad.prepare(session, Operation::Diff, "x", Limits::new(), None)?;
+    let submitted = prepared.group.submit(&mut layer)?;
+    let id = pad.accept(prepared.pending, Ok(submitted.group))?;
+    let terminal = layer.wait(submitted.jobs[0]).ok_or("no terminal state")?;
     let delivery = pad.deliver(&terminal);
     assert_eq!(delivery.judgement, Judgement::Current);
     assert_eq!(delivery.destination, Destination::Entry);
@@ -120,35 +122,37 @@ answer apart from building it: a terminal gets the answer at once, and in
 the planned framework the event loop hands submissions to the job layer
 after the update pass and brings each answer back in the next round.
 
-1. `prepare(session, operation, variable, limits, time_limit)` takes a
-   snapshot of the current line and converts it. It gives the `Submission`
-   of a job of one request, with the operation, the variable and the linear
-   text of the line, the session that you opened on your job layer, the
-   limits and the optional time limit, and the versions of the snapshot: its
-   source version and the Scratchpad's context and settings versions. With
-   it comes a `Pending` value that keeps the snapshot, the versions, the
-   operation and the variable. Preparing changes nothing, neither the line
-   nor its source version. The line is checked first, read from the start
-   symbol that `kosmo_math_kalyx::input_start` gives for the operation, a
-   condition for an inequality and an expression for the others: an empty,
-   incomplete or invalid line is not converted, whatever the variable, and
-   gives its holes or its first invalid part instead, as
-   `NotPrepared::NotConverted`, so nothing is computed from it. Then a variable longer than
-   `MAX_VARIABLE_BYTES`, 4,096 bytes, is not submitted and gives
-   `NotPrepared::VariableTooLong`.
+1. `prepare(session, operation, variable, limits, time_limit)` takes a snapshot
+   of the current line and converts it. It gives a `Prepared` value with two
+   parts. Its `group` is a `GroupRequest` of one job, the exact one, which has
+   one request with the operation, the variable and the linear text of the line,
+   the session that you opened on your job layer, the limits and the optional
+   time limit, and the versions of the snapshot: its source version and the
+   Scratchpad's context and settings versions. Its `pending` is a `Pending`
+   value that keeps the snapshot, the versions, the operation and the variable.
+   Preparing changes nothing, neither the line nor its source version. The line
+   is checked first, read from the start symbol that
+   `kosmo_math_kalyx::input_start` gives for the operation, a condition for an
+   inequality and an expression for the others: an empty, incomplete or invalid
+   line is not converted, whatever the variable, and gives its holes or its
+   first invalid part instead, as `NotPrepared::NotConverted`, so nothing is
+   computed from it. Then a variable longer than `MAX_VARIABLE_BYTES`, 4,096
+   bytes, is not submitted and gives `NotPrepared::VariableTooLong`.
 2. `accept(pending, answer)` takes the pending value with the job layer's
-   answer, `Result<JobId, kosmo_jobs::Rejected>`, as `submit` returns it. An
-   accepted submission becomes the latest one, appends an entry to the
-   history with the snapshots and the versions of the pending value, commits
-   and clears the current line's local undo/redo stack, and returns its job
-   identity. A refused submission changes nothing (including the local
+   answer, `Result<GroupId, kosmo_jobs::Rejected>`: `GroupRequest::submit` hands
+   the group to the job layer and gives its identity and its jobs, or the
+   refusal. An accepted submission becomes the latest one, appends an entry to
+   the history with the snapshots and the versions of the pending value, commits
+   and clears the current line's local undo/redo stack, and returns the identity
+   of its group. A refused submission changes nothing (including the local
    undo/redo stack): it appends no entry and does not become the latest, and
    the refusal comes back as `NotAccepted::Refused`. An identity that does
-   not come after the latest accepted one, which a second answer or another
-   job layer would give, comes back as `NotAccepted::NotAfterLatest` and
-   changes nothing either. The job layer did accept that job, and it runs on:
-   unless it is the job of an entry already, as for a second answer, cancel
-   it or take its terminal state without delivering it to the Scratchpad.
+   not come after the last job of the latest accepted group, which a second
+   answer or another job layer would give, comes back as
+   `NotAccepted::NotAfterLatest` and changes nothing either. The job layer did
+   accept those jobs, and they run on: unless they are the jobs of an entry
+   already, as for a second answer, cancel them or take their terminal states
+   without delivering them to the Scratchpad.
 
 `prepare_with_operands` does the same for a request that has
 [operands](../math/formula-conversion.md#operands-of-a-request) beside the
@@ -160,34 +164,73 @@ those of the current line.
 
 You keep the pending value until the answer comes; the Scratchpad keeps no
 pending submissions. An edit of the line between the two steps does not
-change the entry, which keeps the line as it was prepared, and the job's
-result is then stale.
+change the entry, which keeps the line as it was prepared, and the results of
+the group are then stale.
 
 Submitting does not clear the line, so the result of a submission can be
 current. Clearing the line, as the terminal does before it reads the next
 line, is an edit that increases the source version: a result that
 arrives after it is stale and goes only into its entry.
 
+## Submission groups
+
+The jobs of one submission are a group. Every group has an exact job; a pair
+has an approximate job too. The rules, with the parts that are still to come,
+are in [submission groups](../../architecture.md#submission-groups) in the
+architecture. This is what the Scratchpad does:
+
+- **Identity.** A `GroupId` is the identity of the first job of its group;
+  there is no second counter. It is written like that `JobId`, by `Debug` and by
+  `Display`, so a group of one job looks like the job alone. `first()` gives the
+  first job. The jobs of a pair have consecutive identities, so the group after
+  a pair is two further on.
+- **Roles.** `Prepared::with_approximate(request)` adds an approximate job of
+  the request that you give. It has the session, the versions and the time limit
+  of the exact job and the limits `Limits::APPROXIMATE`, and it goes first.
+  Whether the line can be approximated directly, and what the request then is,
+  is up to you, but its text and its operands have to be those of the exact job:
+  the result is read against the operation and the lines of the entry, so a
+  position in an error is one in the submitted line. The frontends of kosmo
+  submit the exact job alone for now, because kalyx 0.2.0 has no approximation.
+- **All or none.** The calculator and the line-mode terminal hand every group to
+  the job layer through `GroupRequest::submit`, which calls
+  [`submit_group`](job-layer.md#jobs-and-bounds). A pair needs two free places:
+  with one left, neither job is created, and the history and the latest
+  submission stay as they were.
+- **What arrives first is shown first.** The entry of a group has a column for
+  each result. The first terminal state fills its column while the other is
+  still pending, and both are judged as results of their group: while the line
+  is unchanged and no newer submission was accepted, both are current. The order
+  in which they arrive does not change what the entry shows in the end, and an
+  error, a cancellation or a limit in one column leaves the other alone.
+
 ## History
 
 `history()` lists the entries, oldest first, and `entry(id)` finds the entry
-of a job. An entry holds the job identity, the snapshot of the submitted
-line and those of its operands, the three versions of the submission, the
-operation, the variable and, once the job's terminal state has been delivered,
-its outcome. An entry is a snapshot of its own: editing the current line,
-reusing the entry and later results change none of its input, operands,
-versions, operation and variable, and its outcome is written once.
+of a group. An entry holds the identity of its group, the snapshot of the
+submitted line and those of its operands, the three versions of the submission,
+the operation, the variable and two columns, `exact()` and `approximate()`. A
+column is `Absent` when the group has no such job, `Pending` until the terminal
+state of its job has been delivered, and then `Ended` with the outcome.
+`outcome()` is the outcome of the exact column, and `is_pending()` says whether
+a job of the entry has not ended. An entry is a snapshot of its own: editing the
+current line, reusing the entry and later results change none of its input,
+operands, versions, operation and variable, and each outcome is written once.
 
-- The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries. Accepting a
-  submission when it holds 32 evicts the oldest entry first. There is no
+- The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries;
+  `with_history_capacity` sets another number, for tests. Accepting a
+  submission when it is full evicts the oldest entry first. There is no
   separate bound on its bytes: an entry's input and each of its operands hold
   at most 4,096 items, its variable at most 4,096 bytes, and the output line
-  of its result at most the larger of 65,536 bytes and the `max_output_bytes`
+  of each result at most the larger of 65,536 bytes and the `max_output_bytes`
   of its job's limits, which is 65,536 by default. How many operands there are
   is up to whoever submits; those of the terminal come from one typed line.
-- The job of an evicted entry is not cancelled. It runs to its end and
-  counts toward the job layer's live jobs until its terminal state is
-  taken; delivering that terminal state counts toward the discard count.
+- The jobs of an evicted entry are not cancelled. They run to their ends and
+  count toward the job layer's live jobs until their terminal states are
+  taken; delivering such a terminal state counts toward the discard count.
+  A result slot that shows the entry when it is evicted stays as it is then: a
+  column that was pending is still shown as pending, until the next current
+  result arrives.
 - Job identities count up within one job layer, so the entries of one
   Scratchpad belong to the jobs of one job layer. A frontend that builds a
   new job layer, for example after the host stub's worker thread has ended,
@@ -202,17 +245,20 @@ be delivered: a terminal state of another job layer can carry the identity
 of a different job that has an entry here.
 
 - `judgement`: the result judged against the Scratchpad's current versions
-  and latest submission, from the job's identity and versions, as
+  and latest submission, from the versions of the job and the identity of its
+  group, as
   [current, superseded and stale results](../../architecture.md#current-superseded-and-stale-results)
   describes.
-- `destination`: `Entry` when the terminal state went into the entry of its
-  job, whatever the judgement, so that a late result of an older version
-  goes only into its own entry; `Discarded` when no entry has the job's
-  identity, because the entry was evicted or the job was never accepted
-  here, which increases `discarded()` by 1; `AlreadyFinished` when the entry
+- `destination`: `Entry` when the terminal state went into its column of the
+  entry of its group, whatever the judgement, so that a late result of an older
+  version goes only into its own entry; `Discarded` when no entry is of the
+  job's group, because the entry was evicted or the job was never accepted
+  here, which increases `discarded()` by 1; `AlreadyFinished` when the column
   has an outcome already, which stays.
+- `entry`: the identity of the group whose entry has the job, or `None` when the
+  terminal state was discarded.
 
-The outcome of an entry keeps the job's terminal state, its stop, whether it
+An outcome keeps the job's terminal state, its stop, whether it
 failed with an internal error, and the display item of its output line,
 which is read against the lines of the entry, so an error lies on the items of
 the submitted line that it is about, the input or an operand, never on a later
@@ -221,15 +267,20 @@ delivers at most one line. A job that ended without a line, such as a cancelled
 job, one that failed with an internal error or one whose deadline passed before
 its request ran, keeps only its state and stop.
 
-The Scratchpad keeps no current result. Whoever shows one writes the result
-of a delivery judged current into its result slot.
+The Scratchpad keeps no current result and does not know the result slot of the
+application. Whoever shows one writes what the entry shows, both columns, into
+the slot after each delivery: with the slot's `deliver` when the entry has
+something to show, which takes only a current result, and with its
+[`replace`](runtime.md#the-result-slot) when the slot holds the result of the
+same entry already. So the second result of a pair reaches the slot also after
+an edit, and the slot stays marked as stale.
 
 ## Reuse
 
 `reuse(id, part, items)` inserts a copy of the half-open item range `items`
-of a line of the entry of job `id` at the cursor of the current line,
+of a line of the entry of the group `id` at the cursor of the current line,
 replacing the selection if there is one. `Part::Input` takes the range from
-the entry's input; `Part::Result` takes it from the entry's value, whose
+the entry's input; `Part::Result` takes it from the entry's exact value, whose
 display text is read back into a line of its own when it is reused, as
 [reading back](../math/formula-conversion.md#reading-back) describes. The
 kind of the value comes first: the text of an expression or an algebraic
@@ -259,9 +310,9 @@ its cursor, its selection and its source version stay as they were:
 
 | Reason | When |
 | --- | --- |
-| `NotInHistory` | No entry has the job identity: it was evicted, or the job was never accepted here |
-| `NoResultYet` | The entry's job has not been delivered |
-| `NoLine` | The job ended without an output line, with its terminal state, such as a cancelled job |
+| `NotInHistory` | No entry has the identity: it was evicted, or the group was never accepted here |
+| `NoResultYet` | The exact job of the entry has not been delivered |
+| `NoLine` | The exact job ended without an output line, with its terminal state, such as a cancelled job |
 | `Error` | The result is an error |
 | `State` | The result is a state |
 | `Unreadable` | The result's output line could not be read, or holds a kind of content that this version cannot reuse |
@@ -348,8 +399,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    Scratchpad was built with. Tests:
    `scratchpad::tests::a_new_scratchpad_is_empty_at_version_zero`,
    `scratchpad::tests::editing_operations_reach_the_current_line_as_they_are`.
-2. Preparing converts a complete line into a job of one request with its
-   operation, variable, session, limits, time limit and versions, and
+2. Preparing converts a complete line into a group of one job with one request,
+   with its operation, variable, session, limits, time limit and versions, and
    changes nothing; an empty, incomplete or invalid line gives its holes or
    its first invalid part whatever the variable, and a complete line with a
    variable longer than 4,096 bytes gives the variable's own reason. Operands
@@ -364,19 +415,20 @@ runner and test gates around them. No test sleeps or reads the wall clock.
 3. An accepted submission becomes the latest and appends one entry with
    the snapshots and versions it was prepared from, also when the line
    changed before the answer; a refused submission, or an identity that
-   does not come after the latest, changes nothing. Tests:
+   does not come after the last job of the latest, changes nothing. Tests:
    `tests/history.rs`: `an_entry_keeps_the_line_as_it_was_prepared`,
-   `a_refused_submission_appends_no_entry_and_is_not_the_latest`;
+   `a_refused_submission_appends_no_entry_and_is_not_the_latest`,
+   `the_second_job_of_a_pair_is_not_the_next_submission`;
    `scratchpad::tests::an_accepted_submission_becomes_the_latest_and_appends_its_entry`,
    `scratchpad::tests::a_refused_submission_changes_nothing`,
    `scratchpad::tests::an_identity_that_does_not_come_after_the_latest_is_not_accepted`,
    `scratchpad::tests::reasons_name_what_was_not_accepted`.
 4. A delivered terminal state is judged against the current versions and
-   the latest submission and goes into the entry of its own job, read
-   against the operation and the lines of the entry, whatever the
+   the latest submission and goes into its column of the entry of its own group,
+   read against the operation and the lines of the entry, whatever the
    judgement: a late result of an older version goes only into its own entry
    and changes neither the newer entry, nor the latest submission, nor the
-   discard count. A job without a line keeps its state and stop, and an entry
+   discard count. A job without a line keeps its state and stop, and a column
    keeps its first outcome. Tests: `tests/history.rs`:
    `a_late_result_goes_only_into_the_entry_of_its_own_version`;
    `tests/with_kalyx.rs`: `an_error_in_a_condition_lies_on_its_items`;
@@ -458,3 +510,37 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `scratchpad::tests::taking_a_template_apart_is_a_step_of_its_own`,
     `scratchpad::tests::an_edit_that_changes_nothing_does_not_end_the_undo_group`,
     `scratchpad::tests::a_full_line_keeps_the_steps_that_the_byte_limit_leaves`.
+14. The identity of a group is that of its first job and is written like it, and
+    a request of one job is written like the job. The approximate job of a pair
+    goes first, with the session, versions and time limit of the exact one and
+    limits of its own; a refused group has no identity. Tests:
+    `group::tests::a_group_of_one_job_is_written_like_the_job`,
+    `group::tests::a_pair_has_its_approximate_job_first_with_limits_of_its_own`,
+    `group::tests::a_refused_group_has_no_identity`.
+15. The results of a pair go into their columns in either order with the same
+    end: the first is shown at once with the other pending, and one that fails,
+    is cancelled or reaches a limit leaves the other as it is. A result slot
+    that follows the entry shows the same columns, also when the second result
+    comes after an edit, and never those of an older submission. A pair that
+    does not fit leaves nothing behind. Tests: `tests/history.rs`:
+    `a_pair_whose_approximation_comes_first_shows_it_at_once`,
+    `a_pair_whose_exact_result_comes_first_ends_the_same`,
+    `a_pair_of_which_one_half_fails_keeps_the_other`,
+    `a_pair_of_which_one_half_is_cancelled_keeps_the_other`,
+    `a_pair_of_which_one_half_reaches_a_limit_names_it`,
+    `the_second_result_of_a_pair_follows_after_an_edit_and_stays_stale`,
+    `the_results_of_a_pair_stay_out_of_the_slot_of_a_newer_submission`,
+    `a_pair_that_does_not_fit_leaves_no_half_behind`.
+16. Both results of a pair are current until the source, context or settings
+    version changes, and stale when they arrive after it. Tests:
+    `scratchpad::tests::a_pair_that_arrives_before_a_version_changes_is_current_until_then`,
+    `scratchpad::tests::a_pair_that_arrives_after_a_version_changed_goes_into_its_entry_only`.
+17. In no order in which up to three pairs are submitted, end, are cancelled and
+    are evicted, with edits between them, does an older submission take the
+    place of a newer one in the result slot. After every event the entries, the
+    slot, its mark as stale and the discard count are those of a reference
+    model. The test runs every order within the bounds of its four parts, 46,220
+    in all: one pair and two pairs, each with up to one edit and two
+    cancellations, and three pairs with either up to one edit or up to one
+    cancellation. Test: `tests/group_orders.rs`:
+    `no_order_of_pairs_lets_an_older_result_cover_a_newer_one`.

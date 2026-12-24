@@ -5,9 +5,10 @@ use kosmo_sdk::kosmo_controls::{
     PaletteList, PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu,
     TextInput,
 };
-use kosmo_sdk::kosmo_jobs::{JobBackend, JobId};
+use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
+use kosmo_sdk::kosmo_scratchpad::GroupId;
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
     Binding, Command, Context, Control, DrawContext, Handling, Kind, Node, Phase, TextRunA11y,
@@ -43,9 +44,10 @@ pub enum Part {
     MenuScroll(ScrollView),
     /// The history grid.
     History(Grid),
-    /// An entry of the history grid, paired with its Scratchpad job ID so
+    /// An entry of the history grid, paired with its identity, that of its
+    /// submission group, so
     /// gaining or losing focus emits `Action::SelectHistoryEntry`.
-    Entry(JobId, ListItem),
+    Entry(GroupId, ListItem),
     /// Context menu panel rendered on a popup surface.
     Menu(Menu),
     /// Single-level cascading submenu panel rendered beside its parent menu.

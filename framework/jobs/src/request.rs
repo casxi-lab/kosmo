@@ -300,6 +300,15 @@ impl Limits {
         max_frames: 32,
     };
 
+    /// The limits of a job that approximates: `max_work` is 10,000,000, and
+    /// the other eight are those of [`Limits::DEFAULT`]. The first
+    /// approximation of an expression and every later one run with the same
+    /// limits; a job that reached them is not tried again with more.
+    pub const APPROXIMATE: Limits = Limits {
+        max_work: 10_000_000,
+        ..Limits::DEFAULT
+    };
+
     /// The default limits, [`Limits::DEFAULT`].
     pub const fn new() -> Limits {
         Limits::DEFAULT
@@ -487,13 +496,15 @@ impl JobRequest {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rejected {
-    /// [`MAX_LIVE_JOBS`](crate::MAX_LIVE_JOBS) jobs are live; `live` is
-    /// their number.
+    /// Fewer of the [`MAX_LIVE_JOBS`](crate::MAX_LIVE_JOBS) places are free
+    /// than jobs were submitted together. After a group was refused, a single
+    /// job can still fit.
     Full {
-        /// The number of live jobs.
+        /// The number of live jobs, each of which takes a place.
         live: usize,
     },
-    /// Every identity has been used.
+    /// Fewer identities are left than are needed: one for a session or for
+    /// each job.
     Exhausted,
 }
 
@@ -501,7 +512,7 @@ impl fmt::Display for Rejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Rejected::Full { live } => write!(f, "full: {live} jobs are live"),
-            Rejected::Exhausted => f.write_str("every identity has been used"),
+            Rejected::Exhausted => f.write_str("too few identities are left"),
         }
     }
 }
@@ -603,6 +614,11 @@ mod tests {
                 1_000_000, 65_536, 65_536, 128, 8_192, 262_144, 4_096, 4_096, 32
             ]
         );
+        let approximate = Limits {
+            max_work: 10_000_000,
+            ..limits
+        };
+        assert_eq!(Limits::APPROXIMATE, approximate);
     }
 
     #[test]

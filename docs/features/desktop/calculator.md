@@ -225,7 +225,11 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
 - Execute prepares the line with the operation, kosmo's [default
   limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
   submits it through the calculator's execution port, `Jobs`, which submits,
-  cancels and polls jobs on the job layer and never waits for one. A line that
+  cancels and polls jobs on the job layer and never waits for one. A
+  submission is a [group of
+  jobs](../framework/scratchpad.md#submission-groups), here of the exact job
+  alone; the port hands in a whole group, all or none, and answers with one
+  identity. A line that
   is empty, incomplete or invalid is not submitted; the input line shows its
   holes. In an incomplete line Execute moves the cursor to the first of them;
   an invalid line stays as it is, because no hole is what is wrong with it.
@@ -233,9 +237,9 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   (clears) the input line's local undo/redo stack while leaving history
   entries immutable; Execute does not wait for a running job, so several jobs
   can run at once.
-- Cancel cancels the latest accepted submission while its job has not
-  ended, and does nothing otherwise. The job ends cancelled and shows no
-  result.
+- Cancel cancels the latest accepted submission, every job of its group, while
+  one has not ended, and does nothing otherwise. A job that is cancelled shows
+  no result.
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
 
@@ -264,7 +268,7 @@ and `Find Roots in x` of `0`, for which every number is a root, gives
 ## Results
 
 A job's terminal state goes to the Scratchpad, which writes its outcome
-into the entry of its job, and its result goes to the result slot, which
+into the entry of its group, and its result goes to the result slot, which
 judges it against the line's versions and latest submission. Only a
 current result enters the slot and replaces the one that the result view
 shows, so a result that arrives after the line has changed since its
@@ -306,7 +310,8 @@ last 32 accepted submissions. An entry reads
 job <n>: <operation> <input> => <outcome>
 ```
 
-with `<operation>` as the [table of operations](#operations) writes it,
+with `<n>` the number of the group, which is that of its first job,
+`<operation>` as the [table of operations](#operations) writes it,
 `<input>` the submitted line and `<outcome>` written as the history of the
 line-mode terminal writes it, for the entry's own versions: the first line
 of its result, such as `value (source 3, settings 0): 2*x`, with the lines
@@ -604,7 +609,14 @@ subprocess startup and shutdown timeouts.
    `a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled`.
 3. The execution port submits on the job layer and takes the terminal
    states that a poll finds without waiting, counting the jobs that have
-   not ended. Test: the example of `Jobs`.
+   not ended. A group of two jobs is accepted or refused whole, has one
+   identity and is cancelled as one. The answer to a cancellation is that of
+   the first job that was accepted to cancel, or else that the group is being
+   cancelled, as long as one of its jobs is. Tests: the example of `Jobs`;
+   `port::tests::a_group_of_one_job_has_the_receipts_of_the_job`,
+   `port::tests::a_pair_has_one_receipt_and_is_cancelled_as_one`,
+   `port::tests::a_pair_is_being_cancelled_until_both_jobs_have_ended`,
+   `port::tests::a_pair_that_does_not_fit_is_refused_whole`.
 4. Cancel cancels the running job of the latest submission: the job, held
    at a gate before its request, ends cancelled without running it, its
    entry reads `the job was cancelled`, and the result view never shows a
@@ -615,8 +627,10 @@ subprocess startup and shutdown timeouts.
    its own entry, and the result view keeps the later result; the current
    line, its items, its cursor one place left of its end and its versions,
    is the same after each of the two rounds that deliver a result as before
-   it. Tests:
-   `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`;
+   it. So does a result that arrives after the line was edited, and the result
+   view stays empty. Tests:
+   `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`,
+   `app::tests::a_result_that_arrives_after_an_edit_goes_only_to_its_entry`;
    `tests/resubmitted_line.rs`:
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
 6. Two runs of each of the two scripts, each with a new calculator, shell,

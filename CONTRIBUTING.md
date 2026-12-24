@@ -1783,7 +1783,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  98 probes are these, each named after its crate and entry:
+  99 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1839,6 +1839,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-scratchpad::deliver` | `Scratchpad::deliver`, the delivery of a job's terminal state into its history entry |
   | `kosmo-jobs::open_session` | `JobLayer::open_session`, opening a session for a submitter |
   | `kosmo-jobs::submit` | `JobLayer::submit`, submitting a job and handing it to the backend |
+  | `kosmo-jobs::submit_group` | `JobLayer::submit_group`, submitting the jobs of a group together, all or none, and handing them to the backend |
   | `kosmo-jobs::cancel` | `JobLayer::cancel`, cancelling one job |
   | `kosmo-jobs::cancel_session` | `JobLayer::cancel_session` (also via `SessionCancel::cancel_session`), cancelling every unfinished job of a session |
   | `kosmo-jobs::poll` | `JobLayer::poll`, applying the reports that have arrived without waiting |

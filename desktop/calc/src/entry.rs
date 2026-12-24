@@ -3,10 +3,10 @@
 
 use std::fmt::Write as _;
 
-use kosmo_sdk::kosmo_jobs::{JobId, StopReason, TerminalState};
+use kosmo_sdk::kosmo_jobs::{StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::{Place, Start, Writing, linear_text};
-use kosmo_sdk::kosmo_scratchpad::Entry;
+use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 
 /// The most entries that the history list shows: the newest of the
 /// Scratchpad's history, which holds up to 32.
@@ -32,8 +32,8 @@ pub const MAX_SHOWN_ENTRIES: usize = 8;
 pub const MAX_ENTRY_BYTES: usize = 896;
 
 /// The entries that the history list shows, newest first, each with the
-/// identity of its job and its text.
-pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(JobId, String)> {
+/// identity of its group and its text.
+pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(GroupId, String)> {
     history
         .iter()
         .rev()

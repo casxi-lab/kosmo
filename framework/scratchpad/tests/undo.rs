@@ -6,9 +6,11 @@
 mod support;
 
 use kosmo_jobs::controllable::{Gate, Plan, Release};
-use kosmo_jobs::{JobId, Limits, Operation, Rejected as JobRefusal};
+use kosmo_jobs::{Limits, Operation, Rejected as JobRefusal};
 use kosmo_math_model::version::{Judgement, Versions};
-use kosmo_scratchpad::{Destination, NotAccepted, NotPrepared, Part, Scratchpad, UndoOutcome};
+use kosmo_scratchpad::{
+    Destination, GroupId, NotAccepted, NotPrepared, Part, Scratchpad, UndoOutcome,
+};
 use kosmo_types::MonoTime;
 use kosmo_ui::{ResultSlot, Shown, Tagged};
 use support::{Checked, Jobs, report, text, value_of};
@@ -54,7 +56,7 @@ fn undo_and_redo_strictly_increase_source_version_on_content_change() -> Checked
     Ok(())
 }
 
-type StaleJobFixture = (Jobs, Scratchpad, ResultSlot<String, JobId>, [JobId; 2]);
+type StaleJobFixture = (Jobs, Scratchpad, ResultSlot<String, GroupId>, [GroupId; 2]);
 
 /// Sets up a Scratchpad with:
 /// - Job 1 submitted on `"1+2"` at source version `v1`, held at `Gate::Finished`.
@@ -64,7 +66,7 @@ type StaleJobFixture = (Jobs, Scratchpad, ResultSlot<String, JobId>, [JobId; 2])
 fn setup_job_before_and_after_undo() -> Checked<StaleJobFixture> {
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();
-    let slot: ResultSlot<String, kosmo_jobs::JobId> = ResultSlot::new();
+    let slot: ResultSlot<String, GroupId> = ResultSlot::new();
 
     pad.insert_text_at("1+2", ms(10))?;
     let v1 = pad.versions();
@@ -222,10 +224,9 @@ fn accepted_submission_commits_local_undo_while_rejected_submissions_keep_it() -
     // Complete line, but job layer refuses acceptance: undo stack stays intact.
     pad.insert_char_at('2', ms(600))?;
     assert_eq!(pad.undo_len(), 2);
-    let (_sub, pending_refused) =
-        pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
+    let refused = pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
     assert_eq!(
-        pad.accept(pending_refused, Err(JobRefusal::Full { live: 16 })),
+        pad.accept(refused.pending, Err(JobRefusal::Full { live: 16 })),
         Err(NotAccepted::Refused(JobRefusal::Full { live: 16 }))
     );
     assert_eq!(pad.undo_len(), 2);
@@ -254,10 +255,9 @@ fn accepted_submission_commits_local_undo_while_rejected_submissions_keep_it() -
     // Rejected `NotAfterLatest` after a new edit also keeps the new local undo stack.
     pad.insert_text_at("+4", ms(1200))?;
     assert_eq!(pad.undo_len(), 1);
-    let (_sub2, pending_dup) =
-        pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
+    let again = pad.prepare(jobs.session, Operation::Eval, "", Limits::new(), None)?;
     assert!(matches!(
-        pad.accept(pending_dup, Ok(job_id)),
+        pad.accept(again.pending, Ok(job_id)),
         Err(NotAccepted::NotAfterLatest { .. })
     ));
     assert_eq!(pad.undo_len(), 1);

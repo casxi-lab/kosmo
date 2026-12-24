@@ -26,20 +26,21 @@ architecture.
 ## Using it
 
 A submitter opens a session with `JobLayer::open_session` and submits a
-`Submission`: the session, one request or up to four requests in order, each
-an [operation](#protocol-stub-fields) with its variable, its linear text and
-the operands beside it, the three versions that the text was converted from,
-one set of limits, of which each request gets its own copy, and an optional
-time limit in nanoseconds. An operand is a role, by kalyx's name of it, and a
-linear text: a substitution has one with the role `binding` for each name that
-it replaces, the value at a point one with the role `point`, a question one with
-the role `property`, and roots in small intervals one with the role `width`.
-`submit` accepts the job and returns its identity, or refuses it. `poll` applies
-the reports that have arrived and returns the jobs whose terminal states wait to be
-taken; `take` takes one, and `wait` waits for one job and takes its terminal
-state. `cancel` and `cancel_session` answer at once whether they were accepted.
-`shutdown`, which dropping the job layer also does, cancels every job that has
-not ended and stops the backend.
+`Submission`: the session, one request or up to four requests in order, each an
+[operation](#protocol-stub-fields) with its variable, its linear text and the
+operands beside it, the three versions that the text was converted from, one set
+of limits, of which each request gets its own copy, and an optional time limit
+in nanoseconds. An operand is a role, by kalyx's name of it, and a linear text:
+a substitution has one with the role `binding` for each name that it replaces,
+the value at a point one with the role `point`, a question one with the role
+`property`, and roots in small intervals one with the role `width`. `submit`
+accepts the job and returns its identity, or refuses it; `submit_group` does so
+for several jobs together, all or none. `poll` applies the reports that have
+arrived and returns the jobs whose terminal states wait to be taken; `take`
+takes one, and `wait` waits for one job and takes its terminal state. `cancel`
+and `cancel_session` answer at once whether they were accepted. `shutdown`,
+which dropping the job layer also does, cancels every job that has not ended and
+stops the backend.
 
 On the host, the job layer runs on the host stub with the kalyx runner, whose
 running half reads a fork of the job layer's clock:
@@ -82,21 +83,32 @@ state has been taken and its backend has finished it.
   live jobs: no job is created, no identity is used, nothing blocks and no
   job is evicted. Every live job keeps room for its terminal state, so a
   terminal state is never lost and its delivery never waits.
+- `submit_group` takes a list of submissions and accepts every one, with
+  consecutive identities in the order of the list, or none. The free places and
+  the identities left are counted before any job is created, so a group of two
+  with one place left is refused as `Rejected::Full` with 7 live jobs. A refusal
+  uses no identity, reads no clock and changes no job. On acceptance the clock
+  is read once for the whole group if any of its jobs has a time limit, so equal
+  time limits give equal deadlines, and the jobs go to the backend in their
+  order. A group of one job behaves as `submit`, and an empty group gives an
+  empty list. The [Scratchpad](scratchpad.md#submission-groups) submits the
+  exact and the approximate job of a line this way.
 - A job has at most `MAX_REQUESTS_PER_JOB`, 4, requests. Each request gets
   its own copy of the job's limits; nothing scales them by the number of
   requests.
 - Job and session identities count up from 1, are never reused and never
   wrap. After the last job identity, `submit` refuses with
-  `Rejected::Exhausted`; after the last session identity, `open_session`
-  does.
-- The nine limits default to kosmo's own values, `Limits::DEFAULT`:
-  `max_work` is 1,000,000, and the other eight are those of `Limits::new()`
-  in kalyx 0.2.0. kalyx's own default of `max_work` is 100,000. kalyx charges
-  products, quotients and powers of long integers by their length, so exact
-  computations with such integers can need more than that: the expansion of
-  `(x+1)^210` in `x` does, and it has its value under kosmo's default. The
-  [limits of formula conversion](../math/formula-conversion.md#limits)
-  describe these inputs.
+  `Rejected::Exhausted`, as `submit_group` does when fewer are left than the
+  group has jobs; after the last session identity, `open_session` does.
+- The nine limits default to kosmo's own values, `Limits::DEFAULT`: `max_work`
+  is 1,000,000, and the other eight are those of `Limits::new()` in kalyx 0.2.0.
+  `Limits::APPROXIMATE`, for a job that approximates, has a `max_work` of
+  10,000,000 and otherwise the same limits. kalyx's own default of `max_work` is
+  100,000. kalyx charges products, quotients and powers of long integers by
+  their length, so exact computations with such integers can need more than
+  that: the expansion of `(x+1)^210` in `x` does, and it has its value under
+  kosmo's default. The [limits of formula
+  conversion](../math/formula-conversion.md#limits) describe these inputs.
 
 ## Ports
 
@@ -294,7 +306,9 @@ macOS. It creates its worker thread when it is built, named
 `kosmo-jobs-worker` and with a stack of 2 MiB; if the thread cannot be
 created, `HostStub::new` returns `WorkerNotStarted`. Jobs reach the worker
 through a channel of 8 places and reports return through one of 16, so
-neither ever blocks. The worker runs one job at a time in the order it
+neither ever blocks: every job in the first channel is a live job, of which
+there are at most 8 however they were submitted, and each live job has at most
+two reports. The worker runs one job at a time in the order it
 received them and takes its next job by itself; reports reach the job layer
 when it polls or waits.
 
@@ -365,12 +379,21 @@ test runner, or by a gate at a reading of a fake clock.
    `machine::tests::taken_jobs_that_the_backend_has_not_finished_still_count_as_live`;
    `kosmo-jobs` `tests/bounds.rs`:
    `a_submission_beyond_the_live_jobs_is_refused_as_full_until_one_is_taken`.
+   A group is accepted whole, with consecutive identities in its order, or
+   refused whole, first for the free places and then for the identities left; a
+   pair needs two free places. Tests: `kosmo-jobs`
+   `machine::tests::a_group_is_accepted_whole_with_consecutive_identities_in_its_order`,
+   `machine::tests::a_group_that_does_not_fit_is_refused_whole`,
+   `machine::tests::a_group_counts_the_identities_left_after_the_places`;
+   `kosmo-jobs` `tests/bounds.rs`: `a_pair_needs_two_free_places`.
 2. An accepted job carries its submission and limits. A time limit becomes a
-   deadline from one reading of the clock on acceptance; without a time
-   limit there is no deadline and no reading. Tests: `kosmo-jobs`
+   deadline from one reading of the clock on acceptance, one for a whole group;
+   without a time limit, and for a refused group, there is no deadline and no
+   reading. Tests: `kosmo-jobs`
    `request::tests::an_accepted_job_keeps_the_submission_and_its_deadline`;
    `kosmo-jobs` `tests/shell.rs`:
-   `an_accepted_job_carries_its_limits_and_a_deadline_read_once_from_the_clock`.
+   `an_accepted_job_carries_its_limits_and_a_deadline_read_once_from_the_clock`,
+   `a_group_reads_the_clock_once_and_a_refused_group_not_at_all`.
 3. The default `max_work` is 1,000,000, and each of the other eight default
    limits is that of kalyx 0.2.0; each limit of a job reaches its own field
    of kalyx's limits, and each request of a job gets its own copy of them.
@@ -544,7 +567,8 @@ test runner, or by a gate at a reading of a fake clock.
     `a_full_stub_refuses_nothing_blocks_nothing_and_finishes_each_job_once`,
     `a_panic_fails_the_held_job_and_the_jobs_in_the_dispatch_channel_once_each`,
     `a_shutdown_after_a_worker_panic_finishes_the_jobs_left_in_the_dispatch_channel`,
-    `a_worker_panic_during_a_shutdown_finishes_the_job_in_the_dispatch_channel`;
+    `a_worker_panic_during_a_shutdown_finishes_the_job_in_the_dispatch_channel`,
+    `groups_never_find_the_dispatch_channel_full`;
     `kosmo-jobs` `tests/shell.rs`:
     `a_shutdown_ends_a_running_job_cancelled_before_it_returns`,
     `a_shutdown_finishes_the_jobs_that_have_no_plan`.

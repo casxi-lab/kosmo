@@ -9,7 +9,7 @@ use kosmo_sdk::kosmo_math_model::Snapshot;
 use kosmo_sdk::kosmo_math_model::display::Freshness;
 use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_math_model::version::Judgement;
-use kosmo_sdk::kosmo_scratchpad::Scratchpad;
+use kosmo_sdk::kosmo_scratchpad::{Prepared, Scratchpad};
 
 use kosmo_sdk::kosmo_ui::EVALUATE_SELECTION;
 
@@ -209,8 +209,8 @@ impl<B: JobBackend> Terminal<'_, B> {
     }
 
     /// Prepares the current line with the lines `operands` beside it, runs
-    /// the job to its terminal state and gives what to write for it, or the
-    /// line that says why there is no result.
+    /// every job of the submission to its terminal state and gives what to
+    /// write for it, or the line that says why there is no result.
     fn compute(
         &mut self,
         operation: Operation,
@@ -225,17 +225,23 @@ impl<B: JobBackend> Terminal<'_, B> {
             Limits::new(),
             self.time_limit,
         );
-        let (submission, pending) = prepared.map_err(|not| output::not_prepared(&not))?;
-        let answer = self.layer.submit(submission);
+        let Prepared { group, pending } = prepared.map_err(|not| output::not_prepared(&not))?;
+        let (answer, jobs) = match group.submit(self.layer) {
+            Ok(submitted) => (Ok(submitted.group), submitted.jobs),
+            Err(rejected) => (Err(rejected), Vec::new()),
+        };
         let id = self
             .pad
             .accept(pending, answer)
             .map_err(|not| format!("internal error: {not}"))?;
-        let terminal = self.layer.wait(id).ok_or_else(|| output::undelivered(id))?;
-        let freshness = match self.pad.deliver(&terminal).judgement {
-            Judgement::Current => Freshness::Current,
-            Judgement::Superseded | Judgement::Stale => Freshness::Stale,
-        };
+        let mut freshness = Freshness::Current;
+        for job in jobs {
+            let terminal = self.layer.wait(job);
+            let terminal = terminal.ok_or_else(|| output::undelivered(id))?;
+            if self.pad.deliver(&terminal).judgement != Judgement::Current {
+                freshness = Freshness::Stale;
+            }
+        }
         match self.pad.entry(id) {
             Some(entry) => Ok(output::result(entry, freshness, self.charset)),
             None => Err(format!("internal error: {id} has no entry in the history")),

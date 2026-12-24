@@ -31,7 +31,7 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 const ENTRIES: [&str; 26] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
-    "kosmo-jobs::submit",
+    "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::result_view",

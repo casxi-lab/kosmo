@@ -3,13 +3,14 @@
 
 use core::ops::Range;
 
-use kosmo_jobs::{JobId, Limits, Operation, SessionId, Submission, Terminal};
+use kosmo_jobs::{Limits, Operation, SessionId, Submission, Terminal};
 use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
 use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected, Snapshot, Start};
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
 
+use crate::group::{GroupId, GroupRequest, Members, Prepared};
 use crate::history::{Delivery, Destination, Entry, NotAccepted, NotPrepared, Pending};
 use crate::reuse::{NotReused, Part, read_result};
 use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
@@ -25,18 +26,20 @@ use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
 /// settings.
 ///
 /// The history holds the entries of accepted submissions in the order of
-/// acceptance, oldest first, each found by its job identity. Job identities
-/// count up within one job layer, so the entries of one Scratchpad belong to
-/// the jobs of one job layer; a frontend that builds a new job layer builds
-/// a new Scratchpad with it.
+/// acceptance, oldest first, each found by the identity of its group, which
+/// is that of its first job. Job identities count up within one job layer,
+/// so the entries of one Scratchpad belong to the jobs of one job layer; a
+/// frontend that builds a new job layer builds a new Scratchpad with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scratchpad {
     line: EditBuffer,
     undo: UndoStack<EditState>,
     context: ContextVersion,
     settings: SettingsVersion,
-    latest: Option<JobId>,
+    latest: Option<Members>,
     history: Vec<Entry>,
+    /// The most entries of the history.
+    capacity: usize,
     discarded: u64,
 }
 
@@ -49,6 +52,7 @@ impl Default for Scratchpad {
             settings: SettingsVersion::default(),
             latest: None,
             history: Vec::new(),
+            capacity: MAX_HISTORY_ENTRIES,
             discarded: 0,
         }
     }
@@ -82,6 +86,14 @@ impl Scratchpad {
     pub fn with_undo_capacity(mut self, capacity: usize) -> Option<Scratchpad> {
         self.undo = with_byte_limit(UndoStack::with_capacity(capacity)?);
         Some(self)
+    }
+
+    /// Sets the most entries of the history, returning `None` when
+    /// `capacity == 0`. Outside tests it is [`MAX_HISTORY_ENTRIES`], as
+    /// [`Scratchpad::new`] has it.
+    pub fn with_history_capacity(mut self, capacity: usize) -> Option<Scratchpad> {
+        self.capacity = capacity;
+        (capacity > 0).then_some(self)
     }
 
     /// The current line. It can be read and copied, but only the editing
@@ -203,11 +215,11 @@ impl Scratchpad {
         }
     }
 
-    /// The job identity of the latest accepted submission, if any. A refused
+    /// The group of the latest accepted submission, if any. A refused
     /// submission does not become the latest, and a cancelled or failed one
     /// stays the latest until another is accepted.
-    pub const fn latest(&self) -> Option<JobId> {
-        self.latest
+    pub fn latest(&self) -> Option<GroupId> {
+        self.latest.map(|members| members.id)
     }
 
     /// The entries of the history, oldest first, at most
@@ -216,8 +228,8 @@ impl Scratchpad {
         &self.history
     }
 
-    /// The entry of job `id`, unless it was evicted or never accepted.
-    pub fn entry(&self, id: JobId) -> Option<&Entry> {
+    /// The entry of the group `id`, unless it was evicted or never accepted.
+    pub fn entry(&self, id: GroupId) -> Option<&Entry> {
         find(&self.history, id)
     }
 
@@ -364,8 +376,8 @@ impl Scratchpad {
         self.record_edit(EditKind::Atomic, time, EditBuffer::clear)
     }
 
-    /// Inserts a copy of the items `items` of a line of the entry of job
-    /// `id` at the cursor of the current line, replacing the selection if
+    /// Inserts a copy of the items `items` of a line of the entry of the
+    /// group `id` at the cursor of the current line, replacing the selection if
     /// there is one, with brackets where fragment insertion adds them.
     ///
     /// The range is a half-open range of items of the entry's input, for
@@ -381,7 +393,7 @@ impl Scratchpad {
     ///
     /// When nothing can be reused, the reason says why and nothing changes:
     /// not the line, its cursor, its selection or its source version.
-    pub fn reuse(&mut self, id: JobId, part: Part, items: Range<usize>) -> Result<(), NotReused> {
+    pub fn reuse(&mut self, id: GroupId, part: Part, items: Range<usize>) -> Result<(), NotReused> {
         self.reuse_at(id, part, items, MonoTime::ZERO)
     }
 
@@ -393,7 +405,7 @@ impl Scratchpad {
     /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn reuse_at(
         &mut self,
-        id: JobId,
+        id: GroupId,
         part: Part,
         items: Range<usize>,
         time: MonoTime,
@@ -418,8 +430,9 @@ impl Scratchpad {
     }
 
     /// The first step of a submission: converts the current line into a
-    /// job of one request and gives it with the pending value that
-    /// [`accept`](Scratchpad::accept) takes once the job layer has answered.
+    /// group of one exact job of one request and gives it with the pending
+    /// value that [`accept`](Scratchpad::accept) takes once the job layer has
+    /// answered. [`Prepared::with_approximate`] adds an approximate job.
     ///
     /// The request has `operation`, `variable` and the linear text of the
     /// line, and the job has the session `session`, which the caller opened
@@ -446,7 +459,7 @@ impl Scratchpad {
         variable: &str,
         limits: Limits,
         time_limit: Option<u64>,
-    ) -> Result<(Submission, Pending), NotPrepared> {
+    ) -> Result<Prepared, NotPrepared> {
         let operands = Vec::new();
         self.prepare_with_operands(session, operation, variable, operands, limits, time_limit)
     }
@@ -473,7 +486,7 @@ impl Scratchpad {
         operands: Vec<(OperandRole, Snapshot)>,
         limits: Limits,
         time_limit: Option<u64>,
-    ) -> Result<(Submission, Pending), NotPrepared> {
+    ) -> Result<Prepared, NotPrepared> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::prepare");
         let lines = operands.into_iter().fold(
@@ -500,32 +513,32 @@ impl Scratchpad {
         if let Some(nanos) = time_limit {
             submission = submission.with_time_limit(nanos);
         }
-        Ok((
-            submission,
-            Pending::new(lines, versions, operation, variable),
-        ))
+        Ok(Prepared {
+            group: GroupRequest::from(submission),
+            pending: Pending::new(lines, versions, operation, variable),
+        })
     }
 
     /// The second step of a submission: takes the job layer's answer to a
     /// prepared submission with its pending value.
     ///
-    /// When the job layer accepted the submission as job `id`, the job
-    /// becomes the latest submission and its entry, with the snapshots and
-    /// the versions of `pending`, is appended to the history; when the
-    /// history held [`MAX_HISTORY_ENTRIES`] entries, the oldest is evicted
-    /// first. The job of an evicted entry is not cancelled: its terminal
-    /// state, when it is delivered, counts toward the discard count.
+    /// When the job layer accepted the submission as the group `id`, the
+    /// group becomes the latest submission and its entry, with the snapshots
+    /// and the versions of `pending`, is appended to the history; when the
+    /// history was full, with [`MAX_HISTORY_ENTRIES`] entries, the oldest is
+    /// evicted. The jobs of an evicted entry are not cancelled: their terminal
+    /// states, when they are delivered, count toward the discard count.
     /// Accepting also commits and clears the current line's local undo/redo
     /// stack, leaving submitted history entries immutable; it returns `id`.
     ///
     /// When the job layer refused the submission, nothing changes (including
     /// the local undo/redo stack), and the refusal comes back as
     /// [`NotAccepted::Refused`]. Nothing changes either for an identity that
-    /// does not come after the latest one, which another job layer or a second
-    /// answer would give, as [`NotAccepted::NotAfterLatest`]: the job layer
-    /// did accept that job, and unless it is the job of an entry already, the
-    /// caller cancels it or takes its terminal state without delivering it
-    /// here.
+    /// does not come after the last job of the latest one, which another job
+    /// layer or a second answer would give, as
+    /// [`NotAccepted::NotAfterLatest`]: the job layer did accept those jobs,
+    /// and unless they are the jobs of an entry already, the caller cancels
+    /// them or takes their terminal states without delivering them here.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::accept` of
@@ -533,19 +546,24 @@ impl Scratchpad {
     pub fn accept(
         &mut self,
         pending: Pending,
-        answer: Result<JobId, kosmo_jobs::Rejected>,
-    ) -> Result<JobId, NotAccepted> {
+        answer: Result<GroupId, kosmo_jobs::Rejected>,
+    ) -> Result<GroupId, NotAccepted> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::accept");
         let id = answer.map_err(NotAccepted::Refused)?;
         if let Some(latest) = self.latest
-            && id <= latest
+            && !latest.precedes(id)
         {
+            let latest = latest.id;
             return Err(NotAccepted::NotAfterLatest { id, latest });
         }
-        self.latest = Some(id);
-        self.history.push(Entry::new(id, pending));
-        let evicted = self.history.len().saturating_sub(MAX_HISTORY_ENTRIES);
+        let members = Members {
+            id,
+            pair: pending.pair,
+        };
+        self.latest = Some(members);
+        self.history.push(Entry::new(members, pending));
+        let evicted = self.history.len().saturating_sub(self.capacity);
         self.history.drain(..evicted);
         self.undo.commit();
         Ok(id)
@@ -560,15 +578,19 @@ impl Scratchpad {
     /// carry the identity of a different job that has an entry here.
     ///
     /// The result is judged against the Scratchpad's current versions and
-    /// latest submission, from the job's identity and versions. The terminal
-    /// state goes into the entry of its job, read against the lines of the
-    /// entry, whatever the judgement: the entry keeps the result of its own
-    /// submission. Without an entry, because it was evicted or the job
-    /// was never accepted here, the terminal state counts toward the discard
-    /// count. An entry that has an outcome already keeps it.
+    /// latest submission, from the group and the versions of the job, so
+    /// both results of a pair are judged alike. The terminal state goes into
+    /// the column of its job in the entry of the group, read against the
+    /// lines of the entry, whatever the judgement: the entry keeps the
+    /// results of its own submission. Without an entry, because it was
+    /// evicted or the job was never accepted here, the terminal state counts
+    /// toward the discard count. A column that has an outcome already keeps
+    /// it.
     ///
-    /// The Scratchpad keeps no current result: whoever shows one writes the
-    /// result of a current delivery into its result slot.
+    /// The Scratchpad keeps no current result: whoever shows one writes what
+    /// the entry then shows into its result slot, once the entry has something
+    /// to show, by a delivery of the slot when the judgement is current and by
+    /// a replacement otherwise, so that a slot that holds the entry follows it.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::deliver` of
@@ -576,35 +598,44 @@ impl Scratchpad {
     pub fn deliver(&mut self, terminal: &Terminal) -> Delivery {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::deliver");
-        let id = terminal.id();
-        let judgement = judge(
-            terminal.versions(),
-            &id,
-            self.versions(),
-            self.latest.as_ref(),
-        );
-        let destination = match self.history.iter_mut().find(|entry| entry.id() == id) {
-            Some(entry) => {
-                if entry.finish(terminal) {
-                    Destination::Entry
+        let job = terminal.id();
+        let found = self
+            .history
+            .iter_mut()
+            .find_map(|entry| entry.members().role(job).map(|role| (entry, role)));
+        // The group of a job without an entry is not the latest, whose entry
+        // is the newest, so the job can stand for it in the judgement.
+        let group = found
+            .as_ref()
+            .map_or(GroupId::new(job), |(entry, _)| entry.id());
+        let (destination, entry) = match found {
+            Some((entry, role)) => {
+                if entry.finish(role, terminal) {
+                    (Destination::Entry, Some(group))
                 } else {
-                    Destination::AlreadyFinished
+                    (Destination::AlreadyFinished, Some(group))
                 }
             }
             None => {
                 self.discarded = self.discarded.saturating_add(1);
-                Destination::Discarded
+                (Destination::Discarded, None)
             }
         };
         Delivery {
-            judgement,
+            judgement: judge(
+                terminal.versions(),
+                &group,
+                self.versions(),
+                self.latest().as_ref(),
+            ),
             destination,
+            entry,
         }
     }
 }
 
-/// The entry of job `id` in `history`.
-fn find(history: &[Entry], id: JobId) -> Option<&Entry> {
+/// The entry of the group `id` in `history`.
+fn find(history: &[Entry], id: GroupId) -> Option<&Entry> {
     history.iter().find(|entry| entry.id() == id)
 }
 

@@ -1,14 +1,14 @@
 use std::ops::Range;
 
 use kosmo_jobs::controllable::{Gate, Plan, Release};
-use kosmo_jobs::{JobId, OutcomeKind, StopReason, TerminalState};
+use kosmo_jobs::{OutcomeKind, StopReason, TerminalState};
 use kosmo_math_kalyx::{NotReusable, convert};
 use kosmo_math_model::display::ValueKind;
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_math_model::{Item, MAX_ITEMS, Rejected};
 
 use crate::test_jobs::{Checked, Jobs, answer, report, tagged, value};
-use crate::{NotReused, Part, Scratchpad};
+use crate::{GroupId, NotReused, Part, Scratchpad};
 
 /// A Scratchpad with one delivered entry: the line `line`, whose job is
 /// planned with `plan` for the versions of the line.
@@ -16,7 +16,7 @@ fn delivered(
     jobs: &mut Jobs,
     line: &str,
     plan: impl FnOnce(Versions) -> Plan,
-) -> Checked<(Scratchpad, JobId)> {
+) -> Checked<(Scratchpad, GroupId)> {
     let mut pad = Scratchpad::new();
     pad.insert_text(line)?;
     let plan = plan(pad.versions());
@@ -28,7 +28,12 @@ fn delivered(
 
 /// The reason why reusing the items `items` of `part` of the entry of job
 /// `id` fails, after checking that it changed nothing.
-fn refused(pad: &mut Scratchpad, id: JobId, part: Part, items: Range<usize>) -> Checked<NotReused> {
+fn refused(
+    pad: &mut Scratchpad,
+    id: GroupId,
+    part: Part,
+    items: Range<usize>,
+) -> Checked<NotReused> {
     let before = pad.clone();
     let reason = pad.reuse(id, part, items).err().ok_or("reused")?;
     assert_eq!(*pad, before);
@@ -158,7 +163,7 @@ fn a_cancelled_job_has_no_line_to_reuse() -> Checked {
     let mut pad = Scratchpad::new();
     pad.insert_text("1")?;
     let id = jobs.submit(&mut pad, Plan::new().gate(Gate::Started, Release::Manual))?;
-    jobs.layer.cancel(id);
+    jobs.layer.cancel(id.first());
     let _ = pad.deliver(&jobs.wait(id)?);
     assert_eq!(
         refused(&mut pad, id, Part::Result, 0..1)?,

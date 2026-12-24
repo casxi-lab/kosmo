@@ -2,11 +2,12 @@
 
 use core::fmt;
 
-use kosmo_jobs::{JobId, TerminalState};
+use kosmo_jobs::TerminalState;
 use kosmo_math_kalyx::{NotReusable, read_back};
 use kosmo_math_model::display::{Content, ValueKind};
 use kosmo_math_model::{Rejected, Snapshot};
 
+use crate::group::GroupId;
 use crate::history::Entry;
 
 /// Which line of an entry a reused range is in: what was submitted or what
@@ -17,8 +18,8 @@ pub enum Part {
     /// The submitted line, the entry's input snapshot. The operands beside it
     /// do not come along.
     Input,
-    /// The display text of the entry's value, read back into a line of its
-    /// own. A condition or assumptions of the value do not come along: they
+    /// The display text of the entry's exact value, read back into a line of
+    /// its own. A condition or assumptions of the value do not come along: they
     /// are no part of the text.
     Result,
 }
@@ -28,12 +29,12 @@ pub enum Part {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotReused {
-    /// No entry of the history has the job identity: the entry was
-    /// evicted, or the job was never accepted here.
-    NotInHistory(JobId),
-    /// The entry's job has not been delivered, so it has no result yet.
+    /// No entry of the history has the identity: the entry was evicted, or
+    /// the group was never accepted here.
+    NotInHistory(GroupId),
+    /// The entry's exact job has not ended, so it has no result yet.
     NoResultYet,
-    /// The entry's job ended in this terminal state without an output
+    /// The entry's exact job ended in this terminal state without an output
     /// line, as a cancelled job does.
     NoLine(TerminalState),
     /// The result is an error.
@@ -76,12 +77,12 @@ impl fmt::Display for NotReused {
 
 impl core::error::Error for NotReused {}
 
-/// The value of `entry` read back into a line of its own.
+/// The exact value of `entry` read back into a line of its own.
 pub(crate) fn read_result(entry: &Entry) -> Result<Snapshot, NotReused> {
     read_back(value(entry)?).map_err(NotReused::NotReadBack)
 }
 
-/// The display text of the value of `entry`.
+/// The display text of the exact value of `entry`.
 fn value(entry: &Entry) -> Result<&str, NotReused> {
     let outcome = entry.outcome().ok_or(NotReused::NoResultYet)?;
     let item = outcome.item().ok_or(NotReused::NoLine(outcome.state()))?;

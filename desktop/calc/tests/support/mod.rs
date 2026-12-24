@@ -38,11 +38,12 @@ use kosmo_calc::{Calculator, Jobs, headless_backend};
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobId, JobLayer, OutcomeKind, Rejected, RequestReport,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, Rejected, RequestReport,
 };
 use kosmo_sdk::kosmo_math_model::EditBuffer;
 use kosmo_sdk::kosmo_platform::{AccessibilityTree, PlatformTestHooks, Stamp, SurfaceId, WaitEnd};
 use kosmo_sdk::kosmo_render::DisplayList;
+use kosmo_sdk::kosmo_scratchpad::GroupId;
 use kosmo_sdk::kosmo_testkit::script::Driver;
 use kosmo_sdk::kosmo_types::MonoTime;
 use kosmo_sdk::kosmo_ui::Shell;
@@ -108,14 +109,14 @@ pub struct Released {
     pub waiting: Option<Gate>,
 }
 
-/// A round that delivered job reports to the calculator: the jobs whose
-/// history entries took their outcomes in it, the current line of the
+/// A round that delivered job reports to the calculator: the history entries
+/// that took the outcome of their exact job in it, the current line of the
 /// Scratchpad before and after it, and the accessibility tree that the
 /// backend kept for the main surface before and after it, `None` before the
 /// first update of the tree.
 #[derive(Clone, Debug)]
 pub struct Delivery {
-    pub jobs: Vec<JobId>,
+    pub entries: Vec<GroupId>,
     pub before: EditBuffer,
     pub after: EditBuffer,
     pub tree_before: Option<AccessibilityTree>,
@@ -236,8 +237,8 @@ impl CalcDriver {
         &self.trees
     }
 
-    /// The jobs whose history entries hold their outcomes.
-    fn ended(&self) -> BTreeSet<JobId> {
+    /// The history entries that hold the outcome of their exact job.
+    fn ended(&self) -> BTreeSet<GroupId> {
         self.app()
             .scratchpad()
             .history()
@@ -266,10 +267,10 @@ impl Driver<HeadlessBackend> for CalcDriver {
         let lines = end.output.record.lines();
         self.keys += lines.iter().filter(|line| line.starts_with("key ")).count();
         if lines.iter().any(|line| line.starts_with("report ")) {
-            let jobs = self.ended().difference(&ended).copied().collect();
+            let entries = self.ended().difference(&ended).copied().collect();
             let after = self.app().scratchpad().line().clone();
             self.deliveries.push(Delivery {
-                jobs,
+                entries,
                 before,
                 after,
                 tree_before,
