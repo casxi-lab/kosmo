@@ -188,10 +188,10 @@ snapshot capture and restore for local undo/redo and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
 characters and will be typeset, `kosmo-math-layout`, which places the glyphs and
 lines of [formulas](docs/architecture.md#math-typesetting) made of rows,
-fractions and scripts and which no program uses yet, `kosmo-jobs`, which runs
-computations as
-[versioned jobs](docs/features/framework/job-layer.md), `kosmo-render`, which
-holds [display lists](docs/features/framework/rendering.md) with their text
+fractions, roots and scripts and which no program uses yet, `kosmo-jobs`, which
+runs computations as [versioned jobs](docs/features/framework/job-layer.md),
+`kosmo-render`, which holds [display
+lists](docs/features/framework/rendering.md) with their text
 form, the renderer interface, the rasterizer on `vello_cpu` supporting opaque
 and premultiplied-alpha rendering, and the wrapper of transcendental functions
 that rendering and layout call, `kosmo-text`, which holds the

@@ -1,0 +1,14 @@
+math-boxes 1
+size 3026 1318 baseline 1062
+0 parent - kind NthRoot origin items 0 0 12 level 0 display at 0 1062 width 3026 ink 1045 0
+1 parent 0 kind Number origin items 0 10 11 level 2 compact cramped at 287 422 width 338 ink 405 0
+2 parent 0 kind Row origin items 0 6 9 level 0 display cramped at 799 1062 width 2227 ink 717 0
+3 parent 2 kind Identifier origin items 0 6 7 level 0 display cramped at 799 1062 width 553 ink 512 0
+4 parent 2 kind Operator origin items 0 7 8 level 0 display cramped at 1611 1062 width 614 ink 512 0
+5 parent 2 kind Number origin items 0 8 9 level 0 display cramped at 2453 1062 width 573 ink 717 0
+glyph 0:31 size 1024 at 287 806 text
+rule at 783 89 size 2243 41 text
+glyph 0:2053 size 563 at 287 422 text
+glyph 0:223 size 1024 at 799 1062 text
+glyph 0:4 size 1024 at 1611 1062 text
+glyph 0:51 size 1024 at 2453 1062 text
