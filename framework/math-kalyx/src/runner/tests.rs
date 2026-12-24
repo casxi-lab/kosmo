@@ -132,6 +132,9 @@ fn a_kalyx_request_carries_the_operation_text_and_versions_of_the_job() {
         (Operation::Eval, "eval"),
         (Operation::Expand, "expand"),
         (Operation::Diff, "diff"),
+        (Operation::Roots, "roots"),
+        (Operation::Factor, "factor"),
+        (Operation::Fexpr, "fexpr"),
     ] {
         let request = kalyx_request(&Request::new(operation, "t", "t^3 + 1"), versions);
         assert_eq!(request.operation, name);

@@ -64,16 +64,44 @@ pub enum Operation {
     Expand,
     /// Differentiates the text with respect to the variable.
     Diff,
+    /// Finds the real roots of the text as a polynomial in the variable.
+    Roots,
+    /// Factors the text as a polynomial in the variable.
+    Factor,
+    /// Reads the text as a function, and gives the condition under which the
+    /// result equals it.
+    Fexpr,
 }
 
 impl Operation {
-    /// The name of the operation in kalyx's command entry: `eval`, `expand`
-    /// or `diff`. No other name can be submitted.
+    /// The name of the operation in kalyx's command entry: `eval`,
+    /// `expand`, `diff`, `roots`, `factor` or `fexpr`. No other name can be
+    /// submitted.
     pub const fn name(self) -> &'static str {
         match self {
             Operation::Eval => "eval",
             Operation::Expand => "expand",
             Operation::Diff => "diff",
+            Operation::Roots => "roots",
+            Operation::Factor => "factor",
+            Operation::Fexpr => "fexpr",
+        }
+    }
+
+    /// Whether the operation reads the variable of its request. One that
+    /// does not gives the same result for every variable, so whoever writes
+    /// a request as text leaves the variable out.
+    ///
+    /// ```
+    /// use kosmo_jobs::Operation;
+    ///
+    /// assert!(Operation::Roots.reads_variable());
+    /// assert!(!Operation::Fexpr.reads_variable());
+    /// ```
+    pub const fn reads_variable(self) -> bool {
+        match self {
+            Operation::Expand | Operation::Diff | Operation::Roots | Operation::Factor => true,
+            Operation::Eval | Operation::Fexpr => false,
         }
     }
 }
@@ -84,7 +112,7 @@ impl Operation {
 /// the editing structure; the job layer passes it on unchanged, and mapping
 /// ranges of it back to the snapshot stays with the submitter. The
 /// variable is passed on unchanged too, and the computation library judges
-/// it; `eval` does not read it.
+/// it, unless the operation [does not read it](Operation::reads_variable).
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Request {
@@ -413,8 +441,25 @@ mod tests {
 
     #[test]
     fn the_operations_have_the_names_of_the_command_entry() {
-        let names = [Operation::Eval, Operation::Expand, Operation::Diff].map(Operation::name);
-        assert_eq!(names, ["eval", "expand", "diff"]);
+        let operations = [
+            Operation::Eval,
+            Operation::Expand,
+            Operation::Diff,
+            Operation::Roots,
+            Operation::Factor,
+            Operation::Fexpr,
+        ];
+        assert_eq!(
+            operations.map(|operation| (operation.name(), operation.reads_variable())),
+            [
+                ("eval", false),
+                ("expand", true),
+                ("diff", true),
+                ("roots", true),
+                ("factor", true),
+                ("fexpr", false),
+            ]
+        );
     }
 
     #[test]

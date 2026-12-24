@@ -166,7 +166,10 @@ pub(crate) fn history_entry(entry: &Entry) -> Vec<String> {
         .collect();
     let typed = match entry.operation() {
         Operation::Eval => expression,
-        operation => format!(":{} {} {expression}", operation.name(), entry.variable()),
+        operation if operation.reads_variable() => {
+            format!(":{} {} {expression}", operation.name(), entry.variable())
+        }
+        operation => format!(":{} {expression}", operation.name()),
     };
     let id = entry.id();
     let mut before = format!("{typed} => ");

@@ -169,7 +169,7 @@ checks it. Tests inject a fake clock that they set themselves.
 ## Requests with kalyx
 
 The kalyx runner builds a kalyx `Request` for each request of a job: the
-operation by its name, `eval`, `expand` or `diff`, the variable and the
+operation by [its name](#protocol-stub-fields), the variable and the
 linear text unchanged, the source, context and settings versions of the job,
 and `Settings::new()`. It runs the request under
 `Context::with_observers(limits, clock, flag)` with the job's limits, a fork
@@ -261,8 +261,8 @@ computation jobs and the fields of kalyx's `Request`:
 | --- | --- | --- | --- |
 | Job identity of a `JobRequest` (`JobId`, `u64`) | Request or job identity | None | Assigned on acceptance, never reused or wrapping, refused when exhausted; kalyx's `Outcome` carries no identity either |
 | Session of a `JobRequest` (`SessionId`) | None | None | Issued by `open_session`, opaque, never reused; only the job layer has it |
-| Operation of a request (`Operation`: `Eval`, `Expand`, `Diff`, `#[non_exhaustive]`) | None | `operation` | The kalyx runner writes `eval`, `expand` or `diff`; no other name can be submitted |
-| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it |
+| Operation of a request (`Operation`: `Eval`, `Expand`, `Diff`, `Roots`, `Factor`, `Fexpr`, `#[non_exhaustive]`) | None | `operation` | The kalyx runner writes `eval`, `expand`, `diff`, `roots`, `factor` or `fexpr`; no other name can be submitted |
+| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it, except for `eval` and `fexpr`, which do not read it (`Operation::reads_variable`) |
 | Linear text of a request | None | `input` | What formula conversion produced, passed on unchanged; mapping ranges back stays with the submitter |
 | `versions.source` | Input or context version | `input_version` | The version of the converted snapshot, at least 1; passed on unchanged and checked against the echo |
 | `versions.context` | Input or context version; document or context version | `context_version` | 0 in the first release; passed on unchanged and checked against the echo |
@@ -318,9 +318,11 @@ request, and joins the worker; `HostStub::live_threads` is 0 afterwards.
   default limits or tighter ones; this is a measurement on one host, not a
   bound.
 - The host stub produces neither forced stops nor exhausted CPU budgets; only
-  the controllable backend produces them, in tests. The operations that
-  kosmo submits, `eval`, `expand` and `diff`, never end in a state in kalyx
-  0.2.0, so state lines too come only from the controllable backend.
+  the controllable backend produces them, in tests. Of the operations that
+  kosmo submits, only `factor` ends in a state in kalyx 0.2.0,
+  `NotApplicable`, for a polynomial whose factors it cannot show to be
+  irreducible. The input that the tests have for it needs more work than
+  kosmo's default limits allow.
 - kalyx reads its flag with relaxed ordering, so a cancellation set on the
   job-layer thread is seen at the first charge point after it becomes
   visible on the worker thread. The tests make that order definite with a
@@ -376,10 +378,14 @@ test runner, or by a gate at a reading of a fake clock.
    `each_request_of_a_job_gets_its_own_copy_of_the_limits`,
    `the_second_request_runs_under_the_limits_of_the_job`.
 4. The kalyx runner gives kalyx the operation by its name, the variable, the
-   linear text, the job's three versions and the default settings. Tests:
-   `kosmo-jobs` `request::tests::the_operations_have_the_names_of_the_command_entry`;
+   linear text, the job's three versions and the default settings, and each
+   operation gives the line of its result, whatever the variable is when the
+   operation does not read it. Tests: `kosmo-jobs`
+   `request::tests::the_operations_have_the_names_of_the_command_entry`;
    `kosmo-math-kalyx`
-   `runner::tests::a_kalyx_request_carries_the_operation_text_and_versions_of_the_job`.
+   `runner::tests::a_kalyx_request_carries_the_operation_text_and_versions_of_the_job`;
+   `kosmo-math-kalyx` `tests/job_requests.rs`:
+   `each_operation_writes_the_line_of_its_result`.
 5. Each row of the table of terminal states gives its state: a value
    completes the job with its value line, a state with its state line, a
    fault and a limit of the request fail it with their error lines and do
