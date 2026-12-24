@@ -1,0 +1,13 @@
+# The factors of x^2-1, in the terminal and in the calculator.
+terminal :factor x x^2-1
+terminal :history
+submits factor x x^2-1
+type x^2-1
+key ctrl+m
+key down 5
+key right
+key down 3
+checkpoint choose
+key enter
+key enter
+checkpoint result

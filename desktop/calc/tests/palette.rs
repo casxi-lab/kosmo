@@ -12,9 +12,10 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CLEAR_LINE, CalcProgressAnimation, Calculator, Jobs, OP_DIFF, OP_EVAL, REUSE_INPUT,
-    REUSE_RESULT, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, SWITCH_OPERATION,
-    headless_backend, main_surface, resources, step_animated_round,
+    BINDINGS, CLEAR_LINE, CalcProgressAnimation, Calculator, Jobs, OP_DIFF, OP_EVAL, OP_EXPAND,
+    OP_FACTOR, OP_FEXPR, OP_ROOTS, REUSE_INPUT, REUSE_RESULT, SURFACE_FORMAT, SURFACE_HEIGHT,
+    SURFACE_WIDTH, SWITCH_OPERATION, headless_backend, main_surface, resources,
+    step_animated_round,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_controls::{
@@ -115,8 +116,8 @@ fn assert_palette_consistent_with_states_and_menus(
 
     // Every palette entry matches the owning command_states entry and
     // shortcut_for_profile (app BINDINGS searched before profile key map).
-    assert_eq!(palette_cmds.len(), 10);
-    assert_eq!(palette_model.commands().len(), 10);
+    assert_eq!(palette_cmds.len(), 14);
+    assert_eq!(palette_model.commands().len(), 14);
     for st in palette_model.commands() {
         let from_table = states
             .iter()
@@ -283,6 +284,19 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
             ("Differentiate x", true, Some(false), None)
         );
 
+        for (id, label) in [
+            (OP_ROOTS, "Find Roots in x"),
+            (OP_FACTOR, "Factor in x"),
+            (OP_EXPAND, "Expand in x"),
+            (OP_FEXPR, "Show Condition"),
+        ] {
+            let op = find(id);
+            assert_eq!(
+                (op.label.as_str(), op.enabled, op.checked, op.shortcut),
+                (label, true, Some(false), None)
+            );
+        }
+
         let hc = find(TOGGLE_HIGH_CONTRAST);
         assert_eq!(
             (hc.label.as_str(), hc.enabled, hc.checked, hc.shortcut),
@@ -442,7 +456,9 @@ fn press(
         OPEN_CONTEXT_MENU => ctrl(0x10, 'm'),
         SWITCH_OPERATION => ctrl(0x07, 'd'),
         _ => {
-            let without = [CLEAR_LINE, OP_EVAL, OP_DIFF];
+            let without = [
+                CLEAR_LINE, OP_EVAL, OP_DIFF, OP_ROOTS, OP_FACTOR, OP_EXPAND, OP_FEXPR,
+            ];
             assert!(without.contains(&id), "no key is known for {id}");
             return run(calc, rt, id);
         }
@@ -558,7 +574,7 @@ fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() 
 
 #[test]
 fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled() {
-    const COMMANDS: [CommandId; 12] = [
+    const COMMANDS: [CommandId; 16] = [
         EVALUATE_SELECTION,
         CANCEL_JOB,
         UNDO,
@@ -571,9 +587,23 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         CLEAR_LINE,
         OP_EVAL,
         OP_DIFF,
+        OP_ROOTS,
+        OP_FACTOR,
+        OP_EXPAND,
+        OP_FEXPR,
     ];
     // What a calculator can do in every state.
-    let always = [PASTE, OPEN_CONTEXT_MENU, SWITCH_OPERATION, OP_EVAL, OP_DIFF];
+    let always = [
+        PASTE,
+        OPEN_CONTEXT_MENU,
+        SWITCH_OPERATION,
+        OP_EVAL,
+        OP_DIFF,
+        OP_ROOTS,
+        OP_FACTOR,
+        OP_EXPAND,
+        OP_FEXPR,
+    ];
     let cases: [(Case, &[CommandId]); 7] = [
         (Case::Fresh, &[]),
         (
@@ -647,6 +677,10 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
                             | SWITCH_OPERATION
                             | OP_EVAL
                             | OP_DIFF
+                            | OP_ROOTS
+                            | OP_FACTOR
+                            | OP_EXPAND
+                            | OP_FEXPR
                     ),
                     List::Palette => matches!(id, COPY | CUT | PASTE | OPEN_CONTEXT_MENU),
                 };
@@ -737,7 +771,7 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
     assert!(focused);
     let target = MenuTarget::new(surface, Some(opener), eff_gen);
 
-    // Empty query lists exact 10 commands in CommandId Ord order and excludes
+    // Empty query lists exact 14 commands in CommandId Ord order and excludes
     // meta-commands, row-bound history actions, and every shell command.
     let model = calc.palette_model(KeyMapProfile::Host);
     let empty_ids: Vec<CommandId> = model.filter("").into_iter().map(|m| m.state.id).collect();
@@ -750,6 +784,10 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         CLEAR_LINE,
         OP_EVAL,
         OP_DIFF,
+        OP_ROOTS,
+        OP_FACTOR,
+        OP_EXPAND,
+        OP_FEXPR,
         TOGGLE_HIGH_CONTRAST,
         CYCLE_FONT_TIER,
     ];

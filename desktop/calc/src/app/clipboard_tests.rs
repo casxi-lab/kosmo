@@ -827,7 +827,7 @@ fn clipboard_command_states_track_clipboard_content() {
         Some("Alt+V")
     );
 
-    // Palette intentionally excludes COPY/CUT/PASTE (stays K=10 calc commands).
+    // Palette intentionally excludes COPY/CUT/PASTE (stays K=14 calc commands).
     let palette_ids: Vec<CommandId> = h
         .shell
         .app()
@@ -835,7 +835,7 @@ fn clipboard_command_states_track_clipboard_content() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(palette_ids.len(), 10);
+    assert_eq!(palette_ids.len(), 14);
     assert!(!palette_ids.contains(&COPY));
     assert!(!palette_ids.contains(&CUT));
     assert!(!palette_ids.contains(&PASTE));

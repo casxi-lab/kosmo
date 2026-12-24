@@ -1,0 +1,18 @@
+terminal function-value (source 6, settings 0): log(x)
+terminal condition (source 6, settings 0): x != 0
+terminal job 1: :fexpr log(x) => function-value (source 6, settings 0): log(x)
+terminal job 1: condition (source 6, settings 0): x != 0
+checkpoint choose
+calculator operation eval
+calculator input log(x) cursor 6
+calculator result -
+calculator history 0
+submenu Evaluate, Differentiate x, Find Roots in x, Factor in x, Expand in x, [Show Condition]
+checkpoint result
+calculator operation fexpr
+calculator input log(x) cursor 6
+calculator result function-value (source 6, settings 0): log(x)
+calculator result condition (source 6, settings 0): x != 0
+calculator history 1
+calculator entry 1 job 1: fexpr log(x) => function-value (source 6, settings 0): log(x)
+calculator entry 1 condition (source 6, settings 0): x != 0

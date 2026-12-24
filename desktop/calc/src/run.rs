@@ -801,35 +801,45 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         }
     }
 
-    // 8. Compare the selected row of an open menu or palette with the layout.
-    //    After a change above, the layout is older than the view that comes
-    //    next, so the comparison waits for the round that shows it.
-    if !progress
-        && let Some(popup_id) = aux.popup_surface
-        && let Some(row) = shell.app().menu_row_to_compare()
-        && let Some(layout) = shell.runtime().layout(popup_id)
-        && let Some(at) = row_box(layout, "menu", row)
-    {
-        let offset = offset_showing(layout, at);
-        if shell.app_mut().menu_row_compared(offset) {
-            shell.runtime_mut().mark_view_dirty();
-            progress = true;
+    // 8. Compare the selected row of an open menu, of its open submenu and of an
+    //    open palette with the layout. After a change above, the layout is older
+    //    than the view that comes next, so the comparison waits for the round
+    //    that shows it.
+    if !progress {
+        let popup = aux.popup_surface;
+        let row = shell.app().menu_row_to_compare();
+        if let Some(offset) = compare_row(shell, popup, "menu", row) {
+            progress |= shell.app_mut().menu_row_compared(offset);
         }
-    }
-    if !progress
-        && let Some(palette_id) = aux.palette_surface
-        && let Some(row) = shell.app().palette_row_to_compare()
-        && let Some(layout) = shell.runtime().layout(palette_id)
-        && let Some(at) = row_box(layout, "palette-list", row)
-    {
-        let offset = offset_showing(layout, at);
-        if shell.app_mut().palette_row_compared(offset) {
+        let row = shell.app().submenu_row_to_compare();
+        if let Some(offset) = compare_row(shell, popup, "submenu", row) {
+            progress |= shell.app_mut().submenu_row_compared(offset);
+        }
+        let palette = aux.palette_surface;
+        let row = shell.app().palette_row_to_compare();
+        if let Some(offset) = compare_row(shell, palette, "palette-list", row) {
+            progress |= shell.app_mut().palette_row_compared(offset);
+        }
+        if progress {
             shell.runtime_mut().mark_view_dirty();
-            progress = true;
         }
     }
 
     progress
+}
+
+/// Compares the child `row` of the control of the kind `list` with the layout
+/// of `surface`: the offset that shows the whole row, or `None` in it when the
+/// layout shows it already. `None` when there is nothing to compare.
+fn compare_row<B: JobBackend>(
+    shell: &Shell<Calculator<B>>,
+    surface: Option<SurfaceId>,
+    list: &str,
+    row: Option<usize>,
+) -> Option<Option<Fx>> {
+    let layout = shell.runtime().layout(surface?)?;
+    let at = row_box(layout, list, row?)?;
+    Some(offset_showing(layout, at))
 }
 
 /// The index of the box of child `nth` of the first control of the kind
@@ -2262,10 +2272,12 @@ mod tests {
         }
     }
 
-    /// The two lists of commands, each in its popup.
+    /// The lists of commands: the context menu, its submenu that selects the
+    /// operation, and the palette.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum List {
         Menu,
+        Submenu,
         Palette,
     }
 
@@ -2303,7 +2315,7 @@ mod tests {
                 stamp,
             });
             let (usage, letter) = match list {
-                List::Menu => (0x10, 'm'),
+                List::Menu | List::Submenu => (0x10, 'm'),
                 List::Palette => (0x13, 'p'),
             };
             platform.push_key(
@@ -2315,7 +2327,7 @@ mod tests {
             );
             run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("open the popup");
             let popup = match list {
-                List::Menu => aux.popup_surface(),
+                List::Menu | List::Submenu => aux.popup_surface(),
                 List::Palette => aux.palette_surface(),
             }
             .expect("popup");
@@ -2331,6 +2343,10 @@ mod tests {
                 list,
                 popup,
             };
+            if list == List::Submenu {
+                opened.press(0x51, NamedKey::DOWN, 5);
+                opened.press(0x4f, NamedKey::RIGHT, 1);
+            }
             opened.settle();
             opened
         }
@@ -2379,6 +2395,7 @@ mod tests {
             let app = self.shell.app();
             match self.list {
                 List::Menu => app.active_menu()?.open().selected_root(),
+                List::Submenu => app.active_menu()?.open().open_submenu()?.1,
                 List::Palette => app.active_palette()?.open().selected_index(),
             }
         }
@@ -2399,10 +2416,11 @@ mod tests {
         /// the selected entry, or of the label `text` in it.
         fn edges(&self, text: Option<&str>) -> Option<(i32, i32)> {
             let tree = self.shell.runtime().surface_tree(self.popup)?;
-            let panel = *tree.children(tree.root()?).first()?;
+            let root = tree.children(tree.root()?);
             let list = match self.list {
-                List::Menu => panel,
-                List::Palette => *tree.children(panel).get(1)?,
+                List::Menu => *root.first()?,
+                List::Submenu => *tree.children(*root.get(1)?).first()?,
+                List::Palette => *tree.children(*root.first()?).get(1)?,
             };
             let mut found = *tree.children(list).get(self.selected()?)?;
             if let Some(text) = text {
@@ -2435,15 +2453,16 @@ mod tests {
 
     #[test]
     fn a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages() {
-        // The first, the sixth and the last entry that can be selected: how many
-        // steps down from the one before, its index, and why it is disabled.
+        // Three entries, of which the last is the last that can be selected: how
+        // many steps down from the one before, its index, and why it is disabled.
         let empty = Some(("The line is empty", "Die Zeile ist leer"));
         let no_undo = Some(("Nothing to undo", "Nichts rückgängig zu machen"));
         for (list, rows) in [
             (List::Menu, [(0, 0, empty), (5, 6, None), (2, 9, None)]),
+            (List::Submenu, [(0, 0, None), (3, 3, None), (2, 5, None)]),
             (
                 List::Palette,
-                [(0, 0, empty), (5, 5, None), (4, 9, no_undo)],
+                [(0, 0, empty), (5, 5, None), (8, 13, no_undo)],
             ),
         ] {
             for tier in FontTier::ALL {
@@ -2479,7 +2498,7 @@ mod tests {
     #[test]
     fn a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then() {
         // At the largest tier the German reason of Undo takes two lines in the
-        // menu, and so does the name of Switch Operation in a palette that is as
+        // menu, and so do the names of two operations in a palette that is as
         // narrow. The estimate counts one line for each.
         for list in [List::Menu, List::Palette] {
             let mut opened = Opened::new(list, FontTier::Double, Locale::De, Some((320, 184)));

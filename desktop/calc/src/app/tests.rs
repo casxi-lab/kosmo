@@ -106,12 +106,39 @@ fn a_new_calculator_records_an_empty_line_without_a_result() {
             "history 0"
         ]
     );
-    assert_eq!(Operation::Eval.switched(), Operation::DiffX);
-    assert_eq!(Operation::DiffX.switched().name(), "eval");
+}
+
+/// The job of each operation gets its name and the variable that it reads, and
+/// the record and the history write both.
+#[test]
+fn each_operation_is_submitted_and_shown_with_its_name_and_its_variable() {
+    let shown = [
+        ("eval", "eval", ""),
+        ("diff x", "diff", "x"),
+        ("roots x", "roots", "x"),
+        ("factor x", "factor", "x"),
+        ("expand x", "expand", "x"),
+        ("fexpr", "fexpr", ""),
+    ];
+    let (mut app, mut jobs) = calculator();
+    for (nth, (operation, (written, name, variable))) in
+        Operation::ALL.into_iter().zip(shown).enumerate()
+    {
+        app.operation = operation;
+        assert_eq!(app.record()[0], format!("operation {written}"));
+        let id = submit(&mut app, &mut jobs, "x", value("x"), None);
+        let request = jobs.layer().backend().request(nth).unwrap();
+        let requests = request.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].operation().name(), name);
+        assert_eq!(requests[0].variable(), variable);
+        let entry = &app.record()[4];
+        assert_eq!(entry, &format!("entry 1 {id}: {written} x => pending"));
+    }
 }
 
 #[test]
-fn ctrl_d_switches_the_operation_and_back() {
+fn ctrl_d_switches_to_diff_x_and_from_every_other_operation_back_to_eval() {
     let (mut app, _jobs) = calculator();
     let surface = SurfaceId::new(1);
     let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
@@ -147,6 +174,13 @@ fn ctrl_d_switches_the_operation_and_back() {
             output.record
         );
         assert_eq!(app.record()[0], operation);
+    }
+    for operation in &Operation::ALL[1..] {
+        app.operation = *operation;
+        let mut input = Input::new(MonoTime::ZERO);
+        input.events.push(ctrl_d);
+        let _ = runtime.round(&mut app, input).finish(&app);
+        assert_eq!(app.record()[0], "operation eval", "from {operation:?}");
     }
     // On a line with text too, switching changes neither the line,
     // its cursor nor its versions.
@@ -857,7 +891,7 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
         let model = menu_of(reasons);
         for (row, px) in offsets {
             assert_eq!(
-                menu_scroll_offset(&model, Some(row), Appearance::STANDARD, 184),
+                menu_scroll_offset(model.items(), Some(row), Appearance::STANDARD, 184),
                 Fx::from_units(px * 64),
                 "row {row} with {reasons} reasons"
             );
@@ -869,14 +903,14 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
         .enabled(true);
     let model = MenuModel::new("Calculator", vec![MenuItem::action(enabled); 6]).unwrap();
     assert_eq!(
-        menu_scroll_offset(&model, Some(5), Appearance::STANDARD, 184),
+        menu_scroll_offset(model.items(), Some(5), Appearance::STANDARD, 184),
         Fx::from_units(21 * 64)
     );
 }
 
 /// At the standard font tier 51 pixels are above the first option and 4 below
 /// the last, an option and the gap after it take 26, and a reason 15. On a new
-/// calculator the options 0, 4, 6, 7 and 9 have a reason.
+/// calculator the options 0, 8, 10, 11 and 13 have a reason.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
@@ -892,8 +926,8 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (5, 27), (9, 131)]),
-        (with_reasons, [(0, 0), (3, 0), (4, 31), (5, 57), (9, 206)]),
+        (without, [(0, 0), (3, 0), (4, 1), (8, 105), (13, 235)]),
+        (with_reasons, [(0, 0), (3, 0), (4, 16), (8, 135), (13, 310)]),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);
         for (option, px) in offsets {

@@ -5,13 +5,12 @@ calculator of kosmo, the first application of its framework. It shows one
 window with a line of formula input, a result view and a scrollable history
 grid.
 You type a line, undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
-`Ctrl+Shift+Z`), switch between evaluating it and differentiating it with
-respect to `x`, submit it as a job and cancel the job while it runs; the
-result view takes only a result that is current for the line when it
-arrives, and the history list shows the newest submissions with their
-outcomes. The calculator holds the line, its versions and the history in a
-[Scratchpad](../framework/scratchpad.md) and runs its jobs on the
-[job layer](../framework/job-layer.md).
+`Ctrl+Shift+Z`), choose the [operation](#operations), submit it as a job and
+cancel the job while it runs; the result view takes only a result that is
+current for the line when it arrives, and the history list shows the newest
+submissions with their outcomes. The calculator holds the line, its versions
+and the history in a [Scratchpad](../framework/scratchpad.md) and runs its
+jobs on the [job layer](../framework/job-layer.md).
 
 The calculator is built like any application: it reaches the framework only
 through the SDK facade `kosmo-sdk`, which [the SDK
@@ -203,7 +202,7 @@ map](../framework/runtime.md#commands-and-key-bindings):
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
 | `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula (via `read_back`) or `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Moves focus between the input line and Scratchpad history rows once history entries exist so a focused history row can be copied via `COPY` |
-| `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the operation between evaluating the line and differentiating it with respect to `x` |
+| `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
 | `Up`, `Down`, `PageUp`, `PageDown` | `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history viewport (and navigates menu rows via `MENU_NAV_BINDINGS` while a menu is open) |
 | Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
@@ -234,8 +233,30 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
 - Cancel cancels the latest accepted submission while its job has not
   ended, and does nothing otherwise. The job ends cancelled and shows no
   result.
-- The operation is the calculator's own state: switching it changes neither
-  the line nor its source version.
+- The operation is the calculator's own state: choosing it changes neither
+  the line nor its source version, and submits nothing.
+
+## Operations
+
+The calculator submits the line with one of six operations. The `Operation`
+submenu of the [context menu](#context-menu-submenu-and-modal-dialog) and the
+command palette choose any of them and mark the chosen one, and `Ctrl+D`
+switches between the first two:
+
+| Name in English | In the record and the history | What it does | Example, and its result |
+| --- | --- | --- | --- |
+| `Evaluate` | `eval` | Evaluates the line to an exact value | `1/3+1/6`: `1/2` |
+| `Differentiate x` | `diff x` | Differentiates the line with respect to `x` | `x^3`: `3*x^2` |
+| `Find Roots in x` | `roots x` | Finds the real roots of a polynomial in `x` | `x^2-2`: `root(-2 + x^2, (-2, -1)); multiplicity: 1; root(-2 + x^2, (1, 2)); multiplicity: 1` |
+| `Factor in x` | `factor x` | Factors a polynomial in `x` into irreducible factors | `x^2-1`: `(-1 + x)*(1 + x)` |
+| `Expand in x` | `expand x` | Expands a polynomial in `x` | `(x+1)^2`: `1 + 2*x + x^2` |
+| `Show Condition` | `fexpr` | Reads the line as a function, and shows the condition under which the result equals it, if there is one | `log(x)`: `log(x)`, with the condition `x != 0` |
+
+The variable is always `x`. An irrational root is written as
+`root(p, (a, b))`, the only root of the polynomial `p` between `a` and `b`. A
+line that the operation does not take gives an error, such as `NotPolynomial`,
+and `Find Roots in x` of `0`, for which every number is a root, gives
+`OutsideDomain`.
 
 ## Results
 
@@ -282,12 +303,12 @@ last 32 accepted submissions. An entry reads
 job <n>: <operation> <input> => <outcome>
 ```
 
-with `<operation>` `eval` or `diff x`, `<input>` the submitted line and
-`<outcome>` written as the history of the line-mode terminal writes it, for
-the entry's own versions: the first line of its result, such as
-`value (source 3, settings 0): 2*x`, with the lines of a condition and of
-assumptions below it; for a job that ended without one,
-`internal error (source S, settings T): ` and the reason, such as
+with `<operation>` as the [table of operations](#operations) writes it,
+`<input>` the submitted line and `<outcome>` written as the history of the
+line-mode terminal writes it, for the entry's own versions: the first line
+of its result, such as `value (source 3, settings 0): 2*x`, with the lines
+of a condition and of assumptions below it; for a job that ended without
+one, `internal error (source S, settings T): ` and the reason, such as
 `the job was cancelled`; or `pending` while its job runs. An entry never
 shows `, stale`: its result belongs to its own submission.
 
@@ -333,8 +354,8 @@ grid interactively from the keyboard.
 active-keymap shortcut state from the model as a single source of truth. The
 interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
 `Cancel`, `Undo`, `Redo`, `Clear Line` (enabled with non-empty input), the
-1-level `Operation` submenu (`Evaluate` / `Differentiate x`), `Scroll Up`, and
-`Scroll Down`, the same while a job runs. The production auxiliary surface driver
+1-level `Operation` submenu with the six [operations](#operations), `Scroll Up`,
+and `Scroll Down`, the same while a job runs. The production auxiliary surface driver
 (`CalcAuxSurfaces`, `preferred_popup_size`, and `step_aux_surfaces` in
 `desktop/calc/src/run.rs`, wired into `step_animated_round`, `run_animated`,
 and `run_to_idle` with a caller-owned `CalcAuxSurfaces` and main surface ID)
@@ -347,10 +368,11 @@ for each [reason](#disabled-commands), and stays 16 pixels lower than
 `shell.size(main_surface)`: `320×184` on the standalone `480×200` calculator
 output, and less when trusted or shell bars reserve vertical space. At the
 standard font tier `Evaluate` through `Clear Line` fit in `320×184` when none
-of them shows a reason, and the `Operation` submenu fits beside the menu.
-`build_menu_view` wraps the root `Menu` in a vertical `ScrollView` that follows
-[the selected row](#the-selected-row), so the rows below scroll into view on
-compact outputs. Opening a context menu binds a `MenuTarget` to
+of them shows a reason. The `Operation` submenu opens beside the menu and is
+higher than that. `build_menu_view` wraps the root `Menu` and the open
+`Submenu` each in a vertical `ScrollView` that follows [the selected
+row](#the-selected-row), so the rows below scroll into view on compact
+outputs. Opening a context menu binds a `MenuTarget` to
 the live `EffectiveGen`, renders a `Menu` (and optional depth-1 `Submenu`) onto
 a `Popup` auxiliary surface via `App::surface_view`, keeps disabled entries
 visible and non-executable, and closes without executing if the server
@@ -375,7 +397,7 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | Command | When it cannot run | Reason in English |
 | --- | --- | --- |
 | `Evaluate` | The line is empty | `The line is empty` |
-| `Evaluate` | The line has a hole or is not an expression | `The line is incomplete or invalid` |
+| `Evaluate` | The line has a hole or an invalid part, so it is [not complete](../math/one-line-editing.md#completeness) | `The line is incomplete or invalid` |
 | `Cancel` | No job runs | `No calculation is running` |
 | `Undo` | There is no local edit to undo | `Nothing to undo` |
 | `Redo` | There is no undone edit to redo | `Nothing to redo` |
@@ -396,9 +418,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 
 ### The selected row
 
-The popups of the context menu and of the command palette scroll so that the
-whole selected row is in view, its reason included; a row higher than the popup
-shows its beginning.
+The context menu, its open submenu and the command palette each scroll in their
+popup so that the whole selected row is in view, its reason included; a row
+higher than the popup shows its beginning.
 
 - The view is built before the layout, so its offset is an estimate from the
   active font tier with one line for each text. After the round,
@@ -413,7 +435,8 @@ shows its beginning.
 `Calculator::record` gives the lines that say what the calculator shows,
 from its own state alone, without the platform, the backend or a time:
 
-- `operation eval` or `operation diff x`, what Execute submits;
+- `operation <name>`, what Execute submits, such as `operation eval` or
+  `operation diff x`, as the [table of operations](#operations) writes it;
 - `input <value> cursor <index>`: the value of the input line, with `□`,
   U+25A1, for each hole, and the index of the cursor;
 - `result -` for an empty result view, or `result <text>` for each line of
@@ -515,8 +538,8 @@ records do not depend on the host that runs the check.
 - Without `--display`, `kosmo calc` reads no input and writes the view
   model record of an empty line; interactive input runs through a display
   server (`--display <path>`) or in script-driven tests.
-- It has two operations, evaluating the line and differentiating it with
-  respect to `x`, and shows results only as linear text.
+- It has the six [operations](#operations) of the table and always takes `x`
+  as their variable, and it shows results only as linear text.
 - The history grid sits inside a flex-bounded vertical scroll viewport
   ([scrollable history grid](#scrollable-history-grid)), supporting both
   programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
@@ -558,9 +581,14 @@ subprocess startup and shutdown timeouts.
    `the_calculator_writes_its_view_model_record_and_exits_with_zero` and
    `calculator::tests::the_calculator_runs_rounds_until_its_surface_has_the_focus`.
 2. `Ctrl+D` reaches the calculator through its binding table and switches
-   the operation to differentiating with respect to `x` and back, without
-   changing the line, its cursor or its versions. Test:
-   `app::tests::ctrl_d_switches_the_operation_and_back`.
+   the operation from evaluating to differentiating with respect to `x`, and
+   from any other operation back to evaluating, without changing the line, its
+   cursor or its versions. The menu and the palette choose each of the six
+   operations, and its job gets its name and the variable that it reads. Tests:
+   `app::tests::ctrl_d_switches_to_diff_x_and_from_every_other_operation_back_to_eval`,
+   `app::tests::each_operation_is_submitted_and_shown_with_its_name_and_its_variable`;
+   `tests/palette.rs`:
+   `a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled`.
 3. The execution port submits on the job layer and takes the terminal
    states that a poll finds without waiting, counting the jobs that have
    not ended. Test: the example of `Jobs`.
@@ -774,9 +802,10 @@ subprocess startup and shutdown timeouts.
     `a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key`,
     `every_name_title_and_reason_comes_from_the_message_catalog`;
     `app::tests::clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothing`.
-24. The first, the sixth and the last entry of the context menu and of the
-    command palette are whole in view when they are selected, each with its
-    reason, at every font tier, in English and in German; a text that wraps
+24. An entry at the beginning, one in the middle and the last one of the context
+    menu, of its `Operation` submenu and of the command palette are whole in
+    view when they are selected, each with its reason, at every font tier, in
+    English and in German; a text that wraps
     above the selection makes the driver correct the offset once, and not after
     the user scrolls; and the height of the menu's popup counts its reasons.
     Tests:
@@ -787,3 +816,16 @@ subprocess startup and shutdown timeouts.
     `run::tests::the_menu_popup_is_as_high_as_its_rows_with_their_reasons`,
     `app::tests::the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row`,
     `app::tests::the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option`.
+25. A calculator that is a client of the display server and the line-mode
+    terminal show the same result, computed by kalyx, for the same request: the
+    roots of `x^2-2`, the factors of `x^2-1`, `log(x)` with its condition
+    `x != 0` on a line of its own, and the error `OutsideDomain` for the roots of
+    `0`, which the calculator also explains. The operation is chosen in the
+    `Operation` submenu. The scripts `desktop/kosmo/tests/scripts/structured-*.script`
+    run twice, and what they show equals the expected records in
+    `desktop/kosmo/tests/data/`, with the digests of the frames. Tests: in
+    `desktop/kosmo`, `tests/structured_results.rs`:
+    `the_roots_of_a_polynomial_are_shown_with_their_multiplicities`,
+    `a_factorization_is_shown_as_a_product`,
+    `a_value_is_shown_with_its_condition_on_a_line_of_its_own`,
+    `an_error_of_an_operation_is_shown_with_its_explanation`.

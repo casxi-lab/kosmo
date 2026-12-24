@@ -1,0 +1,15 @@
+terminal error (source 1, settings 0): OutsideDomain on the whole line
+terminal job 1: :roots x 0 => error (source 1, settings 0): OutsideDomain on the whole line
+checkpoint choose
+calculator operation eval
+calculator input 0 cursor 1
+calculator result -
+calculator history 0
+submenu Evaluate, Differentiate x, [Find Roots in x], Factor in x, Expand in x, Show Condition
+checkpoint result
+calculator operation roots x
+calculator input 0 cursor 1
+calculator result error (source 1, settings 0): OutsideDomain on the whole line
+calculator result A function or the operation is not defined for this input
+calculator history 1
+calculator entry 1 job 1: roots x 0 => error (source 1, settings 0): OutsideDomain on the whole line
