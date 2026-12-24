@@ -190,6 +190,8 @@ fn extending_a_selection_keeps_superscripts_with_their_bases() {
         // The left end passes a base of several items in one step.
         ("@12[3]#", EditBuffer::extend_right as Extend, "12[3]@"),
         ("@(x+1)[2]#", EditBuffer::extend_right, "(x+1)[2]@"),
+        ("{1|2}@[3]", EditBuffer::extend_right, "#{1|2}[3]@"),
+        ("(#x[2]+1)@[3]", EditBuffer::extend_right, "#(x[2]+1)[3]@"),
         // Each superscript has its own base.
         ("x[2]@+y[2]#", EditBuffer::extend_left, "@x[2]+y[2]#"),
         ("x[2]+y[3]@", EditBuffer::extend_left, "x[2]+@y[3]#"),

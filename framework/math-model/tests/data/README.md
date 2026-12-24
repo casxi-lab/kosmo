@@ -30,9 +30,10 @@ draws. `tests/character_grids.rs` compares them.
 [templates](../../../../docs/features/math/two-dimensional-editing.md) at each
 place, written by hand before the code. The unit tests in `src/linear_text/`
 read the rows with the actions `display` and `convert`, and those with the action
-`read` that start from an empty line. Those in `src/buffer/templates/` read all
-rows but those with `display` and `convert`, and the arrow keys walk through the
-formulas before and after the action of every row. Its columns:
+`read` that start from an empty line. They also write out the formulas before and
+after the action of every row. Those in `src/buffer/templates/` read all rows but
+those with `display` and `convert`, and the arrow keys walk through the formulas
+before and after the action of every row. Its columns:
 
 | Column | Content |
 | --- | --- |
