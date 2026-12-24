@@ -658,7 +658,8 @@ that always reads 0, so no test sleeps or reads the wall clock.
    set](../../architecture.md#character-grid). Tests:
    `output::tests::printable_ascii_is_written_as_it_is`,
    `output::tests::every_other_character_is_escaped`,
-   `output::tests::a_parameter_name_with_control_characters_is_written_escaped`.
+   `output::tests::a_parameter_name_with_control_characters_is_written_escaped`;
+   `tests/session.rs`: `a_session_writes_no_character_that_acts_on_the_terminal`.
 10. The session script `tests/data/session-input.txt`, with two derivatives,
     an incomplete line, a line outside the syntax and the history, goes
     through a pipe into the built `kosmo`, and its standard output equals
