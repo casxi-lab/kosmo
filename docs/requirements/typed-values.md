@@ -158,7 +158,7 @@ requirements rest on.
      `output::tests::an_unknown_kind_of_line_is_unreadable`,
      `tests/read_back.rs`: `answers_longer_than_one_insertion_are_not_reusable`.
 4. **Errors with their places.** An error that a job reports, placed in the
-   input that was submitted.
+   input or the operand that was submitted.
    - Representation: an error is its kind and its place in the snapshot that
      was submitted. The kind is one of those that kosmo names, or any other
      kind, kept by its name; a resource limit also carries the name of the
@@ -168,9 +168,10 @@ requirements rest on.
      the linear text, which kosmo maps back to the editing structure, as
      [error ranges](../features/math/formula-conversion.md#error-ranges)
      describes. An error in another operand of the request, or in a
-     calculation inside it, also carries that location, and only a range in
-     the input itself is mapped back. The wording of the message is not part
-     of the interface and is not read.
+     calculation inside it, also carries that location. A range in the text
+     of an operand is mapped back into the snapshot of that operand; one in
+     another text of a calculation inside the request is kept as bytes. The
+     wording of the message is not part of the interface and is not read.
    - Version marks: the three versions of its result. The place is valid only
      in the source version of the submitted snapshot and is never marked on
      input of another source version.
@@ -182,10 +183,13 @@ requirements rest on.
      content.
    - Now: errors are in memory only.
    - Types and tests: in `kosmo-math-model`, `ErrorKind`, `Place`,
-     `Location` and `LimitExceeded`; in `kosmo-math-kalyx`, `map_span`. Tests in
-     `kosmo-math-kalyx`: `tests/error_spans.rs`:
+     `TextPlace`, `Location` and `LimitExceeded`; in `kosmo-math-kalyx`,
+     `map_span` and `RequestLines`. Tests in `kosmo-math-kalyx`:
+     `tests/error_spans.rs`:
      `an_error_without_a_span_maps_to_the_whole_line`,
+     `an_error_in_any_line_of_a_request_maps_back_into_that_line`,
      `span::tests::a_span_outside_the_text_is_rejected`,
+     `request_lines::tests::an_error_line_is_read_against_the_line_of_its_operand`,
      `tests/displayed_errors.rs`:
      `a_stale_error_keeps_its_place_in_the_submitted_line`,
      `tests/output_lines.rs`: `an_error_inside_a_request_says_where_it_is`,

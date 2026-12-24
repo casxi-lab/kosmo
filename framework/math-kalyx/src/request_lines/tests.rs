@@ -156,11 +156,11 @@ fn an_error_line_is_read_against_the_line_of_its_operand() {
         TextPlace::OperandLine(division)
     );
     assert_eq!(placed(read("-", "1")), TextPlace::OperandLine(Place::Line));
-    // The second operand of a calculation inside the request is in no line.
-    assert_eq!(
-        placed(read("0..1", "2>ineq#1")),
-        TextPlace::Operand(Some(0..1))
-    );
+    // The second operand of a calculation inside the request can be any text.
+    for location in ["0>ineq#1", "2>ineq#1"] {
+        let place = placed(read("0..1", location));
+        assert_eq!(place, TextPlace::Operand(Some(0..1)), "{location}");
+    }
     assert_eq!(
         read("0..11", "2"),
         Content::Unreadable(Unreadable::SpanOutside {
@@ -168,11 +168,10 @@ fn an_error_line_is_read_against_the_line_of_its_operand() {
             len: 10
         })
     );
-    for operand in ["3", "18446744073709551615"] {
-        assert_eq!(
-            read("0..1", operand),
-            Content::Unreadable(Unreadable::Malformed)
-        );
+    let malformed = Content::Unreadable(Unreadable::Malformed);
+    assert_eq!(read("3..1", "2"), malformed);
+    for location in ["3", "3>ineq#0", "3>ineq#1", "18446744073709551615"] {
+        assert_eq!(read("0..1", location), malformed, "{location}");
     }
     // An error in the input is read as for a single line.
     let input = b"error\t0\t0\t0\tUnknownSymbol\t0..1\t-\t-\t-\t-\tfree\n";

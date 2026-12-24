@@ -157,11 +157,11 @@ uses:
   the line of that operand, in the snapshot from which its text was converted.
   An operand that the request does not have is refused.
 - `read_output_line` reads the [output line](#output-lines) of the request and
-  places an error in the line of the operand that it is about. An error in a
-  text that is in none of the lines, one of a calculation that the request ran
-  inside itself, keeps its operand and span. A line that names an operand which
-  the request does not have, or a span outside the text of its operand, is an
-  internal error like any other line that cannot be read.
+  places an error in the line of the operand that it is about. In a calculation
+  that the request ran inside itself, only the first text is known to be that
+  operand; an error in another one keeps its location and span. A line that
+  names an operand which the request does not have, or a span outside the text
+  of its operand, is an internal error like any other line that cannot be read.
 
 In this table, the lines of the substitution are given in order:
 
@@ -215,9 +215,9 @@ last column of each names the test that checks the row, in
 The text of an error ends with its place. In the line that you typed that is
 ` at items a..b`, ` at position i` or ` on the whole line`. In the line of an
 [operand](#operands-of-a-request) ` of operand k` follows, as in
-`DivisionByZero at items 5..9 of operand 2`. When the error is in a text that
-has no line, or in another calculation inside the request, a location follows,
-as in these two:
+`DivisionByZero at items 5..9 of operand 2`. When the error is in a text whose
+line is not known, or in another calculation inside the request, a location
+follows, as in these two:
 
 ```text
 OutsideDomain at items 0..6 (location 0>ineq#0)
