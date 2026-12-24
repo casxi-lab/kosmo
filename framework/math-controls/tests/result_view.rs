@@ -7,6 +7,8 @@
 
 mod support;
 
+use std::path::Path;
+
 use kosmo_math_controls::{MAX_VIEW_BYTES, ResultView, explanation_of};
 use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Unreadable};
 use kosmo_math_model::version::Versions;
@@ -251,7 +253,11 @@ fn each_error_with_an_explanation_shows_it_in_both_languages() -> Checked {
 
 #[test]
 fn the_table_of_explained_errors_is_that_of_the_catalogs() -> Checked {
-    let page = include_str!("../../../docs/features/math/formula-conversion.md");
+    let page = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/features/math/formula-conversion.md"),
+    )
+    .map_err(support::failed)?;
     let (_, rows) = page
         .split_once("| Kind | English | German | Checked by |\n| --- | --- | --- | --- |\n")
         .ok_or("no table of explained errors")?;

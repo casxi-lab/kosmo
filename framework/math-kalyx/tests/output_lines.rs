@@ -12,6 +12,8 @@
 
 mod support;
 
+use std::path::Path;
+
 use kalyx::command::serialize;
 use kalyx::{Limits, Request, execute};
 use kosmo_math_kalyx::read_output_line;
@@ -401,15 +403,10 @@ fn an_error_inside_a_request_says_where_it_is() -> Checked {
     Ok(())
 }
 
-/// The page that says what a result shows, and the tests that it names in
-/// this folder.
-const PAGE: &str = include_str!("../../../docs/features/math/formula-conversion.md");
-const TESTS: &str = include_str!("output_lines.rs");
-
-/// The rows of the table of [`PAGE`] with the header `header`, each split
-/// into its cells, without the code marks around a cell.
-fn table(header: &str) -> Checked<Vec<Vec<&'static str>>> {
-    let (_, rows) = PAGE.split_once(header).ok_or("no table with the header")?;
+/// The rows of the table of `page` with the header `header`, each split into
+/// its cells, without the code marks around a cell.
+fn table<'p>(page: &'p str, header: &str) -> Checked<Vec<Vec<&'p str>>> {
+    let (_, rows) = page.split_once(header).ok_or("no table with the header")?;
     let rows = rows.trim_start_matches('\n').lines().skip(1);
     Ok(rows
         .map_while(|row| row.strip_prefix("| ")?.strip_suffix(" |"))
@@ -423,9 +420,13 @@ fn table(header: &str) -> Checked<Vec<Vec<&'static str>>> {
 
 #[test]
 fn the_tables_of_the_documentation_are_what_the_reader_reads() -> Checked {
-    let lines = table("| Line | Fields | Shown as | Checked by |")?;
-    let items = table("| Item | Shown | Checked by |")?;
-    let kinds = table("| Kind | Value | Read back from | Checked by |")?;
+    let page = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/features/math/formula-conversion.md"),
+    )?;
+    let lines = table(&page, "| Line | Fields | Shown as | Checked by |")?;
+    let items = table(&page, "| Item | Shown | Checked by |")?;
+    let kinds = table(&page, "| Kind | Value | Read back from | Checked by |")?;
 
     let read = KINDS.map(|(written, _)| {
         let fields: Vec<&str> = written.split('\t').collect();
@@ -454,12 +455,13 @@ fn the_tables_of_the_documentation_are_what_the_reader_reads() -> Checked {
         .filter(|(_, start)| *start != "view and copy only");
     assert_eq!((named.len(), readable.count()), (23, 7));
 
+    let tests = include_str!("output_lines.rs");
     for row in lines.iter().chain(&items).chain(&kinds) {
         let checked = row.last().ok_or("an empty row")?;
         let name = checked
             .strip_prefix("output_lines.rs`: `")
             .ok_or_else(|| format!("no test of this file: {row:?}"))?;
-        assert!(TESTS.contains(&format!("#[test]\nfn {name}()")), "{name}");
+        assert!(tests.contains(&format!("#[test]\nfn {name}()")), "{name}");
     }
     Ok(())
 }
