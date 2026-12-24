@@ -298,13 +298,14 @@ takes the kind and the text; `read_back` takes the text of an expression.
 The kind decides, not the text. A copy of a value can be inserted into the line
 you are editing when its kind is read from `input`: `term`, `function-value`,
 `real-algebraic` and `complex-algebraic`. A set, a number field and an element
-of one are read back too, but their text is no expression, so a copy does not
-go into that line. kalyx 0.2.0 reads a set as the input and as an operand of
-its operations on sets, and a number field as an operand; none of its
-operations reads an element in the form in which it writes one. A factorization
-is never read back although its text could be read as an expression. Only the
-text of the value is read back: a condition or an assumption of the value does
-not come along.
+of one are read back too, but a copy of one does not go into that line: kalyx
+does not read it as an expression, although the line would take `Iio(0)` as the
+call of a function that it does not know. kalyx 0.2.0 reads a set as the input
+and as an operand of its operations on sets, and a number field as an operand;
+none of its operations reads an element in the form in which it writes one. A
+factorization is never read back although its text could be read as an
+expression. Only the text of the value is read back: a condition or an
+assumption of the value does not come along.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text

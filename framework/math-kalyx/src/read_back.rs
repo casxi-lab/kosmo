@@ -70,9 +70,11 @@ pub fn read_back(display_text: &str) -> Result<Snapshot, NotReusable> {
 ///
 /// The snapshot is complete from the start symbol of the kind, and
 /// [`convert_from`](crate::convert_from) with the same start symbol gives
-/// the display text again. The text of a set, of a number field and of an
-/// element of one is no expression, so it does not go into a line of
-/// expression input: [`ValueKind::is_input`] says whether a value does.
+/// the display text again. kalyx does not read a set, a number field or an
+/// element of one as an expression, so a copy of one does not go into a line
+/// of expression input, also when that line would take its text as the call
+/// of a function that it does not know: [`ValueKind::is_input`] says whether
+/// a value goes there.
 ///
 /// ```
 /// use kosmo_math_kalyx::{NotReusable, convert_from, read_back_as};

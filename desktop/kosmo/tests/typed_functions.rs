@@ -135,14 +135,18 @@ fn an_error_in_an_operand_is_placed_in_its_line() -> Checked {
 #[test]
 fn at_takes_a_quotient_of_polynomials_and_a_rational_number() -> Checked {
     let (output, _) = run_on(
-        b":at x sin(x); 1\n:at x x^2; sqrt(2)\n:subs sin(x); x = y\n:subs x+1; x = sqrt(2)\n",
+        b":at x sin(x); 1\n:at x x^2; sqrt(2)\n:subs sin(x); x = y\n:subs x+1; x = sqrt(2)\n\
+          :at x x+y; 1\n:at x x^2; y\n:at x sqrt(4)*x; 3\n",
     )?;
     assert_eq!(
         output,
         "error (source 6, settings 0): NotPolynomial on the whole line\n\
          error (source 10, settings 0): NotPolynomial on the whole line of operand 1\n\
          value (source 17, settings 0): sin(y)\n\
-         value (source 21, settings 0): 1 + sqrt(2)\n"
+         value (source 21, settings 0): 1 + sqrt(2)\n\
+         error (source 25, settings 0): UnknownSymbol on the whole line\n\
+         error (source 29, settings 0): UnknownSymbol on the whole line of operand 1\n\
+         value (source 39, settings 0): 6\n"
     );
     Ok(())
 }

@@ -105,9 +105,13 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   so it is in no expression; in a line without operands it is a character
   that the expression cannot hold.
 - `:at` reads its expression as a quotient of polynomials in the variable with
-  rational coefficients. A function in it, as in `:at x sin(x); 1`, and a
-  value that is not rational, as in `:at x x^2; sqrt(2)`, give the error
-  `NotPolynomial`. `:subs` takes both: `:subs sin(x); x = y` gives `sin(y)`.
+  rational coefficients, and its value as a rational number. `sqrt(4)*x` is
+  `2*x`, but a function that stays in the expression, as in `:at x sin(x); 1`,
+  and a number that is not rational in either of them, such as `pi` or as in
+  `:at x x^2; sqrt(2)`, give the error `NotPolynomial`. Another variable in the
+  expression, as in `:at x x+y; 1`, and any variable in the value give
+  `UnknownSymbol`. `:subs` takes all of these: `:subs sin(x); x = y` gives
+  `sin(y)`.
 - `:history` and `:quit` take nothing after them, not even a space.
 - A command word that is not in the table writes
   `input error: UnknownCommand`, and a command whose fields do not fit it,
@@ -414,10 +418,11 @@ that always reads 0, so no test sleeps or reads the wall clock.
    expression is submitted as an evaluation with an empty variable,
    `:expand` and `:diff` with their operation and variable and only the
    expression entered, `:simplify`, `:subs` and `:at` with their operation and
-   operands, of which `:at` takes only a quotient of polynomials and a rational
-   number, `:history` lists the entries with their lines and
+   operands, `:history` lists the entries with their lines and
    results and changes neither the current line nor its source version, and
-   `:quit` ends the terminal. Tests: `tests/terminal.rs`:
+   `:quit` ends the terminal. The expression of `:at` is a quotient of
+   polynomials in its variable and its value a rational number. Tests:
+   `tests/terminal.rs`:
    `an_expression_line_is_submitted_as_eval`,
    `expand_submits_its_expression_in_its_variable`,
    `diff_differentiates_in_the_variable_it_names`,
