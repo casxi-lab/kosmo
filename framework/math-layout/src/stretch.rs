@@ -165,7 +165,7 @@ impl Engine<'_> {
     /// not matter: these signs have no other glyphs there.
     pub(crate) fn tall(&mut self, c: char, size: i32, need: i64) -> Tall {
         let units = self.units(0);
-        let own = self.metrics.glyph(c, 0);
+        let own = self.glyph(c, 0);
         let reach = self.edges(own, size);
         // Whether the sign itself is at least `height` design units high.
         let is_own = |height: i64| {
@@ -265,7 +265,7 @@ impl Engine<'_> {
                 })
             }
             Tall::Stack { stack, .. } => {
-                let from = self.pieces.len();
+                let from = self.lists.pieces.len();
                 let mut width = 0;
                 for (index, piece) in stack.pieces.iter().enumerate() {
                     let glyph = piece.glyph;
@@ -283,7 +283,7 @@ impl Engine<'_> {
                     } else {
                         cut(piece)
                     };
-                    self.pieces.push(PlacedPiece {
+                    self.lists.pieces.push(PlacedPiece {
                         glyph,
                         rise: bound(rise + baseline),
                         top: bound(rise + top),
@@ -292,7 +292,7 @@ impl Engine<'_> {
                     let advance = self.metrics.advance(glyph).into();
                     width = fx(advance, size, self.units(glyph.font)).max(width);
                 }
-                let pieces = (from, self.pieces.len());
+                let pieces = (from, self.lists.pieces.len());
                 self.draw(Drawn::Stack { pieces, left })?;
                 Ok(Shape {
                     width,
