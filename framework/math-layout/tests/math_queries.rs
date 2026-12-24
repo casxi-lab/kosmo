@@ -18,7 +18,7 @@ use std::thread;
 
 use font::Font;
 use kosmo_math_layout::{MAX_DEPTH, MathBoxes, MathSizes, TooLarge, layout};
-use kosmo_math_model::presentation::{Node, NodeKind, Operator, PresentationTree, Symbol};
+use kosmo_math_model::presentation::{Node, NodeKind, Operator, PresentationTree, Symbol, Table};
 use kosmo_math_model::{Fragment, HoleKind, NodeId, Origin, Position};
 use kosmo_types::{Fx, Point, Rect};
 use trees::{Binary, Expr, Written, binary, negate, up_to, write};
@@ -445,6 +445,9 @@ fn a_cursor_is_in_the_middle_of_the_space_between_two_nodes() {
     // Inside a token it is between two characters.
     let tokens = vec![Expr::Token("37"), plus(), Expr::Token("ln")];
     assert_eq!(lefts(tokens, 5), some(&[0, 560, 1231, 2053, 2684, 3204]));
+    // The B is 620 wide and the x 520.
+    let tokens = vec![Expr::Token("Bx"), plus(), Expr::Token("xB")];
+    assert_eq!(lefts(tokens, 5), some(&[0, 620, 1251, 2073, 2704, 3324]));
     // Beside a hole it is before the hole and not in the middle.
     let operand = vec![Expr::One, plus(), missing(HoleKind::MissingOperand)];
     assert_eq!(lefts(operand, 2), some(&[0, 671, 1604]));
@@ -462,53 +465,125 @@ fn a_cursor_is_in_the_middle_of_the_space_between_two_nodes() {
 
 #[test]
 fn a_cursor_after_a_root_is_apart_from_one_at_the_end_of_its_radicand() {
-    let set = |expr: &Expr| case(expr).boxes;
+    let of = |expr: &Expr| case(expr).boxes;
     // The sign is 500 wide and the 1 is 560; 1/18 em is 56.
-    let one = set(&root(Expr::One));
-    assert_eq!(lefts(&one, 2, 1), [500, 1060].map(Some));
-    assert_eq!(lefts(&one, 0, 1), [0, 1116].map(Some));
+    let digit = of(&root(Expr::One));
+    assert_eq!(lefts(&digit, 2, 1), [500, 1060].map(Some));
+    assert_eq!(lefts(&digit, 0, 1), [0, 1116].map(Some));
     // The formula is as wide as this cursor needs it.
-    assert_eq!(one.size().width().units(), 1116);
+    assert_eq!(digit.size().width().units(), 1116);
     // The x ends at 1040 and the root, after its lean, at 1070. Typed spaces
     // take nothing, so the cursors around them are where the first one is.
     let spaces = Expr::Line(vec![root(Expr::X), Expr::Spaces(2)]);
-    let x = set(&spaces);
-    assert_eq!(lefts(&x, 2, 1), [500, 1040].map(Some));
-    assert_eq!(lefts(&x, 0, 3), [0, 1096, 1096, 1096].map(Some));
+    let letter = of(&spaces);
+    assert_eq!(lefts(&letter, 2, 1), [500, 1040].map(Some));
+    assert_eq!(lefts(&letter, 0, 3), [0, 1096, 1096, 1096].map(Some));
     // Where more space follows, the middle of that is far enough.
     let sum = Expr::Line(vec![root(Expr::X), Expr::Sign(Symbol::Plus), Expr::One]);
-    assert_eq!(lefts(&set(&sum), 0, 3), [0, 1181, 2003, 2674].map(Some));
+    assert_eq!(lefts(&of(&sum), 0, 3), [0, 1181, 2003, 2674].map(Some));
+    // A multiplication sign that is not drawn takes nothing either.
+    let times = shown(
+        NodeKind::Operator(Operator::infix(Symbol::InvisibleTimes)),
+        1..2,
+    );
+    let inside = made(NodeKind::SquareRoot(x(items(2, 0..1))), template(1));
+    let nodes = vec![inside, times, x(items(0, 2..3))];
+    let product = set(&shown(NodeKind::Row(nodes), 0..3), Font::default());
+    assert_eq!(lefts(&product, 0, 3), [0, 1096, 1096, 1610].map(Some));
+    // In an exponent it is less: the 1 ends at 910 + 406, and 39 are 1/18 of
+    // the 700 there.
+    let power = of(&binary(Binary::Power, &Expr::One, &root(Expr::One)));
+    assert_eq!(lefts(&power, 2, 1), [560, 1355].map(Some));
+    assert_eq!(lefts(&power, 4, 1), [910, 1316].map(Some));
     // Each root around another one adds its own.
-    let two = set(&root(root(Expr::X)));
+    let two = of(&root(root(Expr::X)));
     assert_eq!(lefts(&two, 4, 1), [1060, 1600].map(Some));
     assert_eq!(lefts(&two, 2, 1), [560, 1656].map(Some));
     assert_eq!(lefts(&two, 0, 1), [0, 1712].map(Some));
 }
 
-/// The node of `kind` that shows the items `range` of a line of text.
+fn made(kind: NodeKind, origin: Origin) -> Node {
+    Node::new(kind, origin).unwrap()
+}
+
+/// The node of `kind` that shows the items `range` of the block 0, which can
+/// be a line of text.
 fn shown(kind: NodeKind, range: core::ops::Range<usize>) -> Node {
-    Node::new(kind, items(0, range)).unwrap()
+    made(kind, items(0, range))
+}
+
+fn template(id: u64) -> Origin {
+    Origin::Template(NodeId::new(id))
+}
+
+fn one(origin: Origin) -> Node {
+    made(NodeKind::Number("1".into()), origin)
+}
+
+fn x(origin: Origin) -> Node {
+    made(NodeKind::Identifier("x".into()), origin)
+}
+
+fn plus(range: core::ops::Range<usize>) -> Node {
+    shown(NodeKind::Operator(Operator::infix(Symbol::Plus)), range)
+}
+
+/// `1/x` as the template `id`, with the two blocks after it.
+fn half_x(id: u64) -> Node {
+    let kind = NodeKind::Fraction {
+        numerator: one(items(id + 1, 0..1)),
+        denominator: x(items(id + 2, 0..1)),
+    };
+    made(kind, template(id))
+}
+
+/// `nodes` between bars or brackets that have no source.
+fn between([left, right]: [Operator; 2], nodes: Vec<Node>) -> NodeKind {
+    let side = |sign| made(NodeKind::Operator(sign), Origin::Frame);
+    let inside = nodes.into_iter();
+    NodeKind::Row(
+        [side(left)]
+            .into_iter()
+            .chain(inside)
+            .chain([side(right)])
+            .collect(),
+    )
+}
+
+fn brackets() -> [Operator; 2] {
+    [
+        Operator::opening(Symbol::LeftBracket),
+        Operator::closing(Symbol::RightBracket),
+    ]
+}
+
+fn bars() -> [Operator; 2] {
+    [
+        Operator::opening(Symbol::Bar),
+        Operator::closing(Symbol::Bar),
+    ]
 }
 
 /// `1/2+x`, read from a line of text.
 fn half_plus_x() -> Node {
+    let nodes = vec![half_text(), plus(3..4), x(items(0, 4..5))];
+    shown(NodeKind::Row(nodes), 0..5)
+}
+
+/// `1/2`, read from a line of text.
+fn half_text() -> Node {
     let half = NodeKind::Fraction {
-        numerator: shown(NodeKind::Number("1".into()), 0..1),
+        numerator: one(items(0, 0..1)),
         denominator: shown(NodeKind::Number("2".into()), 2..3),
     };
-    let nodes = vec![
-        shown(half, 0..3),
-        shown(NodeKind::Operator(Operator::infix(Symbol::Plus)), 3..4),
-        shown(NodeKind::Identifier("x".into()), 4..5),
-    ];
-    shown(NodeKind::Row(nodes), 0..5)
+    shown(half, 0..3)
 }
 
 #[test]
 fn a_line_of_text_has_no_cursor_between_characters_that_are_not_drawn() {
-    // `sqrt(1)`: the first six characters and the last one are the sign.
-    let one = shown(NodeKind::Number("1".into()), 5..6);
-    let boxes = set(&shown(NodeKind::SquareRoot(one), 0..7), Font::default());
+    // `sqrt(1)`: the first five characters and the last one are the sign.
+    let kind = NodeKind::SquareRoot(one(items(0, 5..6)));
+    let boxes = set(&shown(kind, 0..7), Font::default());
     let ends = [500, 1060, 1116].map(Some);
     let expected = [&[Some(0), None, None, None, None][..], &ends].concat();
     assert_eq!(lefts(&boxes, 0, 7), expected);
@@ -524,6 +599,97 @@ fn a_line_of_text_has_no_cursor_between_characters_that_are_not_drawn() {
     assert_eq!(lefts(&boxes, 0, 5), expected);
     let height = |index| edges(boxes.caret(at(NodeId::new(0), index)).unwrap())[1];
     assert_eq!([0, 1, 2, 3].map(height), [704, 0, 1408, 704]);
+    // At the end of `1/` the cursor stands at the hole and not behind the
+    // fraction.
+    let half = NodeKind::Fraction {
+        numerator: one(items(0, 0..1)),
+        denominator: shown(NodeKind::Hole(HoleKind::MissingOperand), 2..2),
+    };
+    let boxes = set(&shown(half, 0..2), Font::default());
+    assert_eq!(lefts(&boxes, 0, 2), [0, 705, 120].map(Some));
+    // `x^sqrt(2)` ends 45 behind its exponent, and not 56 behind the 2, which
+    // the cursor after the root is.
+    let exponent = NodeKind::SquareRoot(shown(NodeKind::Number("2".into()), 7..8));
+    let power = NodeKind::Superscript {
+        base: x(items(0, 0..1)),
+        exponent: shown(exponent, 2..9),
+    };
+    let boxes = set(&shown(power, 0..9), Font::default());
+    let ends = [Some(920), Some(1326), Some(1371)];
+    let expected = [&[0, 540, 570].map(Some)[..], &[None; 4], &ends].concat();
+    assert_eq!(lefts(&boxes, 0, 9), expected);
+    // In `x²` the place before the exponent is on the line of the x.
+    let square = NodeKind::Superscript {
+        base: x(items(0, 0..1)),
+        exponent: shown(NodeKind::Number("2".into()), 1..2),
+    };
+    let boxes = set(&shown(square, 0..2), Font::default());
+    assert_eq!(lefts(&boxes, 0, 2), [0, 540, 1021].map(Some));
+}
+
+#[test]
+fn a_node_without_a_source_does_not_hide_where_the_others_are() {
+    let lefts_of = |root: &Node, count| lefts(&set(root, Font::default()), 0, count);
+    // The fraction is the item after those in the row, and after the base of
+    // a superscript whose exponent has no source.
+    let row = made(
+        NodeKind::Row(vec![x(items(0, 0..1)), plus(1..2)]),
+        Origin::Frame,
+    );
+    let sum = shown(NodeKind::Row(vec![row, half_x(1)]), 0..3);
+    assert_eq!(lefts_of(&sum, 3), [0, 666, 1503, 2424].map(Some));
+    let two = || made(NodeKind::Number("2".into()), Origin::Frame);
+    let square = NodeKind::Superscript {
+        base: x(items(0, 0..1)),
+        exponent: two(),
+    };
+    let square = made(square, Origin::Frame);
+    let product = shown(NodeKind::Row(vec![square, half_x(1)]), 0..2);
+    assert_eq!(lefts_of(&product, 2), [0, 780, 1831].map(Some));
+    // A hole without a source is no place, nor is a text of no items.
+    let hole = made(NodeKind::Hole(HoleKind::MissingOperator), Origin::Frame);
+    let nodes = vec![one(items(0, 0..1)), hole, x(items(0, 1..2))];
+    let holed = shown(NodeKind::Row(nodes), 0..2);
+    assert_eq!(lefts_of(&holed, 2), [0, 696, 1372].map(Some));
+    let empty = shown(NodeKind::Text(String::new()), 1..1);
+    let nodes = vec![x(items(0, 0..1)), empty, plus(1..2), one(items(0, 2..3))];
+    let sum = shown(NodeKind::Row(nodes), 0..3);
+    assert_eq!(lefts_of(&sum, 3), [0, 666, 1503, 2174].map(Some));
+    // Brackets that are only added are selected with what is around them.
+    let bracketed = made(between(brackets(), vec![x(items(0, 2..3))]), Origin::Frame);
+    let nodes = vec![one(items(0, 0..1)), plus(1..2), bracketed];
+    let boxes = set(&shown(NodeKind::Row(nodes), 0..3), Font::default());
+    assert_eq!(lefts(&boxes, 0, 3), [0, 671, 1663, 2854].map(Some));
+    let last = Fragment::new(NodeId::new(0), 2..3).unwrap();
+    let selected: Vec<_> = boxes.selection(last).into_iter().map(edges).collect();
+    assert_eq!(selected, [[1663, 0, 2854, 1000]]);
+    // An error mark changes neither the places nor the line.
+    let inside = shown(NodeKind::Row(vec![plus(1..2), x(items(0, 2..3))]), 1..3);
+    let marked = made(NodeKind::ErrorMark(inside), Origin::Frame);
+    let nodes = vec![one(items(0, 0..1)), marked];
+    let boxes = set(&shown(NodeKind::Row(nodes), 0..3), Font::default());
+    assert_eq!(lefts(&boxes, 0, 3), [0, 671, 1493, 2144].map(Some));
+    let first = Fragment::new(NodeId::new(0), 0..2).unwrap();
+    let selected: Vec<_> = boxes.selection(first).into_iter().map(edges).collect();
+    assert_eq!(selected, [[0, 0, 1493, 1000]]);
+}
+
+#[test]
+fn a_template_that_no_block_shows_has_no_place() {
+    // Between the bars stands a template instead of the row of a block.
+    let bare = made(between(bars(), vec![half_x(3)]), template(1));
+    let boxes = set(&shown(NodeKind::Row(vec![bare]), 0..1), Font::default());
+    assert_eq!(lefts(&boxes, 0, 1), [0, 1330].map(Some));
+    assert_eq!(
+        [0, 1].map(|index| moves(&boxes, (0, index))),
+        [[None; 2]; 2]
+    );
+    assert_eq!(moves(&boxes, (4, 0)), [None, Some((5, 0))]);
+    // Here it follows the only node of the block 2.
+    let nodes = vec![x(items(2, 0..1)), half_x(3)];
+    let beside = made(between(bars(), nodes), template(1));
+    let boxes = set(&shown(NodeKind::Row(vec![beside]), 0..1), Font::default());
+    assert_eq!(lefts(&boxes, 2, 2), [Some(260), Some(800), None]);
 }
 
 #[test]
@@ -547,6 +713,22 @@ fn a_selection_has_a_rectangle_for_each_line() {
     // The `/` alone is drawn nowhere, and another block is not there.
     assert_eq!(select(&boxes, 0, 1..2), [[0; 4]; 0]);
     assert_eq!(select(&boxes, 1, 0..5), [[0; 4]; 0]);
+    // `1+sqrt(1)` without the 1 and the last bracket: the rest of the root is
+    // drawn, but not by a node of its own.
+    let nodes = vec![
+        one(items(0, 0..1)),
+        plus(1..2),
+        shown(NodeKind::SquareRoot(one(items(0, 7..8))), 2..9),
+    ];
+    let boxes = set(&shown(NodeKind::Row(nodes), 0..9), Font::default());
+    assert_eq!(select(&boxes, 0, 0..4), [[0, 241, 1382, 1241]]);
+    // The rectangle is as high as the highest of the nodes, wherever it is.
+    let half = binary(Binary::Divide, &Expr::One, &Expr::X);
+    let sign = || Expr::Sign(Symbol::Plus);
+    let sum = Expr::Line(vec![Expr::X, sign(), half, sign(), Expr::X]);
+    let sum = case(&sum).boxes;
+    assert_eq!(select(&sum, 0, 0..3), [[0, 50, 2535, 2158]]);
+    assert_eq!(select(&sum, 0, 2..4), [[1503, 50, 3357, 2158]]);
     // From inside the 37 to inside the ln.
     let plus = Expr::Sign(Symbol::Plus);
     let tokens = Expr::Line(vec![Expr::Token("37"), plus, Expr::Token("ln")]);
@@ -556,6 +738,31 @@ fn a_selection_has_a_rectangle_for_each_line() {
     let power = case(&binary(Binary::Power, &Expr::X, &Expr::One)).boxes;
     assert_eq!(select(&power, 0, 1..2), [[540, 28, 1021, 1159]]);
     assert_eq!(select(&power, 0, 0..1), [[0, 159, 540, 1159]]);
+    // Both scripts of an x without it.
+    let boxes = set(&x_with(Some(2), Some(3)), Font::default());
+    assert_eq!(select(&boxes, 0, 1..2), [[540, 28, 1021, 1293]]);
+}
+
+/// The x with the 1 of the block `below` as its subscript and that of the
+/// block `above` as its superscript, a template in the block 0.
+fn x_with(below: Option<u64>, above: Option<u64>) -> Node {
+    let (base, one) = (x(items(0, 0..1)), |block| one(items(block, 0..1)));
+    let kind = match (below, above) {
+        (Some(below), Some(above)) => NodeKind::SubSuperscript {
+            base,
+            subscript: one(below),
+            exponent: one(above),
+        },
+        (Some(below), None) => NodeKind::Subscript {
+            base,
+            subscript: one(below),
+        },
+        (_, above) => NodeKind::Superscript {
+            base,
+            exponent: above.map_or_else(|| x(Origin::Frame), one),
+        },
+    };
+    shown(NodeKind::Row(vec![made(kind, template(1))]), 0..2)
 }
 
 /// Where the cursor goes from the position `from`, up and down.
@@ -586,6 +793,16 @@ fn up_and_down_enter_what_is_beside_the_cursor() {
     assert_eq!(moves(&power, (0, 2)), [Some((2, 1)), None]);
     assert_eq!(moves(&power, (2, 0)), [None, Some((0, 1))]);
     assert_eq!(moves(&power, (2, 1)), [None, Some((0, 2))]);
+    // So is a subscript, and with both the one goes to the other first.
+    let below = set(&x_with(Some(2), None), Font::default());
+    assert_eq!(lefts(&below, 0, 2), [0, 540, 991].map(Some));
+    assert_eq!(moves(&below, (0, 1)), [None, Some((2, 0))]);
+    assert_eq!(moves(&below, (0, 2)), [None, Some((2, 1))]);
+    assert_eq!(moves(&below, (2, 1)), [Some((0, 2)), None]);
+    let both = set(&x_with(Some(2), Some(3)), Font::default());
+    assert_eq!(moves(&both, (0, 1)), [Some((3, 0)), Some((2, 0))]);
+    assert_eq!(moves(&both, (0, 2)), [Some((3, 1)), Some((2, 1))]);
+    assert_eq!(moves(&both, (2, 0)), [Some((3, 0)), None]);
     // Bars and brackets are no line of their own, a radicand is one on the
     // same height, and a degree is above the root but not its radicand.
     let bars = case(&Expr::Absolute(Box::new(half.clone()))).boxes;
@@ -619,6 +836,47 @@ fn up_and_down_leave_a_slot_to_the_next_line_around_it() {
     assert_eq!(moves(&table, (2, 1)), [None, Some((4, 1))]);
     assert_eq!(moves(&table, (3, 0)), [None, Some((4, 1))]);
     assert_eq!(moves(&table, (4, 1)), [Some((2, 1)), None]);
+    // Of several rows the closest one is next. A table is entered from its own
+    // sides and not from before the x that it follows.
+    let cells = [2, 3, 4].map(|block| one(items(block, 0..1)));
+    let column = Table::new(1, cells.to_vec()).unwrap();
+    let column = made(NodeKind::Table(column), template(1));
+    let nodes = vec![x(items(0, 0..1)), column];
+    let table = set(&shown(NodeKind::Row(nodes), 0..2), Font::default());
+    assert_eq!(moves(&table, (0, 0)), [None; 2]);
+    assert_eq!(moves(&table, (0, 1)), [Some((2, 0)), Some((3, 0))]);
+    assert_eq!(moves(&table, (4, 0)), [Some((3, 0)), None]);
+    assert_eq!(moves(&table, (3, 0)), [Some((2, 0)), Some((4, 0))]);
+    assert_eq!(moves(&table, (2, 0)), [None, Some((3, 0))]);
+}
+
+#[test]
+fn a_place_at_the_end_of_several_nodes_is_beside_the_outermost() {
+    // The last condition ends where the list does, on the line of the list.
+    let last = NodeKind::Fraction {
+        numerator: one(items(0, 1..2)),
+        denominator: shown(NodeKind::Number("2".into()), 2..3),
+    };
+    let conditions = vec![x(items(0, 0..1)), shown(last, 1..3)];
+    let list = set(
+        &shown(NodeKind::ConditionList(conditions), 0..3),
+        Font::default(),
+    );
+    assert_eq!(moves(&list, (0, 3)), [None; 2]);
+    // So does a base with its superscript, which has no place here.
+    let square = NodeKind::Superscript {
+        base: half_text(),
+        exponent: made(NodeKind::Number("2".into()), Origin::Frame),
+    };
+    let square = set(&shown(square, 0..3), Font::default());
+    assert_eq!(lefts(&square, 0, 3), [0, 680, 120, 1251].map(Some));
+    assert_eq!(moves(&square, (0, 3)), [None; 2]);
+    // Brackets that are only added belong to the base that they are around.
+    let half = binary(Binary::Divide, &Expr::One, &Expr::X);
+    let power = binary(Binary::Power, &half, &Expr::X);
+    let sum = case(&binary(Binary::Plus, &Expr::One, &power)).boxes;
+    let expected = [0, 671, 1493, 3294, 3752].map(Some);
+    assert_eq!(lefts(&sum, 0, 4), expected);
 }
 
 #[test]
@@ -669,13 +927,27 @@ fn every_point_leads_to_the_closest_cursor() {
     assert_eq!(corners.map(|(x, y)| hit(&half, x, y)), [(2, 0), (2, 1)]);
     let corners = [(i32::MIN, i32::MAX), (i32::MAX, i32::MAX)];
     assert_eq!(corners.map(|(x, y)| hit(&half, x, y)), [(3, 0), (3, 1)]);
+    // The closest one is the one with the shortest line to the point, and of
+    // two on whose height it is, the one with the closer middle.
+    let closest = [(250, 1200), (900, 1900), (0, 700), (100, 900)];
+    let expected = [(2, 0), (0, 1), (0, 0), (2, 0)];
+    assert_eq!(closest.map(|(x, y)| hit(&half, x, y)), expected);
+    // Between two characters of a token it is as anywhere.
+    let digits = case(&Expr::Token("123")).boxes;
+    let found = [280, 281, 840, 841].map(|x| hit(&digits, x, 500).1);
+    assert_eq!(found, [0, 1, 1, 2]);
     // Two typed spaces take nothing: the cursors stand on each other, and the
     // first one is found.
     let spaces = case(&Expr::Line(vec![Expr::One, Expr::Spaces(2)])).boxes;
     assert_eq!(hit(&spaces, 1000, 0), (0, 1));
+    // The three places between four of them are at 671, the next at 726.
+    let sign = Expr::Sign(Symbol::Plus);
+    let spaces = vec![Expr::One, Expr::Spaces(4), sign, Expr::X];
+    let spaces = case(&Expr::Line(spaces)).boxes;
+    let found = [660, 672, 698, 699].map(|x| hit(&spaces, x, 0).1);
+    assert_eq!(found, [2, 2, 2, 5]);
     // A formula without a source has no position.
-    let one = Node::new(NodeKind::Number("1".into()), Origin::Frame).unwrap();
-    let boxes = set(&one, Font::default());
+    let boxes = set(&one(Origin::Frame), Font::default());
     assert_eq!(hit(&boxes, 100, 100), (0, 0));
     assert_eq!(boxes.caret(at(NodeId::new(0), 0)), None);
     assert_eq!(boxes.origin_at(point(100, 100)), None);

@@ -42,7 +42,7 @@ struct Around {
     /// The first hole at the place.
     hole: Option<usize>,
     /// Where the radicand ends when a root is before the place, with nothing
-    /// but typed spaces between them.
+    /// that is drawn between them.
     radicand: Option<Position>,
 }
 
@@ -121,17 +121,15 @@ impl Finder<'_> {
         let (stop, around) = &mut self.places[number];
         if is_hole {
             around.hole.get_or_insert(index);
-            return;
-        }
-        if stop.line == line {
+        } else if stop.line == line {
             around.after.get_or_insert(index);
-            if let Some(entered) = entered {
-                stop.beside[1].get_or_insert(entered);
+            if entered.is_some() {
+                stop.beside[1] = entered;
             }
         }
         if is_token && covers > 1 {
             let around = Around {
-                radicand: self.after_spaces(index, start),
+                radicand: self.root_before(index, start),
                 ..Around::default()
             };
             let stop = Stop {
@@ -150,13 +148,12 @@ impl Finder<'_> {
         let own = &self.boxes[index];
         let (parent, line) = (own.cell.parent, own.line);
         let (kind, origin) = (own.cell.node.kind(), own.cell.node.origin());
-        let goes_on = is_line(kind) || is_script(kind);
         let end = match origin {
             Origin::Fragment(items) => Some(position(items.block(), items.end())),
             Origin::Template(_) if is_script(kind) => self.next[index].map(following),
             Origin::Template(_) => self.starts[index].map(following),
-            Origin::Frame if goes_on => self.next[index],
-            Origin::Frame => self.starts[index],
+            Origin::Frame if is_line(kind) || is_script(kind) => self.next[index],
+            Origin::Frame => None,
         };
         let end_inside = self.next[index].filter(|_| is_root(kind));
         let entered = holder(self.boxes, index);
@@ -170,7 +167,7 @@ impl Finder<'_> {
         self.boxes[index].items = items;
         let covered = items.filter(|items| !items.is_empty());
         if let (Some(start), Some(end), Some(_)) = (start, end, covered) {
-            let radicand = end_inside.or_else(|| self.after_spaces(index, start));
+            let radicand = end_inside.or_else(|| self.root_before(index, start));
             let number = self.place(end, line);
             let (stop, around) = &mut self.places[number];
             // A cursor beside a hole stands before the hole.
@@ -197,7 +194,7 @@ impl Finder<'_> {
         if is_script(kind) && index == parent + 1 {
             self.next[parent] = Some(end);
             if let Some(number) = self.known.get(&(end.block, end.index)) {
-                self.places[*number].0.beside[1].get_or_insert(parent);
+                self.places[*number].0.beside[1] = Some(parent);
             }
         } else if is_root(kind) || is_line(kind) && !is_shape(around) {
             self.next[parent] = Some(end);
@@ -221,11 +218,10 @@ impl Finder<'_> {
         })
     }
 
-    /// Where the radicand of the root before the node `index` ends, when the
-    /// node is typed spaces that start at `start`.
-    fn after_spaces(&self, index: usize, start: Position) -> Option<Position> {
-        let cell = &self.boxes[index].cell;
-        if !cell.shape.blank || !matches!(cell.node.kind(), NodeKind::Text(_)) {
+    /// Where the radicand of the root before the node `index` ends, when
+    /// nothing is drawn of the node, which starts at `start`.
+    fn root_before(&self, index: usize, start: Position) -> Option<Position> {
+        if !self.boxes[index].cell.shape.blank {
             return None;
         }
         let number = self.known.get(&(start.block, start.index))?;
@@ -483,18 +479,16 @@ impl MathBoxes {
     /// [`Origin::Frame`]. A box is as wide as the node and as high as its ink.
     pub fn boxes_of(&self, origin: &Origin) -> Vec<Rect> {
         let mut found = Vec::new();
-        let mut has_node = false;
         for own in &self.boxes {
             let node = &own.cell.node;
             if *origin == Origin::Frame || node.origin() != *origin {
                 continue;
             }
             // A row and the one node in it can have the same origin, which
-            // then names the row.
-            if matches!(node.kind(), NodeKind::Hole(_)) || !has_node {
+            // then names the row. Holes at one place stand side by side.
+            if found.is_empty() || matches!(node.kind(), NodeKind::Hole(_)) {
                 found.push(own.outline());
             }
-            has_node |= !matches!(node.kind(), NodeKind::Hole(_));
         }
         found
     }
@@ -504,10 +498,8 @@ impl MathBoxes {
     /// source it is that of the node around it. `None` outside of the box of
     /// the whole formula.
     pub fn origin_at(&self, point: Point) -> Option<Origin> {
+        // The box of the formula holds all others.
         let holds = |own: &NodeBox| own.outline().contains(point) == Some(true);
-        if !self.boxes.first().is_some_and(holds) {
-            return None;
-        }
         let mut index = self.boxes.iter().rposition(holds)?;
         loop {
             let cell = &self.boxes[index].cell;
@@ -591,16 +583,16 @@ impl MathBoxes {
 
     /// The position closest to `x` on the lines that are the least far, as
     /// `far` tells of a line, and how far from `x` it is. Of two that are as
-    /// close it is the left one.
+    /// close it is the first, which is the left one.
     fn nearest(&self, x: i64, far: impl Fn(usize) -> Option<i32>) -> Option<(u64, Position)> {
         let found = self.stops.iter().filter_map(|stop| {
             let far = far(stop.line)?;
             let (at, own) = self.closest(stop, x);
-            Some(((far, x.abs_diff(own.into()), own), at))
+            Some(((far, x.abs_diff(own.into())), at))
         });
         found
             .min_by_key(|(key, _)| *key)
-            .map(|((_, away, _), at)| (away, at))
+            .map(|((_, away), at)| (away, at))
     }
 
     /// Whether `own` is a base with scripts that are a template, which covers
