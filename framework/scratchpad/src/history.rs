@@ -251,6 +251,25 @@ impl Entry {
         }
     }
 
+    /// The bytes that the entry counts in the limit of the history: its lines,
+    /// the input and the operands, as an undo step counts a line, which is 64
+    /// bytes, 16 more for each item and 64 more for each template; and the bytes
+    /// of the variable, of the output line of each result, and of the reason why
+    /// a back-computation gave no value.
+    pub fn bytes(&self) -> usize {
+        let operands = self.lines.operands().iter().map(|(_, line)| line.bytes());
+        let columns = [&self.exact, &self.approximate, &self.polar];
+        let results = columns
+            .into_iter()
+            .filter_map(|column| Some(column.outcome()?.bytes));
+        let tries = [&self.approximate_tries, &self.polar_tries];
+        let reasons = tries
+            .into_iter()
+            .filter_map(|tries| Some(tries.no_value.as_ref()?.bytes()));
+        let lines = self.input().bytes() + operands.sum::<usize>();
+        lines + self.variable.len() + results.chain(reasons).sum::<usize>()
+    }
+
     /// How its exact job ended, once the terminal state was delivered;
     /// `None` until then.
     pub const fn outcome(&self) -> Option<&Outcome> {
@@ -316,6 +335,8 @@ pub struct Outcome {
     stop: Option<StopReason>,
     internal_error: bool,
     item: Option<DisplayItem>,
+    /// The bytes of the output line, or 0 without one.
+    bytes: usize,
 }
 
 impl Outcome {
@@ -329,14 +350,13 @@ impl Outcome {
         versions: Versions,
     ) -> Outcome {
         let record = terminal.record();
+        let line = record.lines().first();
         Outcome {
             state: record.state(),
             stop: record.stop(),
             internal_error: record.internal_error(),
-            item: record
-                .lines()
-                .first()
-                .map(|line| lines.read_output_line(operation, line, versions)),
+            item: line.map(|line| lines.read_output_line(operation, line, versions)),
+            bytes: line.map_or(0, Vec::len),
         }
     }
 
@@ -387,7 +407,8 @@ pub struct Delivery {
     /// Where the terminal state went.
     pub destination: Destination,
     /// The entry of the job, for a back-computation the entry that it was
-    /// for, unless the terminal state was discarded.
+    /// for, unless the terminal state was discarded. The history evicts an old
+    /// entry at once whose own result takes it beyond its bytes.
     pub entry: Option<GroupId>,
 }
 

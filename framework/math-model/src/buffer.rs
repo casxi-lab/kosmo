@@ -623,7 +623,7 @@ impl EditState {
     /// The count follows from the content alone and not from what the state
     /// takes in memory, so the same edits drop the same steps everywhere.
     pub fn bytes(&self) -> usize {
-        64 + 16 * self.content.count() + 64 * self.content.count_templates()
+        self.content.bytes()
     }
 
     /// Whether nothing was selected in this state, no template came or went up
@@ -661,6 +661,12 @@ impl Snapshot {
     /// The items of the line, in which a template is one item.
     pub fn items(&self) -> &[Item] {
         self.content.root_items()
+    }
+
+    /// The bytes that the line counts as in the limit of a history, by the rule
+    /// of [`EditState::bytes`].
+    pub fn bytes(&self) -> usize {
+        self.content.bytes()
     }
 
     /// The items of the line with the slots of its templates, as

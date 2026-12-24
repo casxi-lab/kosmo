@@ -81,6 +81,15 @@ pub enum NoValue {
 }
 
 impl NoValue {
+    /// The bytes of the words that it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            NoValue::State(state) => state.len(),
+            NoValue::Error(kind) => kind.name().len(),
+            NoValue::Cancelled | NoValue::Failed | NoValue::NoExpression(_) => 0,
+        }
+    }
+
     /// Why `outcome` is not a value.
     pub(crate) fn of(outcome: &Outcome) -> NoValue {
         match outcome.item().map(|item| &item.content) {
