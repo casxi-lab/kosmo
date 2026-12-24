@@ -1686,9 +1686,10 @@ build turns them on. kosmo uses no coverage tools, neither
   and `desktop/` have a feature `call-probes` of another kind. The one of
   `kosmo-testkit` turns on nothing and compiles the probes of the crate's
   own entries. The one of `kosmo-math-layout`, a crate without probes, turns
-  on nothing either and compiles the counts of a layout, `MathBoxes::work`. The one of `kosmo-backend-headless`, a crate without probes,
-  turns on the `call-probes` of its dev-dependencies `kosmo-testkit` and
-  `kosmo-ui` for its test of call relations. The one of the facade
+  on nothing either and compiles the counts of a layout, `MathBoxes::work`.
+  The one of `kosmo-backend-headless`, a crate without probes, turns on the
+  `call-probes` of its dev-dependencies `kosmo-testkit` and `kosmo-ui` for
+  its test of call relations. The one of the facade
   `kosmo-sdk`, which has no probes either, turns on the `call-probes` of
   the framework crates with probes and its optional dependency on
   `kosmo-testkit`, which it then re-exports, so that the tests of
