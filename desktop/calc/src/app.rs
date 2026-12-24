@@ -10,12 +10,10 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
-use kosmo_sdk::kosmo_math_kalyx::{convert, read_back};
+use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_math_model::version::SourceVersion;
-use kosmo_sdk::kosmo_math_model::{
-    Completeness, Fragment, Items, Position, Start, Writing, linear_text,
-};
+use kosmo_sdk::kosmo_math_model::{Fragment, Items, Position, Start, Writing, linear_text};
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
 };
@@ -2015,7 +2013,8 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::Execute) => {
                 // The key shows where an unfinished line goes on; a line that is
                 // wrong stays as it is, because no hole is what is wrong with it.
-                if matches!(self.pad.line().completeness(), Completeness::Incomplete(_)) {
+                let converted = convert(&self.pad.line().snapshot());
+                if matches!(converted, Err(NotConverted::Incomplete(_))) {
                     self.pad.move_to_first_hole();
                 }
                 self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
