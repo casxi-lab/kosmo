@@ -218,7 +218,8 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   injected clock reading (`Out::time()`), and an edit that the line rejects
   changes nothing. Consecutive mergeable edits merge within 500 ms; losing
   window focus (`FocusOut`) or moving the cursor closes the active undo group,
-  but the key of a [disabled command](#disabled-commands) does not. Inserting,
+  but the key of a [disabled command](#disabled-commands) that moves nothing
+  does not. Inserting,
   deleting, undoing and redoing each increase the source version of the line by
   1 whenever content changes; moving the cursor does not.
 - Execute prepares the line with the operation, kosmo's [default
@@ -226,7 +227,9 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   submits it through the calculator's execution port, `Jobs`, which submits,
   cancels and polls jobs on the job layer and never waits for one. A line that
   is empty, incomplete or invalid is not submitted; the input line shows its
-  holes. Each accepted submission adds an entry to the history and commits
+  holes. In an incomplete line Execute moves the cursor to the first of them;
+  an invalid line stays as it is, because no hole is what is wrong with it.
+  Each accepted submission adds an entry to the history and commits
   (clears) the input line's local undo/redo stack while leaving history
   entries immutable; Execute does not wait for a running job, so several jobs
   can run at once.
@@ -391,7 +394,8 @@ line-mode contract.
 
 The menus, the command palette and the key of a command take one answer to
 whether it can run now. So a command that a menu or the palette shows disabled
-does nothing by its key either, and a command chosen in a menu or the palette
+does not run by its key either; the key of `Evaluate` only [shows the first
+hole](#keys) of an incomplete line. And a command chosen in a menu or the palette
 that was opened before the calculator changed is asked about again. In these
 cases a disabled command says why, on [a second line of its
 row](../framework/controls.md#menus-submenus-and-modal-dialogs):
@@ -808,7 +812,7 @@ subprocess startup and shutdown timeouts.
     refused; and in the pseudo-locale every name of a command, title of a menu
     and reason comes from the message catalog. Tests: `tests/palette.rs`:
     `a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled`,
-    `a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key`,
+    `a_disabled_command_says_why_in_both_lists_and_does_not_run_there_or_by_key`,
     `every_name_title_and_reason_comes_from_the_message_catalog`;
     `app::tests::clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothing`.
 24. An entry at the beginning, one in the middle and the last one of the context
@@ -839,3 +843,7 @@ subprocess startup and shutdown timeouts.
     `a_factorization_is_shown_as_a_product`,
     `a_value_is_shown_with_its_condition_on_a_line_of_its_own`,
     `an_error_of_an_operation_is_shown_with_its_explanation`.
+26. Execute submits no line that is not complete. It moves the cursor to the
+    first hole of an incomplete line, not to the nearest one, and leaves the
+    cursor of an invalid line where it is; neither line changes. Test:
+    `app::tests::execute_goes_to_the_first_hole_of_an_unfinished_line`.

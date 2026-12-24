@@ -30,16 +30,15 @@ draws. `tests/character_grids.rs` compares them.
 [templates](../../../../docs/features/math/two-dimensional-editing.md) at each
 place, written by hand before the code. The unit tests in `src/linear_text/`
 read the rows with the actions `display` and `convert`, and those with the action
-`read` that start from an empty line. Those in `src/buffer/templates/` read the
-rows with `type`, `insert`, `fragment`, `read`, `backspace`, `delete`, `left`,
-`right`, `home` and `end`. The other rows are for operations that are planned.
-Its columns:
+`read` that start from an empty line. Those in `src/buffer/templates/` read all
+rows but those with `display` and `convert`, and the arrow keys walk through the
+formula before the action of every row. Its columns:
 
 | Column | Content |
 | --- | --- |
 | `case` | The name of the row |
 | `before` | The formula with its cursor and its selection |
-| `action` | What is done: a key (`type /`, `backspace`, `delete`, `left`, `extend right`), an insertion (`insert fraction`, `fragment x+1`), reading a text into templates (`read 1/2`), or writing the formula (`display`, `convert`) |
+| `action` | What is done: a key or a command (`type /`, `backspace`, `delete`, `left`, `extend right`, `next hole`), an insertion (`insert fraction`, `fragment x+1`), reading a text into templates (`read 1/2`), or writing the formula (`display`, `convert`) |
 | `after` | The formula afterwards, or its text; `-` when there is no text |
 | `outcome` | `edit` when the content changes, `move` when only the cursor or the selection does, `none` when nothing does, `rejected` when the edit is rejected or the formula is not converted, and `text` for a text |
 
