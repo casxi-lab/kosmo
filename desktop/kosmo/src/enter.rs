@@ -1,6 +1,6 @@
 //! Entering an expression into the current line.
 
-use kosmo_sdk::kosmo_math_model::Rejected;
+use kosmo_sdk::kosmo_math_model::{EditBuffer, Rejected, Snapshot};
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 use kosmo_sdk::kosmo_types::{
     HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
@@ -47,10 +47,26 @@ impl NotEntered {
 /// UTF-8: the characters before stay in the line, and the error gives the
 /// position. Every character outside ASCII is outside the character set.
 pub fn enter(pad: &mut Scratchpad, expression: &[u8]) -> Result<(), NotEntered> {
+    each_character(expression, |c| pad.insert_char(c))
+}
+
+/// The line of an operand beside the expression, entered into a line of its
+/// own by the rules of [`enter`].
+pub(crate) fn operand_line(operand: &[u8]) -> Result<Snapshot, NotEntered> {
+    let mut line = EditBuffer::new();
+    each_character(operand, |c| line.insert_char(c))?;
+    Ok(line.snapshot())
+}
+
+/// Gives `insert` the characters of `text` until it rejects one.
+fn each_character(
+    text: &[u8],
+    mut insert: impl FnMut(char) -> Result<(), Rejected>,
+) -> Result<(), NotEntered> {
     let mut position = 0;
-    for chunk in expression.utf8_chunks() {
+    for chunk in text.utf8_chunks() {
         for c in chunk.valid().chars() {
-            pad.insert_char(c).map_err(|rejected| NotEntered {
+            insert(c).map_err(|rejected| NotEntered {
                 position,
                 rejected: Some(rejected),
             })?;

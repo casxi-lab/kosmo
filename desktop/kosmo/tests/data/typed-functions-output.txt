@@ -1,0 +1,14 @@
+value (source 9, settings 0): 1
+value (source 17, settings 0): sqrt(2)
+value (source 29, settings 0): 2
+value (source 41, settings 0): 2*x + sqrt(8)
+value (source 47, settings 0): 19/2
+value (source 53, settings 0): 5/4
+error (source 60, settings 0): Syntax at items 0..1
+job 1: sin(pi/2) => value (source 9, settings 0): 1
+job 2: sqrt(2) => value (source 17, settings 0): sqrt(2)
+job 3: rootn(8, 3) => value (source 29, settings 0): 2
+job 4: :simplify x+x+sqrt(8) => value (source 41, settings 0): 2*x + sqrt(8)
+job 5: :subs x^2+y; x = 3; y = 1/2 => value (source 47, settings 0): 19/2
+job 6: :at x x^2+1; 1/2 => value (source 53, settings 0): 5/4
+job 7: f(x)+1 => error (source 60, settings 0): Syntax at items 0..1

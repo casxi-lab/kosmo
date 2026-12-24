@@ -4,7 +4,8 @@ use std::io::{self, BufRead, Write};
 
 use kosmo_sdk::kosmo_jobs::stub::{HostStub, WorkerNotStarted};
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobClock, JobLayer, Limits, Operation, SessionId};
-use kosmo_sdk::kosmo_math_kalyx::{KalyxPreparer, KalyxRunner};
+use kosmo_sdk::kosmo_math_kalyx::{KalyxPreparer, KalyxRunner, OperandRole};
+use kosmo_sdk::kosmo_math_model::Snapshot;
 use kosmo_sdk::kosmo_math_model::display::Freshness;
 use kosmo_sdk::kosmo_math_model::version::Judgement;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
@@ -12,7 +13,7 @@ use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 use kosmo_sdk::kosmo_ui::EVALUATE_SELECTION;
 
 use crate::command::{Command, parse};
-use crate::enter::enter_with_keymap;
+use crate::enter::{enter_with_keymap, operand_line};
 use crate::line::{MAX_LINE_BYTES, Read, read_line};
 use crate::output::{self, write_line};
 
@@ -144,7 +145,8 @@ impl<B: JobBackend> Terminal<'_, B> {
                 operation,
                 variable,
                 expression,
-            } => self.submit(operation, variable, expression)?,
+                operands,
+            } => self.submit(operation, variable, expression, &operands)?,
             Command::History => {
                 for entry in self.pad.history() {
                     write_line(self.output, &output::history_entry(entry))?;
@@ -158,13 +160,14 @@ impl<B: JobBackend> Terminal<'_, B> {
     }
 
     /// Enters `expression` through [`line_to_key_events`] and `HOST_KEY_MAP`
-    /// resolution, submits it on [`EVALUATE_SELECTION`] and writes its line,
-    /// then clears the current line.
+    /// resolution, submits it with `operands` on [`EVALUATE_SELECTION`] and
+    /// writes its line, then clears the current line.
     fn submit(
         &mut self,
         operation: Operation,
         variable: &str,
         expression: &[u8],
+        operands: &[(OperandRole, &[u8])],
     ) -> io::Result<()> {
         let written = match enter_with_keymap(self.pad, expression) {
             Ok(commands)
@@ -172,7 +175,10 @@ impl<B: JobBackend> Terminal<'_, B> {
                     .last()
                     .is_some_and(|cmd| cmd.id == EVALUATE_SELECTION) =>
             {
-                self.compute(operation, variable)
+                match operand_lines(operands) {
+                    Ok(operands) => self.compute(operation, variable, operands),
+                    Err(written) => written,
+                }
             }
             Ok(_) => "internal error: terminal line produced no execute command".to_string(),
             Err(not) => output::not_entered(not),
@@ -190,13 +196,19 @@ impl<B: JobBackend> Terminal<'_, B> {
         }
     }
 
-    /// Prepares the current line, runs its job to its terminal state and
-    /// gives the line to write for it.
-    fn compute(&mut self, operation: Operation, variable: &str) -> String {
-        let prepared = self.pad.prepare(
+    /// Prepares the current line with the lines `operands` beside it, runs
+    /// the job to its terminal state and gives the line to write for it.
+    fn compute(
+        &mut self,
+        operation: Operation,
+        variable: &str,
+        operands: Vec<(OperandRole, Snapshot)>,
+    ) -> String {
+        let prepared = self.pad.prepare_with_operands(
             self.session,
             operation,
             variable,
+            operands,
             Limits::new(),
             self.time_limit,
         );
@@ -221,4 +233,17 @@ impl<B: JobBackend> Terminal<'_, B> {
             None => format!("internal error: {id} has no entry in the history"),
         }
     }
+}
+
+/// The lines of `operands`, or the line to write for the first that is not
+/// entered whole.
+fn operand_lines(
+    operands: &[(OperandRole, &[u8])],
+) -> Result<Vec<(OperandRole, Snapshot)>, String> {
+    let line = |(index, &(role, text)): (usize, &(OperandRole, &[u8]))| {
+        operand_line(text)
+            .map(|line| (role, line))
+            .map_err(|not| output::of_operand(output::not_entered(not), index + 1))
+    };
+    operands.iter().enumerate().map(line).collect()
 }
