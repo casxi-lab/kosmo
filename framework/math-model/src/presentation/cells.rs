@@ -3,10 +3,14 @@
 //! The characters and the places of the parts are those of the section
 //! "Character grid" of `docs/architecture.md`. Nothing here knows a font: a
 //! grid is for a terminal, whose characters all have the same width.
+//!
+//! The nodes that wait are a list, not calls inside each other, so a tree of
+//! [`MAX_LEVELS`](super::MAX_LEVELS) levels needs no more stack than a small
+//! one.
 
 use core::iter;
 
-use super::{Identifier, Node, NodeKind, Operator, PresentationTree, Symbol, Table, visible_form};
+use super::{Identifier, Node, NodeKind, Operator, PresentationTree, Symbol, visible_form};
 
 /// The characters that a [`CharacterGrid`] is drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -142,7 +146,7 @@ impl CharacterGrid {
             columns,
             rows,
         };
-        let drawn = pen.node(tree.root())?;
+        let drawn = pen.tree(tree.root())?;
         Some(CharacterGrid {
             rows: drawn.rows.into_iter().map(String::from_iter).collect(),
             columns: drawn.width,
@@ -181,16 +185,25 @@ struct Drawn {
 }
 
 impl Drawn {
-    /// One row, or nothing when there are no characters.
-    fn line(row: Vec<char>) -> Drawn {
-        let width = row.len();
+    /// What a node without characters draws.
+    const fn nothing() -> Drawn {
         Drawn {
-            rows: if width == 0 { Vec::new() } else { vec![row] },
-            width,
+            rows: Vec::new(),
+            width: 0,
             baseline: 0,
             before: false,
             after: false,
         }
+    }
+
+    /// One row, or nothing when there are no characters.
+    fn line(row: Vec<char>) -> Drawn {
+        let mut drawn = Drawn::nothing();
+        if !row.is_empty() {
+            drawn.width = row.len();
+            drawn.rows.push(row);
+        }
+        drawn
     }
 
     const fn height(&self) -> usize {
@@ -214,32 +227,79 @@ struct Pen {
     rows: usize,
 }
 
+/// A node that is still to be drawn.
+enum Step<'a> {
+    /// With its children before it.
+    Enter(&'a Node),
+    /// From its children, which are the last ones that were drawn.
+    Leave(&'a Node),
+}
+
 impl Pen {
-    fn node(&self, node: &Node) -> Option<Drawn> {
+    /// The whole tree under `root`.
+    fn tree(&self, root: &Node) -> Option<Drawn> {
+        let mut drawn: Vec<Drawn> = Vec::new();
+        let mut steps = vec![Step::Enter(root)];
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Enter(node) => {
+                    steps.push(Step::Leave(node));
+                    let first = steps.len();
+                    steps.extend(node.children().map(Step::Enter));
+                    if let Some(children) = steps.get_mut(first..) {
+                        children.reverse();
+                    }
+                }
+                Step::Leave(node) => {
+                    let first = drawn.len().checked_sub(node.children().count())?;
+                    let children = drawn.split_off(first);
+                    drawn.push(self.node(node, children)?);
+                }
+            }
+        }
+        drawn.pop()
+    }
+
+    /// `node`, made of its children in reading order.
+    fn node(&self, node: &Node, children: Vec<Drawn>) -> Option<Drawn> {
         match node.kind() {
             NodeKind::Number(text) | NodeKind::Text(text) => self.text(text),
             NodeKind::Identifier(name) => self.name(name),
             NodeKind::Operator(operator) => self.sign(*operator),
-            NodeKind::Row(nodes) => self.row(nodes),
-            NodeKind::Fraction {
-                numerator,
-                denominator,
-            } => self.fraction(numerator, denominator),
-            NodeKind::SquareRoot(radicand) => self.root(radicand, None),
-            NodeKind::NthRoot { radicand, degree } => self.root(radicand, Some(degree)),
-            NodeKind::Superscript { base, exponent } => self.scripts(base, None, Some(exponent)),
-            NodeKind::Subscript { base, subscript } => self.scripts(base, Some(subscript), None),
-            NodeKind::SubSuperscript {
-                base,
-                subscript,
-                exponent,
-            } => self.scripts(base, Some(subscript), Some(exponent)),
-            NodeKind::Table(table) => self.table(table),
+            NodeKind::Row(nodes) => self.row(nodes, children),
+            NodeKind::Fraction { .. } => {
+                let [numerator, denominator] = exactly(children)?;
+                self.fraction(numerator, denominator)
+            }
+            NodeKind::SquareRoot(_) => {
+                let [radicand] = exactly(children)?;
+                self.root(Drawn::nothing(), radicand)
+            }
+            NodeKind::NthRoot { .. } => {
+                let [degree, radicand] = exactly(children)?;
+                self.root(degree, radicand)
+            }
+            NodeKind::Superscript { .. } => {
+                let [base, exponent] = exactly(children)?;
+                self.scripts(base, Drawn::nothing(), exponent)
+            }
+            NodeKind::Subscript { .. } => {
+                let [base, subscript] = exactly(children)?;
+                self.scripts(base, subscript, Drawn::nothing())
+            }
+            NodeKind::SubSuperscript { .. } => {
+                let [base, subscript, exponent] = exactly(children)?;
+                self.scripts(base, subscript, exponent)
+            }
+            NodeKind::Table(table) => self.table(children, table.columns()),
             NodeKind::Hole(_) => self.characters(self.charset.pick("[]", "□")),
             NodeKind::Ellipsis(_) => self.characters(self.charset.pick("...", "⋯")),
-            NodeKind::ConditionList(conditions) => self.stack(conditions, 1),
+            NodeKind::ConditionList(_) => self.stack(children, 1),
             NodeKind::Badge(text) => self.badge(text),
-            NodeKind::ErrorMark(marked) => self.marked(marked),
+            NodeKind::ErrorMark(_) => {
+                let [marked] = exactly(children)?;
+                self.marked(marked)
+            }
         }
     }
 
@@ -302,29 +362,16 @@ impl Pen {
         Some(badge)
     }
 
-    /// Nodes side by side, their baselines in one row.
-    fn row(&self, nodes: &[Node]) -> Option<Drawn> {
-        // The brackets of a pair are as tall as what is between them, so they
-        // are only one row high until that is drawn.
-        let mut parts = Vec::new();
-        let (mut width, mut above, mut below) = (0, 0, 0);
-        for node in nodes {
-            let strokes = self.strokes_of(node);
-            let part = match strokes {
-                Some(strokes) => strokes.drawn(0, 0),
-                None => self.node(node)?,
-            };
-            width += part.width;
-            if width > self.columns {
-                return None;
-            }
-            above = above.max(part.baseline);
-            below = below.max(part.below());
-            parts.push((strokes, part));
-        }
+    /// Parts side by side, their baselines in one row: `parts` shows `nodes`.
+    fn row(&self, nodes: &[Node], parts: Vec<Drawn>) -> Option<Drawn> {
+        // The brackets of a pair were drawn as the signs that they are, in one
+        // row, and are as tall as what is between them.
+        let above = parts.iter().map(|part| part.baseline).max().unwrap_or(0);
+        let below = parts.iter().map(Drawn::below).max().unwrap_or(0);
         let mut placed: Vec<Placed> = Vec::new();
         let (mut left, mut before, mut after) = (0, false, false);
-        for (strokes, part) in parts {
+        for (node, part) in nodes.iter().zip(parts) {
+            let strokes = self.strokes_of(node);
             let part = strokes.map_or(part, |strokes| strokes.drawn(above, below));
             if part.width == 0 {
                 continue;
@@ -340,7 +387,7 @@ impl Pen {
             left += width;
         }
         if placed.is_empty() {
-            return Some(Drawn::line(Vec::new()));
+            return Some(Drawn::nothing());
         }
         let mut row = self.place(left, above + 1 + below, above, placed)?;
         (row.before, row.after) = (before, after);
@@ -357,9 +404,7 @@ impl Pen {
 
     /// The line is two characters longer than the longer one of its sides, so
     /// that the line of a fraction is longer than those inside it.
-    fn fraction(&self, numerator: &Node, denominator: &Node) -> Option<Drawn> {
-        let over = self.node(numerator)?;
-        let under = self.node(denominator)?;
+    fn fraction(&self, over: Drawn, under: Drawn) -> Option<Drawn> {
         let width = over.width.max(under.width) + 2;
         let line = self.line(vec![self.charset.pick('-', '─'); width])?;
         let baseline = over.height();
@@ -375,15 +420,7 @@ impl Pen {
 
     /// The scripts stand to the right of the base, one wholly above it and the
     /// other wholly under it.
-    fn scripts(
-        &self,
-        base: &Node,
-        subscript: Option<&Node>,
-        exponent: Option<&Node>,
-    ) -> Option<Drawn> {
-        let base = self.node(base)?;
-        let subscript = self.optional(subscript)?;
-        let exponent = self.optional(exponent)?;
+    fn scripts(&self, base: Drawn, subscript: Drawn, exponent: Drawn) -> Option<Drawn> {
         let (left, top) = (base.width, exponent.height());
         let under = top + base.height();
         let width = left + subscript.width.max(exponent.width);
@@ -397,14 +434,8 @@ impl Pen {
         self.place(width, height, baseline, parts)
     }
 
-    fn optional(&self, node: Option<&Node>) -> Option<Drawn> {
-        node.map_or_else(|| Some(Drawn::line(Vec::new())), |node| self.node(node))
-    }
-
     /// The degree stands to the left of the hook, above its row.
-    fn root(&self, radicand: &Node, degree: Option<&Node>) -> Option<Drawn> {
-        let inside = self.node(radicand)?;
-        let degree = self.optional(degree)?;
+    fn root(&self, degree: Drawn, inside: Drawn) -> Option<Drawn> {
         let [corner, upright, hook] = self
             .charset
             .pick(["  ", " |", "\\/"], ["┌", "│", "√"])
@@ -427,40 +458,33 @@ impl Pen {
         self.place(width, height, baseline, parts)
     }
 
-    fn table(&self, table: &Table) -> Option<Drawn> {
-        let mut drawn = self.stack(table.cells(), table.columns())?;
+    fn table(&self, cells: Vec<Drawn>, columns: usize) -> Option<Drawn> {
+        let mut drawn = self.stack(cells, columns)?;
         drawn.baseline = drawn.height().saturating_sub(1) / 2;
         Some(drawn)
     }
 
-    /// `nodes` in rows of `columns`, two spaces between two columns, each cell
+    /// `cells` in rows of `columns`, two spaces between two columns, each cell
     /// at the left of its column and on the baseline of its row. A blank row
     /// parts the rows when one of them is taller than one character. The
     /// baseline is that of the first row.
-    fn stack(&self, nodes: &[Node], columns: usize) -> Option<Drawn> {
+    fn stack(&self, cells: Vec<Drawn>, columns: usize) -> Option<Drawn> {
         let gaps = 2 * (columns - 1);
-        if gaps > self.columns || nodes.len() / columns > self.rows {
-            return None;
-        }
+        let blank = usize::from(cells.iter().any(|cell| cell.height() > 1));
         let mut widths = vec![0; columns];
-        let mut rows = Vec::new();
-        for row in nodes.chunks(columns) {
-            let row: Vec<Drawn> = row
-                .iter()
-                .map(|cell| self.node(cell))
-                .collect::<Option<_>>()?;
-            for (width, cell) in widths.iter_mut().zip(&row) {
+        for row in cells.chunks(columns) {
+            for (width, cell) in widths.iter_mut().zip(row) {
                 *width = cell.width.max(*width);
             }
-            rows.push(row);
         }
-        let blank = usize::from(rows.iter().flatten().any(|cell| cell.height() > 1));
         let mut placed: Vec<Placed> = Vec::new();
         let (mut top, mut baseline) = (0, 0);
-        for (k, row) in rows.into_iter().enumerate() {
+        let mut cells = cells.into_iter();
+        while cells.len() > 0 {
+            let row: Vec<Drawn> = cells.by_ref().take(columns).collect();
             let above = row.iter().map(|cell| cell.baseline).max().unwrap_or(0);
             let below = row.iter().map(Drawn::below).max().unwrap_or(0);
-            if k == 0 {
+            if placed.is_empty() {
                 baseline = above;
             } else {
                 top += blank;
@@ -476,8 +500,7 @@ impl Pen {
     }
 
     /// The marked part above a row of `^` as long as it is.
-    fn marked(&self, marked: &Node) -> Option<Drawn> {
-        let part = self.node(marked)?;
+    fn marked(&self, part: Drawn) -> Option<Drawn> {
         let (width, height, baseline) = (part.width, part.height(), part.baseline);
         let (before, after) = (part.before, part.after);
         let mark = Drawn::line(vec!['^'; width]);
@@ -515,6 +538,11 @@ impl Pen {
             after: false,
         })
     }
+}
+
+/// The children, when there are `N` of them.
+fn exactly<const N: usize>(children: Vec<Drawn>) -> Option<[Drawn; N]> {
+    children.try_into().ok()
 }
 
 #[cfg(test)]
