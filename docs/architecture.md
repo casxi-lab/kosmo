@@ -2647,6 +2647,9 @@ impl<A: App, S> Context<'_, A, S> {
     stale;
   - the slot holds the result of another group, or none: only the entry
     changes, and `replace` answers `false`.
+
+  An entry that was evicted takes no more results, so a slot that shows it stays
+  as it was at the eviction until the next current result.
 - The region's holder, expected to be the Scratchpad, keeps the region's current
   versions and latest accepted submission and passes them to the slot at
   delivery and at display.

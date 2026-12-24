@@ -4,10 +4,10 @@
 //! again between its two listings of the working directory.
 
 use kosmo_jobs::controllable::{Gate, Release};
-use kosmo_jobs::{JobId, MAX_LIVE_JOBS, Operation};
+use kosmo_jobs::{MAX_LIVE_JOBS, Operation};
 use kosmo_math_model::Position;
 use kosmo_math_model::version::{ContextVersion, Judgement, SettingsVersion};
-use kosmo_scratchpad::{Destination, Entry, MAX_HISTORY_ENTRIES, Part, Scratchpad};
+use kosmo_scratchpad::{Destination, Entry, GroupId, MAX_HISTORY_ENTRIES, Part, Scratchpad};
 
 use super::{
     Checked, DERIVATIVE, EXPANDED, Jobs, NEWER, OLDER, SUM, answer, linear, numbers, ones, text,
@@ -23,7 +23,7 @@ pub fn with_entry(
     variable: &str,
     line: &str,
     output: &str,
-) -> Checked<(Scratchpad, JobId)> {
+) -> Checked<(Scratchpad, GroupId)> {
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();
     pad.insert_text(line)?;
@@ -80,8 +80,8 @@ pub fn late_result() -> Checked {
 
 /// One more submission than the history holds, each delivered as soon as
 /// it was accepted: the oldest entry is evicted, the others stay as they
-/// were. Gives the job identities in order of acceptance.
-pub fn eviction() -> Checked<Vec<JobId>> {
+/// were. Gives the identities of the groups in order of acceptance.
+pub fn eviction() -> Checked<Vec<GroupId>> {
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();
     let mut ids = Vec::new();
@@ -100,7 +100,7 @@ pub fn eviction() -> Checked<Vec<JobId>> {
         ids.push(id);
     }
 
-    let held: Vec<JobId> = pad.history().iter().map(Entry::id).collect();
+    let held: Vec<GroupId> = pad.history().iter().map(Entry::id).collect();
     assert_eq!(held.len(), MAX_HISTORY_ENTRIES);
     assert_eq!(held, ids[1..]);
     assert_eq!(pad.entry(ids[0]), None);
@@ -139,7 +139,7 @@ pub fn part_of_a_result() -> Checked {
 
 /// A Scratchpad with the entry of `diff x x^2` and the current line `1/`,
 /// whose cursor is at its hole.
-pub fn one_over_a_hole() -> Checked<(Scratchpad, JobId)> {
+pub fn one_over_a_hole() -> Checked<(Scratchpad, GroupId)> {
     let (mut pad, b) = with_entry(Operation::Diff, "x", "x^2", DERIVATIVE)?;
     pad.insert_text("1/")?;
     assert_eq!(
@@ -165,7 +165,7 @@ pub fn fill_one_over_a_hole() -> Checked {
 
 /// A Scratchpad with the entry of `expand x (x+1)^2` and the current line
 /// `2*`, whose cursor is at its hole.
-pub fn two_times_a_hole() -> Checked<(Scratchpad, JobId)> {
+pub fn two_times_a_hole() -> Checked<(Scratchpad, GroupId)> {
     let (mut pad, c) = with_entry(Operation::Expand, "x", "(x+1)^2", EXPANDED)?;
     pad.insert_text("2*")?;
     assert_eq!(

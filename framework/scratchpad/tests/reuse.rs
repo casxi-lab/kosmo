@@ -5,11 +5,11 @@
 
 mod support;
 
+use kosmo_jobs::Operation;
 use kosmo_jobs::controllable::{Gate, Release};
-use kosmo_jobs::{JobId, Operation};
 use kosmo_math_kalyx::{NotConverted, convert};
 use kosmo_math_model::HoleKind;
-use kosmo_scratchpad::{Destination, MAX_HISTORY_ENTRIES, NotReused, Part, Scratchpad};
+use kosmo_scratchpad::{Destination, GroupId, MAX_HISTORY_ENTRIES, NotReused, Part, Scratchpad};
 use support::{Checked, DIVISION_BY_ZERO, EXPANDED, Jobs, SUM, answer, cases, text};
 
 #[test]
@@ -70,7 +70,7 @@ fn reuse_increases_the_source_version_by_one() -> Checked {
 /// The reason why reusing the whole result of the entry of job `id` in the
 /// line `1/` fails, after checking that it changed neither the line nor its
 /// cursor and source version.
-fn refused(pad: &mut Scratchpad, id: JobId) -> Checked<NotReused> {
+fn refused(pad: &mut Scratchpad, id: GroupId) -> Checked<NotReused> {
     pad.clear()?;
     pad.insert_text("1/")?;
     let before = pad.clone();

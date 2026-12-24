@@ -8,11 +8,12 @@ use std::fmt;
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_client::ClientTransport;
-use kosmo_sdk::kosmo_jobs::{JobBackend, JobId};
+use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformCaps, PlatformError, ResourceId, SurfaceId, SurfaceRequest,
     SurfaceRole, WaitEnd,
 };
+use kosmo_sdk::kosmo_scratchpad::GroupId;
 use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_sdk::kosmo_types::{DamageRect, Fx, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
@@ -199,7 +200,7 @@ type MainNavSignature = (
     WidgetId,
     WidgetId,
     WidgetId,
-    Vec<(WidgetId, JobId)>,
+    Vec<(WidgetId, GroupId)>,
 );
 
 #[derive(Debug)]
@@ -496,12 +497,12 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
                     .copied()
                     .find(|&id| matches!(tree.control(id), Some(Part::HistoryScroll(_))))?;
                 let grid_w = *tree.children(scroll_w).first()?;
-                let entries: Vec<(WidgetId, JobId)> = tree
+                let entries: Vec<(WidgetId, GroupId)> = tree
                     .children(grid_w)
                     .iter()
                     .copied()
                     .filter_map(|w| match tree.control(w) {
-                        Some(Part::Entry(job_id, _)) => Some((w, *job_id)),
+                        Some(Part::Entry(id, _)) => Some((w, *id)),
                         _ => None,
                     })
                     .collect();
@@ -539,11 +540,11 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
                             .with_focusable(false),
                     )
                     .is_ok();
-                for &(entry_w, job_id) in &sig.4 {
+                for &(entry_w, group) in &sig.4 {
                     ok &= ftree
                         .push(FocusNode::new(
                             entry_w,
-                            Key::new(job_id.get().saturating_add(1)),
+                            Key::new(group.first().get().saturating_add(1)),
                             Some(grid_w),
                             mp,
                             mr,

@@ -13,13 +13,16 @@ use std::error::Error;
 use kosmo_jobs::controllable::{ControllableBackend, Gate, Plan};
 use kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobId, JobLayer, Limits, Operation, OutcomeKind,
-    RequestReport, SessionId, Terminal,
+    Rejected, Request, RequestReport, SessionId, Terminal,
 };
 use kosmo_math_kalyx::convert;
 use kosmo_math_model::Item;
 use kosmo_math_model::display::Content;
-use kosmo_math_model::version::Versions;
-use kosmo_scratchpad::{Entry, Outcome, Scratchpad};
+use kosmo_math_model::version::{Judgement, Versions};
+use kosmo_scratchpad::{
+    Column, Delivery, Entry, GroupId, GroupRequest, Outcome, Prepared, Scratchpad, Submitted,
+};
+use kosmo_ui::{ResultSlot, Tagged};
 
 /// The result of a helper or a test.
 pub type Checked<T = ()> = Result<T, Box<dyn Error>>;
@@ -89,12 +92,38 @@ impl Jobs {
         operation: Operation,
         variable: &str,
         plan: Plan,
-    ) -> Checked<JobId> {
-        let (submission, pending) =
+    ) -> Checked<GroupId> {
+        let Prepared { group, pending } =
             pad.prepare(self.session, operation, variable, Limits::new(), None)?;
         let order = self.layer.backend().received();
         self.layer.controllable().plan(order, plan);
-        Ok(pad.accept(pending, self.layer.submit(submission))?)
+        Ok(pad.accept(pending, self.hand(group))?)
+    }
+
+    /// Prepares the current line of `pad` as a pair, gives its approximate
+    /// job and its exact job the plans `approximate` and `exact`, submits
+    /// both and accepts the answer.
+    pub fn submit_pair(
+        &mut self,
+        pad: &mut Scratchpad,
+        approximate: Plan,
+        exact: Plan,
+    ) -> Checked<Submitted> {
+        let request = Request::new(Operation::Eval, "", "an approximation");
+        let limits = Limits::new();
+        let prepared = pad.prepare(self.session, Operation::Eval, "", limits, None)?;
+        let prepared = prepared.with_approximate(request);
+        let order = self.layer.backend().received();
+        self.layer.controllable().plan(order, approximate);
+        self.layer.controllable().plan(order + 1, exact);
+        let submitted = prepared.group.submit(&mut self.layer)?;
+        pad.accept(prepared.pending, Ok(submitted.group))?;
+        Ok(submitted)
+    }
+
+    /// Submits `group` and gives its identity, or the refusal.
+    pub fn hand(&mut self, group: GroupRequest) -> Result<GroupId, Rejected> {
+        Ok(group.submit(&mut self.layer)?.group)
     }
 
     /// Releases the `Finished` gate of the job of submission order `order`.
@@ -103,10 +132,16 @@ impl Jobs {
     }
 
     /// Applies the reports that have arrived and takes the terminal state
-    /// of job `id`, which must have reached it.
-    pub fn take(&mut self, id: JobId) -> Checked<Terminal> {
+    /// of the first job of the group `id`, which must have reached it.
+    pub fn take(&mut self, id: GroupId) -> Checked<Terminal> {
+        self.take_job(id.first())
+    }
+
+    /// Applies the reports that have arrived and takes the terminal state
+    /// of `job`, which must have reached it.
+    pub fn take_job(&mut self, job: JobId) -> Checked<Terminal> {
         self.layer.poll();
-        Ok(self.layer.take(id).ok_or("not terminal")?)
+        Ok(self.layer.take(job).ok_or("not terminal")?)
     }
 }
 
@@ -130,6 +165,41 @@ pub fn report(line: &str, versions: Versions) -> RequestReport {
 /// A plan of one request whose output line is `line`.
 pub fn answer(line: &str, versions: Versions) -> Plan {
     Plan::new().request(report(line, versions))
+}
+
+/// Writes what the entry of `delivery` shows into `slot`, as whoever shows
+/// the current result does: a current result is delivered to the slot, and
+/// any other replaces the value of a slot that holds the same submission.
+pub fn show<T: Clone>(
+    pad: &Scratchpad,
+    delivery: Delivery,
+    slot: &mut ResultSlot<T, GroupId>,
+    value: impl FnOnce(&Entry) -> Option<T>,
+) {
+    let entry = delivery.entry.and_then(|id| pad.entry(id));
+    let Some((entry, value)) = entry.and_then(|entry| Some((entry, value(entry)?))) else {
+        return;
+    };
+    let result = Tagged {
+        value,
+        versions: entry.versions(),
+        submission: entry.id(),
+    };
+    let delivered = slot.deliver(result, pad.versions(), pad.latest().as_ref());
+    if delivered.judgement != Judgement::Current {
+        slot.replace(&entry.id(), delivered.result.value);
+    }
+}
+
+/// The exact and the approximate column of an entry, which a result slot
+/// holds together.
+pub type Columns = (Column, Column);
+
+/// Both columns of `entry` once one of them has a result to show.
+pub fn columns(entry: &Entry) -> Option<Columns> {
+    let shows = |column: &Column| column.outcome().and_then(Outcome::item).is_some();
+    let both = (entry.exact().clone(), entry.approximate().clone());
+    (shows(&both.0) || shows(&both.1)).then_some(both)
 }
 
 /// The three version numbers of `versions`: source, context and settings.
@@ -158,8 +228,9 @@ pub fn linear(pad: &Scratchpad) -> Checked<String> {
     Ok(convert(&pad.line().snapshot())?)
 }
 
-/// The display text of the value of the entry of job `id` in `pad`.
-pub fn value_of(pad: &Scratchpad, id: JobId) -> Checked<String> {
+/// The display text of the exact value of the entry of the group `id` in
+/// `pad`.
+pub fn value_of(pad: &Scratchpad, id: GroupId) -> Checked<String> {
     let item = pad
         .entry(id)
         .and_then(Entry::outcome)

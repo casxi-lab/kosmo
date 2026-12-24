@@ -243,7 +243,7 @@ impl CalcDriver {
             .history()
             .iter()
             .filter(|entry| entry.outcome().is_some())
-            .map(|entry| entry.id())
+            .map(|entry| entry.id().first())
             .collect()
     }
 }

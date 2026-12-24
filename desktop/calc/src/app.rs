@@ -8,7 +8,7 @@ use kosmo_sdk::kosmo_controls::{
     PaletteList, PaletteOption, ProgressIndicator, ScrollStep, ScrollView, Separator, Stack,
     Submenu, TextEdit, TextInput,
 };
-use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
+use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
@@ -17,7 +17,7 @@ use kosmo_sdk::kosmo_math_model::{Fragment, Items, Position, Start, Writing, lin
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
 };
-use kosmo_sdk::kosmo_scratchpad::{Pending, Scratchpad};
+use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId, GroupRequest, Pending, Prepared, Scratchpad};
 use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
     self, App, Appearance, Axis, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog,
@@ -204,7 +204,7 @@ pub enum Action {
     /// Paste negotiated clipboard content into the active editable control.
     Paste,
     /// Select or clear the focused Scratchpad history entry for clipboard copy.
-    SelectHistoryEntry(Option<JobId>),
+    SelectHistoryEntry(Option<GroupId>),
 }
 
 /// Control participating in a calculator clipboard operation.
@@ -216,8 +216,8 @@ pub enum ClipboardTarget {
     PaletteQuery,
     /// Read-only current `ResultView` exact value.
     ResultView,
-    /// Immutable Scratchpad history row identified by its job ID.
-    HistoryEntry(JobId),
+    /// Immutable Scratchpad history row identified by its group.
+    HistoryEntry(GroupId),
 }
 
 /// Version and selection/cursor snapshot captured when a deferred clipboard
@@ -532,7 +532,7 @@ impl ActiveDialog {
 ///   not run, also when its key is pressed.
 pub struct Calculator<B> {
     pad: Scratchpad,
-    slot: ResultSlot<DisplayItem, JobId>,
+    slot: ResultSlot<DisplayItem, GroupId>,
     operation: Operation,
     session: SessionId,
     /// The submissions handed to the execution port, oldest first, whose
@@ -582,7 +582,7 @@ pub struct Calculator<B> {
     /// Active UI localization locale used for externalized command labels.
     locale: Locale,
     /// Focused Scratchpad history entry selected for clipboard copy, if any.
-    focused_history_entry: Option<JobId>,
+    focused_history_entry: Option<GroupId>,
     /// Live mirror of advertised clipboard media types synced from the platform.
     clipboard_offer: ClipboardOfferState,
     /// Pending clipboard write awaiting `ClipboardPort::set_clipboard`.
@@ -1128,14 +1128,15 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Currently focused Scratchpad history entry for clipboard copy, if any.
-    pub const fn focused_history_entry(&self) -> Option<JobId> {
+    pub const fn focused_history_entry(&self) -> Option<GroupId> {
         self.focused_history_entry
     }
 
     /// Sets or clears the focused Scratchpad history entry for clipboard copy.
     ///
-    /// Ignores unknown or evicted job IDs (clearing the selection instead).
-    pub fn set_focused_history_entry(&mut self, entry: Option<JobId>) {
+    /// Ignores the identity of an unknown or evicted entry (clearing the
+    /// selection instead).
+    pub fn set_focused_history_entry(&mut self, entry: Option<GroupId>) {
         self.focused_history_entry = entry.filter(|id| self.pad.entry(*id).is_some());
     }
 
@@ -1258,7 +1259,7 @@ impl<B: JobBackend> Calculator<B> {
     /// entry `id`: its exact value, or its submitted input expression when it
     /// has none. A value of the kind `term` that does not read back, as a very
     /// long one, gives way to the input expression too.
-    fn history_entry_copy_payload(&self, id: JobId) -> Option<(String, Vec<String>)> {
+    fn history_entry_copy_payload(&self, id: GroupId) -> Option<(String, Vec<String>)> {
         let entry = self.pad.entry(id)?;
         if let Some(item) = shown_item(entry)
             && let Some((text, types)) = value_copy(&item.content)
@@ -1611,7 +1612,7 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Whether the input expression of history entry `id` is non-empty and reusable.
-    pub fn can_reuse_input(&self, id: JobId) -> bool {
+    pub fn can_reuse_input(&self, id: GroupId) -> bool {
         self.pad
             .entry(id)
             .is_some_and(|entry| !entry.input().items().is_empty())
@@ -1619,7 +1620,7 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Whether the result of history entry `id` is a value that
     /// [`kosmo_math_kalyx::read_back`](read_back) accepts for reuse.
-    pub fn can_reuse_result(&self, id: JobId) -> bool {
+    pub fn can_reuse_result(&self, id: GroupId) -> bool {
         let Some(entry) = self.pad.entry(id) else {
             return false;
         };
@@ -1811,7 +1812,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Builds the history-entry context [`MenuModel`] for `entry_id`, deriving
     /// `ReuseInput` and `ReuseResult` (via [`read_back`]) from the real history
     /// entry alongside the `Scroll` submenu sourced from [`Self::command_states`].
-    pub fn history_entry_menu_model(&self, entry_id: JobId, profile: KeyMapProfile) -> MenuModel {
+    pub fn history_entry_menu_model(&self, entry_id: GroupId, profile: KeyMapProfile) -> MenuModel {
         let text = texts(self.locale);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
@@ -1848,12 +1849,9 @@ impl<B: JobBackend> Calculator<B> {
         titled_menu(text(MessageId::MenuHistoryEntry, "History Entry"), items)
     }
 
-    /// Whether any accepted job is still awaiting its terminal outcome.
+    /// Whether a job of any entry has not ended.
     pub fn has_running_job(&self) -> bool {
-        self.pad
-            .history()
-            .iter()
-            .any(|entry| entry.outcome().is_none())
+        self.pad.history().iter().any(Entry::is_pending)
     }
 
     /// Current indeterminate progress indicator phase (`0..=100`) driven by
@@ -1937,26 +1935,26 @@ impl<B: JobBackend> Calculator<B> {
 
     /// The submission of the line with the operation, which waits for its
     /// receipt; `None` for a line that is not submitted.
-    fn submission(&mut self) -> Option<Submission> {
+    fn submission(&mut self) -> Option<GroupRequest> {
         let (job, variable) = self.operation.request();
-        let (submission, pending) = self
+        let Prepared { group, pending } = self
             .pad
             .prepare(self.session, job, variable, Limits::new(), None)
             .ok()?;
         self.pending.push_back(pending);
-        Some(submission)
+        Some(group)
     }
 
-    /// The latest accepted submission while its job has not ended.
-    fn running(&self) -> Option<JobId> {
+    /// The latest accepted submission while a job of it has not ended.
+    fn running(&self) -> Option<GroupId> {
         let id = self.pad.latest()?;
         let entry = self.pad.entry(id)?;
-        entry.outcome().is_none().then_some(id)
+        entry.is_pending().then_some(id)
     }
 
-    /// The receipt of the oldest submission that waits for one: its job,
+    /// The receipt of the oldest submission that waits for one: its group,
     /// or its refusal.
-    fn receipt(&mut self, answer: Result<JobId, kosmo_sdk::kosmo_jobs::Rejected>) {
+    fn receipt(&mut self, answer: Result<GroupId, kosmo_sdk::kosmo_jobs::Rejected>) {
         if let Some(pending) = self.pending.pop_front() {
             // A refused submission changes nothing. An accepted one that
             // does not come after the latest has no entry, and its terminal
@@ -1973,22 +1971,25 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Delivers the terminal state of a job.
     fn deliver(&mut self, terminal: &Terminal) {
-        let id = terminal.id();
-        // The Scratchpad writes the outcome into the entry of the job, or
+        // The Scratchpad writes the outcome into the entry of the group, or
         // counts it toward the discard count.
-        let _ = self.pad.deliver(terminal);
+        let delivery = self.pad.deliver(terminal);
         if !self.has_running_job() {
             self.progress_phase = None;
         }
-        let Some(value) = self.pad.entry(id).and_then(shown_item) else {
+        let entry = delivery.entry.and_then(|id| self.pad.entry(id));
+        let Some(entry) = entry else {
+            return;
+        };
+        let Some(value) = shown_item(entry) else {
             return;
         };
         let result = Tagged {
             value,
-            versions: terminal.versions(),
-            submission: id,
+            versions: entry.versions(),
+            submission: entry.id(),
         };
-        // The entry of the job holds the result already, current or not.
+        // The entry holds the result already, current or not.
         let _ = self
             .slot
             .deliver(result, self.pad.versions(), self.pad.latest().as_ref());
@@ -2264,7 +2265,7 @@ impl<B: JobBackend> App for Calculator<B> {
         );
         for (id, text) in shown_entries(self.pad.history()) {
             grid.push(View::new(
-                Key::new(id.get()),
+                Key::new(id.first().get()),
                 Part::Entry(id, ListItem::new(text)),
             ));
         }
@@ -2378,8 +2379,8 @@ impl<B: JobBackend> Calculator<B> {
         }
         match cmd_id {
             EVALUATE_SELECTION => {
-                if let Some(submission) = self.submission() {
-                    out.submit(submission);
+                if let Some(group) = self.submission() {
+                    out.submit(group);
                 }
             }
             CANCEL_JOB => {

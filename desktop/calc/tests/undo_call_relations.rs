@@ -34,7 +34,7 @@ const SUM_LINE: &str = "value\t9\t0\t0\t6";
 const ENTRIES: [&str; 31] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
-    "kosmo-jobs::submit",
+    "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::result_view",

@@ -46,7 +46,7 @@ fn submit(
     text: &str,
     (kind, class, head, rest): (OutcomeKind, ErrorClass, &str, &str),
     gate: Option<Gate>,
-) -> JobId {
+) -> GroupId {
     app.pad.clear().unwrap();
     app.pad.insert_text(text).unwrap();
     let submission = app.submission().unwrap();

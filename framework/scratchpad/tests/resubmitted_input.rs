@@ -14,13 +14,11 @@
 
 mod support;
 
-use kosmo_jobs::{
-    CancelAnswer, JobId, JobState, Limits, Operation, StopReason, Terminal, TerminalState,
-};
+use kosmo_jobs::{CancelAnswer, JobState, Limits, Operation, StopReason, Terminal, TerminalState};
 use kosmo_math_kalyx::convert;
 use kosmo_math_model::display::Freshness;
 use kosmo_math_model::version::Judgement;
-use kosmo_scratchpad::{Delivery, Destination, Entry, Scratchpad};
+use kosmo_scratchpad::{Delivery, Destination, Entry, GroupId, Prepared, Scratchpad};
 use support::Checked;
 use support::gates::HostJobs;
 
@@ -81,13 +79,13 @@ impl Run {
 
     /// Submits the derivative of the line with respect to `x`, with kosmo's
     /// default limits and no time limit.
-    fn submit(&mut self) -> Checked<JobId> {
+    fn submit(&mut self) -> Checked<GroupId> {
         let session = self.jobs.session;
-        let (submission, pending) =
+        let Prepared { group, pending } =
             self.pad
                 .prepare(session, Operation::Diff, "x", Limits::new(), None)?;
-        let answer = self.jobs.layer.submit(submission);
-        Ok(self.pad.accept(pending, answer)?)
+        let submitted = group.submit(&mut self.jobs.layer)?;
+        Ok(self.pad.accept(pending, Ok(submitted.group))?)
     }
 
     /// Delivers `terminal` to the Scratchpad, shows its result when the
@@ -98,7 +96,8 @@ impl Run {
         let judgement = judgement_name(delivery.judgement);
         let line = match delivery.destination {
             Destination::Entry => {
-                let entry = self.pad.entry(id).ok_or("no entry")?;
+                let entry = delivery.entry.and_then(|id| self.pad.entry(id));
+                let entry = entry.ok_or("no entry")?;
                 let result = result_of(entry, delivery.judgement)?;
                 let line = format!(
                     "{id} {} {} {}: {judgement}: {result}",
@@ -208,7 +207,7 @@ fn cancelled_before_kalyx(cancel: Cancel) -> Checked<String> {
     run.jobs.wait_at_gate()?;
     if cancel == Cancel::Running {
         run.jobs.layer.poll();
-        assert_eq!(run.jobs.layer.state(old), Some(JobState::Running));
+        assert_eq!(run.jobs.layer.state(old.first()), Some(JobState::Running));
     }
     run.change_last('3')?;
     let new = run.submit()?;
@@ -217,10 +216,14 @@ fn cancelled_before_kalyx(cancel: Cancel) -> Checked<String> {
         Cancel::Running => CancelAnswer::Requested,
         Cancel::Queued => CancelAnswer::Cancelled,
     };
-    assert_eq!(run.jobs.layer.cancel(old), answer);
+    assert_eq!(run.jobs.layer.cancel(old.first()), answer);
     run.jobs.gate.open();
 
-    let terminal = run.jobs.layer.wait(old).ok_or("old: no terminal state")?;
+    let terminal = run
+        .jobs
+        .layer
+        .wait(old.first())
+        .ok_or("old: no terminal state")?;
     assert_eq!(terminal.record().state(), TerminalState::Cancelled);
     assert!(terminal.record().lines().is_empty());
     let delivery = run.deliver(&terminal)?;
@@ -228,7 +231,11 @@ fn cancelled_before_kalyx(cancel: Cancel) -> Checked<String> {
     assert_eq!(delivery.destination, Destination::Entry);
     assert_eq!(run.shown, None);
 
-    let terminal = run.jobs.layer.wait(new).ok_or("new: no terminal state")?;
+    let terminal = run
+        .jobs
+        .layer
+        .wait(new.first())
+        .ok_or("new: no terminal state")?;
     assert_eq!(terminal.record().state(), TerminalState::Completed);
     assert_eq!(line_of(&terminal)?, NEW_LINE);
     let delivery = run.deliver(&terminal)?;
@@ -237,7 +244,7 @@ fn cancelled_before_kalyx(cancel: Cancel) -> Checked<String> {
 
     // The kalyx runner found the cancellation before the first request, so
     // kalyx never ran for the old job.
-    let finished = run.jobs.finished(old)?;
+    let finished = run.jobs.finished(old.first())?;
     assert!(finished.requests().is_empty(), "kalyx ran the old job");
     assert_eq!(finished.stop(), Some(StopReason::Cancellation));
     let entry = run.pad.entry(old).ok_or("old: no entry")?;
@@ -261,8 +268,12 @@ fn late_old_result() -> Checked<String> {
     assert_eq!(run.jobs.layer.live_jobs(), 2);
 
     // The new job reaches its terminal state first.
-    let terminal = run.jobs.layer.wait(new).ok_or("new: no terminal state")?;
-    assert_eq!(run.jobs.layer.state(old), Some(JobState::Running));
+    let terminal = run
+        .jobs
+        .layer
+        .wait(new.first())
+        .ok_or("new: no terminal state")?;
+    assert_eq!(run.jobs.layer.state(old.first()), Some(JobState::Running));
     assert_eq!(terminal.record().state(), TerminalState::Completed);
     assert_eq!(line_of(&terminal)?, NEW_LINE);
     let delivery = run.deliver(&terminal)?;
@@ -275,7 +286,11 @@ fn late_old_result() -> Checked<String> {
     // The old result arrives late: stale, and only into the entry of `x^2`.
     run.jobs.hold.release();
     run.jobs.layer.poll();
-    let terminal = run.jobs.layer.take(old).ok_or("old: no terminal state")?;
+    let terminal = run
+        .jobs
+        .layer
+        .take(old.first())
+        .ok_or("old: no terminal state")?;
     assert_eq!(terminal.record().state(), TerminalState::Completed);
     assert_eq!(line_of(&terminal)?, OLD_LINE);
     let delivery = run.deliver(&terminal)?;

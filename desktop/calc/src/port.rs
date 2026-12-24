@@ -1,24 +1,23 @@
 //! The execution port of the calculator, on the job layer.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kosmo_sdk::kosmo_jobs::machine::CancelAnswer;
-use kosmo_sdk::kosmo_jobs::{
-    JobBackend, JobId, JobLayer, Rejected, SessionId, Submission, Terminal,
-};
+use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, JobLayer, Rejected, SessionId, Terminal};
+use kosmo_sdk::kosmo_scratchpad::{GroupId, GroupRequest};
 use kosmo_sdk::kosmo_ui::JobPort;
 
 /// The calculator's execution port: a job layer of `kosmo-jobs` over the
 /// backend `B`, with the session in which the calculator submits.
 ///
-/// It implements `JobPort` with `JobLayer::submit`, `JobLayer::cancel` and
-/// `JobLayer::poll`, and takes the terminal states that a poll finds with
-/// `JobLayer::take`; it never calls `JobLayer::wait`, so no method of the
-/// execution port waits for a job. Its requests are the submissions that
-/// the Scratchpad prepares, its submission identities the identities of
-/// jobs and its reports their terminal states.
+/// It implements `JobPort` with `JobLayer::submit_group`, `JobLayer::cancel`
+/// and `JobLayer::poll`, and takes the terminal states that a poll finds
+/// with `JobLayer::take`; it never calls `JobLayer::wait`, so no method of
+/// the execution port waits for a job. Its requests are the groups of jobs
+/// that the Scratchpad prepares, its submission identities the identities of
+/// those groups and its reports the terminal states of their jobs.
 ///
 /// ```
 /// use kosmo_calc::Jobs;
@@ -38,7 +37,8 @@ use kosmo_sdk::kosmo_ui::JobPort;
 /// backend.plan(0, Plan::new().gate(Gate::Finished, Release::Manual));
 /// let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still)))?;
 /// let request = Request::new(Operation::Eval, "", "1+2");
-/// let id = jobs.submit(Submission::new(jobs.session(), Versions::default(), request))?;
+/// let job = Submission::new(jobs.session(), Versions::default(), request);
+/// let id = jobs.submit(job.into())?;
 ///
 /// // A take of reports gives none and counts the job, which has not ended.
 /// let mut reports = Vec::new();
@@ -49,14 +49,15 @@ use kosmo_sdk::kosmo_ui::JobPort;
 /// jobs.layer_mut().controllable().release(0, Gate::Finished);
 /// assert_eq!(jobs.take_reports(&mut reports), 0);
 /// assert_eq!(reports.len(), 1);
-/// assert_eq!(reports[0].id(), id);
+/// assert_eq!(reports[0].id(), id.first());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Jobs<B: JobBackend> {
     layer: JobLayer<B>,
     session: SessionId,
-    /// The accepted jobs whose terminal states have not been taken.
-    open: BTreeSet<JobId>,
+    /// The accepted jobs whose terminal states have not been taken, each
+    /// with its group.
+    open: BTreeMap<JobId, GroupId>,
     /// Optional cross-port session-cancel signal incremented by a transport
     /// cancel handler and drained on the holding thread inside `take_reports`.
     cancel_signal: Option<Arc<AtomicUsize>>,
@@ -73,7 +74,7 @@ impl<B: JobBackend> Jobs<B> {
         Ok(Jobs {
             layer,
             session,
-            open: BTreeSet::new(),
+            open: BTreeMap::new(),
             cancel_signal: None,
         })
     }
@@ -93,7 +94,7 @@ impl<B: JobBackend> Jobs<B> {
         Ok(Jobs {
             layer,
             session,
-            open: BTreeSet::new(),
+            open: BTreeMap::new(),
             cancel_signal: Some(cancel_signal),
         })
     }
@@ -130,20 +131,38 @@ impl<B: JobBackend> Jobs<B> {
 }
 
 impl<B: JobBackend> JobPort for Jobs<B> {
-    type Request = Submission;
-    type Submission = JobId;
+    type Request = GroupRequest;
+    type Submission = GroupId;
     type Rejection = Rejected;
     type CancelAnswer = CancelAnswer;
     type Report = Terminal;
 
-    fn submit(&mut self, submission: Submission) -> Result<JobId, Rejected> {
-        let id = self.layer.submit(submission)?;
-        self.open.insert(id);
+    fn submit(&mut self, group: GroupRequest) -> Result<GroupId, Rejected> {
+        let submitted = group.submit(&mut self.layer)?;
+        let id = submitted.group;
+        self.open
+            .extend(submitted.jobs.into_iter().map(|job| (job, id)));
         Ok(id)
     }
 
-    fn cancel(&mut self, id: &JobId) -> CancelAnswer {
-        self.layer.cancel(*id)
+    /// Cancels every job of the group `id` whose terminal state has not been
+    /// taken. The answer is that of the first of them that the job layer
+    /// accepted to cancel, or else of the last; for a group of one job it is
+    /// the answer for the job.
+    fn cancel(&mut self, id: &GroupId) -> CancelAnswer {
+        let of_group = self.open.iter().filter(|(_, group)| *group == id);
+        let jobs: Vec<JobId> = of_group.map(|(job, _)| *job).collect();
+        if jobs.is_empty() {
+            return self.layer.cancel(id.first());
+        }
+        let mut answer = CancelAnswer::AlreadyTerminal;
+        for job in jobs {
+            let next = self.layer.cancel(job);
+            if !matches!(answer, CancelAnswer::Cancelled | CancelAnswer::Requested) {
+                answer = next;
+            }
+        }
+        answer
     }
 
     fn take_reports(&mut self, out: &mut Vec<Terminal>) -> usize {
@@ -165,8 +184,9 @@ impl<B: JobBackend> JobPort for Jobs<B> {
 #[cfg(test)]
 mod tests {
     use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
-    use kosmo_sdk::kosmo_jobs::{JobClock, Operation, Request, TerminalState};
+    use kosmo_sdk::kosmo_jobs::{JobClock, Limits, Operation, Request, Submission, TerminalState};
     use kosmo_sdk::kosmo_math_model::version::Versions;
+    use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 
     use super::*;
 
@@ -190,7 +210,7 @@ mod tests {
                 .unwrap();
         let req = Request::new(Operation::Eval, "", "1+2");
         let id = jobs
-            .submit(Submission::new(jobs.session(), Versions::default(), req))
+            .submit(Submission::new(jobs.session(), Versions::default(), req).into())
             .unwrap();
 
         let mut reports = Vec::new();
@@ -205,7 +225,73 @@ mod tests {
         jobs.layer_mut().controllable().release(0, Gate::Between(0));
         assert_eq!(jobs.take_reports(&mut reports), 0);
         assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].id(), id);
+        assert_eq!(reports[0].id(), id.first());
         assert_eq!(reports[0].record().state(), TerminalState::Cancelled);
+    }
+
+    /// A pair of jobs of the session of `jobs`.
+    fn pair(jobs: &Jobs<ControllableBackend>) -> GroupRequest {
+        let mut pad = Scratchpad::new();
+        pad.insert_text("1+2").unwrap();
+        let limits = Limits::new();
+        let prepared = pad.prepare(jobs.session(), Operation::Eval, "", limits, None);
+        let approximate = Request::new(Operation::Eval, "", "approximate");
+        prepared.unwrap().with_approximate(approximate).group
+    }
+
+    #[test]
+    fn a_pair_has_one_receipt_and_is_cancelled_as_one() {
+        // The approximate job runs until it is released; the exact one has no
+        // plan, so it stays queued.
+        let mut backend = ControllableBackend::new();
+        backend.plan(0, Plan::new().gate(Gate::Between(0), Release::Manual));
+        let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still))).unwrap();
+        let first = jobs.submit(pair(&jobs)).unwrap();
+        let second = jobs.submit(pair(&jobs)).unwrap();
+        assert_eq!(first.to_string(), "job 1");
+        assert_eq!(second.to_string(), "job 3");
+        assert_eq!(jobs.unfinished(), 4);
+        let mut reports = Vec::new();
+        assert_eq!(jobs.take_reports(&mut reports), 4);
+
+        // Both jobs of the first pair are cancelled, and no other.
+        assert_eq!(jobs.cancel(&first), CancelAnswer::Requested);
+        let cancels = |jobs: &Jobs<ControllableBackend>| -> Vec<u64> {
+            let cancels = jobs.layer().backend().cancels();
+            cancels.iter().map(|job| job.get()).collect()
+        };
+        assert_eq!(cancels(&jobs), [1, 2]);
+        // Its queued job has ended; the running one ends once it is released.
+        assert_eq!(jobs.take_reports(&mut reports), 3);
+        assert_eq!(jobs.cancel(&first), CancelAnswer::AlreadyRequested);
+        jobs.layer_mut().controllable().release(0, Gate::Between(0));
+        assert_eq!(jobs.take_reports(&mut reports), 2);
+        let ended: Vec<_> = reports
+            .iter()
+            .map(|report| (report.id().get(), report.record().state()))
+            .collect();
+        let cancelled = TerminalState::Cancelled;
+        assert_eq!(ended, [(2, cancelled), (1, cancelled)]);
+        assert_eq!(jobs.cancel(&first), CancelAnswer::AlreadyTerminal);
+        assert_eq!(cancels(&jobs), [1, 2]);
+
+        // The other pair is still queued.
+        assert_eq!(jobs.cancel(&second), CancelAnswer::Cancelled);
+        assert_eq!(cancels(&jobs), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_pair_that_does_not_fit_is_refused_whole() {
+        let backend = ControllableBackend::new();
+        let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still))).unwrap();
+        for _ in 0..3 {
+            jobs.submit(pair(&jobs)).unwrap();
+        }
+        let one = Request::new(Operation::Eval, "", "1");
+        let one = Submission::new(jobs.session(), Versions::default(), one);
+        jobs.submit(one.into()).unwrap();
+        assert_eq!(jobs.submit(pair(&jobs)), Err(Rejected::Full { live: 7 }));
+        assert_eq!(jobs.unfinished(), 7);
+        assert_eq!(jobs.layer().backend().received(), 7);
     }
 }

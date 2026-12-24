@@ -123,6 +123,19 @@ fn the_terminal_ends_at_the_end_of_input_with_its_worker_thread_ended() {
     assert_eq!(ran.pad.history().len(), 1);
 }
 
+/// Every test of this file submits through the terminal, so an entry that
+/// any of them reached, the terminal reached.
+#[cfg(feature = "call-probes")]
+#[test]
+fn a_line_reaches_the_job_layer_as_a_group() {
+    use kosmo_sdk::kosmo_testkit::probes;
+
+    let ran = run_on(b"1/3+1/6\n").unwrap();
+    assert_done(&ran);
+    assert_eq!(probes::check(&["kosmo-jobs::submit_group"]), Ok(()));
+    assert!(!probes::recorded().contains(&"kosmo-jobs::submit"));
+}
+
 #[test]
 fn an_expression_line_is_submitted_as_eval() {
     let ran = run_on(b"1/3+1/6\n").unwrap();

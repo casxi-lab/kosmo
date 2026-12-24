@@ -91,7 +91,7 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
 const CLIENT_FRAMEWORK_ENTRIES: [&str; 24] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
-    "kosmo-jobs::submit",
+    "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::result_view",
@@ -122,7 +122,7 @@ const ALL_CLIENT_ENTRIES: [&str; 26] = [
     "kosmo-client::call",
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
-    "kosmo-jobs::submit",
+    "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::result_view",

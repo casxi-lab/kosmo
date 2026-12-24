@@ -5,12 +5,12 @@ use std::error::Error;
 
 use kosmo_jobs::controllable::{ControllableBackend, Plan};
 use kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobId, JobLayer, Limits, Operation, OutcomeKind,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, Limits, Operation, OutcomeKind, Rejected,
     RequestReport, SessionId, Terminal,
 };
 use kosmo_math_model::version::Versions;
 
-use crate::Scratchpad;
+use crate::{GroupId, GroupRequest, Prepared, Scratchpad};
 
 /// The result of a helper or a test.
 pub(crate) type Checked<T = ()> = Result<T, Box<dyn Error>>;
@@ -43,17 +43,23 @@ impl Jobs {
 
     /// Prepares the current line of `pad` as an `eval`, gives its job the
     /// plan `plan`, submits it and accepts the answer.
-    pub(crate) fn submit(&mut self, pad: &mut Scratchpad, plan: Plan) -> Checked<JobId> {
-        let (submission, pending) =
+    pub(crate) fn submit(&mut self, pad: &mut Scratchpad, plan: Plan) -> Checked<GroupId> {
+        let Prepared { group, pending } =
             pad.prepare(self.session, Operation::Eval, "", Limits::new(), None)?;
         let order = self.layer.backend().received();
         self.layer.controllable().plan(order, plan);
-        Ok(pad.accept(pending, self.layer.submit(submission))?)
+        Ok(pad.accept(pending, self.hand(group))?)
     }
 
-    /// Waits for job `id` and takes its terminal state.
-    pub(crate) fn wait(&mut self, id: JobId) -> Checked<Terminal> {
-        Ok(self.layer.wait(id).ok_or("no terminal state")?)
+    /// Submits `group` and gives its identity, or the refusal.
+    pub(crate) fn hand(&mut self, group: GroupRequest) -> Result<GroupId, Rejected> {
+        Ok(group.submit(&mut self.layer)?.group)
+    }
+
+    /// Waits for the first job of the group `id` and takes its terminal
+    /// state.
+    pub(crate) fn wait(&mut self, id: GroupId) -> Checked<Terminal> {
+        Ok(self.layer.wait(id.first()).ok_or("no terminal state")?)
     }
 }
 

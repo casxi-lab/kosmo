@@ -20,16 +20,20 @@
 //!    or its invalid part instead, and a variable longer than
 //!    [`MAX_VARIABLE_BYTES`] is not submitted.
 //!    [`Scratchpad::prepare_with_operands`] does the same for a request that
-//!    has operands beside the current line.
+//!    has operands beside the current line, and
+//!    [`Prepared::with_approximate`] adds a second job that approximates.
+//!    The jobs of one submission are a group, a [`GroupRequest`], which
+//!    [`GroupRequest::submit`] hands to the job layer: all of them or none.
 //! 2. Once the job layer has answered, [`Scratchpad::accept`] takes the
 //!    pending value with the answer. An accepted submission becomes the
-//!    latest one and appends an [`Entry`] to the history, keyed by its job
-//!    identity; a refused one changes nothing.
+//!    latest one and appends an [`Entry`] to the history, found by its
+//!    [`GroupId`], with a [`Column`] for the result of each job; a refused
+//!    one changes nothing.
 //!
 //! The Scratchpad holds no job layer: whoever holds the job layer submits,
 //! waits or polls, and hands each terminal state to
-//! [`Scratchpad::deliver`], which writes it into the entry of its job. The
-//! history keeps at most [`MAX_HISTORY_ENTRIES`] entries and evicts the
+//! [`Scratchpad::deliver`], which writes it into its column of the entry of
+//! its group. The history keeps at most [`MAX_HISTORY_ENTRIES`] entries and evicts the
 //! oldest; a terminal state whose entry was evicted counts toward the
 //! discard count. [`Scratchpad::reuse`] inserts a copy of a range of an
 //! entry's input, or of its value read back into a line, at the cursor.
@@ -64,9 +68,10 @@
 //!
 //! let mut pad = Scratchpad::new();
 //! pad.insert_text("x^2")?;
-//! let (submission, pending) = pad.prepare(session, Operation::Diff, "x", Limits::new(), None)?;
-//! let id = pad.accept(pending, layer.submit(submission))?;
-//! let terminal = layer.wait(id).ok_or("no terminal state")?;
+//! let prepared = pad.prepare(session, Operation::Diff, "x", Limits::new(), None)?;
+//! let submitted = prepared.group.submit(&mut layer)?;
+//! let id = pad.accept(prepared.pending, Ok(submitted.group))?;
+//! let terminal = layer.wait(submitted.jobs[0]).ok_or("no terminal state")?;
 //! let delivery = pad.deliver(&terminal);
 //! assert_eq!(delivery.judgement, Judgement::Current);
 //! assert_eq!(delivery.destination, Destination::Entry);
@@ -83,6 +88,7 @@
 
 #![forbid(unsafe_code)]
 
+mod group;
 mod history;
 mod reuse;
 mod scratchpad;
@@ -90,7 +96,10 @@ mod scratchpad;
 #[cfg(test)]
 mod test_jobs;
 
-pub use history::{Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending};
+pub use group::{GroupId, GroupRequest, Prepared, Role, Submitted};
+pub use history::{
+    Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
+};
 pub use kosmo_ui::UndoOutcome;
 pub use reuse::{NotReused, Part};
 pub use scratchpad::Scratchpad;
