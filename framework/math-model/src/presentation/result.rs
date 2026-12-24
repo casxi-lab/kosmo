@@ -6,6 +6,7 @@ use crate::{Fragment, Origin};
 
 /// What a [`ResultPart`] says about the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ResultRole {
     /// It is the value, of this kind.
     Value(ValueKind),
@@ -32,7 +33,9 @@ impl ResultPart {
         self.role
     }
 
-    /// The characters of the part, from which a copy is taken.
+    /// The characters of the part: only the beginning of its text when
+    /// [`ResultPart::cut_from`] says so. [`Content::copied_text`] gives the
+    /// whole text.
     pub const fn block(&self) -> &DisplayBlock {
         &self.block
     }
@@ -91,8 +94,8 @@ impl DisplayItem {
     ///   [`NodeKind::Text`], as is one that [`PresentationTree::of_line`]
     ///   gives up.
     ///
-    /// A control character in one of the texts is an error, and the lines
-    /// show the item alone. An item that is read from an output line holds
+    /// A control character in what a part holds is an error, and the lines
+    /// show the item alone. An item that is read from an output line has
     /// none.
     ///
     /// ```
