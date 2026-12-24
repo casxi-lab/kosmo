@@ -103,6 +103,9 @@ const BRACKET: [GrowingPart; 3] = [
 /// The f in math italic, which has kerns, as the a has, the first letter.
 const ITALIC_F: u16 = ITALIC + 5;
 
+/// The x in math italic.
+const ITALIC_X: u16 = ITALIC + 23;
+
 /// How far the glyphs of the next script level are.
 const LEVEL: u16 = 1000;
 
@@ -122,6 +125,9 @@ pub struct Font {
     pub changed: Option<(MathConstant, i32)>,
     /// Whether the right bracket has kerns, which no golden needs.
     pub kerned: bool,
+    /// Whether the x in math italic has a kern that draws a superscript over
+    /// it, which no golden needs either.
+    pub overlapping: bool,
 }
 
 /// The constants of the font, no two of them equal.
@@ -313,6 +319,9 @@ impl MathMetrics for Font {
         }
         if self.kerned && Some(glyph.id) == id_of(')') && corner == Corner::TopRight {
             return if height < 400 { -60 } else { 33 };
+        }
+        if self.overlapping && glyph.id % LEVEL == ITALIC_X && corner == Corner::TopRight {
+            return -300;
         }
         match (glyph.id % LEVEL, corner) {
             (ITALIC_F, Corner::TopRight) if height < 300 => -80,
