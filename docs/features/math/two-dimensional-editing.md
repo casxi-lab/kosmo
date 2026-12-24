@@ -336,6 +336,7 @@ formula at each place, which its
    place, and bytes lead back to items. Tests:
    `linear_text::tests::the_parts_cover_the_text_and_every_item_once`,
    `linear_text::tests::every_position_has_its_place_in_the_text`,
+   `linear_text::tests::every_formula_of_the_table_has_its_holes_and_positions_in_the_text`,
    `linear_text::tests::bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them`,
    `linear_text::tests::an_empty_range_stands_for_the_position_at_its_byte`.
 8. A complete text is read into templates with the same operations, and a text
@@ -379,8 +380,8 @@ formula at each place, which its
     `buffer::templates::tests::what_a_template_leaves_reads_as_before`,
     `buffer::templates::tests::templates_inside_keep_their_identities`.
 14. The arrow keys pass every position once, in either direction: in each
-    formula of the table of cases and in the 2,906 of requirement 9, whose
-    blocks have 28,762 positions together. Tests:
+    formula of the table of cases, before and after its action, and in the 2,906
+    of requirement 9, whose blocks have 28,762 positions together. Tests:
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::the_cursor_passes_every_position_once`;
     `tests/templates.rs`:
@@ -404,7 +405,8 @@ formula at each place, which its
     `buffer::templates::tests::an_edit_that_only_types_stays_in_its_block_and_keeps_the_templates`,
     `buffer::templates::tests::a_state_counts_its_items_and_its_templates`;
     `framework/ui/tests/template_undo.rs`:
-    `only_characters_beside_each_other_become_one_step`.
+    `only_characters_beside_each_other_become_one_step`,
+    `every_edit_at_every_position_of_a_small_formula_is_undone`.
 17. Undoing an edit brings back the formula, the cursor, the selection and the
     identities, and redoing it does what it did. This holds for 21 edits at each
     of the 28,762 positions of requirement 14, of which 589,124 change the

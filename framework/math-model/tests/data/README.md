@@ -32,7 +32,7 @@ place, written by hand before the code. The unit tests in `src/linear_text/`
 read the rows with the actions `display` and `convert`, and those with the action
 `read` that start from an empty line. Those in `src/buffer/templates/` read all
 rows but those with `display` and `convert`, and the arrow keys walk through the
-formula before the action of every row. Its columns:
+formulas before and after the action of every row. Its columns:
 
 | Column | Content |
 | --- | --- |

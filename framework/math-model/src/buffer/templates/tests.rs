@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::Snapshot;
 use crate::buffer::LINE_START;
-use crate::test_notation::{expand, formulas, read, rows, write};
+use crate::test_notation::{expand, formulas, read, results, rows, write};
 use crate::tree::Start;
 use crate::version::SourceVersion;
 
@@ -228,6 +228,13 @@ fn the_next_and_the_previous_hole_are_the_nearest_ones() {
         // In an invalid line too.
         ("@+)", next, Some("+@)")),
         ("+)@", previous, Some("+@)")),
+        // Holes of the other kinds: an empty line, a missing bracket in the
+        // line and in a slot, a missing argument and a missing comparison.
+        ("@  ", next, Some("  @")),
+        ("@(1", next, Some("(1@")),
+        ("{(1|2@}", previous, Some("{(1@|2}")),
+        ("@rootn(8)", next, Some("rootn(8@)")),
+        ("@piecewise(x, 1, 2)", next, Some("piecewise(x@, 1, 2)")),
         // Without such a hole the selection stays, and none is looked for from
         // the other end.
         ("#1@+2", next, None),
@@ -450,7 +457,8 @@ fn a_rejected_template_says_why() {
 #[test]
 fn the_cursor_passes_every_position_once() {
     let mut read = 0;
-    for formula in formulas().chain(["@", "@12", "@1+{x[2]|{|3}}[y] ", "@[[x]]"]) {
+    let others = ["@", "@12", "@1+{x[2]|{|3}}[y] ", "@[[x]]"];
+    for formula in formulas().chain(results()).chain(others) {
         read += 1;
         let mut line = buffer(formula);
         line.move_to_start();
@@ -480,7 +488,7 @@ fn the_cursor_passes_every_position_once() {
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
-    assert_eq!(read, 233 + 4);
+    assert_eq!(read, 233 + 186 + 4);
 }
 
 #[test]

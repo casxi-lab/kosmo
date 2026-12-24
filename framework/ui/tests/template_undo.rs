@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::thread;
 
-use kosmo_math_model::{EditBuffer, EditState, Item, Rejected, Snapshot, Start, TemplateKind};
+use kosmo_math_model::{
+    EditBuffer, EditState, Item, NodeId, Rejected, Snapshot, Start, TemplateKind,
+};
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
 
@@ -275,6 +277,21 @@ impl Editor {
     }
 }
 
+/// The templates in all blocks of a formula.
+fn templates(formula: &Snapshot) -> BTreeSet<NodeId> {
+    let mut templates = BTreeSet::new();
+    let mut left = vec![formula.content()];
+    while let Some(block) = left.pop() {
+        for item in block.items() {
+            if let Item::Template(template, _) = *item {
+                templates.insert(template);
+                left.extend(block.slots(template));
+            }
+        }
+    }
+    templates
+}
+
 /// How many edits changed the content, kept it and were rejected.
 type Outcomes = [usize; 3];
 
@@ -301,6 +318,10 @@ fn make(start: &EditBuffer, (name, select, edit, kind): Edit, copies: &Copies) -
     assert_eq!(editor.line.version().get(), version + 1, "{name}");
     assert_eq!(editor.undo.undo_len(), 1, "{name}: {before:?}");
     assert_eq!(after.selection(), None, "{name}: {before:?}");
+    if templates(&editor.line.snapshot()) != templates(&content) {
+        // What follows cannot merge with it.
+        assert!(!editor.undo.is_group_open(), "{name}: {before:?}");
+    }
     // The formula with its identities, the cursor and the selection.
     assert_eq!(editor.undo(), Ok(UndoOutcome::Applied));
     assert_eq!(editor.line.state(), before, "{name}");
