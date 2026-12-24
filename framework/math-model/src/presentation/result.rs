@@ -95,6 +95,10 @@ impl DisplayItem {
     /// show the item alone. An item that is read from an output line holds
     /// none.
     ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::parts` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    ///
     /// ```
     /// use kosmo_math_model::display::{Answer, Content, DisplayItem, ValueKind};
     /// use kosmo_math_model::presentation::{NodeKind, ResultRole};
@@ -122,6 +126,8 @@ impl DisplayItem {
     /// # Ok::<(), kosmo_math_model::presentation::DisplayBlockError>(())
     /// ```
     pub fn parts(&self) -> Result<Vec<ResultPart>, DisplayBlockError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::parts");
         let mut texts = Vec::new();
         match &self.content {
             Content::Value(text) => texts.push((ResultRole::Value(ValueKind::Term), text)),

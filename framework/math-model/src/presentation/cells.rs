@@ -105,6 +105,10 @@ impl CharacterGrid {
     /// known. So is a control character, which no tree of a line or of a
     /// result has.
     ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::draw` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    ///
     /// ```
     /// use kosmo_math_model::presentation::{CharacterGrid, Charset, PresentationTree};
     /// use kosmo_math_model::{EditBuffer, Start};
@@ -131,6 +135,8 @@ impl CharacterGrid {
         columns: usize,
         rows: usize,
     ) -> Option<CharacterGrid> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::draw");
         let pen = Pen {
             charset,
             columns,
