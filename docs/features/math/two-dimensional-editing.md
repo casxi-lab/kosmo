@@ -341,8 +341,8 @@ formula at each place, which its
    `linear_text::tests::the_brackets_and_the_spaces_around_a_slot_are_dropped`,
    `buffer::tests::text_that_is_not_complete_is_not_read_into_templates`.
 9. Requirements 6 and 8 hold for every formula of a bounded size: the 2,906
-   formulas of `x`, `2`, a minus sign and the five operations that nest up to
-   three deep, of which 2,120 have a template. Each is read into templates,
+   formulas of a name, a number, a minus sign and the five operations that nest
+   up to three deep, of which 2,120 have a template. Each is read into templates,
    written in all three writings and read back as the same formula. Test:
    `tests/templates.rs`:
    `small_formulas_keep_their_operations_in_templates_and_in_linear_text`.

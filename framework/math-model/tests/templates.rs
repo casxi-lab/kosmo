@@ -10,8 +10,8 @@ use kosmo_math_model::{
     Completeness, EditBuffer, Item, Items, OperationTree, Position, Snapshot, Start, TemplateKind,
     Writing, linear_text, parse,
 };
+use support::formulas::{FORMULAS, LEVELS, keys_of_formulas, typed_formulas};
 use support::line;
-use support::small_formulas::{FORMULAS, keys_of_small_formulas, small_formulas};
 
 /// The formulas that have a division or a power, and so a template.
 const WITH_TEMPLATES: usize = 2120;
@@ -25,9 +25,9 @@ fn tree(snapshot: &Snapshot) -> OperationTree {
 
 #[test]
 fn small_formulas_keep_their_operations_in_templates_and_in_linear_text() {
-    let formulas = small_formulas();
+    let formulas = typed_formulas(LEVELS).into_iter().map(|typed| typed.line);
+    let formulas: BTreeSet<String> = formulas.collect();
     assert_eq!(formulas.len(), FORMULAS);
-    assert_eq!(formulas.iter().collect::<BTreeSet<_>>().len(), FORMULAS);
     let read = |text: &str| Snapshot::read_templates(text, Start::Input).unwrap();
     let mut with_templates = 0;
     for text in &formulas {
@@ -70,7 +70,8 @@ fn shape(formula: &Items<'_>) -> String {
 fn the_arrow_keys_pass_every_position_of_every_small_formula() {
     let mut passed = 0;
     let mut formulas = BTreeSet::new();
-    for keys in keys_of_small_formulas() {
+    for typed in keys_of_formulas(LEVELS) {
+        let keys = typed.line;
         let mut line = EditBuffer::new();
         for key in keys.chars() {
             match key {
