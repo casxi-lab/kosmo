@@ -938,13 +938,23 @@ not know formulas; `kosmo-math-controls` connects the two.
   parser cannot read is one `Text`.
 - Every node has exactly one `Origin`: a template identity, or a block with an
   item range. A node without a source has `Origin::Frame`. No two nodes of a
-  tree have the same source, except holes at the same place. When one template
+  tree have the same source, except holes at the same place, and the `Row` of
+  a block together with the one node in it that is no hole: when only `-` is
+  typed, both are the item 0, and the source names the row. When one template
   is drawn as several nodes, the outermost has the source and the parts it
   adds are `Frame`: the bars of an absolute value, the `{`, the `Table`, the
   word `otherwise` and presentation brackets. The `Row` that brackets a base
   has the item range of the base in its block, and the fraction inside it
-  keeps the template identity. `boxes_of(Frame)` is empty, and at a `Frame`
-  part `origin_at` gives the nearest enclosing node with a source.
+  keeps the template identity; in a tree made from text, where both would have
+  the range, the `Row` has it and the node inside is `Frame`. `boxes_of(Frame)`
+  is empty, and at a `Frame` part `origin_at` gives the nearest enclosing node
+  with a source.
+- In a tree made from an editing structure, the nodes of the `Row` of a block
+  cover all its items end to end. A tree made from text has no node for a
+  character that is not drawn, such as the `/` of a fraction or the name
+  `and`; it belongs to the innermost node whose source holds it.
+- Typed spaces are a `Text` node that is not drawn and has no width, and the
+  spacing rules look past it.
 - A node that merges several sources takes their smallest common enclosing
   origin. For a result the block is its [display
   block](#display-block-of-a-result). Version annotations and badges have no

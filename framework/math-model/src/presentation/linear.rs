@@ -175,7 +175,14 @@ fn is_unit(nodes: &[Node]) -> bool {
 
 /// Pushes the parts of a row, or of a part of a row between two connectives.
 fn push_row<'n>(nodes: &[&'n Node], out: &mut Vec<Part<'n>>) {
-    if let Some(connective) = connective(nodes) {
+    // Before the connectives: what a pair encloses belongs together.
+    if let Some((brackets, inside)) = bracketed(nodes) {
+        // A connective is written as a call, which needs none around it.
+        let only_shown = brackets == Origin::Frame && connective(inside).is_some();
+        out.push(Part::Text(if only_shown { "" } else { "(" }));
+        out.push(Part::Row(inside.to_vec()));
+        out.push(Part::Text(if only_shown { "" } else { ")" }));
+    } else if let Some(connective) = connective(nodes) {
         push_connective(connective, nodes, out);
     } else if let [first, operand @ ..] = nodes
         && is_sign(first, Symbol::Not, Form::Prefix)
@@ -233,18 +240,26 @@ fn push_connective<'n>(symbol: Symbol, nodes: &[&'n Node], out: &mut Vec<Part<'n
 fn without_added_brackets<'n>(operand: &[&'n Node]) -> Vec<&'n Node> {
     if let [only] = operand
         && let NodeKind::Row(nodes) = only.kind()
-        && let [open, inside @ .., close] = nodes.as_slice()
-        && is_sign(open, Symbol::LeftBracket, Form::Prefix)
-        && is_sign(close, Symbol::RightBracket, Form::Postfix)
-        && open.origin() == Origin::Frame
+        && let Some((Origin::Frame, inside)) = bracketed(&along(nodes))
     {
-        return along(inside);
+        return inside.to_vec();
     }
     operand.to_vec()
 }
 
+/// The origin of the brackets and what they enclose, when `nodes` are one
+/// pair of brackets.
+fn bracketed<'a, 'n>(nodes: &'a [&'n Node]) -> Option<(Origin, &'a [&'n Node])> {
+    let [open, inside @ .., _] = nodes else {
+        return None;
+    };
+    let round = is_pair(nodes) && is_sign(open, Symbol::LeftBracket, Form::Prefix);
+    round.then_some((open.origin(), inside))
+}
+
 /// The table of a piecewise value: `{` and a table whose rows are a value
-/// and its condition, the last one with a word in place of a condition.
+/// and its condition, the last one with the word `otherwise` in place of a
+/// condition.
 fn piecewise<'n>(nodes: &[&'n Node]) -> Option<&'n Table> {
     let [brace, table] = nodes else {
         return None;
@@ -256,7 +271,7 @@ fn piecewise<'n>(nodes: &[&'n Node]) -> Option<&'n Table> {
     let fits = is_sign(brace, Symbol::LeftBrace, Form::Prefix)
         && table.columns() == 2
         && table.rows() > 1
-        && matches!(otherwise, Some(NodeKind::Text(_)));
+        && matches!(otherwise, Some(NodeKind::Text(word)) if word == "otherwise");
     fits.then_some(table)
 }
 

@@ -21,22 +21,46 @@
 //! A cursor position is a block and an index, and an [`Origin::Template`]
 //! names neither the block that the template is in nor its index there. A
 //! layout finds them from the row that shows the block, so these hold in
-//! every tree that shows a block:
+//! every tree made from an editing structure:
 //!
 //! - A block that a single node with a fragment shows, such as one number,
-//!   one power or one pair of brackets, is that node, whose origin is all
+//!   one name or one pair of brackets, is that node, whose origin is all
 //!   items of the block. An empty block is its hole. Any other block is a
 //!   [`NodeKind::Row`] with the origin of all its items, also when it holds
-//!   a single template.
+//!   a single template, or a single sign beside the hole of its operand.
 //! - The nodes of the row lie end to end and cover the items. A node with a
 //!   fragment covers the items of the fragment, a node with a template one
 //!   item, and a node without a source what its children cover. A
 //!   superscript that is a template covers its base as well, which is not
 //!   in the template.
-//! - Typed spaces are a [`NodeKind::Text`] of these spaces.
-//! - No two nodes have the same origin, except holes at the same place, so
-//!   a template and a range of items each name one node. A node that only
-//!   goes around another, as an error mark does, has no source itself.
+//! - Typed spaces are a [`NodeKind::Text`] of these spaces. They are not
+//!   drawn and take no width, and the spacing goes by what stands before and
+//!   after them.
+//!
+//! A tree made from a line of text shows less than the line has: the `/` of
+//! a fraction, the brackets that a fraction or a superscript makes needless,
+//! and the name and the brackets of a call that is drawn as a shape or with
+//! ∧, ∨ or ¬ need no node. Such a character belongs to the innermost node
+//! whose origin holds it.
+//!
+//! # One node for each origin
+//!
+//! No two nodes of a tree have the same origin, so that a template and a
+//! range of items each name one node, but for two cases:
+//!
+//! - Holes at the same place.
+//! - The row of a block whose items one of its nodes covers alone, beside
+//!   holes: when only `-` is typed, the row and the sign are both the item
+//!   0. The origin names the row.
+//!
+//! Where one node only goes around another and both would show the same, the
+//! outer one has the origin and the inner one is [`Origin::Frame`]. Brackets
+//! that are added around a piecewise value have the items of the value; its
+//! row inside them keeps the template that it comes from, and has no source
+//! when it comes from a line of text. An error mark is the other way round:
+//! it never has a source, and what it marks keeps its own.
+//!
+//! # What stands side by side
 //!
 //! Two operands never stand side by side: a missing operator is a
 //! [`NodeKind::Hole`]. Only a function and its brackets do, and the parts of
@@ -81,13 +105,14 @@ pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
 
 /// The most levels of nodes that a tree has, its leaves included.
 ///
-/// The 64 levels that an editing structure nests need 322 of them at most: a
-/// piecewise value with a superscript in the value of the next takes five
-/// levels, its row, the superscript, the added brackets, the row of the
-/// brace and the table, and the condition of the innermost one two more. A
+/// The 64 levels that an editing structure nests need 322 of them when the
+/// rows are flat: a piecewise value with a superscript in the value of the
+/// next takes five levels, its row, the superscript, the added brackets, the
+/// row of the brace and the table, and the condition of the innermost one two
+/// more. A row of its own for each product and each sum adds to that. A
 /// formula with many superscripts one after the other in one block, or a long
-/// result, can need more. Its tree cannot be made, and it is shown as a line
-/// of text.
+/// result, can need more than the bound. Its tree cannot be made, and it is
+/// shown as a line of text.
 ///
 /// Making, comparing, writing and dropping a tree take no more of the stack
 /// for more levels. The bound is for whoever goes through a tree with calls
@@ -237,7 +262,8 @@ impl Node {
     ///   them: around a numerator, a denominator, an exponent and a base
     ///   that is not one operand, around a base or an exponent that has a
     ///   superscript itself, also when the sign `^` follows it, and around a
-    ///   fraction after `*`, `/`, `^` or a minus sign, or before `^`.
+    ///   fraction after `*`, `/`, `^` or the minus sign of an operand, or
+    ///   before `^`.
     /// - What cannot be typed is written so that it cannot be read back
     ///   either: a hole as `□`, an ellipsis as `... (3 terms)`, a subscript
     ///   as `x_[1]`, a badge as `[text]` and a table that is not piecewise
@@ -343,51 +369,45 @@ pub enum NodeKind {
     ErrorMark(Node),
 }
 
-impl NodeKind {
-    /// The names of the kinds, in their order here.
-    pub const NAMES: &'static [&'static str] = &[
-        "Number",
-        "Identifier",
-        "Operator",
-        "Text",
-        "Row",
-        "Fraction",
-        "SquareRoot",
-        "NthRoot",
-        "Superscript",
-        "Subscript",
-        "SubSuperscript",
-        "Table",
-        "Hole",
-        "Ellipsis",
-        "ConditionList",
-        "Badge",
-        "ErrorMark",
-    ];
+/// Writes the names of the kinds and the kind of each name from one list. The
+/// `match` has no wildcard, so a kind that the list lacks does not compile.
+macro_rules! name_the_kinds {
+    ($($kind:ident,)*) => {
+        impl NodeKind {
+            /// The names of the kinds, in their order here.
+            pub const NAMES: &'static [&'static str] = &[$(stringify!($kind)),*];
 
-    /// The name of the kind, one of [`NodeKind::NAMES`].
-    pub const fn name(&self) -> &'static str {
-        match self {
-            NodeKind::Number(_) => "Number",
-            NodeKind::Identifier(_) => "Identifier",
-            NodeKind::Operator(_) => "Operator",
-            NodeKind::Text(_) => "Text",
-            NodeKind::Row(_) => "Row",
-            NodeKind::Fraction { .. } => "Fraction",
-            NodeKind::SquareRoot(_) => "SquareRoot",
-            NodeKind::NthRoot { .. } => "NthRoot",
-            NodeKind::Superscript { .. } => "Superscript",
-            NodeKind::Subscript { .. } => "Subscript",
-            NodeKind::SubSuperscript { .. } => "SubSuperscript",
-            NodeKind::Table(_) => "Table",
-            NodeKind::Hole(_) => "Hole",
-            NodeKind::Ellipsis(_) => "Ellipsis",
-            NodeKind::ConditionList(_) => "ConditionList",
-            NodeKind::Badge(_) => "Badge",
-            NodeKind::ErrorMark(_) => "ErrorMark",
+            /// The name of the kind, one of [`NodeKind::NAMES`].
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(NodeKind::$kind { .. } => stringify!($kind),)*
+                }
+            }
         }
-    }
+    };
+}
 
+name_the_kinds! {
+    Number,
+    Identifier,
+    Operator,
+    Text,
+    Row,
+    Fraction,
+    SquareRoot,
+    NthRoot,
+    Superscript,
+    Subscript,
+    SubSuperscript,
+    Table,
+    Hole,
+    Ellipsis,
+    ConditionList,
+    Badge,
+    ErrorMark,
+}
+
+impl NodeKind {
     /// The children, which leaves the kind without them.
     fn take_children(&mut self) -> Vec<Node> {
         match mem::replace(self, NodeKind::Row(Vec::new())) {

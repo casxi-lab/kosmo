@@ -371,6 +371,10 @@ fn brackets_are_added_where_the_line_would_read_differently() {
         (row(vec![half(), times(), name("x")]), "1/2*x"),
         (row(vec![name("a"), infix(Symbol::Plus), half()]), "a + 1/2"),
         (
+            row(vec![name("a"), infix(Symbol::Minus), half()]),
+            "a - 1/2",
+        ),
+        (
             row(vec![name("a"), infix(Symbol::Slash), half()]),
             "a/(1/2)",
         ),
@@ -532,7 +536,25 @@ fn conditions_are_written_as_calls_without_the_added_brackets() {
     ]);
     assert_eq!(typed.linear_text(), "and((a == 0), b == 0)");
 
+    // A pair of brackets around a connective is one part of the line, by
+    // itself as in a row. Only the brackets that were added go.
+    let added = added_brackets(vec![either.clone()]);
+    assert_eq!(added.linear_text(), "or(a == 0, b == 0)");
+    assert!(reads_back(&added.linear_text()));
+    let typed = typed_brackets(vec![either.clone()]);
+    assert_eq!(typed.linear_text(), "(or(a == 0, b == 0))");
+    let marked = node(NodeKind::ErrorMark(typed.clone()));
+    let row_of = |left| row(vec![left, infix(Symbol::And), zero("c")]).linear_text();
+    assert_eq!(row_of(typed), "and((or(a == 0, b == 0)), c == 0)");
+    assert_eq!(row_of(marked), "and((or(a == 0, b == 0)), c == 0)");
+    let alone = added_brackets(vec![zero("a")]);
+    assert_eq!(alone.linear_text(), "(a == 0)");
+
     let list = |nodes| node(NodeKind::ConditionList(nodes)).linear_text();
+    assert_eq!(
+        list(vec![added, zero("c")]),
+        "and(or(a == 0, b == 0), c == 0)"
+    );
     assert_eq!(list(vec![zero("a")]), "a == 0");
     assert_eq!(
         list(vec![either, zero("c")]),
@@ -580,10 +602,13 @@ fn a_piecewise_table_is_written_as_its_call() {
     };
     let without_the_word = vec![name("a"), positive("x"), name("b"), positive("y")];
     assert_eq!(braced(2, without_the_word), "{[a, x > 0; b, y > 0]");
-    assert_eq!(braced(2, vec![name("a"), text("else")]), "{[a, else]");
+    let another_text = vec![name("a"), positive("x"), name("b"), text("y is real")];
+    assert_eq!(braced(2, another_text), "{[a, x > 0; b, y is real]");
+    let one_row = vec![name("a"), text("otherwise")];
+    assert_eq!(braced(2, one_row), "{[a, otherwise]");
     let mut three = ["a", "b", "c", "d", "e"].map(name).to_vec();
-    three.push(text("else"));
-    assert_eq!(braced(3, three), "{[a, b, c; d, e, else]");
+    three.push(text("otherwise"));
+    assert_eq!(braced(3, three), "{[a, b, c; d, e, otherwise]");
 }
 
 #[test]

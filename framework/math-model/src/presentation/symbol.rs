@@ -217,36 +217,50 @@ pub enum Symbol {
     InvisibleTimes,
 }
 
-impl Symbol {
-    /// Every sign, in the order here.
-    pub const ALL: &'static [Symbol] = &[
-        Symbol::Plus,
-        Symbol::Minus,
-        Symbol::Times,
-        Symbol::Cross,
-        Symbol::Slash,
-        Symbol::Caret,
-        Symbol::Equal,
-        Symbol::NotEqual,
-        Symbol::Less,
-        Symbol::LessOrEqual,
-        Symbol::Greater,
-        Symbol::GreaterOrEqual,
-        Symbol::Binding,
-        Symbol::And,
-        Symbol::Or,
-        Symbol::Not,
-        Symbol::Comma,
-        Symbol::LeftBracket,
-        Symbol::RightBracket,
-        Symbol::LeftBrace,
-        Symbol::Bar,
-        Symbol::PlusMinus,
-        Symbol::AlmostEqual,
-        Symbol::Application,
-        Symbol::InvisibleTimes,
-    ];
+/// Writes [`Symbol::ALL`]. The `match` has no wildcard, so a sign that the
+/// list lacks does not compile.
+macro_rules! list_the_signs {
+    ($($sign:ident,)*) => {
+        impl Symbol {
+            /// Every sign, in the order here.
+            pub const ALL: &'static [Symbol] = &[$(Symbol::$sign),*];
+        }
 
+        const _: fn(Symbol) = |sign| match sign {
+            $(Symbol::$sign)|* => {}
+        };
+    };
+}
+
+list_the_signs! {
+    Plus,
+    Minus,
+    Times,
+    Cross,
+    Slash,
+    Caret,
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    Binding,
+    And,
+    Or,
+    Not,
+    Comma,
+    LeftBracket,
+    RightBracket,
+    LeftBrace,
+    Bar,
+    PlusMinus,
+    AlmostEqual,
+    Application,
+    InvisibleTimes,
+}
+
+impl Symbol {
     /// The characters of the sign in mathematical notation, one or none.
     pub const fn drawn(self) -> &'static str {
         match self {
