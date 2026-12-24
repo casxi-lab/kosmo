@@ -431,7 +431,7 @@ fn a_submitted_binding_is_one_for_a_substitution_too() -> Checked {
         let text = Generator::new(&mut rng).line(Binding).text;
         let request = Request::new("subs", "", "1").with_operand("binding", &text);
         let outcome = execute(&request, &mut context(Limits::new()));
-        let kind = outcome.result.err().map(|error| error.kind());
+        let kind = outcome.into_result().err().map(|error| error.kind());
         assert_ne!(kind, Some(SYNTAX), "{text:?}");
         let invalid = ErrorKind::Fault(FaultKind::InvalidBinding);
         assert_ne!(kind, Some(invalid), "{text:?}");
