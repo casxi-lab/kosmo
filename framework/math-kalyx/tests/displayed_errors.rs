@@ -1,6 +1,7 @@
-//! Errors: one of each of the ten error kinds that kosmo names, one of
-//! `OutsideDomain`, a kind of kalyx 0.2.0 that kosmo keeps by its name, and
-//! one of a kind that no version of kalyx has. Each error line is the one
+//! Errors: one of each of the ten error kinds that kalyx had first, one of
+//! `OutsideDomain`, and one of a kind that no version of kalyx has, which
+//! kosmo keeps by its name; `output_lines.rs` has the other four kinds of
+//! kalyx 0.2.0. Each error line is the one
 //! that kalyx 0.2.0 writes for its request, except for two kinds that no
 //! request gives: the line of `Internal` is the one that kalyx's own tests
 //! assert, and that of the last kind is the same line with another name.
@@ -184,9 +185,9 @@ const CASES: [Case; 12] = [
     },
 ];
 
-/// The error kinds that kosmo names, in the order of the cases. It keeps
-/// the kinds of the cases after them by their names.
-const KINDS: [&str; 10] = [
+/// The error kinds of the cases that kosmo names, in their order. It keeps
+/// the kind of the case after them by its name.
+const KINDS: [&str; 11] = [
     "ResourceLimit",
     "Cancelled",
     "DeadlineExceeded",
@@ -197,6 +198,7 @@ const KINDS: [&str; 10] = [
     "NotPolynomial",
     "Unsupported",
     "Internal",
+    "OutsideDomain",
 ];
 
 /// The fallback line of an outcome whose line cannot be written under the
@@ -293,8 +295,8 @@ fn place(expected: &Expected, snapshot: &Snapshot) -> Checked<Place> {
 #[test]
 fn each_kind_of_error_is_placed_in_the_line_and_rendered() -> Checked {
     let kinds: Vec<&str> = CASES.iter().map(|case| case.kind).collect();
-    assert_eq!(kinds[..10], KINDS);
-    assert!(kinds[10..].iter().all(|kind| !KINDS.contains(kind)));
+    assert_eq!(kinds[..11], KINDS);
+    assert!(kinds[11..].iter().all(|kind| !KINDS.contains(kind)));
     for case in &CASES {
         let kind = case.kind;
         let written = obtain(case)?;

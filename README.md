@@ -106,8 +106,8 @@ results, such as `2*x` for the derivative of `x^2`, to standard output. Of the
 features above, the parts that it builds on work, as libraries: the editing
 structure of one-line formula input with local undo/redo, its conversion into
 the text that kalyx reads, the job layer that runs that text with kalyx, the
-display model that renders its exact results as one line of text, and the
-Scratchpad's history of submissions with per-line undo and reuse of inputs and
+display model that shows its exact results as lines of text, each value with
+the condition under which it holds, and the Scratchpad's history of submissions with per-line undo and reuse of inputs and
 results. The repository holds documentation, the kosmo logo, a commit hook,
 the repository checks, the layout table `layout.toml` and three product
 workspaces. The `display/` workspace has `kosmo-types`, the shared types of

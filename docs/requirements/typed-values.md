@@ -111,9 +111,13 @@ requirements rest on.
      `display::tests::the_context_version_is_not_written`; in
      `kosmo-math-kalyx`: `output::tests::other_echoed_versions_are_unreadable`.
 3. **Exact results.** A value or a mathematical state that a job computes.
-   - Representation: a value is represented by its display text in an output
-     line of kalyx, non-empty printable ASCII text that kalyx reads back as
-     the same value, and a state by its name. Display text is the only output
+   - Representation: a value is represented by its kind and its display text
+     in an output line of kalyx, non-empty printable ASCII text, with the
+     condition under which it holds and the assumptions that it was computed
+     under, each a text of its own; and a state by its name. kalyx reads the
+     display text of seven of its 23 kinds back as the same value, as [value
+     kinds](../features/math/formula-conversion.md#value-kinds) lists; the
+     others are viewed and copied. Display text is the only output
      format of the locked kalyx version, and its bytes are relied on for that
      version only, so this representation is transitional: it will be
      replaced by a versioned encoding of values from the computer algebra
@@ -122,13 +126,15 @@ requirements rest on.
    - Version marks: the three versions of requirement 2. A saved result must
      also tell which version of the computer algebra system computed it,
      because display bytes hold only for the locked version.
-   - Size bound: a rendering shows at most 65,536 bytes of display text;
-     longer text is cut and states its length. An output line is
+   - Size bound: the lines of a result show at most 65,536 bytes of its
+     texts together; longer text is cut and states its length. An output line
+     is
      bounded by the output limit of its request, 65,536 bytes by default. The
      text of a value that can be read back for reuse holds at most 4,096
      bytes.
    - Unknown types: a state whose name kosmo does not know is shown by its
-     name. An output line that cannot be read becomes unreadable content,
+     name. A value of a kind that kosmo does not know, and any other output
+     line that cannot be read, becomes unreadable content,
      which is shown as an internal error; reading a line never panics. The
      kinds of result content only grow; their enum is `#[non_exhaustive]`.
    - Now: a value exists only as its display text, which is read back into an
@@ -138,11 +144,14 @@ requirements rest on.
    - Left to the provider: the encoding of values, which the computer algebra
      system defines, and how a result carries the version of the computer
      algebra system that computed it.
-   - Types and tests: in `kosmo-math-model`, `DisplayItem`, `Content` and
-     `MAX_DISPLAY_BYTES`; in `kosmo-math-kalyx`, `read_output_line`. Tests in
+   - Types and tests: in `kosmo-math-model`, `DisplayItem`, `Content`,
+     `Answer`, `ValueKind` and `MAX_DISPLAY_BYTES`; in `kosmo-math-kalyx`, `read_output_line`. Tests in
      `kosmo-math-model`: `display::tests::each_content_has_its_head`; in
      `kosmo-math-kalyx`: `tests/displayed_values.rs`:
      `the_value_line_of_each_answer_renders_as_expected`,
+     `tests/output_lines.rs`: `every_kind_of_value_is_read_by_its_name`,
+     `a_condition_and_assumptions_are_lines_of_their_own`,
+     `random_and_damaged_lines_never_pass_for_a_result`,
      `tests/bounded_display.rs`:
      `the_bound_is_the_default_output_limit_of_kalyx`,
      `output::tests::the_other_four_states_and_a_later_one_render_by_name`,
@@ -158,8 +167,10 @@ requirements rest on.
      one position between items. kalyx gives a half-open range of bytes of
      the linear text, which kosmo maps back to the editing structure, as
      [error ranges](../features/math/formula-conversion.md#error-ranges)
-     describes. The wording of the message is not part of the interface and
-     is not read.
+     describes. An error in another operand of the request, or in a
+     calculation inside it, also carries that location, and only a range in
+     the input itself is mapped back. The wording of the message is not part
+     of the interface and is not read.
    - Version marks: the three versions of its result. The place is valid only
      in the source version of the submitted snapshot and is never marked on
      input of another source version.
@@ -170,13 +181,14 @@ requirements rest on.
      end of the text, and a line whose fields are malformed, give unreadable
      content.
    - Now: errors are in memory only.
-   - Types and tests: in `kosmo-math-model`, `ErrorKind`, `Place` and
-     `LimitExceeded`; in `kosmo-math-kalyx`, `map_span`. Tests in
+   - Types and tests: in `kosmo-math-model`, `ErrorKind`, `Place`,
+     `Location` and `LimitExceeded`; in `kosmo-math-kalyx`, `map_span`. Tests in
      `kosmo-math-kalyx`: `tests/error_spans.rs`:
      `an_error_without_a_span_maps_to_the_whole_line`,
      `span::tests::a_span_outside_the_text_is_rejected`,
      `tests/displayed_errors.rs`:
      `a_stale_error_keeps_its_place_in_the_submitted_line`,
+     `tests/output_lines.rs`: `an_error_inside_a_request_says_where_it_is`,
      `output::tests::a_later_kind_is_kept_by_name_without_reading_its_limit_fields`.
 5. **Scratchpad history entries.** The record of each submission of the
    Scratchpad with its result.

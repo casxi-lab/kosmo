@@ -139,8 +139,8 @@ impl From<Versions> for EchoedVersions {
 /// its output line, if it has one, and the three versions that the outcome
 /// echoed. The line is the bytes that kalyx's `serialize` wrote for the
 /// request, its final line feed included. The job layer neither parses nor
-/// changes the line: the submitter reads the value, state or error from it
-/// with the display model.
+/// changes the line: the submitter reads the value with its condition, the
+/// state or the error from it with the display model.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestReport {

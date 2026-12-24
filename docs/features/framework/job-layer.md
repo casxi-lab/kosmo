@@ -188,7 +188,8 @@ under the same context.
   kalyx's `ErrorClass` of an error), the line's bytes as `serialize` wrote
   them, final line feed included, and the versions that the outcome echoed.
 - The job layer neither parses nor changes a line. The submitter reads the
-  value, state or error from it with `read_output_line` of
+  value with its condition, the state or the error from it with
+  `read_output_line` of
   `kosmo-math-kalyx`, against the snapshot whose text it submitted.
 
 ## Versions and echoes

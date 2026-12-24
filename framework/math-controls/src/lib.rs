@@ -11,10 +11,12 @@
 //! no copy of the line: the application applies each [`Edit`] to its line
 //! in `update`, and the next view gives the control the edited line. The
 //! result view shows the display value that a region's result slot gives:
-//! nothing for an empty slot, or the rendering of the current or the stale
-//! result, bounded by [`MAX_VIEW_BYTES`] and escaped, in the colour token
-//! of its kind; it takes only that value, so it reads neither the line nor
-//! the region's versions. Like the basic controls of `kosmo-controls`,
+//! nothing for an empty slot, or the lines of the current or the stale
+//! result, with its condition and its assumptions, bounded by
+//! [`MAX_VIEW_BYTES`] and escaped, in the colour token of its kind. Below an
+//! error that [`explanation_of`] explains it can show the explanation in the
+//! language of the interface. It takes only that value, so it reads neither
+//! the line nor the region's versions. Like the basic controls of `kosmo-controls`,
 //! both implement `kosmo_ui::Control` for every application with the
 //! presentation state `kosmo_controls::State`, so an application puts them
 //! and the basic controls into one control enum, as the example below
@@ -141,4 +143,4 @@ mod formula;
 mod result;
 
 pub use formula::{Edit, Formula};
-pub use result::{MAX_VIEW_BYTES, ResultView};
+pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

@@ -65,6 +65,16 @@ pub(crate) fn report(kind: OutcomeKind, versions: Versions, fields: &str) -> Req
         OutcomeKind::State => "state",
         _ => "error",
     };
+    tagged(tag, kind, versions, fields)
+}
+
+/// The report of [`report`] with a line of the kind `tag`.
+pub(crate) fn tagged(
+    tag: &str,
+    kind: OutcomeKind,
+    versions: Versions,
+    fields: &str,
+) -> RequestReport {
     let error = match kind {
         OutcomeKind::Value | OutcomeKind::State => ErrorClass::NoError,
         _ => ErrorClass::Outcome,
@@ -86,4 +96,10 @@ pub(crate) fn report(kind: OutcomeKind, versions: Versions, fields: &str) -> Req
 /// A plan of one request whose value has the display text `text`.
 pub(crate) fn value(versions: Versions, text: &str) -> Plan {
     Plan::new().request(report(OutcomeKind::Value, versions, text))
+}
+
+/// A plan of one request whose value has an answer line with the fields
+/// `fields`: its kind, its display text, its condition and its assumptions.
+pub(crate) fn answer(versions: Versions, fields: &str) -> Plan {
+    Plan::new().request(tagged("answer", OutcomeKind::Value, versions, fields))
 }
