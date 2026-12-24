@@ -7,6 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The counts of what a layout had to do, `MathBoxes::work`, for the tests of
+# laying a formula out again. Off by default; only the command line turns it
+# on, as `--features kosmo-math-layout/call-probes`.
+call-probes = []
+
 [dependencies]
 kosmo-math-model.workspace = true
 kosmo-types.workspace = true

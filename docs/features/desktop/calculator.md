@@ -625,8 +625,12 @@ subprocess startup and shutdown timeouts.
    states that a poll finds without waiting, counting the jobs that have
    not ended and those that have ended and still hold a place, whose number
    it reports when it changes. A group of two jobs is accepted or refused
-   whole, has one identity and is cancelled as one. Tests: the example of
-   `Jobs`; `port::tests::a_pair_has_one_receipt_and_is_cancelled_as_one`,
+   whole, has one identity and is cancelled as one. The answer to a cancellation
+   is that of the first job that was accepted to cancel, or else that the group
+   is being cancelled, as long as one of its jobs is. Tests: the example of
+   `Jobs`; `port::tests::a_group_of_one_job_has_the_receipts_of_the_job`,
+   `port::tests::a_pair_has_one_receipt_and_is_cancelled_as_one`,
+   `port::tests::a_pair_is_being_cancelled_until_both_jobs_have_ended`,
    `port::tests::a_pair_that_does_not_fit_is_refused_whole`.
 4. Cancel cancels the running job of the latest submission: the job, held
    at a gate before its request, ends cancelled without running it, its
@@ -642,9 +646,11 @@ subprocess startup and shutdown timeouts.
    its own entry, and the result view keeps the later result; the current
    line, its items, its cursor one place left of its end and its versions,
    is the same after each of the two rounds that deliver a result as before
-   it. The result view follows an entry that was deleted as it follows any
-   other. Tests:
+   it. So does a result that arrives after the line was edited, and the result
+   view stays empty. The result view follows an entry that was deleted as it
+   follows any other. Tests:
    `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`,
+   `app::tests::a_result_that_arrives_after_an_edit_goes_only_to_its_entry`,
    `app::tests::the_result_view_follows_an_entry_that_was_deleted`;
    `tests/resubmitted_line.rs`:
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.

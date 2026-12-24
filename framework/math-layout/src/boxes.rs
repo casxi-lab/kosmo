@@ -8,9 +8,12 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::metrics::MathGlyph;
 use crate::queries::{Stop, stops_of};
+use crate::reuse::Lists;
+#[cfg(feature = "call-probes")]
+use crate::reuse::MathWork;
 use crate::sizes::{MathSizes, bound, fx};
 use crate::stretch::PlacedPiece;
-use crate::tree::{Area, Cell, Drawn};
+use crate::tree::{Area, Cell, Drawn, Reach, Shape};
 
 /// Something to draw of a formula, measured from its top left corner with
 /// `y` growing down.
@@ -99,13 +102,15 @@ impl Ink {
 
 /// A formula that is laid out. Points are measured from its top left corner,
 /// with `y` growing down.
+///
+/// Two of them are equal when they are of equal trees in the same sizes, and
+/// everything is in the same place in both and takes up as much room.
 pub struct MathBoxes {
     size: Size,
     baseline: Fx,
     pub(crate) sizes: MathSizes,
     pub(crate) boxes: Vec<NodeBox>,
-    /// Where the characters of the tokens start, from the left end of each.
-    pub(crate) lefts: Vec<i32>,
+    pub(crate) lists: Lists,
     /// The places for a cursor, in reading order.
     pub(crate) stops: Vec<Stop>,
     draws: Vec<MathDraw>,
@@ -125,16 +130,23 @@ pub(crate) struct NodeBox {
     pub(crate) items: Option<Fragment>,
 }
 
+impl AsRef<Cell> for NodeBox {
+    fn as_ref(&self) -> &Cell {
+        &self.cell
+    }
+}
+
 impl MathBoxes {
     /// The nodes `cells` with the shapes and places that they were given,
-    /// which draw `parts` and whose characters start at `lefts`.
-    pub(crate) fn placed(
-        cells: Vec<Cell>,
-        lefts: Vec<i32>,
-        parts: &[Drawn],
-        pieces: &[PlacedPiece],
-        sizes: MathSizes,
-    ) -> MathBoxes {
+    /// which draw what is in `lists`.
+    pub(crate) fn placed(cells: Vec<Cell>, lists: Lists, sizes: MathSizes) -> MathBoxes {
+        #[cfg(feature = "call-probes")]
+        let mut lists = lists;
+        #[cfg(feature = "call-probes")]
+        {
+            lists.work.visited += cells.len();
+        }
+        let (parts, pieces) = (&lists.parts, &lists.pieces);
         let mut boxes: Vec<NodeBox> = Vec::with_capacity(cells.len());
         // Every line of the formula has room for a cursor of one em, three
         // quarters of it above the baseline, so also a line of a sign alone.
@@ -226,7 +238,7 @@ impl MathBoxes {
             baseline: Fx::from_units(baseline),
             sizes,
             boxes,
-            lefts,
+            lists,
             stops,
             draws,
             missing,
@@ -260,8 +272,18 @@ impl MathBoxes {
         self.missing
     }
 
-    /// The formula as text, in which two layouts are equal exactly when they
-    /// are the same. Every number is an integer; lengths are in 1/64 pixel.
+    /// What it took to lay the formula out. This exists only with the feature
+    /// `call-probes`, which only the command line turns on. Equal boxes can
+    /// have different numbers.
+    #[cfg(feature = "call-probes")]
+    pub fn work(&self) -> MathWork {
+        self.lists.work
+    }
+
+    /// The formula as text. Every number is an integer; lengths are in 1/64
+    /// pixel. Equal layouts have the same text, but not all with the same text
+    /// are equal: it does not say, for instance, where the characters of a node
+    /// start.
     ///
     /// The first line is `math-boxes 1`, the format and its version, and the
     /// second line has the size and the baseline. A line follows for each
@@ -360,6 +382,37 @@ impl MathBoxes {
         Ok(())
     }
 }
+
+impl MathBoxes {
+    /// Where the characters of the node `own` start, if it is a token.
+    pub(crate) fn lefts_of(&self, own: &NodeBox) -> &[i32] {
+        let (from, to) = own.cell.shape.lefts;
+        &self.lists.lefts[from..to]
+    }
+
+    /// Where the node `own` and its characters are, and what it takes up.
+    fn place_of(&self, own: &NodeBox) -> (Point, i32, Option<Reach>, &[i32]) {
+        let Shape { width, reach, .. } = own.cell.shape;
+        (point(own.x, own.y), width, reach, self.lefts_of(own))
+    }
+}
+
+impl PartialEq for MathBoxes {
+    fn eq(&self, other: &MathBoxes) -> bool {
+        let root = |boxes: &MathBoxes| boxes.boxes.first().map(|own| own.cell.node.clone());
+        let places = self.boxes.iter().map(|own| self.place_of(own));
+        // The other parts of the boxes, such as the baseline and the places for
+        // a cursor, follow from these. The size does not: how far the last
+        // glyph leans is only in the width of the formula.
+        self.sizes == other.sizes
+            && self.size == other.size
+            && root(self) == root(other)
+            && places.eq(other.boxes.iter().map(|own| other.place_of(own)))
+            && self.draws == other.draws
+    }
+}
+
+impl Eq for MathBoxes {}
 
 /// The text of the boxes, since the node of each box would write all nodes
 /// below it.
