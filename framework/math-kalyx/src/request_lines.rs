@@ -6,10 +6,12 @@ use std::fmt;
 use std::ops::Range;
 
 use kosmo_jobs::{Operand, Operation, Request};
+use kosmo_math_model::display::{Content, DisplayItem, TextPlace, Unreadable};
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Place, Snapshot, Start};
 
 use crate::span::{SpanOutside, map_span};
-use crate::{NotConverted, convert, convert_from};
+use crate::{NotConverted, convert, convert_from, read_output_line};
 
 /// What an operand is to its operation. kalyx knows it by its name.
 #[non_exhaustive]
@@ -200,6 +202,39 @@ impl RequestLines {
             operands: self.operands.len(),
         })?;
         map_span(line, span).map_err(OutsideRequest::Span)
+    }
+
+    /// Reads an output line of kalyx 0.2.0 for the request of these lines, as
+    /// [`read_output_line`] reads it for the snapshot of the input, and
+    /// places an error in an operand in the line of that operand.
+    ///
+    /// The place is [`TextPlace::OperandLine`] when the error is in the text
+    /// of an operand itself, also when a calculation inside the request read
+    /// that text as its input. The text of any other operand of such a
+    /// calculation is in no line, so the place stays
+    /// [`TextPlace::Operand`]. A line that names an operand which the request
+    /// does not have gives [`Unreadable::Malformed`], and one whose span does
+    /// not lie in the text of its operand [`Unreadable::SpanOutside`].
+    pub fn read_output_line(&self, line: &[u8], versions: Versions) -> DisplayItem {
+        let mut item = read_output_line(line, versions, &self.input);
+        if let Content::ErrorAt {
+            location, place, ..
+        } = &mut item.content
+            && let TextPlace::Operand(span) = place
+            && location.frames.iter().all(|frame| frame.operand == 0)
+        {
+            let operand = usize::try_from(location.operand).unwrap_or(usize::MAX);
+            match self.map_span(operand, span.take()) {
+                Ok(found) => *place = TextPlace::OperandLine(found),
+                Err(OutsideRequest::Span(SpanOutside { span, len })) => {
+                    item.content = Content::Unreadable(Unreadable::SpanOutside { span, len });
+                }
+                Err(OutsideRequest::Operand { .. }) => {
+                    item.content = Content::Unreadable(Unreadable::Malformed);
+                }
+            }
+        }
+        item
     }
 }
 

@@ -100,6 +100,21 @@ fn an_operand_that_is_not_complete_is_named_and_nothing_is_submitted() -> Checke
 }
 
 #[test]
+fn an_error_in_an_operand_is_placed_in_its_line() -> Checked {
+    let (output, _) = run_on(
+        b":subs x+y; x = 1; y = .5/0\n:subs x+y; x = 1; x = 2\n:subs x/0; x = 1\n:at x 1/x; 1/0\n",
+    )?;
+    assert_eq!(
+        output,
+        "error (source 3, settings 0): DivisionByZero at items 5..9 of operand 2\n\
+         error (source 7, settings 0): InvalidBinding at items 1..2 of operand 2\n\
+         error (source 11, settings 0): DivisionByZero at items 0..3\n\
+         error (source 15, settings 0): DivisionByZero at items 1..4 of operand 1\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_entry_keeps_the_lines_of_its_operands() -> Checked {
     let (_, pad) = run_on(b":subs x*y; x = y; y = 2\n")?;
     let [entry] = pad.history() else {

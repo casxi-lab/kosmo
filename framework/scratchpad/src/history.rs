@@ -5,7 +5,7 @@
 use core::fmt;
 
 use kosmo_jobs::{JobId, Operation, StopReason, Terminal, TerminalState};
-use kosmo_math_kalyx::{LineNotConverted, NotConverted, RequestLines, read_output_line};
+use kosmo_math_kalyx::{LineNotConverted, NotConverted, RequestLines};
 use kosmo_math_model::Snapshot;
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::version::{Judgement, Versions};
@@ -141,7 +141,7 @@ impl Entry {
         if self.outcome.is_some() {
             return false;
         }
-        self.outcome = Some(Outcome::read(terminal, self.lines.input(), self.versions));
+        self.outcome = Some(Outcome::read(terminal, &self.lines, self.versions));
         true
     }
 }
@@ -160,8 +160,8 @@ pub struct Outcome {
 impl Outcome {
     /// The outcome of `terminal`. A job of the Scratchpad has one request,
     /// so its terminal record delivers at most one line, which is read
-    /// against the snapshot and the versions of the submission.
-    fn read(terminal: &Terminal, input: &Snapshot, versions: Versions) -> Outcome {
+    /// against the snapshots and the versions of the submission.
+    fn read(terminal: &Terminal, lines: &RequestLines, versions: Versions) -> Outcome {
         let record = terminal.record();
         Outcome {
             state: record.state(),
@@ -170,7 +170,7 @@ impl Outcome {
             item: record
                 .lines()
                 .first()
-                .map(|line| read_output_line(line, versions, input)),
+                .map(|line| lines.read_output_line(line, versions)),
         }
     }
 
