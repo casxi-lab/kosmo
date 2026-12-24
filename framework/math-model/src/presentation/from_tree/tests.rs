@@ -139,6 +139,12 @@ fn a_table_is_drawn_for_piecewise_only() {
                 "row:0..23[{ table[x:17..18 row:10..15[x:10..11 >:12..13 0:14..15] \
                  row:20..22[−:20..21 x:21..22] \"otherwise\"]]",
             ),
+            // One in the place of the last value is a table of its own.
+            (
+                "piecewise(true, 1, piecewise(false, 2, x))",
+                "row:0..42[{ table[1:16..17 true:10..14 row:19..41[{ table[2:36..37 \
+                 false:29..34 x:39..40 \"otherwise\"]] \"otherwise\"]]",
+            ),
             (
                 "piecewises(x)",
                 "row:0..13[piecewises:0..10 row:10..13[(:10..11 x:11..12 ):12..13]]",
@@ -198,6 +204,13 @@ fn a_fraction_and_a_superscript_drop_one_pair_of_brackets() {
             (
                 "x^((y))",
                 "sup:0..7[x:0..1 row:2..7[row:3..6[(:3..4 y:4..5 ):5..6]]]",
+            ),
+            // A single node keeps its own items, and the row has the brackets.
+            ("(x)/2", "frac:0..5[row:0..3[x:1..2] 2:4..5]"),
+            ("2^(x)", "sup:0..5[2:0..1 row:2..5[x:3..4]]"),
+            (
+                "((x))/2",
+                "frac:0..7[row:0..5[row:1..4[(:1..2 x:2..3 ):3..4]] 2:6..7]",
             ),
             // Not around a part of a numerator, a base or a radicand.
             (
@@ -328,8 +341,11 @@ fn spaces_belong_to_the_node_around_them() {
     are_drawn(
         Start::Input,
         &[
-            (" x ", "x:1..2"),
             ("a  +b", "row:0..5[a:0..1 +:3..4 b:4..5]"),
+            // The root has those around the whole formula.
+            (" x ", "row:0..3[x:1..2]"),
+            (" x ^ 2 ", "row:0..7[sup:1..6[x:1..2 2:5..6]]"),
+            (" a+b", "row:0..4[row:1..4[a:1..2 +:2..3 b:3..4]]"),
             ("x^( y )", "sup:0..7[x:0..1 row:2..7[y:4..5]]"),
         ],
     );

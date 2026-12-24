@@ -977,7 +977,8 @@ not know formulas; `kosmo-math-controls` connects the two.
   one `Row`, and so do the factors of a product; a product in a sum is a `Row`
   of its own. A pair of brackets is one `Row` that holds what is inside
   directly, unless that is a piecewise value or another pair. So the levels of
-  a tree grow with the nesting of the line and not with its length.
+  a tree grow with the nesting of the line and not with its length. The source
+  of the root is the whole line, with the spaces around the formula.
 - A line that is not complete is one `Text`, and so is one whose tree would
   have more than 65,536 nodes, as many as the longest display text has bytes,
   or more than 512 levels.
