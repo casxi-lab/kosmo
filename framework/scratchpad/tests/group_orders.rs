@@ -23,21 +23,17 @@ mod support;
 
 use std::thread;
 
-use kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
-use kosmo_jobs::machine::{Command, Machine};
-use kosmo_jobs::{
-    JobBackend, JobId, Limits, MAX_LIVE_JOBS, Operation, Request, SessionId, Submission,
-    TerminalState,
-};
+use kosmo_jobs::controllable::Gate;
+use kosmo_jobs::{JobId, Limits, MAX_LIVE_JOBS, Operation, Request, TerminalState};
 use kosmo_math_kalyx::RequestLines;
 use kosmo_math_model::display::Content;
-use kosmo_math_model::version::{Judgement, Versions};
+use kosmo_math_model::version::Judgement;
 use kosmo_scratchpad::{
     BackColumn, BackInput, BackState, CancelTarget, Column, Delivery, Destination, GroupId,
     NoValue, Prepared, Scratchpad,
 };
 use kosmo_ui::{ResultSlot, Shown};
-use support::{Checked, Columns, answer, columns, show};
+use support::{Checked, Columns, Core, columns, show};
 
 /// The entries that the history holds in this test.
 const CAPACITY: usize = 2;
@@ -450,9 +446,7 @@ fn read(column: &Column) -> Checked<Shows> {
 #[derive(Clone)]
 struct World {
     part: Part,
-    core: Machine,
-    backend: ControllableBackend,
-    session: SessionId,
+    core: Core,
     pad: Scratchpad,
     slot: ResultSlot<Columns, GroupId>,
     /// The submissions with their jobs.
@@ -464,16 +458,12 @@ struct World {
 
 impl World {
     fn new(part: Part) -> Checked<World> {
-        let mut core = Machine::new();
-        let session = core.open_session()?;
         let pad = Scratchpad::new().with_history_capacity(CAPACITY);
         let mut pad = pad.ok_or("no capacity")?;
         pad.insert_char('1')?;
         Ok(World {
             part,
-            core,
-            backend: ControllableBackend::new(),
-            session,
+            core: Core::new()?,
             pad,
             slot: ResultSlot::new(),
             groups: Vec::new(),
@@ -482,46 +472,12 @@ impl World {
         })
     }
 
-    /// Carries out the commands of the core, as the job layer does.
-    fn execute(&mut self, commands: Vec<Command>) -> Checked {
-        for command in commands {
-            match command {
-                Command::Hand(request) => self.backend.submit(request),
-                Command::SetCancel(id) => self.backend.cancel(id),
-                other => return Err(format!("an unknown command: {other:?}").into()),
-            }
-        }
-        while let Some(report) = self.backend.try_report() {
-            self.core.report(report);
-        }
-        Ok(())
-    }
-
-    /// Hands `jobs` to the core, each with the value `texts` and the gate at
-    /// which it waits.
-    fn hand(
-        &mut self,
-        jobs: Vec<Submission>,
-        texts: impl Iterator<Item = (String, Gate)>,
-        versions: Versions,
-    ) -> Checked<Vec<JobId>> {
-        for (order, (text, gate)) in (self.backend.received()..).zip(texts) {
-            let line = format!("value\t{}\t0\t0\t{text}", versions.source.get());
-            let plan: Plan = answer(&line, versions).gate(gate, Release::Manual);
-            self.backend.plan(order, plan);
-        }
-        let jobs = jobs.into_iter().map(|job| (job, None)).collect();
-        let (accepted, commands) = self.core.submit_group(jobs);
-        self.execute(commands)?;
-        Ok(accepted?)
-    }
-
     fn submit(&mut self) -> Checked {
         let (of, jobs) = (self.groups.len(), self.part.jobs);
         let limits = Limits::new();
-        let mut prepared = self
-            .pad
-            .prepare(self.session, Operation::Eval, "", limits, None)?;
+        let mut prepared =
+            self.pad
+                .prepare(self.core.session, Operation::Eval, "", limits, None)?;
         if jobs == 2 {
             let approximate = Request::new(Operation::Eval, "", "an approximation");
             prepared = prepared.with_approximate(approximate);
@@ -531,8 +487,7 @@ impl World {
         // starts, so its cancellation ends it at once.
         let gates = [Gate::Finished, Gate::Started];
         let texts = (0..jobs).map(|job| (text(of, job, jobs), gates[job]));
-        let versions = group.versions();
-        let jobs = self.hand(group.into_jobs(), texts, versions)?;
+        let jobs = self.core.submit(group, texts)?;
         let id = self.pad.accept(pending, Ok(GroupId::new(jobs[0])))?;
         self.groups.push((id, jobs));
         Ok(())
@@ -540,14 +495,7 @@ impl World {
 
     /// Lets the job `id` end, delivers its terminal state and shows its entry.
     fn end(&mut self, id: JobId) -> Checked<Delivery> {
-        // Every job was accepted, so the backend got them in the order of
-        // their identities.
-        let order = usize::try_from(id.get() - 1)?;
-        self.backend.release(order, Gate::Started);
-        self.backend.release(order, Gate::Finished);
-        self.execute(Vec::new())?;
-        let terminal = self.core.take(id).ok_or("not terminal")?;
-        let delivery = self.pad.deliver(&terminal);
+        let delivery = self.pad.deliver(&self.core.end(id)?);
         show(&self.pad, delivery, &mut self.slot, columns);
         Ok(delivery)
     }
@@ -559,30 +507,27 @@ impl World {
             let group = self.groups.iter().find(|(group, _)| *group == id);
             let jobs = group.map_or(vec![id.first()], |(_, jobs)| jobs.clone());
             for job in jobs {
-                let (_, commands) = self.core.cancel(job);
-                self.execute(commands)?;
+                self.core.cancel(job)?;
             }
         }
         let mut asked = None;
         let lines = RequestLines::new(self.pad.line().snapshot());
-        let group = self
-            .pad
-            .next_back_computation(self.session, 0, |entry, column, digits| {
-                asked = Some((entry.id(), column, digits));
-                BackInput::Submit {
-                    request: Request::new(Operation::Eval, "", "an approximation"),
-                    lines: lines.clone(),
-                }
-            });
+        let group =
+            self.pad
+                .next_back_computation(self.core.session, 0, |entry, column, digits| {
+                    asked = Some((entry.id(), column, digits));
+                    BackInput::Submit {
+                        request: Request::new(Operation::Eval, "", "an approximation"),
+                        lines: lines.clone(),
+                    }
+                });
         let Some(group) = group else {
             return Ok(());
         };
         let (id, column, digits) = asked.ok_or("nobody asked what to submit")?;
         assert_eq!((column, digits), (BackColumn::Approximate, DIGITS));
         let value = text(self.number(id)?, 2, self.part.jobs);
-        let texts = [(value, Gate::Finished)].into_iter();
-        let versions = group.versions();
-        let jobs = self.hand(group.into_jobs(), texts, versions)?;
+        let jobs = self.core.submit(group, [(value, Gate::Finished)])?;
         let id = self.pad.accept_back(Ok(GroupId::new(jobs[0])))?;
         assert_eq!(self.back.replace(id), None, "one runs at a time");
         assert!(self.pad.take_cancels().is_empty());
