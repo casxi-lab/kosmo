@@ -545,6 +545,12 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
         assert!(!is_a_line_of_text(&last), "{what}");
         let beyond = drawn_formula(beyond, TOKENS, &mut fonts)?;
         assert!(is_a_line_of_text(&beyond), "{what}");
+        // The line does not make a frame too long either.
+        for command in &beyond {
+            if let Command::Glyphs { glyphs, .. } = command {
+                assert!(glyphs.len() <= 4_096, "{what}: {}", glyphs.len());
+            }
+        }
     }
     Ok(())
 }

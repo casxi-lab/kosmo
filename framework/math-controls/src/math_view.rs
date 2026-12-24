@@ -33,6 +33,11 @@ pub const MAX_MATH_COMMANDS: usize = 4_096;
 /// line of text.
 pub const MAX_MATH_ITEMS: usize = 16_384;
 
+/// The most characters of the line of text that takes the place of a formula
+/// beyond a bound. A longer line is cut there, far beyond the right edge of
+/// the widest surface.
+const MAX_LINE: usize = 4_096;
+
 /// The items of the frame of a hole: the start, three lines and the end of
 /// its path.
 const FRAME_ITEMS: usize = 5;
@@ -275,7 +280,8 @@ impl Drawing {
 /// `ColorToken::Error`. A formula that nests deeper than 64 levels, as
 /// `kosmo_math_layout::layout` counts them, or that is beyond
 /// [`MAX_MATH_NODES`], [`MAX_MATH_COMMANDS`] or [`MAX_MATH_ITEMS`], is one
-/// line of text in Fira Sans instead. What is wider than the box is clipped.
+/// line of text in Fira Sans instead, of at most 4,096 characters. What is
+/// wider than the box is clipped.
 ///
 /// Its accessibility node is a `Role::Math` that is named by the formula
 /// written in one line. The control has no presentation state of its own and
@@ -329,7 +335,7 @@ struct Content {
 #[derive(Debug, PartialEq, Eq)]
 enum Shown {
     Formula {
-        boxes: MathBoxes,
+        boxes: Box<MathBoxes>,
         drawing: Drawing,
     },
     /// The line of text, `None` when the font set does not lay it out.
@@ -343,7 +349,7 @@ impl Content {
             return None;
         }
         let previous = match cx.previous::<Content>() {
-            Some((_, Shown::Formula { boxes, .. })) => Some(boxes),
+            Some((_, Shown::Formula { boxes, .. })) => Some(&**boxes),
             _ => None,
         };
         let boxes = typeset(&self.tree, size, previous, cx)?;
@@ -361,7 +367,10 @@ impl Content {
         Some(Measured {
             size: Size::new(width, boxes.size().height())?,
             baseline: boxes.baseline(),
-            boxes: Shown::Formula { boxes, drawing },
+            boxes: Shown::Formula {
+                boxes: Box::new(boxes),
+                drawing,
+            },
         })
     }
 }
@@ -390,18 +399,19 @@ impl Measure for Content {
     }
 }
 
-/// `line` with the code point in the place of each character that cannot be
-/// seen or that would end the line.
+/// The first [`MAX_LINE`] characters of `line` with the code point in the place
+/// of each character that cannot be seen or that would end the line.
 fn visible(line: &str) -> String {
-    let mut shown = String::with_capacity(line.len());
-    for c in line.chars() {
+    let mut shown = String::new();
+    // A code point is written as at least one character.
+    for c in line.chars().take(MAX_LINE) {
         if c.is_control() || is_invisible(c) {
             shown.push_str(&visible_form(c));
         } else {
             shown.push(c);
         }
     }
-    shown
+    shown.chars().take(MAX_LINE).collect()
 }
 
 impl<A: App> Control<A> for MathView {
