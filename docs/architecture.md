@@ -923,11 +923,12 @@ crates of the framework, has no external dependency, is marked `deterministic`,
 and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
 
-So far the engine sets the tokens, `Row`, `Fraction`, the three scripts and
-`Hole`, and draws every other node as a line of its linear text. Planned are
-stretched brackets, roots, tables, the questions about cursor positions, the
-reuse of an earlier result, and the metrics of the bundled math font. The
-[layout interface](#layout-interface) below shows the whole.
+So far the engine sets the tokens, `Row`, also with brackets and bars that
+grow, `Fraction`, the two roots, the three scripts and `Hole`, and draws every
+other node as a line of its linear text. Planned are tables, the questions
+about cursor positions, the reuse of an earlier result, and the metrics of the
+bundled math font. The [layout interface](#layout-interface) below shows the
+whole.
 
 ### Presentation tree
 
@@ -1183,8 +1184,8 @@ joint k overlaps o_k = min(o, cap_k); y_0 = 0; y_{k+1} = y_k + adv_k - o_k; heig
 ```
 
 - The assembly is valid when it has an extender, every advance is positive,
-  `B > 0` and `rcap >= 1`. The largest number of parts is fixed when the engine
-  is implemented. The validity condition of MathML Core is not used: it also
+  `B > 0` and `rcap >= 1`. The largest number of parts of one sign is 1,024.
+  The validity condition of MathML Core is not used: it also
   asks the outer ends of the end parts for connectors, which OpenType says are
   0, and rejects 19 of 20 assemblies of the fonts that were measured.
 - An assembly that is not valid, or that is short and no higher than the
@@ -1314,13 +1315,14 @@ pub trait MathMetrics {
   tree that [accessibility](#accessibility) describes.
 - `layout` answers `TooLarge` for a tree with more than 8,192 nodes, for one
   that needs more than 65,536 glyphs, and for one that is deeper than 64, as a
-  result of kalyx may be. In the depth of a node, each fraction and each script
-  around it counts one, but a script does not count for its base, and so does
-  each prefix − or ¬ whose operand it belongs to. The operand ends where the
-  editing structure ends it, at the next sign between two operands but a typed
-  `^`, and at a missing operator; a pair of brackets is one operand with all
-  that is in it. Such a tree is drawn as one line of the linear text, cut at
-  the width.
+  result of kalyx may be. In the depth of a node, each fraction, root and
+  script around it counts one, but a script does not count for its base. So
+  does each pair of brackets or bars around it, but for presentation brackets,
+  and each prefix − or ¬ whose operand it belongs to. The operand ends where
+  the editing structure ends it, at the next sign between two operands but a
+  typed `^`, and at a missing operator; a pair of brackets is one operand with
+  all that is in it. The parts of an assembled sign are glyphs too. Such a tree
+  is drawn as one line of the linear text, cut at the width.
 
 ## Completion and cancellation
 
