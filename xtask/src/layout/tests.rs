@@ -736,10 +736,9 @@ fn reaches(entry: &str, path: &str) -> String {
     )
 }
 
-/// The problems of the valid layout with the control crates and the layout
-/// engine, as in this repository, after `more` is appended to the manifest
-/// of the engine.
-fn layout_engine_with(more: &str) -> Vec<String> {
+/// The problems of the valid layout with the layout engine, as in this
+/// repository, after `change`.
+fn layout_engine_after(change: impl FnOnce(&mut Files)) -> Vec<String> {
     let engine: Spec = (
         "kosmo-math-layout",
         "framework",
@@ -754,8 +753,13 @@ fn layout_engine_with(more: &str) -> Vec<String> {
         "framework",
         "kosmo-jobs = { path = \"jobs\", version = \"=0.1.0-dev.1\" }",
     );
-    append(&mut files, "framework/math-layout/Cargo.toml", more);
+    change(&mut files);
     check(&tree(&files), &ALL)
+}
+
+/// The same after `more` is appended to the manifest of the engine.
+fn layout_engine_with(more: &str) -> Vec<String> {
+    layout_engine_after(|files| append(files, "framework/math-layout/Cargo.toml", more))
 }
 
 #[test]
@@ -796,6 +800,42 @@ fn rejects_the_job_layer_in_the_dependencies_of_the_layout_engine() {
         [
             "framework/math-layout/Cargo.toml: [dependencies] kosmo-jobs: kosmo-jobs is in the same layer F0 and is not listed in same-layer of kosmo-math-layout",
             "framework/math-layout/Cargo.toml: [dependencies] kosmo-jobs: the layout engine kosmo-math-layout may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: kosmo-math-layout -> kosmo-jobs",
+        ]
+    );
+}
+
+#[test]
+fn rejects_kalyx_reached_by_the_layout_engine_through_the_math_model() {
+    let found = layout_engine_after(|files| {
+        append(
+            files,
+            "framework/math-model/Cargo.toml",
+            "\n[dependencies]\nkalyx.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-math-model: the layout engine kosmo-math-layout may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: kosmo-math-layout -> kosmo-math-model -> kalyx",
+            "framework/math-model/Cargo.toml: [dependencies] kalyx: declares the package kalyx, which only the kalyx adapter kosmo-math-kalyx may declare",
+        ]
+    );
+}
+
+#[test]
+fn the_layout_engine_is_marked_as_on_the_deterministic_path() {
+    let found = layout_engine_after(|files| {
+        edit(
+            files,
+            TABLE,
+            "same-layer = [\"kosmo-math-model\"]\ndeterministic = true\n",
+            "same-layer = [\"kosmo-math-model\"]\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "layout.toml: crates.kosmo-math-layout: must set deterministic = true; the architecture puts it on the deterministic path"
         ]
     );
 }
