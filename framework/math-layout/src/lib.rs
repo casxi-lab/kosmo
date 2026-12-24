@@ -14,12 +14,18 @@
 //! denominators are whole pixels away from the baseline of the formula, so
 //! all of them are on whole pixels when that one is.
 //!
+//! Brackets, bars and radical signs grow with what they enclose: with a
+//! taller glyph of the font or, when it has none that is high enough,
+//! assembled from parts.
+//!
 //! The nodes that are set so far are numbers, names, signs, text, rows,
-//! fractions, scripts and holes. Any other node is drawn as the line of text
-//! that [`Node::linear_text`] writes, and brackets do not grow yet.
+//! fractions, roots, scripts and holes. Any other node is drawn as the line of
+//! text that [`Node::linear_text`] writes.
 //!
 //! ```
-//! use kosmo_math_layout::{Corner, MathConstant, MathDraw, MathGlyph, MathMetrics, MathSizes, layout};
+//! use kosmo_math_layout::{
+//!     Corner, MathConstant, MathDraw, MathGlyph, MathMetrics, MathSizes, Part, Variant, layout,
+//! };
 //! use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
 //! use kosmo_math_model::Origin;
 //! use kosmo_types::{Fx, Point, Rect, Size};
@@ -50,6 +56,16 @@
 //!         0
 //!     }
 //!     fn kern(&self, _glyph: MathGlyph, _corner: Corner, _height: i32) -> i32 {
+//!         0
+//!     }
+//!     // No sign grows.
+//!     fn variants(&self, _glyph: MathGlyph, out: &mut Vec<Variant>) {
+//!         out.clear();
+//!     }
+//!     fn assembly(&self, _glyph: MathGlyph, out: &mut Vec<Part>) {
+//!         out.clear();
+//!     }
+//!     fn min_connector_overlap(&self) -> i32 {
 //!         0
 //!     }
 //!     fn ink(&mut self, _glyph: MathGlyph, size: Fx) -> Rect {
@@ -93,9 +109,11 @@ mod boxes;
 mod fraction;
 mod marks;
 mod metrics;
+mod radicals;
 mod row;
 mod scripts;
 mod sizes;
+mod stretch;
 mod style;
 mod tokens;
 mod tree;
@@ -103,7 +121,7 @@ mod tree;
 #[cfg(test)]
 mod tests;
 
-pub use boxes::{Ink, MathBoxes, MathDraw};
-pub use metrics::{Corner, MathConstant, MathGlyph, MathMetrics};
+pub use boxes::{AssemblyPiece, Ink, MathBoxes, MathDraw};
+pub use metrics::{Corner, MathConstant, MathGlyph, MathMetrics, Part, Variant};
 pub use sizes::MathSizes;
 pub use tree::{MAX_DEPTH, MAX_GLYPHS, MAX_NODES, TooLarge, layout};

@@ -5,7 +5,7 @@ use kosmo_math_model::HoleKind;
 use kosmo_types::Rect;
 
 use super::*;
-use crate::{Corner, MathConstant, MathGlyph};
+use crate::{Corner, MathConstant, MathGlyph, Part, Variant};
 
 #[test]
 fn operator_spacing() {
@@ -201,6 +201,28 @@ fn math_style() {
         styles(&set(indexed(one(), one()))),
         ["0 display", "0 display", "1 compact cramped"]
     );
+    // A radicand is cramped, and a degree is compact and two levels deeper.
+    let nested = root_of(root(one()), power(one(), one()));
+    assert_eq!(
+        styles(&set(fraction(nested, one()))),
+        [
+            "0 display",
+            "0 compact",
+            "2 compact cramped",
+            "2 compact cramped",
+            "2 compact cramped",
+            "0 compact cramped",
+            "0 compact cramped",
+            "0 compact cramped",
+        ]
+    );
+    assert_eq!(
+        styles(&set(root(one()))),
+        ["0 display", "0 display cramped"]
+    );
+    // Brackets and bars keep the style around them.
+    let inside = brackets(vec![bars(vec![one()])]);
+    assert_eq!(styles(&set(inside)), ["0 display"; 7]);
     // A row keeps the style of what it stands in.
     let cramped = fraction(one(), row(vec![one()]));
     assert_eq!(styles(&set(cramped))[2..], ["0 compact cramped"; 2]);
@@ -223,7 +245,6 @@ fn superscript_shift() {
     // 360 up to a whole pixel.
     assert_eq!(rise(power(name("x"), number("2")), 2), 384);
     // A fraction of level 1 reaches 320 below its baseline: 110 + 320.
-    let half = || fraction(number("1"), number("2"));
     assert_eq!(rise(power(name("x"), half()), 2), 448);
     // On a box the drop below its top counts: 704 + 700 - 230 = 1174.
     assert_eq!(rise(power(half(), name("x")), 4), 1216);
@@ -250,6 +271,131 @@ fn superscript_shift() {
 }
 
 #[test]
+fn a_base_that_ends_in_a_bracket_is_a_box_only_when_the_bracket_is_taller() {
+    let rise = |root: Node, index: usize| place(&set(root), index).rise;
+    // The bracket itself reaches 686, and 686 - 230 is above 384.
+    assert_eq!(rise(power(brackets(vec![name("a")]), name("x")), 5), 384);
+    // An assembled one counts with all that it encloses: 1404 - 230.
+    let tall = power(brackets(vec![half()]), name("x"));
+    assert_eq!(rise(tall, 7), 1216);
+    // So does a taller glyph: 881 - 230.
+    let raised = brackets(vec![power(name("b"), number("2"))]);
+    assert_eq!(rise(power(raised, name("x")), 7), 704);
+}
+
+fn half() -> Node {
+    fraction(number("1"), number("2"))
+}
+
+#[test]
+fn delimiter_size() {
+    // The y reaches 460 below the axis and the bracket 400, but 901 of 1000
+    // parts of 920 are 829, less than its 900.
+    let boxes = set(brackets(vec![name("y")]));
+    let [left, right] = [1, 3].map(|index| place(&boxes, index));
+    assert_eq!((left.width, right.width), (340, 340));
+    // Its middle is 300 high, and the axis 250: 50 lower is one pixel.
+    assert_eq!((left.ink, right.ink), ([686, 214], [686, 214]));
+    // Half of the content is 1154 from the axis: 901 of 1000 parts of 2308
+    // are 2080 and more than 2308 less half an em. The parts make 2080, and
+    // the middle comes down by 790, to a whole pixel 768.
+    let boxes = set(brackets(vec![half()]));
+    assert_eq!(
+        assemblies(&boxes),
+        [(4, [0, 1312, -768]), (4, [1240, 1312, -768])]
+    );
+    // Bars have their own parts and the same height.
+    let boxes = set(bars(vec![half()]));
+    assert_eq!(
+        assemblies(&boxes),
+        [(2, [0, 1332, -768]), (2, [1060, 1332, -768])]
+    );
+    // The two parts of a bar overlap by 1900 of their 2000, so they are cut
+    // 1050 above its bottom.
+    let cuts: Vec<i32> = boxes
+        .draws()
+        .iter()
+        .filter_map(|draw| match draw {
+            MathDraw::Assembly { pieces, .. } => Some(pieces),
+            _ => None,
+        })
+        .flat_map(|pieces| [pieces[0].top, pieces[1].bottom])
+        .map(|height| boxes.baseline().units() - height.units())
+        .collect();
+    assert_eq!(cuts, [282; 4]);
+    // What is far higher may be half an em lower than the content.
+    let need = |half: i32| {
+        let whole = 2 * i64::from(half);
+        (901 * whole + 999).div_euclid(1000).max(whole - 500)
+    };
+    assert_eq!([need(460), need(1154), need(3000)], [829, 2080, 5500]);
+    let high = (0..4).fold(half(), |inner, _| fraction(inner, number("2")));
+    let reach = place(&set(high.clone()), 0).ink;
+    let farthest = (reach[0] - 250).max(reach[1] + 250);
+    let boxes = set(brackets(vec![high]));
+    let [(_, [_, top, bottom]), _] = assemblies(&boxes)[..] else {
+        panic!("{boxes:?}");
+    };
+    assert!(i64::from(top - bottom) >= need(farthest));
+    assert!(i64::from(top - bottom) < need(farthest) + 20);
+    // Brackets in brackets are content like any other.
+    let boxes = set(brackets(vec![brackets(vec![name("a")])]));
+    assert_eq!(lefts(&boxes), [0, 340, 680, 1250, 1590]);
+    assert_eq!(place(&boxes, 0).ink, [686, 214]);
+    // Without anything between them, and alone, they are not taller.
+    let boxes = set(brackets(vec![]));
+    assert_eq!(lefts(&boxes), [0, 340]);
+    let boxes = set(sign(Operator::opening(Symbol::LeftBracket)));
+    assert_eq!(place(&boxes, 0).ink, [686, 214]);
+    // Only a pair grows: a bracket without a partner stays on the baseline.
+    let alone = sign(Operator::prefix(Symbol::LeftBracket));
+    let boxes = set(row(vec![alone, half()]));
+    assert_eq!(place(&boxes, 1).ink, [750, 150]);
+}
+
+#[test]
+fn radical_excess() {
+    // The sign is 900 high and 700 + 155 + 40 are needed: of the 5 more, 2
+    // go above the digit. The top is at 897, and a whole pixel makes it 956.
+    let boxes = set(root(number("2")));
+    assert_eq!(rules_of(&boxes), [[484, 956, 576, 40]]);
+    // 200 more than needed, of which 100 go up: 500 + 195 + 102 = 797, and
+    // the sign stands 97 up, so 128.
+    let boxes = set(root(name("x")));
+    assert_eq!(rules_of(&boxes)[0][1], 700 + 128);
+    // The y needs 905, so the sign has 1200: 500 + 195 + 147 is less than
+    // the 900 that it reaches on the baseline.
+    let boxes = set(root(name("y")));
+    assert_eq!(rules_of(&boxes)[0][1], 900);
+    assert_eq!(place(&boxes, 0).ink, [935, 300]);
+    // In compact style the gap is 65: 700 + 65 + 40 + 47 = 852.
+    let boxes = set(fraction(root(number("2")), number("1")));
+    let compact = place(&boxes, 1);
+    assert_eq!(rules_of(&boxes)[1][1] - compact.rise, 700 + 192);
+    // The need is rounded up to a design unit. With a gap of 160 it is 900,
+    // the height of the sign, but at the size 1024 the ink and the gap are
+    // 717 and 205: 900.4 units, for which the sign is too low.
+    let gap = MathConstant::RadicalDisplayStyleVerticalGap;
+    let first = |size: i32| {
+        let mut font = Font {
+            changed: Some((gap, 160)),
+            ..Font::default()
+        };
+        let sizes = MathSizes::scaled(Fx::from_units(size), &font);
+        glyphs(&lay_out(root(number("2")), sizes, &mut font).unwrap())[0].0
+    };
+    assert_eq!([1000, 1024].map(first), [31, 340]);
+    // The gap and the line are converted together, and half of an odd number
+    // is rounded down.
+    let line = |size: i32| {
+        let sizes = MathSizes::new([Fx::from_units(size); 3]);
+        let boxes = lay_out(root(number("2")), sizes, &mut Font::default());
+        rules_of(&boxes.unwrap())[0][1]
+    };
+    assert_eq!([977, 649].map(line), [940, 582]);
+}
+
+#[test]
 fn script_horizontal_fit() {
     let left = |root: Node, index: usize| place(&set(root), index).x;
     // After the width of the base and its italic correction. The width ends
@@ -261,6 +407,9 @@ fn script_horizontal_fit() {
     // own baseline, 7 at its size. At the top of the f, 720, they are 90
     // and 7.
     assert_eq!(left(power(name("f"), name("a")), 2), 570 + 27);
+    // Where the base is low, the height of its top decides: a full stop is
+    // 100 high, 284 below the a, which has -40 there, 28 at its size.
+    assert_eq!(left(power(text("."), name("a")), 2), 240 - 28);
     // The y reaches 147 below its baseline, where the f has -80.
     assert_eq!(left(power(name("f"), name("y")), 2), 570 - 80);
     // The kern of the exponent is looked up in its own units: -147 is below
@@ -281,8 +430,18 @@ fn script_horizontal_fit() {
     assert_eq!(left(power(name("f"), raised), 2), 570 + 27);
     let sum = row(vec![name("a"), infix(Symbol::Plus), name("f")]);
     assert_eq!(left(power(sum, name("a")), 5), 1614 + 570 + 27);
-    // and a side without a glyph has no kern: neither a fraction as the base,
-    let half = || fraction(number("1"), number("2"));
+    // A bracket is a glyph with its own baseline, 64 below.
+    let boxes = set(power(brackets(vec![name("b")]), name("a")));
+    assert_eq!(place(&boxes, 5).x, 1250 + 7);
+    // Its kerns are looked up from there: the bottom of the a is 384 + 64
+    // high, where this one has 33.
+    let mut font = Font {
+        kerned: true,
+        ..Font::default()
+    };
+    let raised = power(brackets(vec![name("b")]), name("a"));
+    assert_eq!(place(&set_in(raised, &mut font), 5).x, 1250 + 33 + 7);
+    // A side without a glyph has no kern: neither a fraction as the base,
     assert_eq!(left(power(half(), name("a")), 4), 800 + 7);
     // nor one as the exponent, whose bottom is 448 - 320 = 128 high.
     assert_eq!(left(power(name("f"), half()), 2), 570 - 80);
@@ -306,9 +465,18 @@ fn script_horizontal_fit() {
 
 #[test]
 fn script_glyph_alternates() {
+    let one = || number("1");
+    // A sign that grows has none, but the size of its level.
+    let deep = power(one(), power(brackets(vec![one()]), root(one())));
+    let shown: Vec<(u16, i32)> = glyphs(&set(deep))
+        .into_iter()
+        .map(|(id, _, size)| (id, size))
+        .collect();
+    let bracket = [(23, 700), (1051, 700), (24, 700)];
+    assert_eq!(shown[1..4], bracket);
+    assert_eq!(shown[4..], [(31, 550), (2051, 550)]);
     // The number of a glyph of the font grows by 1000 with each level, and
     // so do its width by 20 and its height by 10.
-    let one = || number("1");
     let scripts = power(one(), power(one(), power(one(), one())));
     let boxes = set(scripts);
     let shown: Vec<(u16, i32)> = glyphs(&boxes)
@@ -347,6 +515,15 @@ fn missing_font_constants() {
         fn kern(&self, _glyph: MathGlyph, _corner: Corner, _height: i32) -> i32 {
             0
         }
+        fn variants(&self, _glyph: MathGlyph, out: &mut Vec<Variant>) {
+            out.clear();
+        }
+        fn assembly(&self, _glyph: MathGlyph, out: &mut Vec<Part>) {
+            out.clear();
+        }
+        fn min_connector_overlap(&self) -> i32 {
+            0
+        }
         fn ink(&mut self, glyph: MathGlyph, size: Fx) -> Rect {
             self.0.ink(glyph, size)
         }
@@ -359,8 +536,15 @@ fn missing_font_constants() {
     assert_eq!(place(&boxes, 0).width, 540 + 392);
     // A line without height on the baseline, with the denominator as far
     // below as it is high.
-    let half = fraction(number("1"), number("2"));
-    let boxes = lay_out(half, sizes, &mut bare).unwrap();
+    let boxes = lay_out(half(), sizes, &mut bare).unwrap();
     assert_eq!(rules_of(&boxes), [[120, 0, 560, 0]]);
     assert_eq!([1, 2].map(|part| place(&boxes, part).rise), [0, -704]);
+    // Without taller glyphs and parts a bracket is drawn as it is.
+    let boxes = lay_out(brackets(vec![half()]), sizes, &mut bare).unwrap();
+    assert_eq!(assemblies(&boxes), []);
+    assert_eq!(place(&boxes, 1).width, 340);
+    // A radical sign that is too low stands with its top at the top of what
+    // is needed, as one of the right height does.
+    let boxes = lay_out(root(half()), sizes, &mut bare).unwrap();
+    assert_eq!(rules_of(&boxes)[0], [484, 700, 816, 0]);
 }

@@ -927,11 +927,12 @@ crates of the framework, has no external dependency, is marked `deterministic`,
 and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
 
-So far the engine sets the tokens, `Row`, `Fraction`, the three scripts and
-`Hole`, and draws every other node as a line of its linear text. Planned are
-stretched brackets, roots, tables, the questions about cursor positions, the
-reuse of an earlier result, and the metrics of the bundled math font. The
-[layout interface](#layout-interface) below shows the whole.
+So far the engine sets the tokens, `Row`, also with brackets and bars that
+grow, `Fraction`, the two roots, the three scripts and `Hole`, and draws every
+other node as a line of its linear text. Planned are tables, the questions
+about cursor positions, the reuse of an earlier result, and the metrics of the
+bundled math font. The [layout interface](#layout-interface) below shows the
+whole.
 
 ### Presentation tree
 
@@ -962,10 +963,22 @@ reuse of an earlier result, and the metrics of the bundled math font. The
   the nearest enclosing node with a source.
 - In a tree made from an editing structure, the nodes of the `Row` of a block
   cover all its items end to end. A tree made from text has no node for a
-  character that is not drawn, such as the `/` of a fraction or the name
-  `and`; it belongs to the innermost node whose source holds it.
-- Typed spaces are a `Text` node that is not drawn and has no width, and the
-  spacing rules look past it.
+  character that is not drawn, such as a space, the `/` of a fraction or the
+  name `and`; it belongs to the innermost node whose source holds it.
+- In a tree made from an editing structure, typed spaces are a `Text` node that
+  is not drawn and has no width, and the spacing rules look past it.
+- `PresentationTree::of_line` makes the tree of a line of text from its
+  [operation tree](#one-parser). The terms of a sum and their signs stand in
+  one `Row`, and so do the factors of a product; a product in a sum is a `Row`
+  of its own. A pair of brackets is one `Row` that holds what is inside
+  directly, unless that is a piecewise value or another pair. So a long sum or a
+  long product adds no levels, while each `/` and each `^` of a chain adds one.
+  A pair that a fraction or a superscript does not draw leaves its `Row`, also
+  around a single node. The source of the root is the whole line, with the
+  spaces around the formula.
+- `PresentationTree::of_line` makes one `Text` of a line that is not complete,
+  and of one whose tree would have more than 65,536 nodes, as many as the
+  longest display text has bytes, or more than 512 levels.
 - A node that merges several sources takes their smallest common enclosing
   origin. For a result the block is its [display
   block](#display-block-of-a-result). Version annotations and badges have no
@@ -1057,7 +1070,7 @@ rule in each; the tests are named after them.
 | `script_operator_spacing` | At script level 1 and above, the spaces of every drawn operator are 0 |
 | `row_edge_spacing` | The left space of the first item of a row and the right space of its last are 0, and so are the spaces next to the inside of a delimiter |
 | `math_style` | Three properties: display or compact, cramped or not, and the script level, at most 2. A formula starts in display style, not cramped, at level 0; brackets and absolute values keep the style around them. A numerator is compact and, if its fraction is, one level deeper; a denominator is also cramped. A superscript is compact and one level deeper, and a subscript is also cramped; their base keeps the style. A radicand is cramped; a degree is compact, cramped and two levels deeper. The cells of a table are compact. Sizes come from the root size $s_0$ and are not multiplied step by step: level 1 is max(fx(`scriptPercentScaleDown`, $s_0$, 100), 512) and level 2 max(fx(`scriptScriptPercentScaleDown`, $s_0$, 100), 512), where 512 is 8 pixels |
-| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; the constants are converted at the size of the base, and the result is rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript or a subscript, or a delimiter drawn with a variant or an assembly |
+| `superscript_shift` | The largest of `superscriptShiftUp` (cramped: `superscriptShiftUpCramped`), `superscriptBottomMin` plus the ink descent of the exponent and, only for a base that is a box, its ink ascent less `superscriptBaselineDropMax`; the constants are converted at the size of the base, and the result is rounded up to a whole pixel. A base is a box when it ends in a fraction, a root, a table, something with a superscript or a subscript, or a delimiter drawn with an assembly or with another glyph than its own |
 | `script_horizontal_fit` | The exponent stands at the width of the base plus the italic correction of its last glyph plus the kern. The kern is the smaller of two sums, as stated [below](#scripts-delimiters-and-roots). The width ends with the italic correction of the last item of the exponent and `spaceAfterScript` |
 | `delimiter_size` | Delimiters reach around the axis as far as their content, with the tolerance of TeX, and are chosen in the order of MathML Core, as stated [below](#scripts-delimiters-and-roots) |
 | `large_operator_axis` | Large operators are centered on the axis in both styles; no large operator is drawn yet |
@@ -1068,9 +1081,10 @@ rule in each; the tests are named after them.
 | `line_breaking` | A long formula breaks only in its outermost row, before an infix relation, plus, minus or multiplication sign, which starts the next line without left space, indented by 1 em; each line takes the last break that fits. Nothing breaks inside fractions, roots, brackets, absolute values, tables and superscripts |
 
 An italic correction counts once. Inside a row every item but the last is
-followed by its own; the last one only reports it. A superscript, a subscript,
-a fraction, a root, a cell and the whole formula add the correction of their
-last item to their width, unless it is negative.
+followed by its own; the last one only reports it. A superscript, a subscript, a
+fraction, a root, a degree, a cell and the whole formula add the correction of
+their last item to their width, unless it is negative. A negative rule thickness
+or `spaceAfterScript` counts as 0 too, also where it is a part of a sum.
 
 An item that is not drawn, such as typed spaces, stands in the middle of the
 gap between its neighbours, rounded down, or at the end of the row that it is
@@ -1111,7 +1125,8 @@ and the bottom left kern of the first glyph of the exponent at that height less
 the shift, all measured after the shift is rounded. Each side looks the height
 up in its own design units, rounded to the nearest one with ties up, and is
 converted at its own size; a side that is not a glyph, or whose glyph has no
-kerns, counts 0.
+kerns, counts 0. A height is measured from the baseline of the glyph itself,
+which for a delimiter that is centered on the axis is not that of the base.
 
 **Subscripts.** A subscript moves down by the largest of `subscriptShiftDown`,
 its ink ascent less `subscriptTopMax` and, only for a base that is a box, the
@@ -1137,12 +1152,13 @@ need = max(ceil(901 * D / 1000), D - floor(u / 2))
 
 The first of these that is at least `need` high is taken: the base glyph by its
 ink; the first variant by its advance; a valid [assembly](#stretched-glyphs)
-with `need` as its target. If none is, the largest variant is taken, or the
-base glyph where there is none. Both delimiters of a pair use the same `need`.
-Each one, the base glyph included, is centered on the axis by its ink: it moves
-by half of the difference between $2a$ and the sum of the top and the bottom of
-its ink, rounded to the nearest whole pixel. `delimitedSubFormulaMinHeight` is
-not read.
+with `need` as its target. If none is, it is the assembly with the most parts
+or, when this is no higher than the largest variant, that variant; where there
+is no variant, the base glyph takes its place. Both delimiters of a pair use the
+same `need`. Each one, the base glyph included, is centered on the axis by its
+ink: it moves by half of the difference between $2a$ and the sum of the top and
+the bottom of its ink, rounded to the nearest whole pixel.
+`delimitedSubFormulaMinHeight` is not read.
 
 **Roots.** A radical sign is chosen in the same way, but without a tolerance:
 
@@ -1161,10 +1177,12 @@ top  = asc + g + floor(e / 2) + t   the top of the sign above the baseline of th
   overbar has its top there and the thickness `t`. It reaches from $1/4$ pixel
   inside the sign to the end of the radicand, the italic correction of its last
   item included.
-- The box ends `radicalExtraAscender` above `top`, and below at the larger of
-  `desc` and `H - top`.
+- The box ends `radicalExtraAscender` above `top`, or at the top of the
+  degree's ink where that is higher, and below at the larger of `desc` and
+  `H - top`. It is as wide as the overbar or the degree reaches.
 - A degree starts at max(0, `radicalKernBeforeDegree`), and the sign follows it
-  after max(−width of the degree, `radicalKernAfterDegree`). The bottom of the
+  after max(−width of the degree, `radicalKernAfterDegree`), where the width
+  holds the italic correction of the last item of the degree. The bottom of the
   degree's ink is `radicalDegreeBottomRaisePercent` of `H` above the bottom of
   the sign; its baseline is then rounded up to a whole pixel.
 
@@ -1187,13 +1205,13 @@ joint k overlaps o_k = min(o, cap_k); y_0 = 0; y_{k+1} = y_k + adv_k - o_k; heig
 ```
 
 - The assembly is valid when it has an extender, every advance is positive,
-  `B > 0` and `rcap >= 1`. The largest number of parts is fixed when the engine
-  is implemented. The validity condition of MathML Core is not used: it also
+  `B > 0` and `rcap >= 1`. The largest number of parts of one sign is 1,024.
+  The validity condition of MathML Core is not used: it also
   asks the outer ends of the end parts for connectors, which OpenType says are
   0, and rejects 19 of 20 assemblies of the fonts that were measured.
 - An assembly that is not valid, or that is short and no higher than the
-  largest variant, gives way to that variant, or to the base glyph where there
-  is none.
+  largest variant, gives way to that variant. Where there is none, the base
+  glyph takes its place, with the height of its ink.
 - A connector shorter than the minimum overlap, also one of length 0, still
   joins; that joint overlaps by its cap.
 - $y_k$ is the height of the bottom of the ink of part $k$ above the bottom of
@@ -1201,10 +1219,11 @@ joint k overlaps o_k = min(o, cap_k); y_0 = 0; y_{k+1} = y_k + adv_k - o_k; heig
   ink. The whole is as wide as the widest advance, its ascent is fx($H$, $s$,
   $u$) and its descent 0; then it is placed as `delimiter_size` or
   `radical_excess` says.
-- To draw it, neighbouring parts are cut at the middle of their overlap, and
-  all parts are filled once as one path. Uncut parts would cover the
-  antialiased edges twice, and separate glyph commands would round each
-  baseline to a pixel and leave gaps.
+- To draw it, neighbouring parts are cut at the middle of their overlap, and all
+  parts are filled once as one path. The first part begins and the last one ends
+  where its own ink does, which can be $1/64$ pixel off the height of the whole.
+  Uncut parts would cover the antialiased edges twice, and separate glyph
+  commands would round each baseline to a pixel and leave gaps.
 
 With A = (0,100,400), (100,100,300,ext), (100,0,400) and $o_{min}$ = 20, where
 A0 = 780, A1 = 1060 and B = 280:
@@ -1318,13 +1337,16 @@ pub trait MathMetrics {
   tree that [accessibility](#accessibility) describes.
 - `layout` answers `TooLarge` for a tree with more than 8,192 nodes, for one
   that needs more than 65,536 glyphs, and for one that is deeper than 64, as a
-  result of kalyx may be. In the depth of a node, each fraction and each script
-  around it counts one, but a script does not count for its base, and so does
-  each prefix − or ¬ whose operand it belongs to. The operand ends where the
-  editing structure ends it, at the next sign between two operands but a typed
-  `^`, and at a missing operator; a pair of brackets is one operand with all
-  that is in it. Such a tree is drawn as one line of the linear text, cut at
-  the width.
+  result of kalyx may be. In the depth of a node, each fraction, root and
+  script around it counts one, but a script does not count for its base. So
+  does each pair of brackets or bars around it, but for presentation brackets,
+  and each prefix − or ¬ whose operand it belongs to. The operand ends where
+  the editing structure ends it, at the next sign between two operands but a
+  typed `^`, and at a missing operator. A pair of brackets is one operand with
+  all that is in it, and so is a function with its brackets; a left bracket
+  without a partner holds nothing together. The parts of an assembled sign are
+  glyphs too. Such a tree is drawn as one line of the linear text, cut at the
+  width.
 
 ## Completion and cancellation
 
@@ -6075,7 +6097,7 @@ A component is a unit with its own role, contract and level.
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
-| Presentation tree (node kinds, origins, linear text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with a bounded exhaustive enumeration of the linear text of small formulas; numbered requirements, and the trees made from formulas and from results, `planned` |
+| Presentation tree (node kinds, origins, linear text, the trees of lines of text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back and whose origins cover the line; numbered requirements, and the trees made from results, `planned` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |

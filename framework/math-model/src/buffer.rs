@@ -59,7 +59,7 @@ impl fmt::Display for Rejected {
             ),
             Rejected::UnpairedBracket => write!(
                 f,
-                "a bracket in the template has no partner; add or delete it first"
+                "a bracket in the template has no partner; add the partner or delete the bracket first"
             ),
             Rejected::NotInSnapshot => write!(f, "the fragment does not lie in the snapshot"),
             Rejected::VersionExhausted => write!(f, "the source version is at its maximum"),
@@ -140,7 +140,7 @@ impl EditBuffer {
     pub fn completeness(&self) -> Completeness {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::completeness");
-        tree_of(self.structure.content(), Start::Input).completeness()
+        line_tree(self.structure.content(), Start::Input).completeness()
     }
 
     /// An immutable copy of the content and the source version, which does
@@ -276,7 +276,7 @@ impl EditBuffer {
         let mut structure = self.structure.clone();
         structure.set_block(self.cursor.block, items.clone());
         let group = parse::needs_grouping(&source)
-            && tree_of(structure.content(), Start::Input).needs_operand_at(self.at(at));
+            && line_tree(structure.content(), Start::Input).needs_operand_at(self.at(at));
         let mut inserted = structure.copy(&snapshot.content, source.items());
         if group {
             inserted.insert(0, Item::Char('('));
@@ -296,10 +296,10 @@ impl EditBuffer {
     /// - otherwise it becomes the characters of its linear text.
     ///
     /// What takes the place of the template is put in brackets where the line
-    /// would otherwise read as other operations. Only a name directly before
-    /// it reads as a call then. When a bracket in a slot has no partner there,
-    /// the template cannot be taken apart, which is
-    /// [`Rejected::UnpairedBracket`].
+    /// would otherwise read as other operations. Some lines that are not
+    /// complete read differently even so: a name directly before the brackets
+    /// makes a call of them. When a bracket in a slot has no partner there, the
+    /// template cannot be taken apart, which is [`Rejected::UnpairedBracket`].
     ///
     /// At the start of the line without a selection it changes nothing.
     ///
@@ -531,9 +531,14 @@ fn items_of_text(text: &str) -> Result<Vec<Item>, Rejected> {
 }
 
 /// The tree of a line that is read from `start`.
-fn tree_of(content: &Content, start: Start) -> OperationTree {
+fn line_tree(content: &Content, start: Start) -> OperationTree {
     let line = Items::of(content, NodeId::ROOT, content.root_items());
     parse(&line, start)
+}
+
+/// The tree of `items`, which stand in `block`.
+fn tree_of(content: &Content, block: NodeId, items: &[Item]) -> OperationTree {
+    parse(&Items::of(content, block, items), Start::Input)
 }
 
 /// Whether `content` is within the limits of a line, which count the items of
@@ -542,7 +547,7 @@ fn check_limits(content: &Content) -> Result<(), Rejected> {
     if content.count() > MAX_ITEMS {
         return Err(Rejected::TooManyItems);
     }
-    if tree_of(content, Start::Input).depth() > MAX_PARSE_DEPTH {
+    if line_tree(content, Start::Input).depth() > MAX_PARSE_DEPTH {
         return Err(Rejected::TooDeep);
     }
     Ok(())
