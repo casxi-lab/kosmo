@@ -141,9 +141,9 @@ pub enum TextPlace {
     /// The text is the input, and this is the place in the submitted
     /// snapshot.
     Input(Place),
-    /// The text is another operand, which is not in the snapshot. These are
-    /// the bytes of its text that the output line gives, or `None` for the
-    /// whole operand.
+    /// The text is another operand, whose line is not known. These are the
+    /// bytes of its text that the output line gives, or `None` for the whole
+    /// operand.
     Operand(Option<Range<usize>>),
     /// The text is another operand, and this is the place in the snapshot
     /// from which that operand was converted.
@@ -320,7 +320,7 @@ pub enum Unreadable {
     /// A field is not written as the format of output lines requires.
     Malformed,
     /// The span of an error does not lie in the linear text of the
-    /// submitted snapshot.
+    /// submitted snapshot, that of the input or of the operand.
     SpanOutside {
         /// The span, as the line gives it.
         span: Range<usize>,
