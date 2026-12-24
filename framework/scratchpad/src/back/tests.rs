@@ -773,18 +773,23 @@ fn leaving_a_display_mode_is_no_attempt() -> Checked {
 #[test]
 fn one_that_ended_before_its_cancellation_was_tried() -> Checked {
     let mut bench = Bench::new()?;
-    let [id] = bench.entries()?;
-    assert!(bench.pad.want(id, Approximate, 6));
-    let handed = bench.hand_with(|versions, _| limited(versions))?;
-    let (_, back) = handed.ok_or("nothing to submit")?;
-    // It has reached its limit in the job layer when the mode is left.
-    bench.finish(back)?;
-    bench.pad.drop_back_computations();
-    assert_eq!(bench.cancels(), [back]);
-    bench.deliver(back)?;
-    assert!(matches!(reason(&bench, id)?, NoValue::Error(_)));
-    assert!(!bench.pad.want(id, Approximate, 6));
-    assert_eq!(bench.hand()?, None);
+    let mut tried = |cancel: fn(&mut Scratchpad, GroupId)| -> Checked {
+        let [id] = bench.entries()?;
+        assert!(bench.pad.want(id, Approximate, 6));
+        let handed = bench.hand_with(|versions, _| limited(versions))?;
+        let (_, back) = handed.ok_or("nothing to submit")?;
+        // It has reached its limit in the job layer already.
+        bench.finish(back)?;
+        cancel(&mut bench.pad, id);
+        assert_eq!(bench.cancels(), [back]);
+        bench.deliver(back)?;
+        assert!(matches!(reason(&bench, id)?, NoValue::Error(_)));
+        assert!(!bench.pad.want(id, Approximate, 6));
+        assert_eq!(bench.hand()?, None);
+        Ok(())
+    };
+    tried(|pad, _| pad.drop_back_computations())?;
+    tried(Scratchpad::withdraw)?;
     Ok(())
 }
 
