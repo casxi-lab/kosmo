@@ -15,7 +15,8 @@
 //!   the whole line.
 //! - [`RequestLines`] holds the lines of a request that has operands beside
 //!   its input, such as the bindings of a substitution: it converts each of
-//!   them into the request and maps an error in any of them back to its line.
+//!   them into the request, reads the output line of that request and maps an
+//!   error in any of them back to its line.
 //! - [`read_back`] reads the display text of a kalyx value back into a
 //!   separate line, from which a copy can be inserted into the line being
 //!   edited, or says why the value cannot be reused.

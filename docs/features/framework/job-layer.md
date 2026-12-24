@@ -193,7 +193,8 @@ under the same context.
 - The job layer neither parses nor changes a line. The submitter reads the
   value with its condition, the state or the error from it with
   `read_output_line` of `kosmo-math-kalyx`, against the snapshot whose text it
-  submitted.
+  submitted, or with that of `RequestLines` against the snapshots of a request
+  with operands.
 
 ## Versions and echoes
 

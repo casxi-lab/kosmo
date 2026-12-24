@@ -6,19 +6,23 @@ use std::fmt;
 use std::ops::Range;
 
 use kosmo_jobs::{Operand, Operation, Request};
+use kosmo_math_model::display::{Content, DisplayItem, TextPlace, Unreadable};
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Place, Snapshot, Start};
 
 use crate::span::{SpanOutside, map_span};
-use crate::{NotConverted, convert, convert_from};
+use crate::{NotConverted, convert, convert_from, read_output_line};
 
 /// What an operand is to its operation. kalyx knows it by its name.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OperandRole {
-    /// A name and the value that takes its place, such as `x = 2`: the
-    /// operands of [`Operation::Subs`], of which there is at least one.
+    /// A name and the value that takes its place, such as `x = 2`, read from
+    /// [`Start::Binding`]: the operands of [`Operation::Subs`], of which there
+    /// is at least one.
     Binding,
-    /// The value of the variable: the one operand of [`Operation::At`].
+    /// The value of the variable, read from [`Start::Input`]: the one operand
+    /// of [`Operation::At`].
     Point,
 }
 
@@ -31,8 +35,10 @@ impl OperandRole {
         }
     }
 
-    /// The start symbol from which an operand with this role is read.
-    pub const fn start(self) -> Start {
+    /// The start symbol from which an operand with this role is read by the
+    /// operations that kosmo submits. It is no part of the interface: kalyx
+    /// reads other roles from a start symbol that the operation decides.
+    const fn start(self) -> Start {
         match self {
             OperandRole::Binding => Start::Binding,
             OperandRole::Point => Start::Input,
@@ -150,7 +156,8 @@ impl RequestLines {
     }
 
     /// The lines of the operands beside the input with their roles, in
-    /// order.
+    /// order. The first of them, at index 0, is operand 1: operand 0 is the
+    /// input.
     pub fn operands(&self) -> &[(OperandRole, Snapshot)] {
         &self.operands
     }
@@ -187,9 +194,14 @@ impl RequestLines {
     }
 
     /// Maps the span of a kalyx error in operand `operand`, 0 for the input,
-    /// back into the line of that operand, as [`map_span`]
-    /// maps it into a single line. An error without a span is about the
-    /// whole line of the operand.
+    /// back into the line of that operand, as [`map_span`] maps it into a
+    /// single line. An error without a span is about the whole line of the
+    /// operand.
+    ///
+    /// The span must be one of the text of that operand. An output line can
+    /// also name an operand of a calculation inside the request, whose text is
+    /// in none of these lines: [`RequestLines::read_output_line`] tells the
+    /// two apart.
     pub fn map_span(
         &self,
         operand: usize,
@@ -200,6 +212,39 @@ impl RequestLines {
             operands: self.operands.len(),
         })?;
         map_span(line, span).map_err(OutsideRequest::Span)
+    }
+
+    /// Reads an output line of kalyx 0.2.0 for the request of these lines, as
+    /// [`read_output_line`] reads it for the snapshot of the input, and
+    /// places an error in an operand in the line of that operand.
+    ///
+    /// The place is [`TextPlace::OperandLine`] when the error is in the text
+    /// of an operand itself, also when a calculation inside the request read
+    /// that text as its input. The text of any other operand of such a
+    /// calculation is in no line, so the place stays
+    /// [`TextPlace::Operand`]. A line that names an operand which the request
+    /// does not have gives [`Unreadable::Malformed`], and one whose span does
+    /// not lie in the text of its operand [`Unreadable::SpanOutside`].
+    pub fn read_output_line(&self, line: &[u8], versions: Versions) -> DisplayItem {
+        let mut item = read_output_line(line, versions, &self.input);
+        if let Content::ErrorAt {
+            location, place, ..
+        } = &mut item.content
+            && let TextPlace::Operand(span) = place
+            && location.frames.iter().all(|frame| frame.operand == 0)
+        {
+            let operand = usize::try_from(location.operand).unwrap_or(usize::MAX);
+            match self.map_span(operand, span.take()) {
+                Ok(found) => *place = TextPlace::OperandLine(found),
+                Err(OutsideRequest::Span(SpanOutside { span, len })) => {
+                    item.content = Content::Unreadable(Unreadable::SpanOutside { span, len });
+                }
+                Err(OutsideRequest::Operand { .. }) => {
+                    item.content = Content::Unreadable(Unreadable::Malformed);
+                }
+            }
+        }
+        item
     }
 }
 

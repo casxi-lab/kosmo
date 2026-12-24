@@ -133,3 +133,51 @@ fn a_place_outside_the_request_is_refused() {
         SpanOutside { span: 4..5, len: 3 }.to_string()
     );
 }
+
+#[test]
+fn an_error_line_is_read_against_the_line_of_its_operand() {
+    let lines = substitution("x+y", &["x = 1", " y = .5/0"]);
+    let versions = Versions::default();
+    let read = |span: &str, location: &str| {
+        let line =
+            format!("error-at\t0\t0\t0\tDivisionByZero\t{span}\t-\t-\t-\t-\tzero\t{location}\n");
+        lines.read_output_line(line.as_bytes(), versions).content
+    };
+    let placed = |content: Content| match content {
+        Content::ErrorAt { place, .. } => place,
+        other => panic!("{other:?}"),
+    };
+    let block = lines.line(2).unwrap().root();
+    let division = Place::Fragment(Fragment::new(block, 5..9).unwrap());
+    // The text is ` y = 0.5/0`.
+    assert_eq!(placed(read("5..10", "2")), TextPlace::OperandLine(division));
+    assert_eq!(
+        placed(read("5..10", "2>ineq#0")),
+        TextPlace::OperandLine(division)
+    );
+    assert_eq!(placed(read("-", "1")), TextPlace::OperandLine(Place::Line));
+    // The second operand of a calculation inside the request is in no line.
+    assert_eq!(
+        placed(read("0..1", "2>ineq#1")),
+        TextPlace::Operand(Some(0..1))
+    );
+    assert_eq!(
+        read("0..11", "2"),
+        Content::Unreadable(Unreadable::SpanOutside {
+            span: 0..11,
+            len: 10
+        })
+    );
+    for operand in ["3", "18446744073709551615"] {
+        assert_eq!(
+            read("0..1", operand),
+            Content::Unreadable(Unreadable::Malformed)
+        );
+    }
+    // An error in the input is read as for a single line.
+    let input = b"error\t0\t0\t0\tUnknownSymbol\t0..1\t-\t-\t-\t-\tfree\n";
+    assert_eq!(
+        lines.read_output_line(input, versions),
+        read_output_line(input, versions, lines.input())
+    );
+}

@@ -30,8 +30,8 @@ span of a kalyx error and gives the place in the line that the error is about.
 `read_back` takes the display text of a value and gives a snapshot of a
 separate line, or the reason why the value cannot be reused. `RequestLines`
 converts the lines of a request that has [operands](#operands-of-a-request)
-beside its input and maps the errors in them. The crate documentation has an
-example, which `cargo test` runs.
+beside its input, reads its output line and maps the errors in them. The crate
+documentation has an example, which `cargo test` runs.
 Run the library's tests from the repository root with:
 
 ```sh
@@ -139,7 +139,7 @@ of `1+` to the position of the missing operand; the error of `2(x+1)` to its
 Some operations need more than one formula: a substitution has its bindings,
 and the value at a point has the point. Each of them is a line of its own, with
 its own snapshot, and `RequestLines` holds these lines in order: the input,
-operand 0, and then the operands from 1 on, each with its role. It has two
+operand 0, and then the operands from 1 on, each with its role. It has three
 uses:
 
 - `request` converts each line and gives the request for the
@@ -151,6 +151,12 @@ uses:
 - `map_span` takes the operand and the span of an error and gives the place in
   the line of that operand, in the snapshot from which its text was converted.
   An operand that the request does not have is refused.
+- `read_output_line` reads the [output line](#output-lines) of the request and
+  places an error in the line of the operand that it is about. An error in a
+  text that is in none of the lines, one of a calculation that the request ran
+  inside itself, keeps its operand and span. A line that names an operand which
+  the request does not have, or a span outside the text of its operand, is an
+  internal error like any other line that cannot be read.
 
 In this table, the lines of the substitution are given in order:
 
@@ -163,9 +169,8 @@ In this table, the lines of the substitution are given in order:
 kosmo does not check whether an operation takes the operands that it is given,
 whether two bindings have the same name, nor whether a binding is one of a
 reserved name: kalyx reports all three, a missing operand without a place and
-the others at the operand. A request has
-the source version of its input. The operands belong to that request alone and
-have no version of their own in it.
+the others at the operand. A request has the source version of its input. The
+operands belong to that request alone and have no version of their own in it.
 
 ## What a result shows
 
@@ -203,9 +208,11 @@ last column of each names the test that checks the row, in
 | `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 
 The text of an error ends with its place. In the line that you typed that is
-` at items a..b`, ` at position i` or ` on the whole line`. When a request has
-other texts beside the line, or runs another calculation inside itself, a
-location follows, as in these two:
+` at items a..b`, ` at position i` or ` on the whole line`. In the line of an
+[operand](#operands-of-a-request) ` of operand k` follows, as in
+`DivisionByZero at items 5..9 of operand 2`. When the error is in a text that
+has no line, or in another calculation inside the request, a location follows,
+as in these two:
 
 ```text
 OutsideDomain at items 0..6 (location 0>ineq#0)
@@ -213,9 +220,9 @@ ContradictoryAssumptions at bytes 13..24 (location 1)
 ```
 
 The first number of a location says which text the error is in: `0` is the
-line, `1` the first text after it, and so on. ` at bytes a..b` counts in such
-another text. `>ineq#0` adds that the error is in the first text of the
-calculation `ineq` inside the request.
+line, `1` the first operand beside it, and so on. ` at bytes a..b` counts in
+the text of an operand whose line is not known. `>ineq#0` adds that the error
+is in the first text of the calculation `ineq` inside the request.
 
 ### Display items
 
@@ -521,7 +528,8 @@ are in `xtask/src/layout/tests.rs`.
     `an_error_in_any_line_of_a_request_maps_back_into_that_line`,
     `an_error_about_a_whole_operand_maps_to_its_line`;
     `request_lines::tests::a_span_maps_into_the_line_of_its_operand`,
-    `request_lines::tests::a_place_outside_the_request_is_refused`.
+    `request_lines::tests::a_place_outside_the_request_is_refused`,
+    `request_lines::tests::an_error_line_is_read_against_the_line_of_its_operand`.
 16. A request whose texts have exactly 65,536 bytes together is computed, and
     one with a byte more is a resource limit. Test: `tests/job_requests.rs`:
     `the_texts_of_a_request_have_the_limit_of_its_input_together`.
@@ -541,10 +549,11 @@ are in `xtask/src/layout/tests.rs`.
     `only_what_says_nothing_is_left_out`.
 19. The five kinds of errors that kalyx 0.2.0 added have names, and an error
     in an operand or in a calculation inside the job says where it is. It is
-    placed in the line only when the text that it is about is the line.
+    placed in a line only when the text that it is about is that of the line.
     Tests: `tests/output_lines.rs`:
     `the_kinds_of_errors_that_kalyx_added_have_names`,
-    `an_error_inside_a_request_says_where_it_is`.
+    `an_error_inside_a_request_says_where_it_is`; in `kosmo-math-model`,
+    `display::tests::an_error_in_the_line_of_an_operand_names_the_operand`.
 20. The tables of [what a result shows](#what-a-result-shows) are those of
     the display model and of the message catalogs, row by row, and each test
     that they name exists. Tests: `tests/output_lines.rs`:

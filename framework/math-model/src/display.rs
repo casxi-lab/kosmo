@@ -145,6 +145,9 @@ pub enum TextPlace {
     /// the bytes of its text that the output line gives, or `None` for the
     /// whole operand.
     Operand(Option<Range<usize>>),
+    /// The text is another operand, and this is the place in the snapshot
+    /// from which that operand was converted.
+    OperandLine(Place),
 }
 
 /// A calculation that a request ran inside itself, and the operand of that
@@ -641,15 +644,26 @@ impl Content {
                 location,
                 place,
             } => {
+                // The operand alone is named with its place.
+                let named =
+                    matches!(place, TextPlace::OperandLine(_)) && location.frames.is_empty();
                 let place = match place {
                     TextPlace::Input(place) => place_of(*place),
                     TextPlace::Operand(Some(span)) => {
                         format!(" at bytes {}..{}", span.start, span.end)
                     }
                     TextPlace::Operand(None) => String::new(),
+                    TextPlace::OperandLine(place) => {
+                        format!("{} of operand {}", place_of(*place), location.operand)
+                    }
+                };
+                let location = if named {
+                    String::new()
+                } else {
+                    format!(" (location {location})")
                 };
                 Cow::Owned(format!(
-                    "{}{}{place} (location {location})",
+                    "{}{}{place}{location}",
                     kind.name(),
                     limit_of(kind)
                 ))

@@ -13,6 +13,8 @@ use std::ops::Range;
 
 use kosmo_jobs::{Operand, Operation, Request};
 use kosmo_math_kalyx::{NotConverted, OperandRole, Place, RequestLines, convert, map_span};
+use kosmo_math_model::display::{Content, TextPlace};
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Completeness, EditBuffer, Fragment, HoleKind, InvalidKind, Position};
 use support::jobs::KalyxJobs;
 use support::{Checked, eval_line, line, span_field, text};
@@ -350,6 +352,30 @@ fn located(line: &str) -> Checked<(String, usize, Option<Range<usize>>)> {
     Ok((kind, operand, span))
 }
 
+/// The place `place` in the line of operand `operand`, as the item of a
+/// result has it.
+fn in_operand(operand: usize, place: Place) -> TextPlace {
+    match operand {
+        0 => TextPlace::Input(place),
+        _ => TextPlace::OperandLine(place),
+    }
+}
+
+/// The kind of the error in `line`, an output line without its line feed, and
+/// its place in the lines `lines` of the request, as they read it.
+fn read(lines: &RequestLines, line: &str) -> Checked<(String, TextPlace)> {
+    let versions = Versions {
+        source: lines.input().version(),
+        ..Versions::default()
+    };
+    let item = lines.read_output_line(format!("{line}\n").as_bytes(), versions);
+    match item.content {
+        Content::Error { kind, place } => Ok((kind.name().to_string(), TextPlace::Input(place))),
+        Content::ErrorAt { kind, place, .. } => Ok((kind.name().to_string(), place)),
+        other => Err(format!("{line}: {other:?}").into()),
+    }
+}
+
 #[test]
 fn an_error_in_any_line_of_a_request_maps_back_into_that_line() -> Checked {
     let mut jobs = KalyxJobs::new()?;
@@ -408,7 +434,8 @@ fn an_error_in_any_line_of_a_request_maps_back_into_that_line() -> Checked {
                     .with_operand(Operand::new("binding", second))
             }
         };
-        let error = located(&jobs.line_of(request, lines.input())?)?;
+        let output = jobs.line_of(request, lines.input())?;
+        let error = located(&output)?;
         assert_eq!(error, (kind.to_string(), operand, Some(span.clone())));
         let block = lines.line(operand).ok_or("no such operand")?.root();
         let expected = match expected {
@@ -419,6 +446,8 @@ fn an_error_in_any_line_of_a_request_maps_back_into_that_line() -> Checked {
             Expected::At(index) => Place::Position(Position { block, index }),
         };
         assert_eq!(lines.map_span(operand, Some(span))?, expected, "{typed:?}");
+        let expected = (kind.to_string(), in_operand(operand, expected));
+        assert_eq!(read(&lines, &output)?, expected, "{typed:?}");
     }
     Ok(())
 }
@@ -433,9 +462,11 @@ fn a_reserved_name_is_not_bound_by_an_operand() -> Checked {
         let lines =
             RequestLines::new(line("x+1")?.snapshot()).with_operand(OperandRole::Binding, binding);
         let request = lines.request(Operation::Subs, "")?;
-        let error = located(&jobs.line_of(request, lines.input())?)?;
-        assert_eq!(error, ("InvalidBinding".to_string(), 1, Some(items)));
-        assert_eq!(lines.map_span(1, error.2)?, Place::Fragment(fragment));
+        let output = jobs.line_of(request, lines.input())?;
+        let kind = "InvalidBinding".to_string();
+        assert_eq!(located(&output)?, (kind.clone(), 1, Some(items)));
+        let place = TextPlace::OperandLine(Place::Fragment(fragment));
+        assert_eq!(read(&lines, &output)?, (kind, place));
     }
     Ok(())
 }
@@ -446,8 +477,11 @@ fn an_error_about_a_whole_operand_maps_to_its_line() -> Checked {
     let lines = RequestLines::new(line("x^2")?.snapshot())
         .with_operand(OperandRole::Point, line("y")?.snapshot());
     let request = lines.request(Operation::At, "x")?;
-    let (kind, operand, span) = located(&jobs.line_of(request, lines.input())?)?;
-    assert_eq!((kind.as_str(), operand, &span), ("UnknownSymbol", 1, &None));
-    assert_eq!(lines.map_span(operand, span)?, Place::Line);
+    let output = jobs.line_of(request, lines.input())?;
+    let kind = "UnknownSymbol".to_string();
+    assert_eq!(located(&output)?, (kind.clone(), 1, None));
+    assert_eq!(lines.map_span(1, None)?, Place::Line);
+    let place = TextPlace::OperandLine(Place::Line);
+    assert_eq!(read(&lines, &output)?, (kind, place));
     Ok(())
 }
