@@ -309,6 +309,19 @@ mod tests {
     }
 
     #[test]
+    fn a_text_with_a_control_character_is_not_drawn() {
+        let drawn = |text: &str| {
+            let item = DisplayItem {
+                versions: Versions::default(),
+                content: Content::Value(text.to_string()),
+            };
+            grids(&item, Charset::Ascii).iter().flatten().count()
+        };
+        assert_eq!(drawn("x^2"), 1);
+        assert_eq!(drawn("x^2 + \u{9b}"), 0);
+    }
+
+    #[test]
     fn a_parameter_name_with_control_characters_is_written_escaped() {
         let item = DisplayItem {
             versions: Versions::default(),
