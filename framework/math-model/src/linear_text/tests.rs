@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::Completeness;
-use crate::test_notation::{read, rows};
+use crate::test_notation::{expand, formulas, read, results, rows};
 
 const WRITINGS: [Writing; 3] = [Writing::Shown, Writing::Copied, Writing::Converted];
 
@@ -48,6 +48,16 @@ fn the_converted_texts_of_the_table_read_back() {
             let text = linear_text(&formula.items(), Start::Input, Writing::Converted);
             assert_eq!(text.text(), after, "{case}: {before}");
             assert_reads_back(&formula.items(), after);
+            // Read into templates, it has the same operations again, and no
+            // division and no power is left as a character.
+            let back = with_templates(&characters(after), Start::Input).unwrap();
+            let content = back.content();
+            let items = Items::of(content, NodeId::ROOT, content.root_items());
+            let back = parse(&items, Start::Input);
+            let tree = parse(&formula.items(), Start::Input);
+            assert!(tree.same_operations(&back), "{case}: {after}");
+            let sign = |item: &Item| matches!(item, Item::Char('/' | '^'));
+            assert!(!content.all_items().any(sign), "{case}: {after}");
         }
     }
 }
@@ -335,6 +345,33 @@ fn every_position_has_its_place_in_the_text() {
         index: 0,
     };
     assert_eq!(empty.offset(nowhere), None);
+}
+
+#[test]
+fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
+    let mut states = [0; 3];
+    for formula in formulas().chain(results()) {
+        let read = read(&expand(formula));
+        let text = linear_text(&read.items(), Start::Input, Writing::Shown);
+        // The text goes through the positions in reading order.
+        let positions = read.structure.content().positions().into_iter();
+        let places: Option<Vec<usize>> = positions.map(|at| text.offset(at)).collect();
+        assert!(places.unwrap().is_sorted(), "{formula}");
+        let hole = |part: &&TextPart| matches!(part.kind, PartKind::Hole(_));
+        let written = text.parts().iter().filter(hole).count();
+        match parse(&read.items(), Start::Input).completeness() {
+            Completeness::Complete => {
+                assert_eq!(written, 0, "{formula}");
+                states[0] += 1;
+            }
+            Completeness::Incomplete(holes) => {
+                assert_eq!(written, holes.len(), "{formula}");
+                states[1] += 1;
+            }
+            Completeness::Invalid(_) => states[2] += 1,
+        }
+    }
+    assert_eq!(states, [240, 168, 11]);
 }
 
 #[test]

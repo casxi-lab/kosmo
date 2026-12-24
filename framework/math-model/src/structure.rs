@@ -216,6 +216,17 @@ impl Content {
         self.blocks.values().map(Vec::len).sum()
     }
 
+    /// The number of templates in all blocks.
+    pub(crate) fn count_templates(&self) -> usize {
+        self.templates.len()
+    }
+
+    /// Whether the two formulas have the same templates, with the same
+    /// identities.
+    pub(crate) fn has_the_templates_of(&self, other: &Content) -> bool {
+        self.templates == other.templates
+    }
+
     /// The items of every block.
     pub(crate) fn all_items(&self) -> impl Iterator<Item = &Item> {
         self.blocks.values().flatten()
@@ -492,13 +503,15 @@ mod tests {
     #[test]
     fn pruning_removes_what_the_root_does_not_hold() {
         let mut structure = nested();
+        // Empty slots go too, although they hold no item.
+        structure.add_template(TemplateKind::Fraction);
         structure.set_block(NodeId::ROOT, vec![Item::Char('7')]);
         structure.prune();
         assert_eq!(
             *structure.content(),
             Content::of_root(vec![Item::Char('7')])
         );
-        assert_eq!(structure.next_identity(), 6);
+        assert_eq!(structure.next_identity(), 9);
     }
 
     #[test]

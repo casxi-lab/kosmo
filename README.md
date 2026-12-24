@@ -182,7 +182,9 @@ display backend that presents composited frames across dynamic host preview
 windows and routes keyboard input over `winit` and `softbuffer`.
 The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
-snapshot capture and restore for local undo/redo and the [presentation
+snapshot capture and restore for local undo/redo, the [editing of fractions and
+superscripts](docs/features/math/two-dimensional-editing.md) in two dimensions,
+which no program offers yet, and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas will be
 typeset, `kosmo-math-layout`, which places the glyphs and lines of
 [formulas](docs/architecture.md#math-typesetting) with fractions, roots,

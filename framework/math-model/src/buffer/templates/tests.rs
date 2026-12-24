@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::Snapshot;
 use crate::buffer::LINE_START;
-use crate::test_notation::{expand, formulas, read, rows, write};
+use crate::test_notation::{expand, formulas, read, results, rows, write};
 use crate::tree::Start;
 use crate::version::SourceVersion;
 
@@ -190,8 +190,11 @@ fn extending_a_selection_keeps_superscripts_with_their_bases() {
         // The left end passes a base of several items in one step.
         ("@12[3]#", EditBuffer::extend_right as Extend, "12[3]@"),
         ("@(x+1)[2]#", EditBuffer::extend_right, "(x+1)[2]@"),
+        ("{1|2}@[3]", EditBuffer::extend_right, "#{1|2}[3]@"),
+        ("(#x[2]+1)@[3]", EditBuffer::extend_right, "#(x[2]+1)[3]@"),
         // Each superscript has its own base.
         ("x[2]@+y[2]#", EditBuffer::extend_left, "@x[2]+y[2]#"),
+        ("x[2]+y[3]@", EditBuffer::extend_left, "x[2]+@y[3]#"),
         // One beside the selection or in another block has no say.
         ("12@[3]", EditBuffer::extend_left, "1@2#[3]"),
         (
@@ -205,6 +208,7 @@ fn extending_a_selection_keeps_superscripts_with_their_bases() {
         ("1+)@[2]", EditBuffer::extend_right, "1+)#[2]@"),
         ("1+)[2@]", EditBuffer::extend_right, "1+)#[2]@"),
         ("1+)[2]@", EditBuffer::extend_left, "1+)@[2]#"),
+        ("1+)[2][3]@", EditBuffer::extend_left, "1+)@[2][3]#"),
     ] {
         let mut line = buffer(before);
         extend(&mut line);
@@ -226,6 +230,13 @@ fn the_next_and_the_previous_hole_are_the_nearest_ones() {
         // In an invalid line too.
         ("@+)", next, Some("+@)")),
         ("+)@", previous, Some("+@)")),
+        // Holes of the other kinds: an empty line, a missing bracket in the
+        // line and in a slot, a missing argument and a missing comparison.
+        ("@  ", next, Some("  @")),
+        ("@(1", next, Some("(1@")),
+        ("{(1|2@}", previous, Some("{(1@|2}")),
+        ("@rootn(8)", next, Some("rootn(8@)")),
+        ("@piecewise(x, 1, 2)", next, Some("piecewise(x@, 1, 2)")),
         // Without such a hole the selection stays, and none is looked for from
         // the other end.
         ("#1@+2", next, None),
@@ -448,7 +459,8 @@ fn a_rejected_template_says_why() {
 #[test]
 fn the_cursor_passes_every_position_once() {
     let mut read = 0;
-    for formula in formulas().chain(["@", "@12", "@1+{x[2]|{|3}}[y] ", "@[[x]]"]) {
+    let others = ["@", "@12", "@1+{x[2]|{|3}}[y] ", "@[[x]]"];
+    for formula in formulas().chain(results()).chain(others) {
         read += 1;
         let mut line = buffer(formula);
         line.move_to_start();
@@ -478,5 +490,50 @@ fn the_cursor_passes_every_position_once() {
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
-    assert_eq!(read, 233 + 4);
+    assert_eq!(read, 233 + 186 + 4);
+}
+
+#[test]
+fn a_state_counts_its_items_and_its_templates() {
+    for (formula, bytes) in [
+        ("", 64),
+        ("1+2@", 64 + 3 * 16),
+        // The fraction, the superscript, `1`, `x` and `2`.
+        ("{1|x[2]}", 64 + 5 * 16 + 2 * 64),
+        ("deep(64)", 64 + 64 * 16 + 64 * 64),
+    ] {
+        assert_eq!(buffer(formula).state().bytes(), bytes, "{formula}");
+    }
+}
+
+#[test]
+fn an_edit_that_only_types_stays_in_its_block_and_keeps_the_templates() {
+    let backspace = '<';
+    for (formula, key, only_types) in [
+        ("1@", '2', true),
+        ("{1|@}", '2', true),
+        ("{1|23@}", backspace, true),
+        // Without a bracket that it closes, `)` stays in the slot.
+        ("{1|2@}", ')', true),
+        ("({1|2@}", ')', false),
+        ("1@", '/', false),
+        ("x@", '^', false),
+        ("{1|@2}", backspace, false),
+        ("{1|2}@", backspace, false),
+        ("1+#2@", '3', false),
+        ("{1|#2@}", backspace, false),
+    ] {
+        let mut line = buffer(formula);
+        let before = line.state();
+        if key == backspace {
+            line.delete_backward().unwrap();
+        } else {
+            line.type_char(key).unwrap();
+        }
+        let only = before.only_types_to(&line.state());
+        assert_eq!(only, only_types, "{formula}: {key}");
+    }
+    // A template beside the cursor is enough, also in the same block.
+    let state = |formula| buffer(formula).state();
+    assert!(!state("1@").only_types_to(&state("1{2|3}@")));
 }

@@ -857,6 +857,13 @@ formula-editing frontends share the same stack contract:
 - **Depth bound**: defaults to `DEFAULT_UNDO_DEPTH` (100 groups);
   `UndoStack::with_capacity` accepts any non-zero capacity (`0` returns
   `None`), and pushing past capacity evicts the oldest undo entry.
+- **Byte bound**: `with_byte_limit(most, count)` also limits what the states of
+  both queues count together, where `count` says what one state counts, so the
+  limit follows from the content and not from the allocator. An edit past it
+  evicts the oldest entries until the rest fits; the newest entry always stays,
+  and undo and redo evict nothing. `bytes()` gives the present count.
+  `DEFAULT_UNDO_BYTES` is 4 MiB. Without the call there is only the depth
+  bound.
 - **Time-window grouping and explicit boundaries**: consecutive mergeable
   single-step edits of the same `EditKind` (`InsertChar`, `DeleteBackward` or
   `DeleteForward`) merge into the active entry when the injected `MonoTime`
@@ -1742,9 +1749,10 @@ wall clock.
     and splits past `500 ms`, on edit-kind changes, on atomic/selection-replacing
     edits, on cursor/selection moves, on `close_group()`, on `undo()`/`redo()`
     and on `commit()`, keeps exact depth up to `DEFAULT_UNDO_DEPTH` (100) and
-    evicts the oldest entry on the 101st group, leaves stacks unchanged on
-    failed apply or rejected/no-op edits, and exposes the round's injected
-    clock via `Out::time()` and `Context::time()`. In 1,000 fixed-seed
+    evicts the oldest entry on the 101st group, keeps states of exactly its byte
+    limit together and evicts the oldest entry for one byte more, leaves stacks
+    unchanged on failed apply or rejected/no-op edits, and exposes the round's
+    injected clock via `Out::time()` and `Context::time()`. In 1,000 fixed-seed
     (`0x6b6f_736d_6f02_0001`) random edit sequences of up to 64 steps checked
     against an independent grouping oracle, undoing `n` groups and redoing
     `n` groups restores exact items, root, cursor and selection at every step,
@@ -1756,6 +1764,7 @@ wall clock.
     `undo::tests::recording_after_undo_truncates_redo_tail_and_commit_resets_stack`,
     `undo::tests::undo_and_redo_close_active_group_for_subsequent_mergeable_edits`,
     `undo::tests::depth_limit_keeps_exact_cap_and_evicts_oldest_on_overflow`,
+    `undo::tests::byte_limit_keeps_exactly_what_fits_and_evicts_the_oldest_on_overflow`,
     `undo::tests::failed_apply_leaves_undo_and_redo_stacks_unchanged`;
     `tests/undo_sequences.rs`:
     `seeded_random_edit_sequences_roundtrip_undo_and_redo_deterministically`,
