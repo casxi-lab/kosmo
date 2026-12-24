@@ -194,7 +194,7 @@ fn relation(left: Node, symbol: Symbol, right: Node, origin: Origin) -> Node {
 
 /// `inside` in brackets that are the items `range` of the line. The brackets
 /// are the first and the last of them.
-fn bracketed(inside: Vec<Node>, range: Range<usize>) -> Node {
+pub fn bracketed(inside: Vec<Node>, range: Range<usize>) -> Node {
     let (first, last) = (range.start, range.end - 1);
     let left = Operator::opening(Symbol::LeftBracket);
     let right = Operator::closing(Symbol::RightBracket);

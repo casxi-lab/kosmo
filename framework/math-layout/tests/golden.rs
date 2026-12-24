@@ -309,13 +309,13 @@ fn squared_piecewise(inside: Node) -> Node {
     formulas::power(formulas::row(base, hidden), digit("3"), hidden)
 }
 
+/// Puts something around a formula.
+type Wrap = fn(Node) -> Node;
+
 /// How many boxes the formula has that `wrap` puts `levels` times around a
 /// digit, laid out in a thread with 256 KB of stack, an eighth of what a
 /// thread has by default. `None` when the thread fails.
-fn boxes_in_a_small_thread(
-    levels: usize,
-    wrap: fn(Node) -> Node,
-) -> Option<Result<usize, TooLarge>> {
+fn boxes_in_a_small_thread(levels: usize, wrap: Wrap) -> Option<Result<usize, TooLarge>> {
     let work = move || {
         let digit = formulas::number("1", Origin::Frame);
         let tree = PresentationTree::new((0..levels).fold(digit, |node, _| wrap(node)));
@@ -328,13 +328,34 @@ fn boxes_in_a_small_thread(
     small.spawn(work).ok()?.join().ok()
 }
 
+/// A fraction with `inside` as its numerator.
+fn over_two(inside: Node) -> Node {
+    let two = formulas::number("2", Origin::Frame);
+    formulas::fraction(inside, two, Origin::Frame)
+}
+
+/// The root of `inside` in brackets, two levels.
+fn root_of_brackets(inside: Node) -> Node {
+    formulas::root(formulas::bracketed(vec![inside], 0..3), Origin::Frame)
+}
+
 #[test]
 fn the_deepest_formula_needs_little_stack() {
-    // Eleven nodes for each piecewise value, and the digit in the innermost.
-    let deepest = boxes_in_a_small_thread(MAX_DEPTH, squared_piecewise);
-    assert_eq!(deepest, Some(Ok(11 * MAX_DEPTH + 1)));
-    let deeper = boxes_in_a_small_thread(MAX_DEPTH + 1, squared_piecewise);
-    assert_eq!(deeper, Some(Err(TooLarge::Depth)));
+    // How many levels each one takes, and how many nodes: a fraction with its
+    // denominator, a root with a pair of brackets, and a piecewise value with
+    // its square. The digit in the innermost is one more.
+    let wraps: [(Wrap, usize, usize); 3] = [
+        (over_two, 1, 2),
+        (root_of_brackets, 2, 4),
+        (squared_piecewise, 1, 11),
+    ];
+    for (wrap, levels, nodes) in wraps {
+        let times = MAX_DEPTH / levels;
+        let deepest = boxes_in_a_small_thread(times, wrap);
+        assert_eq!(deepest, Some(Ok(nodes * times + 1)));
+        let deeper = boxes_in_a_small_thread(times + 1, wrap);
+        assert_eq!(deeper, Some(Err(TooLarge::Depth)));
+    }
     // A tree can have more levels when they count for nothing here.
     let marked = |inside| formulas::node(NodeKind::ErrorMark(inside), Origin::Frame);
     let levels = boxes_in_a_small_thread(MAX_LEVELS - 1, marked);

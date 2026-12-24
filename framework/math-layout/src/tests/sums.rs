@@ -439,6 +439,37 @@ fn a_root_puts_a_line_over_its_radicand_from_the_radical_sign_on() {
 }
 
 #[test]
+fn a_root_is_high_enough_for_a_letter_a_fraction_and_three_levels() {
+    // The gap and the line are 195. The x with them is 695 high and the sign
+    // 900; the fraction needs 1404 + 704 + 195 = 2303 and gets five parts of
+    // 2306 in all, and the three levels need 1777 + 1728 + 195 = 3700 and get
+    // eleven parts of just that.
+    let three = fraction(half(), fraction(half(), number("3")));
+    let cases = [
+        (name("x"), None, [484, 828, 586, 40]),
+        (half(), Some((5, [0, 1602, -704])), [684, 1602, 816, 40]),
+        (three, Some((11, [0, 1972, -1728])), [684, 1972, 994, 40]),
+    ];
+    for (inside, parts, line) in cases {
+        let plain = set(root(inside.clone()));
+        assert_eq!(rules_of(&plain)[0], line);
+        assert_eq!(assemblies(&plain).first().copied(), parts);
+        // A degree moves the sign and what is under it to the right: 280 + 330
+        // less 330, since the -420 after it take no more than its width.
+        let cubic = set(root_of(inside, number("3")));
+        let [left, top, width, height] = line;
+        assert_eq!(rules_of(&cubic)[0], [left + 280, top, width, height]);
+        let moved =
+            |(count, [left, top, bottom]): (usize, [i32; 3])| (count, [left + 280, top, bottom]);
+        assert_eq!(assemblies(&cubic).first().copied(), parts.map(moved));
+        assert_eq!(
+            [&plain, &cubic].map(|boxes| glyphs(boxes)[0].0 == 31),
+            [parts.is_none(); 2]
+        );
+    }
+}
+
+#[test]
 fn a_degree_stands_in_the_corner_of_the_radical_sign() {
     // It is 330 wide, 280 are before it and 420 are taken back after it, but
     // no more than its width. The sign ends 56 above the baseline, and 62 of

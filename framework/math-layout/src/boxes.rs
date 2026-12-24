@@ -254,7 +254,7 @@ impl MathBoxes {
     /// and the frame of a hole by their corner and size, and an assembled sign
     /// by its size and a line for each part, with the two heights between
     /// which it is drawn. A glyph, a rule and an assembled sign end with the
-    /// word for their color, `text` or `secondary`.
+    /// word for their color, `text`, `secondary` or `error`.
     pub fn text(&self) -> String {
         let mut text = String::from("math-boxes 1\n");
         // Writing to a string does not fail.
