@@ -1,0 +1,181 @@
+//! The boxes of each formula match their golden byte for byte. The ignored
+//! tests write the goldens; `cargo xtask golden` runs them.
+
+mod support;
+
+use std::collections::BTreeSet;
+
+use kosmo_math_model::Origin;
+use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
+use support::Checked;
+use support::formulas::FORMULAS;
+use support::golden::{self, matches_golden};
+
+#[test]
+fn a_sum_and_a_difference_matches_its_golden() -> Checked {
+    matches_golden("sum")
+}
+
+#[test]
+fn a_product_with_multiplication_signs_matches_its_golden() -> Checked {
+    matches_golden("product")
+}
+
+#[test]
+fn a_number_in_scientific_notation_matches_its_golden() -> Checked {
+    matches_golden("scientific")
+}
+
+#[test]
+fn a_negative_name_matches_its_golden() -> Checked {
+    matches_golden("negated-name")
+}
+
+#[test]
+fn a_minus_sign_after_a_relation_matches_its_golden() -> Checked {
+    matches_golden("equals-negative")
+}
+
+#[test]
+fn names_of_one_letter_and_longer_ones_match_their_golden() -> Checked {
+    matches_golden("names")
+}
+
+#[test]
+fn a_name_beside_multiplication_signs_that_are_not_drawn_matches_its_golden() -> Checked {
+    matches_golden("upright-factor")
+}
+
+#[test]
+fn a_line_drawn_as_it_is_typed_matches_its_golden() -> Checked {
+    matches_golden("typed-line")
+}
+
+#[test]
+fn relations_and_a_comma_match_their_golden() -> Checked {
+    matches_golden("relations")
+}
+
+#[test]
+fn a_fraction_matches_its_golden() -> Checked {
+    matches_golden("half")
+}
+
+#[test]
+fn a_fraction_of_two_sums_matches_its_golden() -> Checked {
+    matches_golden("wide-fraction")
+}
+
+#[test]
+fn three_fractions_inside_each_other_match_their_golden() -> Checked {
+    matches_golden("three-deep-fraction")
+}
+
+#[test]
+fn a_superscript_matches_its_golden() -> Checked {
+    matches_golden("square")
+}
+
+#[test]
+fn a_fraction_as_a_superscript_matches_its_golden() -> Checked {
+    matches_golden("fraction-in-exponent")
+}
+
+#[test]
+fn a_superscript_with_a_superscript_matches_its_golden() -> Checked {
+    matches_golden("twice-raised")
+}
+
+#[test]
+fn superscripts_deeper_than_the_script_levels_match_their_golden() -> Checked {
+    matches_golden("four-levels")
+}
+
+#[test]
+fn a_minus_sign_before_a_superscript_matches_its_golden() -> Checked {
+    matches_golden("negated-square")
+}
+
+#[test]
+fn superscripts_in_a_fraction_match_their_golden() -> Checked {
+    matches_golden("squares-in-fraction")
+}
+
+#[test]
+fn holes_in_a_row_and_in_a_fraction_match_their_golden() -> Checked {
+    matches_golden("holes")
+}
+
+#[test]
+fn the_hole_of_an_empty_line_matches_its_golden() -> Checked {
+    matches_golden("empty-line")
+}
+
+#[test]
+#[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
+fn write_goldens() -> Checked {
+    golden::write(golden::GOLDENS)
+}
+
+#[test]
+#[ignore = "lays the goldens out again into the build directory; cargo xtask golden --verify runs it"]
+fn redraw_goldens() -> Checked {
+    golden::write(golden::REDRAWN)
+}
+
+#[test]
+fn each_formula_has_its_own_name_and_the_tree_of_its_line() {
+    let names: BTreeSet<&str> = FORMULAS.iter().map(|formula| formula.name).collect();
+    assert_eq!(names.len(), FORMULAS.len());
+    for formula in &FORMULAS {
+        let tree = PresentationTree::new((formula.tree)());
+        assert_eq!(tree.linear_text(), formula.line, "{}", formula.name);
+    }
+}
+
+#[test]
+fn no_two_nodes_of_a_formula_show_the_same_but_a_row_and_its_only_node() {
+    let is_hole = |node: &Node| matches!(node.kind(), NodeKind::Hole(_));
+    for formula in &FORMULAS {
+        let root = (formula.tree)();
+        // Every node comes after the one that it is in.
+        let mut nodes = vec![&root];
+        let mut next = 0;
+        while let Some(node) = nodes.get(next).copied() {
+            nodes.extend(node.children());
+            next += 1;
+        }
+        for (index, one) in nodes.iter().enumerate() {
+            for other in &nodes[index + 1..] {
+                if one.origin() == Origin::Frame || one.origin() != other.origin() {
+                    continue;
+                }
+                let shown: Vec<&Node> = one.children().filter(|node| !is_hole(node)).collect();
+                let only = matches!(one.kind(), NodeKind::Row(_)) && shown == [*other];
+                let holes = is_hole(one) && is_hole(other);
+                assert!(only || holes, "{}: {:?}", formula.name, one.origin());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_golden_one_unit_off_its_layout_fails() -> Checked {
+    let [.., empty] = &FORMULAS;
+    let laid = golden::laid_out(empty)?;
+    assert_eq!(golden::compare("same", &laid, &laid), Ok(()));
+    let moved = laid.replace("size 626 ", "size 627 ");
+    assert_eq!(
+        golden::compare("moved", &moved, &laid),
+        Err(
+            "moved: line 2 is \"size 626 1024 baseline 768\\n\" laid out and \"size 627 1024 baseline 768\\n\" in the golden"
+                .to_string()
+        )
+    );
+    let longer = format!("{laid}rule\n");
+    assert_eq!(
+        golden::compare("longer", &longer, &laid),
+        Err("longer: line 5 is the end laid out and \"rule\\n\" in the golden".to_string())
+    );
+    Ok(())
+}

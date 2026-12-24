@@ -736,6 +736,70 @@ fn reaches(entry: &str, path: &str) -> String {
     )
 }
 
+/// The problems of the valid layout with the control crates and the layout
+/// engine, as in this repository, after `more` is appended to the manifest
+/// of the engine.
+fn layout_engine_with(more: &str) -> Vec<String> {
+    let engine: Spec = (
+        "kosmo-math-layout",
+        "framework",
+        "F0",
+        "same-layer = [\"kosmo-math-model\"]\ndeterministic = true\n",
+        &["kosmo-math-model", "kosmo-types"],
+    );
+    let crates: Vec<Spec> = CRATES.iter().copied().chain([engine]).collect();
+    let mut files = valid_of(&crates);
+    declare(
+        &mut files,
+        "framework",
+        "kosmo-jobs = { path = \"jobs\", version = \"=0.1.0-dev.1\" }",
+    );
+    append(&mut files, "framework/math-layout/Cargo.toml", more);
+    check(&tree(&files), &ALL)
+}
+
+#[test]
+fn the_layout_engine_may_depend_on_the_math_model_and_the_shared_types() {
+    assert_eq!(layout_engine_with(""), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_a_higher_layer_in_the_dependencies_of_the_layout_engine() {
+    let found = layout_engine_with("kosmo-ui.workspace = true\n");
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-ui: a crate of layer F0 may not depend on kosmo-ui of the higher layer F1"
+        ]
+    );
+}
+
+#[test]
+fn rejects_kalyx_in_the_dependencies_of_the_layout_engine() {
+    let found = layout_engine_with("kalyx.workspace = true\n");
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kalyx: declares the package kalyx, which only the kalyx adapter kosmo-math-kalyx may declare",
+            "framework/math-layout/Cargo.toml: [dependencies] kalyx: the layout engine kosmo-math-layout may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: kosmo-math-layout -> kalyx",
+        ]
+    );
+}
+
+#[test]
+fn rejects_the_job_layer_in_the_dependencies_of_the_layout_engine() {
+    // The job layer is in the same layer. Listing it in `same-layer` would
+    // remove the first of the problems, but not the second.
+    let found = layout_engine_with("kosmo-jobs.workspace = true\n");
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-jobs: kosmo-jobs is in the same layer F0 and is not listed in same-layer of kosmo-math-layout",
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-jobs: the layout engine kosmo-math-layout may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: kosmo-math-layout -> kosmo-jobs",
+        ]
+    );
+}
+
 /// The problem of an entry of the basic controls that names a math crate.
 fn names_a_math_crate(entry: &str) -> String {
     format!(

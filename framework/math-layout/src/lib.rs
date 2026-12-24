@@ -1,0 +1,107 @@
+//! The typesetting of formulas: where each glyph, line and frame of a
+//! formula in two dimensions goes.
+//!
+//! [`layout`] sets a [`PresentationTree`] in the three sizes of a
+//! [`MathSizes`]. It reads the tree and the [`MathMetrics`] of a math font
+//! and nothing else: it knows neither fonts nor the formula behind the tree,
+//! and whoever draws the result draws what [`MathBoxes::draws`] lists. The
+//! rules are those of the section Math typesetting in
+//! `docs/architecture.md`, and the unit tests are named after them.
+//!
+//! All lengths are in 26.6 fixed point, computed in integers, so the result
+//! is the same on every machine. A length in design units is converted once,
+//! to the nearest 1/64 pixel. The baselines of scripts, numerators and
+//! denominators are whole pixels away from the baseline of the formula, so
+//! all of them are on whole pixels when that one is.
+//!
+//! The nodes that are set so far are numbers, names, signs, text, rows,
+//! fractions, scripts and holes. Any other node is drawn as the line of text
+//! that [`Node::linear_text`] writes, and brackets do not grow yet.
+//!
+//! ```
+//! use kosmo_math_layout::{Corner, MathConstant, MathDraw, MathGlyph, MathMetrics, MathSizes, layout};
+//! use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
+//! use kosmo_math_model::Origin;
+//! use kosmo_types::{Fx, Point, Rect, Size};
+//!
+//! /// Every glyph is a square of half an em on the baseline.
+//! struct Squares;
+//!
+//! impl MathMetrics for Squares {
+//!     fn units_per_em(&self, _font: u8) -> u16 {
+//!         1000
+//!     }
+//!     fn constant(&self, constant: MathConstant) -> i32 {
+//!         match constant {
+//!             MathConstant::ScriptPercentScaleDown => 70,
+//!             MathConstant::ScriptScriptPercentScaleDown => 50,
+//!             _ => 100,
+//!         }
+//!     }
+//!     fn glyph(&self, c: char, _level: u8) -> MathGlyph {
+//!         MathGlyph { font: 0, id: c as u16, missing: false }
+//!     }
+//!     fn advance(&self, _glyph: MathGlyph) -> i32 {
+//!         500
+//!     }
+//!     fn italics_correction(&self, _glyph: MathGlyph) -> i32 {
+//!         0
+//!     }
+//!     fn kern(&self, _glyph: MathGlyph, _corner: Corner, _height: i32) -> i32 {
+//!         0
+//!     }
+//!     fn ink(&mut self, _glyph: MathGlyph, size: Fx) -> Rect {
+//!         let side = Fx::from_units(size.units() / 2);
+//!         let top = Fx::from_units(-side.units());
+//!         Rect::new(Point::new(Fx::ZERO, top), Size::new(side, side).unwrap_or_default())
+//!     }
+//! }
+//!
+//! // `12` at 16 pixels: two digits, half an em apart, 12 pixels below the
+//! // top, since a line has three quarters of an em above its baseline.
+//! let number = Node::new(NodeKind::Number("12".into()), Origin::Frame)?;
+//! let sizes = MathSizes::scaled(Fx::from_units(1024), &Squares);
+//! let boxes = layout(&PresentationTree::new(number), sizes, &mut Squares)?;
+//! assert_eq!(boxes.size().width(), Fx::from_units(1024));
+//! assert_eq!(boxes.baseline(), Fx::from_units(768));
+//! let places: Vec<Point> = boxes
+//!     .draws()
+//!     .iter()
+//!     .filter_map(|draw| match draw {
+//!         MathDraw::Glyph { origin, .. } => Some(*origin),
+//!         _ => None,
+//!     })
+//!     .collect();
+//! let at = |x| Point::new(Fx::from_units(x), Fx::from_units(768));
+//! assert_eq!(places, [at(0), at(512)]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! [`Node::linear_text`]: kosmo_math_model::presentation::Node::linear_text
+//! [`PresentationTree`]: kosmo_math_model::presentation::PresentationTree
+
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+// The tests include files that name the crate as its users do.
+#[cfg(test)]
+extern crate self as kosmo_math_layout;
+
+mod boxes;
+mod fraction;
+mod marks;
+mod metrics;
+mod row;
+mod scripts;
+mod sizes;
+mod style;
+mod tokens;
+mod tree;
+
+#[cfg(test)]
+mod tests;
+
+pub use boxes::{Ink, MathBoxes, MathDraw};
+pub use metrics::{Corner, MathConstant, MathGlyph, MathMetrics};
+pub use sizes::MathSizes;
+pub use tree::{MAX_DEPTH, MAX_GLYPHS, MAX_NODES, TooLarge, layout};

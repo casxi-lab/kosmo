@@ -1,0 +1,180 @@
+//! Rows: nodes side by side with the spaces between them.
+
+use kosmo_math_model::HoleKind;
+use kosmo_math_model::presentation::{Form, NodeKind, Operator, Symbol};
+
+use crate::sizes::{bound, fx};
+use crate::tree::{Engine, Reach, Shape, item_from};
+
+/// The space beside a multiplication sign that is not drawn next to a name
+/// of two or more letters, in 1/18 em.
+const BESIDE_A_NAME: i64 = 3;
+
+/// The spaces around an item of a row, in 1/18 em, and whether it encloses
+/// what stands beside it.
+#[derive(Clone, Copy, Default)]
+struct Sides {
+    left: i64,
+    right: i64,
+    /// A left bracket or bar, after which there is no space.
+    opens: bool,
+    /// A right bracket or bar, before which there is no space.
+    closes: bool,
+}
+
+impl Sides {
+    fn of(kind: &NodeKind) -> Sides {
+        match kind {
+            NodeKind::Operator(sign) => Sides::of_sign(sign),
+            NodeKind::Hole(HoleKind::MissingRightBracket) => Sides {
+                closes: true,
+                ..Sides::default()
+            },
+            _ => Sides::default(),
+        }
+    }
+
+    fn of_sign(sign: &Operator) -> Sides {
+        let bracket = matches!(
+            sign.symbol(),
+            Symbol::LeftBracket | Symbol::RightBracket | Symbol::LeftBrace | Symbol::Bar
+        );
+        let (left, right) = match (sign.form(), sign.symbol()) {
+            (
+                Form::Infix,
+                Symbol::Plus | Symbol::Minus | Symbol::PlusMinus | Symbol::And | Symbol::Or,
+            ) => (4, 4),
+            (Form::Infix, Symbol::Times | Symbol::Cross) => (3, 3),
+            (
+                Form::Infix,
+                Symbol::Equal
+                | Symbol::NotEqual
+                | Symbol::Less
+                | Symbol::LessOrEqual
+                | Symbol::Greater
+                | Symbol::GreaterOrEqual
+                | Symbol::Binding
+                | Symbol::AlmostEqual,
+            ) => (5, 5),
+            (Form::Infix, Symbol::Comma) => (0, 3),
+            _ => (0, 0),
+        };
+        Sides {
+            left,
+            right,
+            opens: bracket && sign.form() == Form::Prefix,
+            closes: bracket && sign.form() == Form::Postfix,
+        }
+    }
+}
+
+/// The item that was placed last, with the end of its box.
+struct Placed {
+    sides: Sides,
+    shape: Shape,
+    right: i32,
+}
+
+impl Engine<'_> {
+    /// The row `index`, which is not loose: its items side by side, those of
+    /// loose rows among them.
+    pub(crate) fn row(&mut self, index: usize) -> Shape {
+        let end = self.cells[index].end;
+        let size = self.size(index);
+        let level = self.cells[index].style.level;
+        let mut shape = Shape {
+            blank: true,
+            ..Shape::default()
+        };
+        let mut last: Option<Placed> = None;
+        // The items since the last one that are not drawn, and whether a
+        // multiplication sign is among them.
+        let mut blanks: Vec<usize> = Vec::new();
+        let mut times = false;
+        let mut next = item_from(&self.cells, index + 1, end);
+        while let Some(item) = next {
+            next = item_from(&self.cells, self.cells[item].end, end);
+            let own = self.cells[item].shape;
+            let kind = self.cells[item].node.kind();
+            if own.blank {
+                times |= matches!(
+                    kind,
+                    NodeKind::Operator(sign) if sign.symbol() == Symbol::InvisibleTimes
+                );
+                blanks.push(item);
+                continue;
+            }
+            let sides = Sides::of(kind);
+            let left = match &last {
+                None => 0,
+                Some(last) => {
+                    let mut space = 0;
+                    if level == 0 {
+                        space += if sides.closes { 0 } else { last.sides.right };
+                        space += if last.sides.opens { 0 } else { sides.left };
+                    }
+                    if times && (last.shape.name || own.name) {
+                        space += BESIDE_A_NAME;
+                    }
+                    let gap = bound(last.shape.italic + fx(space, size, 18));
+                    bound(last.right + gap).max(0)
+                }
+            };
+            // What is not drawn stands in the middle of the gap.
+            let middle = last.as_ref().map_or(0, |last| (last.right + left) / 2);
+            for blank in blanks.drain(..) {
+                self.place(blank, middle, 0);
+            }
+            times = false;
+            self.place(item, left, 0);
+            let right = bound(left + own.width);
+            shape.width = shape.width.max(right);
+            shape.reach = Reach::joined(shape.reach, own.reach);
+            if last.is_none() {
+                shape.first = own.first;
+            }
+            last = Some(Placed {
+                sides,
+                shape: own,
+                right,
+            });
+        }
+        if let Some(last) = last {
+            shape.blank = false;
+            shape.italic = last.shape.italic;
+            shape.last = last.shape.last;
+            shape.boxed = last.shape.boxed;
+        }
+        for blank in blanks {
+            self.place(blank, shape.width, 0);
+        }
+        self.fold_loose(index);
+        shape
+    }
+
+    /// Gives the loose rows below the row `index` their shapes, from their
+    /// first node to their last, and measures the places of their nodes from
+    /// them instead of from the row `index`.
+    fn fold_loose(&mut self, index: usize) {
+        let end = self.cells[index].end;
+        // From the end, so the nodes of a loose row come before it.
+        for loose in (index + 1..end).rev() {
+            if !self.cells[loose].loose {
+                continue;
+            }
+            let (from, to) = (loose + 1, self.cells[loose].end);
+            let left = self.cells[from].left;
+            let mut shape = Shape::default();
+            let mut child = from;
+            while child < to {
+                let cell = &mut self.cells[child];
+                shape.width = shape.width.max(cell.left + cell.shape.width - left);
+                shape.reach = Reach::joined(shape.reach, cell.shape.reach);
+                cell.left -= left;
+                child = cell.end;
+            }
+            self.cells[loose].shape = shape;
+            self.place(loose, left, 0);
+        }
+    }
+}

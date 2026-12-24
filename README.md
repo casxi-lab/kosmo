@@ -184,28 +184,29 @@ The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
 snapshot capture and restore for local undo/redo and the [presentation
 tree](docs/architecture.md#presentation-tree) from which formulas will be
-typeset, `kosmo-jobs`, which runs computations as [versioned
-jobs](docs/features/framework/job-layer.md), `kosmo-render`, which holds
-[display lists](docs/features/framework/rendering.md)
-with their text form, the renderer interface, the rasterizer on `vello_cpu`
-supporting opaque and premultiplied-alpha rendering, and the wrapper of
-transcendental functions that rendering and layout call, `kosmo-text`, which
-holds the [fonts](docs/features/framework/text.md) that kosmo bundles, Fira
-Sans, Fira Mono and Fira Math, with their license files and asset manifest,
-the font set registering their bytes for `parley` without system fonts, the
-values of the `MATH` table of the math font,
-replaceable `TextBuffer`, `GraphemeSegmenter` (over `icu_segmenter`), and
-`TextShaper` seams, and the glyph cache of coverage masks, `kosmo-platform`,
-the ten-trait [platform interface](docs/features/framework/platform-interface.md)
-through which the framework reaches surfaces, input, frame pacing, eager-snapshot
-clipboard mediation, its clock, resources and the accessibility tree, with
-AccessKit re-exported, `kosmo-client`, the exported
-[display client and host transport](docs/features/display/client.md) library
-with `ClientTransport`, `ChannelTransport`, `HostClientTransport`,
-`ClientSession` (including v2 `Popup`/`Dialog`, `Output`, `Clipboard` over
-`MAX_FRAME_V2`, and shell extension v2), deterministic
-`ReconnectPolicy`/`ReconnectLoop`, and its 10-requirement transport
-conformance suite, `kosmo-math-kalyx`, which
+typeset, `kosmo-math-layout`, which places the glyphs and lines of
+[formulas](docs/architecture.md#math-typesetting) made of rows, fractions and
+scripts and which no program uses yet, `kosmo-jobs`, which runs computations as
+[versioned jobs](docs/features/framework/job-layer.md), `kosmo-render`, which
+holds [display lists](docs/features/framework/rendering.md) with their text
+form, the renderer interface, the rasterizer on `vello_cpu` supporting opaque
+and premultiplied-alpha rendering, and the wrapper of transcendental functions
+that rendering and layout call, `kosmo-text`, which holds the
+[fonts](docs/features/framework/text.md) that kosmo bundles, Fira Sans, Fira
+Mono and Fira Math, with their license files and asset manifest, the font set
+registering their bytes for `parley` without system fonts, the values of the
+`MATH` table of the math font, replaceable `TextBuffer`, `GraphemeSegmenter`
+(over `icu_segmenter`), and `TextShaper` seams, and the glyph cache of coverage
+masks, `kosmo-platform`, the ten-trait [platform
+interface](docs/features/framework/platform-interface.md) through which the
+framework reaches surfaces, input, frame pacing, eager-snapshot clipboard
+mediation, its clock, resources and the accessibility tree, with AccessKit
+re-exported, `kosmo-client`, the exported [display client and host
+transport](docs/features/display/client.md) library with `ClientTransport`,
+`ChannelTransport`, `HostClientTransport`, `ClientSession` (including v2
+`Popup`/`Dialog`, `Output`, `Clipboard` over `MAX_FRAME_V2`, and shell
+extension v2), deterministic `ReconnectPolicy`/`ReconnectLoop`, and its
+10-requirement transport conformance suite, `kosmo-math-kalyx`, which
 [converts](docs/features/math/formula-conversion.md) the input into the text
 that kalyx reads and runs the jobs with kalyx, `kosmo-scratchpad`, the
 [Scratchpad](docs/features/framework/scratchpad.md), which keeps a history of
@@ -267,6 +268,7 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-shell
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
+cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-layout
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-jobs
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-render
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-text
