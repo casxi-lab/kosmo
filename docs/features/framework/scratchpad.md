@@ -678,7 +678,14 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::an_edit_cancels_nothing`,
     `back::tests::a_refused_submission_leaves_the_back_computations_alone`,
     `back::tests::what_leaves_the_queue_takes_an_earlier_reason_along`,
-    `back::tests::the_end_of_one_that_was_replaced_says_nothing`.
+    `back::tests::a_replaced_one_that_ends_before_the_new_one_leaves_the_queue_says_nothing`,
+    `back::tests::a_replaced_one_that_ends_after_the_new_one_left_the_queue_says_nothing`,
+    `back::tests::one_that_is_wanted_again_before_it_ends_says_nothing`,
+    `back::tests::a_replaced_one_says_nothing_when_the_new_one_has_nothing_to_compute`,
+    `back::tests::a_replaced_one_says_nothing_when_the_entry_leaves_the_new_one`,
+    `back::tests::a_replaced_one_that_ends_after_its_entry_left_says_nothing`,
+    `back::tests::a_replaced_one_that_reached_its_limit_says_nothing_but_was_tried`,
+    `back::tests::a_replaced_one_that_the_job_layer_refuses_says_nothing`.
 20. One back-computation runs at a time. The requests of the user go first, the
     last one before the others, and then the entries from newest to oldest,
     whenever they were queued. Nothing is asked for before the first result has
