@@ -21,18 +21,19 @@ use support::{BLACK, Checked, failed, font_set, math_sizes, px, scaled};
 const FORMULAS: &str = include_str!("data/formulas.tsv");
 
 /// The glyphs of the runs `runs` of a formula with their script levels, in
-/// their order.
+/// their order. A variant is one of the glyph for level 0.
 fn glyphs(set: &mut FontSet, runs: &str) -> Checked<Vec<(usize, FontGlyph)>> {
     let math = set.math();
     let mut glyphs = Vec::new();
     for run in runs.split(' ') {
         let (level, characters) = run.split_once(':').ok_or("a run without a level")?;
-        let level = level.parse().map_err(failed)?;
+        let level: u8 = level.parse().map_err(failed)?;
         let mut rest = characters.chars().peekable();
         while let Some(character) = rest.next() {
-            let mut glyph = math.glyph(character, 0);
+            let stretched = rest.next_if_eq(&'#').is_some();
+            let mut glyph = math.glyph(character, if stretched { 0 } else { level });
             assert!(!glyph.missing, "{character:?}");
-            if rest.next_if_eq(&'#').is_some() {
+            if stretched {
                 let mut variant = 0;
                 while let Some(digit) = rest.next_if(char::is_ascii_digit) {
                     variant = 10 * variant + digit.to_digit(10).ok_or("no digit")? as usize;
@@ -40,7 +41,7 @@ fn glyphs(set: &mut FontSet, runs: &str) -> Checked<Vec<(usize, FontGlyph)>> {
                 let variants = math.variants(glyph);
                 glyph = variants.get(variant - 1).ok_or("no such variant")?.glyph;
             }
-            glyphs.push((level, glyph));
+            glyphs.push((level.into(), glyph));
         }
     }
     Ok(glyphs)
