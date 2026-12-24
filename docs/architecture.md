@@ -937,13 +937,14 @@ not know formulas; `kosmo-math-controls` connects the two.
   tables are made of `Row`, stretchy `Operator` and `Table`. A result that the
   parser cannot read is one `Text`.
 - Every node has exactly one `Origin`: a template identity, or a block with an
-  item range. A node without a source has `Origin::Frame`. When one template is
-  drawn as several nodes, the outermost has the source and the parts it adds
-  are `Frame`: the bars of an absolute value, the `{`, the `Table`, the word
-  `otherwise` and presentation brackets. The `Row` that brackets a base has the
-  item range of the base in its block, and the fraction inside it keeps the
-  template identity. `boxes_of(Frame)` is empty, and at a `Frame` part
-  `origin_at` gives the nearest enclosing node with a source.
+  item range. A node without a source has `Origin::Frame`. No two nodes of a
+  tree have the same source, except holes at the same place. When one template
+  is drawn as several nodes, the outermost has the source and the parts it
+  adds are `Frame`: the bars of an absolute value, the `{`, the `Table`, the
+  word `otherwise` and presentation brackets. The `Row` that brackets a base
+  has the item range of the base in its block, and the fraction inside it
+  keeps the template identity. `boxes_of(Frame)` is empty, and at a `Frame`
+  part `origin_at` gives the nearest enclosing node with a source.
 - A node that merges several sources takes their smallest common enclosing
   origin. For a result the block is its [display
   block](#display-block-of-a-result). Version annotations and badges have no
