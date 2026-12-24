@@ -509,9 +509,9 @@ fn bounded(bytes: usize) -> Scratchpad {
 
 #[test]
 fn the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays() -> Checked {
-    // The line of `k` ones counts 64 + 16 k, and its output line, which has
-    // the ones after 12 other bytes, 12 + k.
-    let bytes = |k: usize| 76 + 17 * k;
+    // The line of `k` ones counts 64 + 16 k, and its output line, which has 13
+    // bytes beside the ones, its line feed among them, 13 + k.
+    let bytes = |k: usize| 77 + 17 * k;
     let total = bytes(1) + bytes(2) + bytes(3);
     let mut jobs = Jobs::new()?;
     let mut pad = bounded(total);
@@ -552,7 +552,7 @@ fn an_evicted_entry_leaves_the_deletions_that_can_be_redone() -> Checked {
     // Two entries, and a third whose result takes them beyond the bound.
     let third = || -> Checked<(Jobs, Scratchpad, Vec<GroupId>)> {
         let mut jobs = Jobs::new()?;
-        let mut pad = bounded(93 + 110 + 127 - 1);
+        let mut pad = bounded(94 + 111 + 128 - 1);
         let mut ids = fill(&mut jobs, &mut pad, 2)?;
         pad.insert_char('1')?;
         let plan = answer(&ones(3), pad.versions()).gate(Gate::Finished, Release::Manual);
