@@ -1118,9 +1118,9 @@ never more than one space between two parts.
 - Nothing closes a piecewise value at its right side, so what follows could look
   like a part of a condition. A sign after it stands beside the blank row in the
   middle, and three spaces part it from everything to its right, also when it is
-  under a root, in a fraction or the value of another one. A fraction or a root
-  with a degree does reach into the rows of the conditions, but not close to
-  them. A right bracket or a bar follows without a space.
+  under a root, the degree of a root, in a fraction or the value of another one.
+  A fraction or a root with a degree does reach into the rows of the conditions,
+  but not close to them. A right bracket or a bar follows without a space.
 - How many cells a character outside ASCII takes is not known, so a text shows
   it by its code point. A piece of text from a result is the only place where
   one can occur.

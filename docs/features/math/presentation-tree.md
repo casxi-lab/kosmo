@@ -119,7 +119,7 @@ with kalyx 0.2.0.
    tree is what the block has at its origin. Tests:
    `tests/presented_results.rs`:
    `seven_kinds_have_a_structure_and_the_other_sixteen_are_a_text`,
-   `a_value_is_drawn_as_it_is_written`,
+   `a_value_is_drawn_as_it_is_written`, `a_set_is_read_as_a_set`,
    `a_value_with_semicolons_and_colons_is_one_text`,
    `a_value_too_long_to_be_read_back_has_a_structure`.
 10. The conditions that an outermost `and` joins stand one below the other, and

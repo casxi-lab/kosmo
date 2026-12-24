@@ -204,7 +204,7 @@ fn a_bracket_is_as_tall_as_what_it_encloses() {
 
 #[test]
 fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
-    let cases: [(&str, &[&str]); 9] = [
+    let cases: [(&str, &[&str]); 11] = [
         (
             "piecewise(x > 100000, 1, 2) + 1",
             &["{ 1  x > 100000", "{                 + 1", "{ 2  otherwise"],
@@ -268,6 +268,26 @@ fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
                 " { 2  otherwise       2",
                 "-----------------   *y",
                 "        3",
+            ],
+        ),
+        // An exponent stands above the root, and what follows beside it.
+        (
+            "sqrt(piecewise(x > 100000, 1, 2))^2*rootn(y, 3)",
+            &[
+                "                 2",
+                "  _______________",
+                " |{ 1  x > 100000     3  _",
+                r" |{                  * \/y",
+                r"\/{ 2  otherwise",
+            ],
+        ),
+        (
+            "rootn(y, piecewise(x > 100000, 1, 2))",
+            &[
+                "{ 1  x > 100000",
+                "{",
+                "{ 2  otherwise      _",
+                r"                  \/y",
             ],
         ),
         // A bracket parts them already.

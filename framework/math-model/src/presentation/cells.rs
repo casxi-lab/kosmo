@@ -466,14 +466,15 @@ impl Pen {
     }
 
     /// The scripts stand to the right of the base, one wholly above it and the
-    /// other wholly under it.
+    /// other wholly under it. What follows stands beside the base too, only as
+    /// far from it as the scripts are wide.
     fn scripts(&self, base: Drawn, subscript: Drawn, exponent: Drawn) -> Option<Drawn> {
         let (left, top) = (base.width, exponent.height());
         let under = top + base.height();
         let width = left + subscript.width.max(exponent.width);
         let height = under + subscript.height();
         let baseline = top + base.baseline;
-        let is_open = exponent.is_open || subscript.is_open;
+        let is_open = base.is_open || exponent.is_open || subscript.is_open;
         let parts = vec![
             (left, 0, exponent),
             (0, top, base),
@@ -496,7 +497,7 @@ impl Pen {
         let line = self.line(vec![self.charset.pick('_', '─'); inside.width])?;
         let height = sign.height().max(degree.height() + 1);
         let top = height - sign.height();
-        let left = degree.width;
+        let left = degree.width + usize::from(degree.is_open) * PIECEWISE_GAP;
         let right = left + sign.width;
         let (width, baseline) = (right + inside.width, top + 1 + inside.baseline);
         let is_open = inside.is_open;
