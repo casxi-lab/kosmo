@@ -115,10 +115,10 @@ impl fmt::Display for NotIdle {
 impl Error for NotIdle {}
 
 /// Default logical dimensions `(width, height)` in pixels for the calculator's
-/// context menu popup surface on the standalone 480×200 calculator output (wide
-/// enough for the side-by-side `Operation` submenu and tall enough to sit below
-/// the 16 px anchor while showing `Evaluate` through `Clear Line` unclipped when
-/// none of them says why it is disabled).
+/// context menu popup surface on the standalone 480×200 calculator output at the
+/// standard font tier (wide enough for the side-by-side `Operation` submenu and
+/// tall enough to sit below the 16 px anchor while showing `Evaluate` through
+/// `Clear Line` unclipped when none of them says why it is disabled).
 pub const DEFAULT_POPUP_SIZE: (u32, u32) = (320, 184);
 
 /// Default logical dimensions `(width, height)` in pixels for the calculator's
@@ -152,10 +152,11 @@ pub fn preferred_palette_size(appearance: Appearance, bounds: PixelSize) -> (u32
 
 /// Computes the preferred logical `(width, height)` for a calculator context
 /// menu `model`, with the second line of each disabled entry that says why,
-/// at the font tier of `appearance`. It is bounded cleanly to the parent
-/// surface (or output) `bounds`, reserving 16 px for the popup anchor so the
-/// server never clamps the popup smaller than its allocated buffer while
-/// allowing larger surfaces to show the full menu without scrolling.
+/// at the font tier of `appearance`, which scales the width as it does the
+/// texts. It is bounded cleanly to the parent surface (or output) `bounds`,
+/// reserving 16 px for the popup anchor so the server never clamps the popup
+/// smaller than its allocated buffer while allowing larger surfaces to show
+/// the full menu without scrolling.
 pub fn preferred_popup_size(
     model: &MenuModel,
     appearance: Appearance,
@@ -165,11 +166,12 @@ pub fn preferred_popup_size(
         .items()
         .iter()
         .any(|item| matches!(item, MenuItem::Submenu { .. }));
-    let desired_w = if has_submenu {
+    let standard_w = if has_submenu {
         DEFAULT_POPUP_SIZE.0
     } else {
         240
     };
+    let desired_w = standard_w * u32::from(appearance.font_tier.percent()) / 100;
     let heights = MenuHeights::new(appearance);
     let mut desired_h = heights
         .header
@@ -2400,16 +2402,48 @@ mod tests {
             }
         }
 
-        /// The scroll view at the root of the popup: its name and its offset in
-        /// 1/64 pixels.
-        fn scroll(&self) -> (&str, i32) {
+        /// The scroll view of the list: its name, and its offset and its height
+        /// in 1/64 pixels.
+        fn scroll(&self) -> (&str, i32, i32) {
             let tree = self.shell.runtime().surface_tree(self.popup).expect("tree");
             let layout = self.shell.runtime().layout(self.popup).expect("layout");
-            let Some(Part::MenuScroll(view)) = tree.root().and_then(|root| tree.control(root))
-            else {
-                panic!("the root of the popup is no scroll view");
+            let root = tree.root().expect("root");
+            let widget = match self.list {
+                List::Menu | List::Palette => root,
+                List::Submenu => tree.children(root)[1],
             };
-            (view.name(), layout.boxes()[0].scroll.y.units())
+            let Some(Part::MenuScroll(view)) = tree.control(widget) else {
+                panic!("the list is in no scroll view");
+            };
+            let mut boxes = layout.boxes().iter();
+            let found = boxes.find(|b| b.widget == widget).expect("box");
+            let height = found.size.height().units();
+            (view.name(), found.scroll.y.units(), height)
+        }
+
+        /// The texts of the popup with a word that is wider than their place,
+        /// which cuts off its end.
+        fn cut_off(&self) -> Vec<&str> {
+            let tree = self.shell.runtime().surface_tree(self.popup).expect("tree");
+            let layout = self.shell.runtime().layout(self.popup).expect("layout");
+            let wide = layout.boxes().iter().filter(|b| b.overflow.x);
+            wide.filter_map(|b| match tree.control(b.widget) {
+                Some(Part::Label(label)) => Some(label.text()),
+                _ => None,
+            })
+            .collect()
+        }
+
+        /// Gives the popup another size, as a platform does.
+        fn resize(&mut self, width: u32, height: u32) {
+            let desc = BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul)
+                .expect("valid desc");
+            let bytes = vec![0; usize::try_from(desc.byte_len()).expect("len")];
+            self.platform.surfaces.insert(self.popup, (desc, bytes));
+            self.platform.push(PlatformEvent::Configure {
+                surface: self.popup,
+                size: PixelSize::new(width, height).expect("valid size"),
+            });
         }
 
         /// The upper and lower edges in the popup, in 1/64 pixels, of the row of
@@ -2455,6 +2489,7 @@ mod tests {
     fn a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages() {
         // Three entries, of which the last is the last that can be selected: how
         // many steps down from the one before, its index, and why it is disabled.
+        let mut cut_off = Vec::new();
         let empty = Some(("The line is empty", "Die Zeile ist leer"));
         let no_undo = Some(("Nothing to undo", "Nichts rückgängig zu machen"));
         for (list, rows) in [
@@ -2470,6 +2505,8 @@ mod tests {
                     let mut opened = Opened::new(list, tier, locale, None);
                     let case = format!("{list:?} {tier:?} {locale:?}");
                     let german = locale == Locale::De;
+                    let texts = opened.cut_off().into_iter().map(str::to_owned);
+                    cut_off.extend(texts.map(|text| (list, tier, locale, text)));
                     if list == List::Menu {
                         let name = if german {
                             "Rechnermenü"
@@ -2493,16 +2530,25 @@ mod tests {
                 }
             }
         }
+        // The popup grows with the font as far as the window goes, which is 480
+        // pixels wide here. At the largest tier half of that is too narrow for
+        // one German name in the submenu, and for three beside it that have a
+        // shortcut.
+        let beside = ["Berechnen", "Rückgängig", "Wiederholen"];
+        let too_long = [&beside[..], &["[ ] In x ausmultiplizieren"]].concat();
+        let case = |text: &str| (List::Submenu, FontTier::Double, Locale::De, text.to_owned());
+        assert_eq!(cut_off, too_long.into_iter().map(case).collect::<Vec<_>>());
     }
 
     #[test]
     fn a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then() {
         // At the largest tier the German reason of Undo takes two lines in the
         // menu, and so do the names of two operations in a palette that is as
-        // narrow. The estimate counts one line for each.
-        for list in [List::Menu, List::Palette] {
+        // narrow, and most of them in the submenu, which has half of the width.
+        // The estimate counts one line for each.
+        for (list, steps) in [(List::Menu, 5), (List::Submenu, 3), (List::Palette, 5)] {
             let mut opened = Opened::new(list, FontTier::Double, Locale::De, Some((320, 184)));
-            opened.press(0x51, NamedKey::DOWN, 5);
+            opened.press(0x51, NamedKey::DOWN, steps);
             let mut seen: Vec<(i32, bool)> = Vec::new();
             for _ in 0..6 {
                 opened.round();
@@ -2523,7 +2569,8 @@ mod tests {
             opened.settle();
             opened.shell.runtime_mut().mark_view_dirty();
             opened.settle();
-            assert_eq!(opened.scroll().1, (corrected - 184 * 64).max(0), "{list:?}");
+            let (_, scrolled, page) = opened.scroll();
+            assert_eq!(scrolled, (corrected - page).max(0), "{list:?}");
             let row = opened.edges(None).expect("the row");
             assert!(!opened.shows(row), "{list:?}");
 
@@ -2553,10 +2600,10 @@ mod tests {
     }
 
     #[test]
-    fn a_list_shows_its_selection_when_the_font_tier_changes_while_it_is_open() {
-        // At the standard tier each text takes one line, so the estimate holds;
-        // at the largest one a text above the selection wraps.
-        for list in [List::Menu, List::Palette] {
+    fn a_list_shows_its_selection_when_the_font_tier_or_its_size_changes_while_it_is_open() {
+        // At the largest tier more texts above the selection wrap than at the
+        // standard one.
+        for list in [List::Menu, List::Submenu, List::Palette] {
             let size = Some((320, 184));
             let mut opened = Opened::new(list, FontTier::Standard, Locale::De, size);
             opened.press(0x51, NamedKey::DOWN, 5);
@@ -2571,11 +2618,16 @@ mod tests {
             let changed = opened.edges(None).expect("the row");
             assert!(changed.1 - changed.0 > row.1 - row.0, "{list:?}");
             assert!(opened.shows(changed), "{list:?}: {changed:?}");
+
+            opened.resize(320, 150);
+            opened.settle();
+            let lower = opened.edges(None).expect("the row");
+            assert!(opened.shows(lower), "{list:?}: {lower:?}");
         }
     }
 
     #[test]
-    fn the_menu_popup_is_as_high_as_its_rows_with_their_reasons() {
+    fn the_menu_popup_is_as_high_as_its_rows_and_as_wide_as_the_font_asks() {
         let bounds = PixelSize::new(1_024, 768).expect("valid size");
         let size = |reasons: usize, tier: FontTier| {
             let command = |nth: usize| {
@@ -2600,8 +2652,9 @@ mod tests {
         // two separators, and 15 for each reason.
         assert_eq!(size(0, FontTier::Standard), (320, 274));
         assert_eq!(size(4, FontTier::Standard), (320, 334));
-        // At twice the font size these are 40, 49, 4 and 29.
-        assert_eq!(size(0, FontTier::Double), (320, 440));
-        assert_eq!(size(4, FontTier::Double), (320, 556));
+        // At twice the font size these are 40, 49, 4 and 29, and the popup is
+        // twice as wide.
+        assert_eq!(size(0, FontTier::Double), (640, 440));
+        assert_eq!(size(4, FontTier::Double), (640, 556));
     }
 }

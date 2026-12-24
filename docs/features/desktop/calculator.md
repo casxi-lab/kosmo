@@ -366,9 +366,11 @@ attachment/synchronization. Popup sizing defaults to `preferred_popup_size`,
 which adds up the rows of the menu at the active font tier, with one more line
 for each [reason](#disabled-commands), and stays 16 pixels lower than
 `shell.size(main_surface)`: `320×184` on the standalone `480×200` calculator
-output, and less when trusted or shell bars reserve vertical space. At the
-standard font tier `Evaluate` through `Clear Line` fit in `320×184` when none
-of them shows a reason. The `Operation` submenu opens beside the menu and is
+output, and less when trusted or shell bars reserve vertical space. The width
+grows with the font tier up to that of the main surface: 400 pixels at 125% and
+480 at the two largest tiers there. At the standard font tier `Evaluate`
+through `Clear Line` fit in `320×184` when none of them shows a reason. The
+`Operation` submenu opens beside the menu, takes half of the width and is
 higher than that. `build_menu_view` wraps the root `Menu` and the open
 `Submenu` each in a vertical `ScrollView` that follows [the selected
 row](#the-selected-row), so the rows below scroll into view on compact
@@ -419,8 +421,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 ### The selected row
 
 The context menu, its open submenu and the command palette each scroll in their
-popup so that the whole selected row is in view, its reason included; a row
-higher than the popup shows its beginning.
+popup so that the whole height of the selected row is in view, its reason
+included; a row higher than the popup shows its beginning. A text wraps between
+words; [a word wider than its place](#limits) is cut off at its end.
 
 - The view is built before the layout, so its offset is an estimate from the
   active font tier with one line for each text. After the round,
@@ -553,6 +556,12 @@ records do not depend on the host that runs the check.
   size, and a shorter one at the largest, can leave no room for its condition
   and for the history. A copy of the result has the whole value with its
   condition.
+- The context menu wraps its texts only between words. At the largest font
+  size, in a window 480 pixels wide with the `Operation` submenu open, half of
+  the width is too narrow for some German words: the end of
+  `In x ausmultiplizieren` in the submenu and of `Berechnen`, `Rückgängig` and
+  `Wiederholen` beside it is cut off. Their names for assistive technology are
+  whole, and so are the same entries in the command palette.
 - The place of an error appears only in the text of the result view and of
   the entry; the input line does not mark it.
 - The tests reach the script runner, the query and the test hooks only in
@@ -803,17 +812,18 @@ subprocess startup and shutdown timeouts.
     `every_name_title_and_reason_comes_from_the_message_catalog`;
     `app::tests::clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothing`.
 24. An entry at the beginning, one in the middle and the last one of the context
-    menu, of its `Operation` submenu and of the command palette are whole in
-    view when they are selected, each with its reason, at every font tier, in
-    English and in German; a text that wraps
-    above the selection makes the driver correct the offset once, and not after
-    the user scrolls; and the height of the menu's popup counts its reasons.
-    Tests:
+    menu, of its `Operation` submenu and of the command palette are in view with
+    their whole height when they are selected, each with its reason, at every
+    font tier, in English and in German, and no word is cut off but those that
+    [the limits](#limits) name; a text that wraps above the selection makes the
+    driver correct the offset once, and not after the user scrolls; and the
+    popup of the menu is as high as its rows with their reasons and grows wider
+    with the font. Tests:
     `run::tests::a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages`,
     `run::tests::a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then`,
-    `run::tests::a_list_shows_its_selection_when_the_font_tier_changes_while_it_is_open`,
+    `run::tests::a_list_shows_its_selection_when_the_font_tier_or_its_size_changes_while_it_is_open`,
     `run::tests::a_row_higher_than_the_popup_shows_its_beginning`,
-    `run::tests::the_menu_popup_is_as_high_as_its_rows_with_their_reasons`,
+    `run::tests::the_menu_popup_is_as_high_as_its_rows_and_as_wide_as_the_font_asks`,
     `app::tests::the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row`,
     `app::tests::the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option`.
 25. A calculator that is a client of the display server and the line-mode

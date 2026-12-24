@@ -37,11 +37,12 @@ use kosmo_sdk::kosmo_ui::{
     CommandState, Context, ContrastMode, Control, DEVICE_KEY_MAP, DISMISS_OVERLAY, DrawContext,
     EVALUATE_SELECTION, Effect, Event, FontSize, FontTier, HOST_KEY_MAP, Handling, Input,
     JobPort as _, Key, KeyMapProfile, Kind, LayoutTree, Locale, MENU_ACTIVATE, MENU_NEXT,
-    MENU_PREV, MIME_TEXT_PLAIN, MenuExecError, MenuItem, MenuModel, MenuTarget, Message, MessageId,
-    Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OpenPalette, Out, PASTE, PaletteNavOutcome,
-    Phase, REDO, RoundEnd, Runtime, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP,
-    Shell, SizeToken, Space, Stamp, SurfaceId, TOGGLE_HIGH_CONTRAST, TOKENS, TextModel,
-    TextRunA11y, TimerLabel, UNDO, View, check_table, execute, shortcut_for_profile,
+    MENU_OPEN_SUBMENU, MENU_PREV, MIME_TEXT_PLAIN, MenuExecError, MenuItem, MenuModel, MenuTarget,
+    Message, MessageId, Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OpenPalette, Out, PASTE,
+    PaletteNavOutcome, Phase, REDO, RoundEnd, Runtime, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, Shell, SizeToken, Space, Stamp, SurfaceId, TOGGLE_HIGH_CONTRAST,
+    TOKENS, TextModel, TextRunA11y, TimerLabel, UNDO, View, check_table, execute,
+    shortcut_for_profile,
 };
 
 struct ZeroClock;
@@ -494,29 +495,46 @@ fn takes(
     !effects.is_empty() || calc.record() != before || opens || writes || reads
 }
 
-/// The two lists in which the user chooses a command.
+/// The lists in which the user chooses a command.
 #[derive(Clone, Copy, Debug)]
 enum List {
     Menu,
+    /// The submenu of the menu, which selects the operation.
+    Submenu,
     Palette,
 }
 
 /// Opens `list` and moves to its entry for `id`, or returns `false` when it has
-/// none at its first level.
+/// none. The entries of the submenu are none of the menu.
 fn select(calc: &mut Calc, rt: &mut Runtime<Calc>, list: List, id: CommandId) -> bool {
     let main = SurfaceId::new(1);
     let popup = SurfaceId::new(2);
     let (effective_gen, _) = rt.effective_gen(main).expect("surface focus tracked");
     let target = MenuTarget::new(main, None, effective_gen);
+    let place = |items: &[MenuItem]| {
+        let mut entries = items.iter().filter(|item| !item.is_separator());
+        entries.position(|item| matches!(item, MenuItem::Action(state) if state.id == id))
+    };
     let steps = match list {
         List::Menu => {
             calc.attach_context_menu(popup, target, KeyMapProfile::Host);
-            let model = calc.active_menu().unwrap().open().model();
-            model
-                .items()
-                .iter()
-                .filter(|item| !item.is_separator())
-                .position(|item| matches!(item, MenuItem::Action(state) if state.id == id))
+            place(calc.active_menu().unwrap().open().model().items())
+        }
+        List::Submenu => {
+            calc.attach_context_menu(popup, target, KeyMapProfile::Host);
+            let model = calc.active_menu().unwrap().open().model().clone();
+            let entries = model.items().iter().filter(|item| !item.is_separator());
+            let mut submenus = entries.enumerate().filter_map(|(above, item)| match item {
+                MenuItem::Submenu { items, .. } => Some((above, place(items))),
+                _ => None,
+            });
+            let (above, steps) = submenus.next().unwrap();
+            assert_eq!(submenus.next(), None);
+            for _ in 0..above {
+                run(calc, rt, MENU_NEXT);
+            }
+            run(calc, rt, MENU_OPEN_SUBMENU);
+            steps
         }
         List::Palette => {
             calc.attach_command_palette(popup, target, KeyMapProfile::Host);
@@ -548,7 +566,7 @@ fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() 
             let (mut calc, _jobs, mut rt) = calculator_in(case, id);
             assert!(select(&mut calc, &mut rt, list, id), "{list:?}: {id}");
             let selected = match list {
-                List::Menu => calc.active_menu().unwrap().open().selected_state(),
+                List::Menu | List::Submenu => calc.active_menu().unwrap().open().selected_state(),
                 List::Palette => calc.active_palette().unwrap().open().selected_state(),
             };
             let selected = selected.unwrap();
@@ -560,7 +578,9 @@ fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() 
             let chosen = takes(&mut calc, &mut rt, |calc, rt| run(calc, rt, MENU_ACTIVATE));
             assert!(!chosen, "{list:?}: {id}");
             let refused = match list {
-                List::Menu => (calc.last_menu_error(), calc.active_menu().is_some()),
+                List::Menu | List::Submenu => {
+                    (calc.last_menu_error(), calc.active_menu().is_some())
+                }
                 List::Palette => (calc.last_palette_error(), calc.active_palette().is_some()),
             };
             assert_eq!(refused, (Some(MenuExecError::Disabled(id)), true));
@@ -663,25 +683,24 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
             // The command does something exactly when they show it enabled.
             let taken = takes(&mut calc, &mut rt, |calc, rt| press(calc, rt, id));
             assert_eq!(taken, enabled, "{case:?}: {id}");
-            for list in [List::Menu, List::Palette] {
+            let selects = matches!(
+                id,
+                OP_EVAL | OP_DIFF | OP_ROOTS | OP_FACTOR | OP_EXPAND | OP_FEXPR
+            );
+            for list in [List::Menu, List::Submenu, List::Palette] {
                 let (mut calc, _jobs, mut rt) = calculator_in(case, id);
                 let listed = select(&mut calc, &mut rt, list, id);
-                // Both list the same commands in every state. The menu has the
+                // Each lists the same commands in every state. The menu has the
                 // operations in its submenu.
                 let absent = match list {
-                    List::Menu => matches!(
-                        id,
-                        COPY | CUT
-                            | PASTE
-                            | OPEN_CONTEXT_MENU
-                            | SWITCH_OPERATION
-                            | OP_EVAL
-                            | OP_DIFF
-                            | OP_ROOTS
-                            | OP_FACTOR
-                            | OP_EXPAND
-                            | OP_FEXPR
-                    ),
+                    List::Menu => {
+                        selects
+                            || matches!(
+                                id,
+                                COPY | CUT | PASTE | OPEN_CONTEXT_MENU | SWITCH_OPERATION
+                            )
+                    }
+                    List::Submenu => !selects,
                     List::Palette => matches!(id, COPY | CUT | PASTE | OPEN_CONTEXT_MENU),
                 };
                 assert_eq!(listed, !absent, "{case:?}: {id} in {list:?}");

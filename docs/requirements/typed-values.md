@@ -195,10 +195,10 @@ requirements rest on.
    - Representation: an entry is one accepted submission: the identity of its
      job, a 64-bit number that is never reused; the snapshot of the input as
      it was submitted (requirement 1); its three versions (requirement 2);
-     its operation, evaluation, expansion or differentiation; its variable;
-     and its result, written at most once: the terminal state, the stop
-     reason, whether the job failed with an internal error, and the display
-     item (requirements 3 and 4). An entry is a snapshot of its own: editing
+     its operation; its variable, if the operation reads one; and its result,
+     written at most once: the terminal state, the stop reason, whether the
+     job failed with an internal error, and the display item (requirements 3
+     and 4). An entry is a snapshot of its own: editing
      the current line, reusing the entry and later results change none of
      its input, versions, operation and variable, and its result is written
      once, as the [history](../features/framework/scratchpad.md#history)
