@@ -294,7 +294,7 @@ pub struct ClipboardReadRequest {
 ///
 /// [`Calculator::blocked`] is the only place that decides it, for the menus and
 /// the palette, which show the command disabled, and for its key, which then
-/// does nothing.
+/// does not run it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Blocked {
     /// No job runs that could be cancelled.

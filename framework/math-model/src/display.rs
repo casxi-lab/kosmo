@@ -13,6 +13,8 @@
 //! The model does not judge whether a result is current. Whoever shows it
 //! compares its versions with the current ones and passes the outcome as
 //! [`Freshness`], and [`DisplayItem::lines`] marks a stale result.
+//! [`DisplayItem::parts`] gives a value in two dimensions, with its condition
+//! and its assumptions.
 //!
 //! ```
 //! use kosmo_math_model::display::{Content, DisplayItem, Freshness};
@@ -714,17 +716,23 @@ fn place_of(place: Place) -> String {
 /// `text` within `bound` bytes, and what follows it: nothing when it fits,
 /// or else its length.
 fn bounded(text: &str, bound: usize) -> (&str, String) {
-    if text.len() <= bound {
+    let shown = beginning(text, bound);
+    if shown.len() == text.len() {
         return (text, String::new());
     }
-    let end = text.floor_char_boundary(bound);
-    let shown = text.get(..end).unwrap_or_default();
     (shown, format!(" ... ({} bytes)", text.len()))
+}
+
+/// The longest beginning of `text` that ends on a character boundary within
+/// `bound` bytes: the whole text when it fits.
+pub(crate) fn beginning(text: &str, bound: usize) -> &str {
+    let end = text.floor_char_boundary(bound);
+    text.get(..end).unwrap_or_default()
 }
 
 /// The bytes that each of the texts of `lengths` may take of `bound`: an
 /// equal part, and what the shorter texts leave shared among the longer ones.
-fn parts_of(bound: usize, lengths: &[usize]) -> Vec<usize> {
+pub(crate) fn parts_of(bound: usize, lengths: &[usize]) -> Vec<usize> {
     let mut parts = vec![0; lengths.len()];
     let mut shortest_first: Vec<(usize, usize)> = lengths.iter().copied().enumerate().collect();
     shortest_first.sort_by_key(|&(_, length)| length);

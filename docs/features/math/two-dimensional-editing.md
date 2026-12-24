@@ -149,11 +149,11 @@ one, and from the last to behind the template.
 
 `move_to_next_hole` goes to the nearest hole after the cursor in reading order,
 in whichever block it is, and `move_to_previous_hole` to the nearest before it.
-A hole at the cursor does not count, and neither goes on from the other end of
-the line. `move_to_first_hole` goes to the first hole that the line has when it
-is read from the start symbol that you give it. All three end the selection,
-also work in an invalid line, and answer `false` when there is no such hole;
-then nothing changes, and the selection stays too.
+Both read the line as an input. A hole at the cursor does not count, and neither
+goes on from the other end of the line. `move_to_first_hole` goes to the first
+hole that the line has when it is read from the start symbol that you give it.
+All three end the selection, also work in an invalid line, and answer `false`
+when there is no such hole; then nothing changes, and the selection stays too.
 
 A selection always lies in one block, so it can be copied and inserted as it
 is. `extend_left` and `extend_right` move its active end by these rules:
@@ -367,11 +367,13 @@ formula at each place, which its
     `buffer::templates::tests::the_insertions_of_the_table`,
     `buffer::templates::tests::the_deletions_of_the_table`,
     `buffer::templates::tests::a_rejected_template_says_why`.
-12. `/` takes in one operand, and a selection becomes the base itself or gets
-    brackets. Tests:
+12. `/` takes in one operand, a selection becomes the base itself or gets
+    brackets, and `)` and `,` leave a slot only for an open bracket to its left.
+    Tests:
     `buffer::templates::tests::formulas_are_typed_key_by_key`,
     `buffer::templates::tests::a_fraction_takes_in_the_operand_before_the_cursor`,
-    `buffer::templates::tests::a_selection_is_the_base_itself_or_in_brackets`.
+    `buffer::templates::tests::a_selection_is_the_base_itself_or_in_brackets`,
+    `buffer::templates::tests::a_closing_sign_leaves_the_nearest_slot_that_it_cannot_close`.
 13. Taking a template apart keeps the operations of the line and the templates
     inside. Tests:
     `buffer::templates::tests::what_a_template_leaves_reads_as_before`,
@@ -389,6 +391,8 @@ formula at each place, which its
     comes of these rows is what was selected. Tests:
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::a_selection_of_the_table_can_be_copied_alone`,
+    `buffer::templates::tests::extending_a_selection_keeps_superscripts_with_their_bases`,
+    `buffer::templates::tests::the_next_and_the_previous_hole_are_the_nearest_ones`,
     `buffer::templates::tests::the_first_hole_is_that_of_the_start_symbol`.
 16. An edit that adds a template, takes one apart, leaves a slot or replaces a
     selection is an undo step of its own, and only characters beside each other

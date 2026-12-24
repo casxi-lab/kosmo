@@ -486,6 +486,7 @@ not pass through an editing buffer and cannot be edited.
 // kosmo-math-model
 impl DisplayBlock {
     pub fn new(text: &str) -> Result<DisplayBlock, DisplayBlockError>;
+    pub fn text(&self) -> &str;
     pub fn items(&self) -> Items<'_>;                                // read by the same parser
     pub fn text_of(&self, fragment: Fragment) -> Option<&str>;
 }
@@ -506,7 +507,7 @@ pub const MAX_DISPLAY_BYTES: usize = 65_536;
 - A text of 65,536 bytes is accepted and one of 65,537 is refused; the caller
   cuts it first and states its length, as before.
 - The seven kinds of value that [the parser](#one-parser) reads are parsed from
-  this block and drawn in two dimensions; every other result is one text node.
+  this block and drawn in two dimensions; every other value is one text node.
 
 | Input | Expected |
 | --- | --- |
@@ -514,6 +515,22 @@ pub const MAX_DISPLAY_BYTES: usize = 65_536;
 | `a`, U+202E, `b` | Three items; the second is drawn as `\u{202e}` and its text is still the character |
 | `a`, a tab, `b` | `Control { byte: 1 }` |
 | 65,536 times `1`; 65,537 times `1` | Accepted; `TooLong { bytes: 65_537 }` |
+
+`DisplayItem::parts` gives a value in two dimensions: a block with its
+[presentation tree](#presentation-tree) for the value, one for its condition and
+one for its assumptions, as the lines of the result have a line for each. A
+state, an error and an output line that could not be read have no parts.
+
+- Every block of a result has the identity 0. An origin names items of its own
+  block and says nothing about another one.
+- The parts share the 65,536 bytes as the lines do, so each holds the text of
+  its line. A part that is cut gives the length of the whole text and is one
+  `Text`: the beginning of a formula can be another formula.
+- A condition is read from the start symbol of conditions. When its outermost
+  operation is `and`, the conditions that it joins are a `ConditionList`, one
+  below the other, whose origin is the call. An `and` further inside is drawn
+  with ∧. Several assumptions are a `ConditionList` too, each a `Text`; they are
+  separated by a comma and a space.
 
 ## Versions
 
@@ -928,9 +945,8 @@ crates of the framework, has no external dependency, is marked `deterministic`,
 and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
 
-So far the engine sets the tokens, `Row`, also with brackets and bars that
-grow, `Fraction`, the two roots, the three scripts and `Hole`, and draws every
-other node as a line of its linear text. Planned are tables, the questions
+The engine sets every kind of node; a kind that is added later is drawn as a
+line of its linear text until the engine sets it. Planned are the questions
 about cursor positions, the reuse of an earlier result, and the metrics of the
 bundled math font. The [layout interface](#layout-interface) below shows the
 whole.
@@ -1018,6 +1034,10 @@ written, so that what the screen shows can be typed.
   comparison, an `and` or an `or`: `and(or(a == 0, b == 0), c == 0)` is drawn
   as $(a = 0 \lor b = 0) \land c = 0$. The row has the call as its origin, each
   ∧ and ∨ the comma in its place, and ¬ the name `not`.
+- The conditions that the outermost `and` of a result's condition joins stand
+  one below the other instead, without ∧, as [display block of a
+  result](#display-block-of-a-result) says. The commas between them have no
+  node.
 - Which functions exist comes from the function catalog that kosmo keeps for
   the locked kalyx version; a function without a row above is drawn by its
   name.
@@ -1025,6 +1045,91 @@ written, so that what the screen shows can be typed.
   word `otherwise` in its last row, and presentation brackets, around the base
   of a superscript or an operand of a connective. `otherwise` is mathematical
   notation like a function name and is not translated.
+
+### Character grid
+
+`CharacterGrid::draw` draws a presentation tree in rows of characters, each of
+which takes one cell of a terminal. It uses no font and nothing of the layout
+engine. There are two character sets: the printable characters of ASCII, and
+the signs of mathematical notation with box-drawing characters. Some of those
+are of ambiguous width in Unicode, such as `≤` and `─`; a terminal that is set
+to draw them in two cells needs the ASCII set. A tree that needs more columns or
+rows than it is given is not drawn. The signs are:
+
+| Sign | Unicode | ASCII | Spaces |
+| --- | --- | --- | --- |
+| `Plus` | `+` | `+` | Both sides |
+| `Minus` | `−` | `-` | Both sides; none before a single operand |
+| `Times` | `⋅` | `*` | None |
+| `Cross` | `×` | `*` | None |
+| `Slash` | `/` | `/` | None |
+| `Caret` | `^` | `^` | None |
+| `Equal` | `=` | `=` | Both sides |
+| `NotEqual` | `≠` | `!=` | Both sides |
+| `Less` | `<` | `<` | Both sides |
+| `LessOrEqual` | `≤` | `<=` | Both sides |
+| `Greater` | `>` | `>` | Both sides |
+| `GreaterOrEqual` | `≥` | `>=` | Both sides |
+| `Binding` | `=` | `=` | Both sides |
+| `And` | `∧` | `and` | Both sides |
+| `Or` | `∨` | `or` | Both sides |
+| `Not` | `¬` | `not` | After the word |
+| `Comma` | `,` | `,` | After |
+| `LeftBracket` | `(` | `(` | None |
+| `RightBracket` | `)` | `)` | None |
+| `LeftBrace` | `{` | `{` | After |
+| `Bar` | `\|` | `\|` | None |
+| `PlusMinus` | `±` | `+/-` | Both sides |
+| `AlmostEqual` | `≈` | `~` | Both sides |
+| `Application` | — | — | Not drawn |
+| `InvisibleTimes` | — | — | Not drawn |
+
+In ASCII a sign is written as it is typed, unless what is drawn is an ASCII
+character already, as the `=` for `==` is. The connectives have no typed sign
+of their own and are words, since `/\` would look like a part of a tall
+bracket. ± and ≈, which cannot be typed, are `+/-` and `~`. A sign has no space
+where nothing stands beside it, and except after a piecewise value there is
+never more than one space between two parts.
+
+| Part | Unicode | ASCII |
+| --- | --- | --- |
+| The constant `pi` | `π` | `pi` |
+| Line of a fraction | `─` | `-` |
+| Root: its hook, the rows above the hook, and the line over the radicand | `√`, `│`, `┌─` | `\/`, `\|` in its second column, `_` |
+| Brackets of two or more rows | `⎛⎜⎝` and `⎞⎟⎠` | `/\|\` and `\\|/` |
+| Brace of two or more rows | `⎧` and `⎩`, `⎨` in the row of the baseline and `⎪` in the others | `{` in each row |
+| Hole | `□` | `[]` |
+| Ellipsis | `⋯` | `...` |
+| Error mark, as long as what it marks | `^` in a row below | `^` in a row below |
+| Badge, with a space before it | `[text]` | `[text]` |
+| Any other character outside ASCII | `\u{h}` | `\u{h}` |
+
+- Parts beside each other have their baselines in one row. The baseline of a
+  fraction is its line, that of a table the blank row between its two middle
+  rows, or, with an odd number of rows, the baseline of its middle row, and that
+  of a list of conditions the baseline of the first. Everything else has the
+  baseline of what it holds.
+- The line of a fraction is two characters longer than the longer one of its
+  sides, so the line of a fraction is always longer than those inside it. The
+  sides are centered; an odd space goes to the right. A minus sign before a
+  fraction has a space after it, or it would look like a part of the line.
+- An exponent stands to the right of its base and wholly above it, and a
+  subscript wholly below it. So `x^2` takes two rows.
+- The line over a radicand is as long as the radicand. A degree stands to the
+  left of the hook, its last row above that of the hook.
+- Brackets, bars and the brace are as tall as what they enclose.
+- The cells of a table stand at the left of their columns, with two spaces
+  between columns and a blank row between rows. A blank row parts conditions one
+  below the other only when one of them has more than one row.
+- Nothing closes a piecewise value at its right side, so what follows could look
+  like a part of a condition. A sign after it stands beside the blank row in the
+  middle, and three spaces part it from everything to its right, also when it is
+  under a root, the degree of a root, in a fraction or the value of another one.
+  A fraction or a root with a degree does reach into the rows of the conditions,
+  but not close to them. A right bracket or a bar follows without a space.
+- How many cells a character outside ASCII takes is not known, so a text shows
+  it by its code point. A piece of text from a result is the only place where
+  one can occur.
 
 ### Units and rounding
 
@@ -1105,13 +1210,28 @@ side. A missing operator is a bar of the same height and as thick as
 `fractionRuleThickness`, with 1/9 em on each side, and a missing right bracket
 is the bracket itself; both are drawn in the ink `Secondary`.
 
+**Badges, ellipses and error marks.** A badge is upright text in the ink
+`Secondary`, with half an em of space on its left where an item is before it.
+The space is added to the one on the right of that item and stays in scripts. An
+ellipsis is ⋯ in the same ink, without the number of parts that it stands for.
+An error mark draws everything in it in the ink `Error`, but for the frame of a
+hole, which the control strokes. Below it is a line in the same ink: as wide as
+the box of the mark, as thick as `fractionRuleThickness`, and its own thickness
+below the ink, or below the baseline where no ink goes deeper. The line is not
+in the box of the mark, so a mark moves nothing, but it is in the size of the
+formula.
+
 **Piecewise tables.** The left column holds the values and the right one the
-conditions, both flush left; the last condition reads `otherwise`. The columns
-are 1 em apart and the `{` stands fx(3, $s$, 18) before the table. The distance
-of two baselines is the descent of the upper row plus 1 ex plus the ascent of
-the lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the
-font's `OS/2` table. The table is centered on the axis and has no right
-delimiter. A condition list uses the same distance and no delimiter at all.
+conditions, both flush left; the last condition reads `otherwise`. A column is
+as wide as its widest cell with the lean of its last glyph. The columns are 1
+em apart and the `{` stands fx(3, $s$, 18) before the table. The distance of
+two baselines is the descent of the upper row plus 1 ex plus the ascent of the
+lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the font's
+`OS/2` table; both are those of the ink, and 0 in a row without ink. The ink of
+all rows is centered on the axis, by a whole number of pixels; a row without ink
+counts there as a point on its baseline. There is no right delimiter. A
+condition list is a table with one column and no delimiter at all, and its
+baseline is that of its first row.
 
 ### Scripts, delimiters and roots
 
@@ -1340,14 +1460,14 @@ pub trait MathMetrics {
   that needs more than 65,536 glyphs, and for one that is deeper than 64, as a
   result of kalyx may be. In the depth of a node, each fraction, root and
   script around it counts one, but a script does not count for its base. So
-  does each pair of brackets or bars around it, but for presentation brackets,
-  and each prefix − or ¬ whose operand it belongs to. The operand ends where
-  the editing structure ends it, at the next sign between two operands but a
-  typed `^`, and at a missing operator. A pair of brackets is one operand with
-  all that is in it, and so is a function with its brackets; a left bracket
-  without a partner holds nothing together. The parts of an assembled sign are
-  glyphs too. Such a tree is drawn as one line of the linear text, cut at the
-  width.
+  does each piecewise table and each pair of brackets or bars around it, but for
+  presentation brackets, and each prefix − or ¬ whose operand it belongs to.
+  The operand ends where the editing structure ends it, at the next sign
+  between two operands but a typed `^`, and at a missing operator. A pair of
+  brackets is one operand with all that is in it, and so is a function with its
+  brackets; a left bracket without a partner holds nothing together. The parts
+  of an assembled sign are glyphs too. Such a tree is drawn as one line of the
+  linear text, cut at the width.
 
 ## Completion and cancellation
 
@@ -6099,7 +6219,7 @@ A component is a unit with its own role, contract and level.
 | Two-dimensional editing (templates, typing, taking apart, selection, linear text) | `kosmo-math-model` | Data-structure core | A1 | [Two-dimensional editing](features/math/two-dimensional-editing.md); tests in `framework/math-model/src/buffer/`, `framework/math-model/src/linear_text/` and `framework/math-model/tests/templates.rs`, and for undo in `framework/ui/tests/template_undo.rs`; the kinds of templates besides the fraction and the superscript, and typing them in the calculator, `planned` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
-| Presentation tree (node kinds, origins, linear text, the trees of lines of text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back and whose origins cover the line; numbered requirements, and the trees made from results, `planned` |
+| Presentation tree (node kinds, origins, linear text, the trees of lines of text and of results, the character grid) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree), those of the [character grid](#character-grid) among them; tests in `framework/math-model/src/presentation/`, `framework/math-model/tests/presentation_tree.rs` and `framework/math-model/tests/character_grids.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back, whose origins cover the line and whose grids all differ; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |

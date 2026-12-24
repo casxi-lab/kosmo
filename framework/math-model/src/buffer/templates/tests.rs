@@ -184,6 +184,60 @@ fn a_selection_of_the_table_can_be_copied_alone() {
 }
 
 #[test]
+fn extending_a_selection_keeps_superscripts_with_their_bases() {
+    type Extend = fn(&mut EditBuffer);
+    for (before, extend, expected) in [
+        // The left end passes a base of several items in one step.
+        ("@12[3]#", EditBuffer::extend_right as Extend, "12[3]@"),
+        ("@(x+1)[2]#", EditBuffer::extend_right, "(x+1)[2]@"),
+        // Each superscript has its own base.
+        ("x[2]@+y[2]#", EditBuffer::extend_left, "@x[2]+y[2]#"),
+        // One beside the selection or in another block has no say.
+        ("12@[3]", EditBuffer::extend_left, "1@2#[3]"),
+        (
+            "1+@2+{x|12[3]}",
+            EditBuffer::extend_right,
+            "1+#2@+{x|12[3]}",
+        ),
+        // Out of a slot the anchor in the slot goes too.
+        ("{1|@23#}", EditBuffer::extend_left, "@{1|23}#"),
+        // A surplus bracket is no base.
+        ("1+)@[2]", EditBuffer::extend_right, "1+)#[2]@"),
+        ("1+)[2@]", EditBuffer::extend_right, "1+)#[2]@"),
+        ("1+)[2]@", EditBuffer::extend_left, "1+)@[2]#"),
+    ] {
+        let mut line = buffer(before);
+        extend(&mut line);
+        assert_eq!(written(&line), expected, "{before}");
+    }
+}
+
+#[test]
+fn the_next_and_the_previous_hole_are_the_nearest_ones() {
+    type Go = fn(&mut EditBuffer) -> bool;
+    let next: Go = EditBuffer::move_to_next_hole;
+    let previous: Go = EditBuffer::move_to_previous_hole;
+    for (before, go, expected) in [
+        ("@{|}", next, Some("{@|}")),
+        ("{|@}", previous, Some("{@|}")),
+        // From the active end of a selection, which ends.
+        ("#+@+", next, Some("++@")),
+        ("+@+#", previous, Some("@++")),
+        // In an invalid line too.
+        ("@+)", next, Some("+@)")),
+        ("+)@", previous, Some("+@)")),
+        // Without such a hole the selection stays, and none is looked for from
+        // the other end.
+        ("#1@+2", next, None),
+        ("@1+", previous, None),
+    ] {
+        let mut line = buffer(before);
+        assert_eq!(go(&mut line), expected.is_some(), "{before}");
+        assert_eq!(written(&line), expected.unwrap_or(before), "{before}");
+    }
+}
+
+#[test]
 fn the_first_hole_is_that_of_the_start_symbol() {
     for (before, start, expected) in [
         // The first one and not the nearest, in a line that is invalid too.
@@ -299,6 +353,8 @@ fn a_selection_is_the_base_itself_or_in_brackets() {
         ("#x)@", "(x))[@]"),
         ("@{1|2}[3]#", "{1|2}[3][@]"),
         ("2#{1|2}@", "2{1|2}[@]"),
+        // Without a selection nothing before the cursor is taken in.
+        ("x^2@", "x^2[@]"),
     ] {
         let typed = after(before, |line| line.type_char('^'));
         assert_eq!(typed, expected, "{before}");

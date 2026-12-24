@@ -2,10 +2,9 @@
 
 use alloc::collections::BTreeSet;
 
-use super::{EditBuffer, line_tree};
-use crate::parse::parse;
+use super::{EditBuffer, line_tree, tree_of};
 use crate::structure::{Content, NodeId, Position};
-use crate::tree::{Items, OpKind, Start};
+use crate::tree::{OpKind, Start};
 
 impl EditBuffer {
     /// Moves the active end of the selection one item to the left; without a
@@ -24,13 +23,9 @@ impl EditBuffer {
             return;
         };
         let anchor = self.anchor.unwrap_or(self.cursor.index);
-        // From the right it can shrink to the base alone.
-        let to = if to < anchor {
-            self.bases().cover(to, anchor)
-        } else {
-            to
-        };
-        self.select(anchor, to);
+        // From the right it can shrink to the base alone: no item lies between
+        // `to` and an anchor before it.
+        self.select(anchor, self.bases().cover(to, anchor));
     }
 
     /// Moves the active end of the selection one item to the right; without
@@ -56,7 +51,7 @@ impl EditBuffer {
         if to > anchor {
             self.select(bases.cover(anchor, to), to);
         } else {
-            while to < anchor && bases.cover(to, anchor) != to {
+            while bases.cover(to, anchor) != to {
                 to += 1;
             }
             self.select(anchor, to);
@@ -64,15 +59,17 @@ impl EditBuffer {
     }
 
     /// Moves the cursor to the nearest hole after it in reading order, in
-    /// whichever block it is, and ends the selection. Holes at the cursor do
-    /// not count. Without a hole after it nothing changes and the answer is
-    /// `false`.
+    /// whichever block it is, and ends the selection. The holes are those of
+    /// the line read as an input, and those at the cursor do not count. Without
+    /// a hole after it nothing changes and the answer is `false`.
     pub fn move_to_next_hole(&mut self) -> bool {
         let content = self.structure.content();
-        let holes = holes(content, Start::Input);
-        let mut after = content.positions().into_iter();
-        let found = after.any(|place| place == self.cursor);
-        let hole = after.find(|&place| found && holes.contains(&key(place)));
+        let holes = holes(content);
+        let places = content.positions().into_iter();
+        let hole = places
+            .skip_while(|&place| place != self.cursor)
+            .skip(1)
+            .find(|&place| holes.contains(&key(place)));
         self.go_to(hole)
     }
 
@@ -81,7 +78,7 @@ impl EditBuffer {
     /// after it.
     pub fn move_to_previous_hole(&mut self) -> bool {
         let content = self.structure.content();
-        let holes = holes(content, Start::Input);
+        let holes = holes(content);
         let before = content.positions().into_iter();
         let hole = before
             .take_while(|&place| place != self.cursor)
@@ -94,11 +91,8 @@ impl EditBuffer {
     /// from `start`, and ends the selection. Without a hole nothing changes and
     /// the answer is `false`.
     pub fn move_to_first_hole(&mut self, start: Start) -> bool {
-        let content = self.structure.content();
-        let holes = holes(content, start);
-        let mut places = content.positions().into_iter();
-        let hole = places.find(|&place| holes.contains(&key(place)));
-        self.go_to(hole)
+        let tree = line_tree(self.structure.content(), start);
+        self.go_to(tree.holes().first().map(|hole| hole.position))
     }
 
     fn go_to(&mut self, place: Option<Position>) -> bool {
@@ -145,34 +139,33 @@ struct Bases(Vec<(usize, usize)>);
 impl Bases {
     fn of(content: &Content, block: NodeId) -> Bases {
         let items = content.block(block).unwrap_or_default();
-        let tree = parse(&Items::of(content, block, items), Start::Input);
+        let tree = tree_of(content, block, items);
         let bases = tree.nodes().filter_map(|node| {
             let OpKind::Template(kind) = tree.kind(node) else {
                 return None;
             };
-            let range = tree.range(node)?;
-            let here = kind.has_base() && range.block() == block;
-            here.then(|| (range.end() - 1, range.start()))
+            let at = tree.range(node)?.end() - 1;
+            let base = tree.range(*tree.children(node).first()?)?;
+            let here = kind.has_base() && base.block() == block;
+            // A surplus bracket can stand between a missing base and the
+            // superscript.
+            here.then(|| (at, if base.is_empty() { at } else { base.start() }))
         });
         Bases(bases.collect())
     }
 
     /// Where the items from `start` to `end` start once every superscript
-    /// among them has its base.
-    fn cover(&self, mut start: usize, end: usize) -> usize {
-        loop {
-            let bases = self.0.iter().filter(|(at, _)| (start..end).contains(at));
-            match bases.map(|&(_, base)| base).min() {
-                Some(base) if base < start => start = base,
-                _ => return start,
-            }
-        }
+    /// among them has its base. A superscript in a base has its own base there
+    /// too, so none is missing afterwards.
+    fn cover(&self, start: usize, end: usize) -> usize {
+        let among = self.0.iter().filter(|(at, _)| (start..end).contains(at));
+        among.map(|&(_, base)| base).fold(start, usize::min)
     }
 }
 
-/// The places of the holes of a formula that is read from `start`.
-fn holes(content: &Content, start: Start) -> BTreeSet<(NodeId, usize)> {
-    let tree = line_tree(content, start);
+/// The places of the holes of a line that is read as an input.
+fn holes(content: &Content) -> BTreeSet<(NodeId, usize)> {
+    let tree = line_tree(content, Start::Input);
     tree.holes().iter().map(|hole| key(hole.position)).collect()
 }
 

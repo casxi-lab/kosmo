@@ -445,7 +445,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `job_submitted_before_undo_arriving_late_does_not_replace_current_result`,
     `accepted_submission_commits_local_undo_while_rejected_submissions_keep_it`,
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
-    `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`.
+    `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`;
+    `scratchpad::tests::going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves`.
 13. Taking a template apart is an undo step of its own among the deletions
     around it, and a Backspace that only moves into a template ends the step
     before it. A full line keeps the 31 steps that fit in 4 MiB, also with

@@ -18,9 +18,8 @@
 //! taller glyph of the font or, when it has none that is high enough,
 //! assembled from parts.
 //!
-//! The nodes that are set so far are numbers, names, signs, text, rows,
-//! fractions, roots, scripts and holes. Any other node is drawn as the line of
-//! text that [`Node::linear_text`] writes.
+//! A node of a kind that this crate does not know is drawn as the line of text
+//! that [`Node::linear_text`] writes.
 //!
 //! ```
 //! use kosmo_math_layout::{
@@ -45,6 +44,9 @@
 //!             // new one does not get a value by accident.
 //!             _ => 100,
 //!         }
+//!     }
+//!     fn x_height(&self) -> i32 {
+//!         400
 //!     }
 //!     fn glyph(&self, c: char, _level: u8) -> MathGlyph {
 //!         MathGlyph { font: 0, id: c as u16, missing: false }
@@ -115,6 +117,7 @@ mod scripts;
 mod sizes;
 mod stretch;
 mod style;
+mod table;
 mod tokens;
 mod tree;
 

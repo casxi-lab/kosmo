@@ -103,7 +103,7 @@ them.
 | `move_left()`, `move_right()` | Move the cursor one item; with a selection, to its start or end instead, ending the selection |
 | `move_to_start()`, `move_to_end()` | Move the cursor to the start or end of the line and end the selection |
 | `extend_left()`, `extend_right()` | Move the active end one item, starting a selection at the cursor when there is none; at the line's end in that direction nothing changes, and coming back to the anchor ends the selection |
-| `move_to_next_hole()`, `move_to_previous_hole()` | Move the cursor to the nearest [hole](#holes) after or before it and end the selection; without one nothing changes |
+| `move_to_next_hole()`, `move_to_previous_hole()` | Move the cursor to the nearest [hole](#holes) after or before it, in the line read as an input, and end the selection; without one nothing changes |
 | `move_to_first_hole(start)` | Moves the cursor to the first hole that the line has when it is read from `start` and ends the selection; without one nothing changes |
 | `select_all()` | Puts the anchor at the start of the line and the cursor at its end; an empty line has no selection |
 | `clear()` | Empties the line and puts the cursor at its start |
@@ -425,8 +425,10 @@ file).
    `buffer::tests::clearing_keeps_the_root_and_the_identity_counter`;
    `tests/operations.rs`: `clear_empties_the_line`.
 3. Each editing operation does what the table above states, also at the
-   start and the end of the line and with a selection. Tests in
-   `tests/operations.rs`, three or more for each operation:
+   start and the end of the line and with a selection. The tests of the moves to
+   a hole are those of requirement 15 of
+   [two-dimensional editing](two-dimensional-editing.md#requirements). The others
+   are in `tests/operations.rs`, three or more for each operation:
    - `insert_char`: `insert_char_adds_a_digit_after_plus`,
      `insert_char_rejects_a_semicolon`,
      `insert_char_at_line_start_adds_a_unary_minus`,
