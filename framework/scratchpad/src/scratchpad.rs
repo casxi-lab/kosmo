@@ -3,10 +3,10 @@
 
 use core::ops::Range;
 
-use kosmo_jobs::{JobId, Limits, Operation, Request, SessionId, Submission, Terminal};
-use kosmo_math_kalyx::convert;
+use kosmo_jobs::{JobId, Limits, Operation, SessionId, Submission, Terminal};
+use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
-use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected};
+use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected, Snapshot};
 use kosmo_types::MonoTime;
 use kosmo_ui::{EditKind, UndoOutcome, UndoStack};
 
@@ -398,12 +398,8 @@ impl Scratchpad {
     /// not converted, whatever the variable, and gives its holes or its
     /// first invalid part instead, as [`NotPrepared::NotConverted`]. Then a
     /// variable longer than [`MAX_VARIABLE_BYTES`] gives
-    /// [`NotPrepared::VariableTooLong`], so that every entry of the history
-    /// stays bounded.
-    ///
-    /// With the feature `call-probes`, which only the command line turns on,
-    /// each call records the call probe `kosmo-scratchpad::prepare` of
-    /// `kosmo-testkit`; without it no probe code is compiled.
+    /// [`NotPrepared::VariableTooLong`], so that the variable of every entry
+    /// of the history stays bounded.
     pub fn prepare(
         &self,
         session: SessionId,
@@ -412,28 +408,62 @@ impl Scratchpad {
         limits: Limits,
         time_limit: Option<u64>,
     ) -> Result<(Submission, Pending), NotPrepared> {
+        let operands = Vec::new();
+        self.prepare_with_operands(session, operation, variable, operands, limits, time_limit)
+    }
+
+    /// The first step of a submission whose request has the operands
+    /// `operands` beside the current line, such as the bindings of a
+    /// substitution, each as its role and the snapshot of its line.
+    ///
+    /// It is [`prepare`](Scratchpad::prepare) in everything else. After the
+    /// current line the lines of the operands are checked in their order,
+    /// each from the start symbol of its role, and the first that is not
+    /// complete gives [`NotPrepared::Operand`]. The versions are those of
+    /// the current line: the operands belong to this submission alone, and
+    /// the entry that it will get keeps their snapshots.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::prepare` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    pub fn prepare_with_operands(
+        &self,
+        session: SessionId,
+        operation: Operation,
+        variable: &str,
+        operands: Vec<(OperandRole, Snapshot)>,
+        limits: Limits,
+        time_limit: Option<u64>,
+    ) -> Result<(Submission, Pending), NotPrepared> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::prepare");
-        let input = self.line.snapshot();
-        let text = convert(&input).map_err(NotPrepared::NotConverted)?;
+        let lines = operands.into_iter().fold(
+            RequestLines::new(self.line.snapshot()),
+            |lines, (role, line)| lines.with_operand(role, line),
+        );
+        let request = lines
+            .request(operation, variable)
+            .map_err(|line| match line {
+                LineNotConverted { operand: 0, reason } => NotPrepared::NotConverted(reason),
+                line => NotPrepared::Operand(line),
+            })?;
         if variable.len() > MAX_VARIABLE_BYTES {
             return Err(NotPrepared::VariableTooLong {
                 bytes: variable.len(),
             });
         }
         let versions = Versions {
-            source: input.version(),
+            source: lines.input().version(),
             context: self.context,
             settings: self.settings,
         };
-        let request = Request::new(operation, variable, text);
         let mut submission = Submission::new(session, versions, request).with_limits(limits);
         if let Some(nanos) = time_limit {
             submission = submission.with_time_limit(nanos);
         }
         Ok((
             submission,
-            Pending::new(input, versions, operation, variable),
+            Pending::new(lines, versions, operation, variable),
         ))
     }
 
@@ -441,7 +471,7 @@ impl Scratchpad {
     /// prepared submission with its pending value.
     ///
     /// When the job layer accepted the submission as job `id`, the job
-    /// becomes the latest submission and its entry, with the snapshot and
+    /// becomes the latest submission and its entry, with the snapshots and
     /// the versions of `pending`, is appended to the history; when the
     /// history held [`MAX_HISTORY_ENTRIES`] entries, the oldest is evicted
     /// first. The job of an evicted entry is not cancelled: its terminal
@@ -492,9 +522,9 @@ impl Scratchpad {
     ///
     /// The result is judged against the Scratchpad's current versions and
     /// latest submission, from the job's identity and versions. The terminal
-    /// state goes into the entry of its job, read against the entry's
-    /// snapshot, whatever the judgement: the entry keeps the result of its
-    /// own submission. Without an entry, because it was evicted or the job
+    /// state goes into the entry of its job, read against the lines of the
+    /// entry, whatever the judgement: the entry keeps the result of its own
+    /// submission. Without an entry, because it was evicted or the job
     /// was never accepted here, the terminal state counts toward the discard
     /// count. An entry that has an outcome already keeps it.
     ///

@@ -1,14 +1,17 @@
 //! The line syntax of the terminal.
 
+use std::ops::RangeInclusive;
+
 use kosmo_sdk::kosmo_jobs::Operation;
+use kosmo_sdk::kosmo_math_kalyx::OperandRole;
 
 /// What a line asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
-    /// Submit `expression` with `operation` and `variable`: a line that does
-    /// not start with `:` is an expression to evaluate, and a command word
-    /// names any other operation. `:expand`, `:diff`, `:roots` and `:factor`
-    /// name their variable; for the others it is empty.
+    /// Submit `expression` with `operation`, `variable` and `operands`: a
+    /// line that does not start with `:` is an expression to evaluate, and a
+    /// command word names any other operation. The variable is empty for an
+    /// operation that reads none, and only `:subs` and `:at` have operands.
     Submit {
         /// The operation of the request.
         operation: Operation,
@@ -16,6 +19,8 @@ pub(crate) enum Command<'a> {
         variable: &'a str,
         /// The bytes to enter into the current line.
         expression: &'a [u8],
+        /// The bytes to enter into the line of each operand beside it.
+        operands: Vec<(OperandRole, &'a [u8])>,
     },
     /// `:history`: list the history.
     History,
@@ -27,65 +32,121 @@ pub(crate) enum Command<'a> {
     Malformed,
 }
 
+/// What a command that submits takes after its word.
+struct Fields {
+    /// The operation. A variable comes before the expression if it reads one.
+    operation: Operation,
+    /// The role of the operands after the expression and how many there can
+    /// be, or `None` for a command without them.
+    operands: Option<(OperandRole, RangeInclusive<usize>)>,
+}
+
+impl Fields {
+    /// The fields of the command word `word`, if it is one that submits.
+    fn of(word: &[u8]) -> Option<Fields> {
+        let (operation, operands) = match word {
+            b"expand" => (Operation::Expand, None),
+            b"diff" => (Operation::Diff, None),
+            b"roots" => (Operation::Roots, None),
+            b"factor" => (Operation::Factor, None),
+            b"fexpr" => (Operation::Fexpr, None),
+            b"simplify" => (Operation::Simplify, None),
+            b"subs" => {
+                let bindings = (OperandRole::Binding, 1..=usize::MAX);
+                (Operation::Subs, Some(bindings))
+            }
+            b"at" => (Operation::At, Some((OperandRole::Point, 1..=1))),
+            _ => return None,
+        };
+        Some(Fields {
+            operation,
+            operands,
+        })
+    }
+
+    /// The command of the bytes `fields` after the word and its space, if
+    /// they fit.
+    fn read<'a>(&self, fields: &'a [u8]) -> Option<Command<'a>> {
+        let (variable, rest) = if self.operation.reads_variable() {
+            variable_and_rest(fields)?
+        } else {
+            ("", fields)
+        };
+        let (expression, operands) = match &self.operands {
+            None => (rest, Vec::new()),
+            Some((role, count)) => {
+                let mut parts = rest.split(|&byte| byte == b';');
+                let expression = parts.next()?;
+                let operands: Vec<_> = parts.map(|operand| (*role, operand)).collect();
+                if !count.contains(&operands.len()) {
+                    return None;
+                }
+                (expression, operands)
+            }
+        };
+        Some(Command::Submit {
+            operation: self.operation,
+            variable,
+            expression,
+            operands,
+        })
+    }
+}
+
 /// The command of `line`, a line without its line end.
 ///
 /// A line that starts with `:` is a command, and any other line, an empty
 /// one included, is an expression: `:` is outside the character set and in
 /// no expression of kalyx, so the two never mix. The command word runs to the
-/// first space or the end of the line. `:expand`, `:diff`, `:roots` and
-/// `:factor` take a variable and an expression, each after exactly one space:
-/// the variable is a run of bytes from 0x21 to 0x7E, passed on as it is for
-/// kalyx to judge, and the expression is all the bytes after it, spaces
-/// included. `:fexpr` takes only an expression, after exactly one space.
-/// `:history` and `:quit` take nothing, not even a space.
+/// first space or the end of the line. `:expand`, `:diff`, `:roots`,
+/// `:factor` and `:at` take a variable and an expression, each after exactly
+/// one space, and `:simplify`, `:fexpr` and `:subs` an expression after
+/// exactly one space. The variable is a run of bytes from 0x21 to 0x7E,
+/// passed on as it is for kalyx to judge, and the expression is all the bytes
+/// after it, spaces included.
+///
+/// After the expression, `:subs` takes one binding or more and `:at` one
+/// value, each after a `;`, which is outside the character set too. An
+/// operand is all the bytes up to the next `;` or the end of the line,
+/// spaces included. In every other line a `;` is a character of the
+/// expression, which the current line rejects. `:history` and `:quit` take
+/// nothing, not even a space.
 pub(crate) fn parse(line: &[u8]) -> Command<'_> {
     let Some(command) = line.strip_prefix(b":") else {
         return Command::Submit {
             operation: Operation::Eval,
             variable: "",
             expression: line,
+            operands: Vec::new(),
         };
     };
     let (word, fields) = match command.iter().position(|&byte| byte == b' ') {
         Some(at) => (&command[..at], Some(&command[at + 1..])),
         None => (command, None),
     };
-    let operation = match (word, fields) {
-        (b"history", None) => return Command::History,
-        (b"quit", None) => return Command::Quit,
-        (b"history" | b"quit", Some(_)) => return Command::Malformed,
-        (b"expand", _) => Operation::Expand,
-        (b"diff", _) => Operation::Diff,
-        (b"roots", _) => Operation::Roots,
-        (b"factor", _) => Operation::Factor,
-        (b"fexpr", _) => Operation::Fexpr,
-        _ => return Command::Unknown,
-    };
-    let fields = if operation.reads_variable() {
-        fields.and_then(variable_and_expression)
-    } else {
-        fields.map(|expression| ("", expression))
-    };
-    match fields {
-        Some((variable, expression)) => Command::Submit {
-            operation,
-            variable,
-            expression,
+    match (word, fields) {
+        (b"history", None) => Command::History,
+        (b"quit", None) => Command::Quit,
+        (b"history" | b"quit", Some(_)) => Command::Malformed,
+        _ => match Fields::of(word) {
+            Some(form) => fields
+                .and_then(|fields| form.read(fields))
+                .unwrap_or(Command::Malformed),
+            None => Command::Unknown,
         },
-        None => Command::Malformed,
     }
 }
 
-/// The variable and the expression of the fields of an operation that reads a
-/// variable.
-fn variable_and_expression(fields: &[u8]) -> Option<(&str, &[u8])> {
+/// The variable at the start of `fields` and what follows the space after
+/// it.
+fn variable_and_rest(fields: &[u8]) -> Option<(&str, &[u8])> {
     let at = fields.iter().position(|&byte| byte == b' ')?;
-    let (variable, expression) = (&fields[..at], &fields[at + 1..]);
+    let (variable, rest) = (&fields[..at], &fields[at + 1..]);
     if variable.is_empty() || !variable.iter().all(|byte| (0x21..=0x7E).contains(byte)) {
         return None;
     }
     let variable = std::str::from_utf8(variable).ok()?;
-    Some((variable, expression))
+    Some((variable, rest))
 }
 
 #[cfg(test)]
@@ -93,10 +154,20 @@ mod tests {
     use super::*;
 
     fn submit<'a>(operation: Operation, variable: &'a str, expression: &'a [u8]) -> Command<'a> {
+        with_operands(operation, variable, expression, &[])
+    }
+
+    fn with_operands<'a>(
+        operation: Operation,
+        variable: &'a str,
+        expression: &'a [u8],
+        operands: &[(OperandRole, &'a [u8])],
+    ) -> Command<'a> {
         Command::Submit {
             operation,
             variable,
             expression,
+            operands: operands.to_vec(),
         }
     }
 
@@ -122,6 +193,10 @@ mod tests {
         assert_eq!(
             parse(b":fexpr log(x)"),
             submit(Operation::Fexpr, "", b"log(x)")
+        );
+        assert_eq!(
+            parse(b":simplify x/x"),
+            submit(Operation::Simplify, "", b"x/x")
         );
         assert_eq!(parse(b":history"), Command::History);
         assert_eq!(parse(b":quit"), Command::Quit);
@@ -153,6 +228,40 @@ mod tests {
             let line = [b":fexpr ", expression].concat();
             assert_eq!(parse(&line), submit(Operation::Fexpr, "", expression));
         }
+    }
+
+    #[test]
+    fn operands_come_after_semicolons_with_their_spaces() {
+        use OperandRole::{Binding, Point};
+        assert_eq!(
+            parse(b":subs x + y; x = 2;y=3 "),
+            with_operands(
+                Operation::Subs,
+                "",
+                b"x + y",
+                &[(Binding, b" x = 2"), (Binding, b"y=3 ")]
+            )
+        );
+        assert_eq!(
+            parse(b":at t 1/t; 1/2"),
+            with_operands(Operation::At, "t", b"1/t", &[(Point, b" 1/2")])
+        );
+        // An empty operand is one that misses its content.
+        assert_eq!(
+            parse(b":at t ;"),
+            with_operands(Operation::At, "t", b"", &[(Point, b"")])
+        );
+        // The other lines have no operands, so the character is left to the
+        // current line, which rejects it.
+        assert_eq!(parse(b"1; 2"), submit(Operation::Eval, "", b"1; 2"));
+        assert_eq!(
+            parse(b":diff x x; 2"),
+            submit(Operation::Diff, "x", b"x; 2")
+        );
+        assert_eq!(
+            parse(b":simplify x;"),
+            submit(Operation::Simplify, "", b"x;")
+        );
     }
 
     #[test]
@@ -188,6 +297,13 @@ mod tests {
             b":history 1",
             b":history ",
             b":quit now",
+            b":simplify",
+            b":subs",
+            b":subs x+y",
+            b":at",
+            b":at x x^2",
+            b":at x; 2",
+            b":at x x^2; 1; 2",
         ] {
             assert_eq!(parse(line), Command::Malformed, "{line:?}");
         }

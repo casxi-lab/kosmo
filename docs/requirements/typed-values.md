@@ -197,23 +197,24 @@ requirements rest on.
 5. **Scratchpad history entries.** The record of each submission of the
    Scratchpad with its result.
    - Representation: an entry is one accepted submission: the identity of its
-     job, a 64-bit number that is never reused; the snapshot of the input as
-     it was submitted (requirement 1); its three versions (requirement 2);
-     its operation; its variable, if the operation reads one; and its result,
-     written at most once: the terminal state, the stop reason, whether the
-     job failed with an internal error, and the display item (requirements 3
-     and 4). An entry is a snapshot of its own: editing
-     the current line, reusing the entry and later results change none of
-     its input, versions, operation and variable, and its result is written
-     once, as the [history](../features/framework/scratchpad.md#history)
-     describes.
+     job, a 64-bit number that is never reused; the snapshots of the input
+     and of the operands beside it as they were submitted (requirement 1);
+     its three versions (requirement 2); its operation; its variable, if the
+     operation reads one; and its result, written at most once: the terminal
+     state, the stop reason, whether the job failed with an internal error,
+     and the display item (requirements 3 and 4). An entry is a snapshot of
+     its own: editing the current line, reusing the entry and later results
+     change none of its input, operands, versions, operation and variable,
+     and its result is written once, as the
+     [history](../features/framework/scratchpad.md#history) describes.
    - Version marks: the three versions at which it was submitted. A late
      result goes only into the entry of its own versions.
    - Size bound: the history holds at most 32 entries and evicts the oldest
      first when it is full; a variable holds at most 4,096 bytes. There is no
-     separate bound on bytes: an input holds at most 4,096 items, and the
-     output line of a result at most the larger of 65,536 bytes and the
-     output limit of its job.
+     separate bound on bytes: an input and each operand hold at most 4,096
+     items, and the output line of a result at most the larger of 65,536
+     bytes and the output limit of its job. How many operands there are is up
+     to whoever submits.
    - Unknown types: the kinds of operations and of terminal states only grow.
      Reuse refuses result content of a kind that it does not know and changes
      nothing; the first release cannot build such content, so no test covers

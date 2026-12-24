@@ -9,11 +9,13 @@ use kosmo_math_model::{Rejected, Snapshot};
 
 use crate::history::Entry;
 
-/// Which line of an entry a reused range is in. An entry has these two
-/// lines only: what was submitted and what came back.
+/// Which line of an entry a reused range is in: what was submitted or what
+/// came back. The lines of the operands beside the input, which
+/// [`Entry::lines`] gives, are not reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
-    /// The submitted line, the entry's input snapshot.
+    /// The submitted line, the entry's input snapshot. The operands beside it
+    /// do not come along.
     Input,
     /// The display text of the entry's value, read back into a line of its
     /// own. A condition or assumptions of the value do not come along: they

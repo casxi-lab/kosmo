@@ -103,7 +103,9 @@ On a host computer, the `kosmo` program also computes one line at a time in a
 terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
 reads expressions and a few commands from standard input and writes exact
 results, such as `2*x` for the derivative of `x^2`, to standard output. The
-calculator and the terminal both find roots, factor, expand and differentiate.
+calculator and the terminal both find roots, factor, expand and differentiate;
+the terminal also simplifies, replaces names by values and evaluates a quotient
+of polynomials at a number.
 Of the features above, the parts that it builds on work, as libraries: the
 editing structure of one-line formula input with local undo/redo, its
 conversion into the text that kalyx reads, the job layer that runs that text

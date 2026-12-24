@@ -1726,10 +1726,10 @@ them, in tests.
 | --- | --- | --- | --- | --- |
 | `Ok(Settled::Value)` | `value` for an expression, `answer` for a value of another kind | `completed` | `cancelled`, line discarded | No |
 | `Ok(Settled::State)` | `state` | `completed` | `cancelled`, line discarded | No |
-| `Err` Fault | `error` or fallback | `failed` | `cancelled`, line discarded | No |
-| `Err` ResourceLimit | `error` or fallback | `failed` | `cancelled`, line discarded | No |
+| `Err` Fault | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, line discarded | No |
+| `Err` ResourceLimit | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, line discarded | No |
 | `Err` Cancelled | None | Cannot occur: the flag is set only after acceptance | `cancelled` | Yes |
-| `Err` DeadlineExceeded | Fallback `error` | `resource_exhausted` | `cancelled`, line discarded | Yes |
+| `Err` DeadlineExceeded | Fallback `error`, or `error-at` for one in an operand | `resource_exhausted` | `cancelled`, line discarded | Yes |
 | `serialize` fails | Fallback for an `Err`; none for a value or state | With Cancelled, cannot occur; with DeadlineExceeded, `resource_exhausted`; otherwise the request fails and the job goes on | `cancelled`, line discarded | As its error |
 
 Outside the table:

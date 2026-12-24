@@ -222,9 +222,10 @@ impl RequestLines {
     /// that text as its input. Which text any other operand of such a
     /// calculation has, the output line does not say, so the place stays
     /// [`TextPlace::Operand`]. A line that names an operand which the request
-    /// does not have, or a span that runs backwards, gives
-    /// [`Unreadable::Malformed`], and one whose span ends past the text of its
-    /// operand [`Unreadable::SpanOutside`].
+    /// does not have gives [`Unreadable::Malformed`], and one whose span ends
+    /// past the text of its operand [`Unreadable::SpanOutside`]. A span that
+    /// runs backwards gives the first reason beside the input and the second
+    /// in it.
     pub fn read_output_line(&self, line: &[u8], versions: Versions) -> DisplayItem {
         let mut item = read_output_line(line, versions, &self.input);
         if let Content::ErrorAt {

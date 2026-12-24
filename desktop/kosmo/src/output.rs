@@ -7,7 +7,7 @@ use kosmo_sdk::kosmo_jobs::{JobId, Operation, StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_kalyx::NotConverted;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::version::Versions;
-use kosmo_sdk::kosmo_math_model::{HoleKind, InvalidKind, Item, Place};
+use kosmo_sdk::kosmo_math_model::{HoleKind, InvalidKind, Item, Place, Snapshot};
 use kosmo_sdk::kosmo_scratchpad::{Entry, NotPrepared};
 
 use crate::enter::NotEntered;
@@ -40,11 +40,26 @@ pub(crate) fn not_entered(not: NotEntered) -> String {
     format!("input error: {} at position {}", not.name(), not.position)
 }
 
+/// `line` about operand `operand` beside the expression, counted from 1.
+pub(crate) fn of_operand(line: String, operand: usize) -> String {
+    format!("{line} of operand {operand}")
+}
+
 /// The line for a line that was not prepared: every hole of an incomplete
-/// line in reading order, or the first invalid part of an invalid line.
+/// line in reading order, or the first invalid part of an invalid line, and
+/// the operand when it is not the expression.
 pub(crate) fn not_prepared(not: &NotPrepared) -> String {
     match not {
-        NotPrepared::NotConverted(NotConverted::Incomplete(holes)) => {
+        NotPrepared::NotConverted(reason) => not_converted(reason),
+        NotPrepared::Operand(line) => of_operand(not_converted(&line.reason), line.operand),
+        NotPrepared::VariableTooLong { .. } => "input error: VariableTooLong".to_string(),
+        other => format!("internal error: {other}"),
+    }
+}
+
+fn not_converted(reason: &NotConverted) -> String {
+    match reason {
+        NotConverted::Incomplete(holes) => {
             let holes: Vec<String> = holes
                 .iter()
                 .map(|hole| {
@@ -57,7 +72,7 @@ pub(crate) fn not_prepared(not: &NotPrepared) -> String {
                 .collect();
             format!("input error: {}", holes.join(", "))
         }
-        NotPrepared::NotConverted(NotConverted::Invalid(invalid)) => {
+        NotConverted::Invalid(invalid) => {
             let items = invalid.fragment.range();
             format!(
                 "input error: {} at items {}..{}",
@@ -66,7 +81,6 @@ pub(crate) fn not_prepared(not: &NotPrepared) -> String {
                 items.end
             )
         }
-        NotPrepared::VariableTooLong { .. } => "input error: VariableTooLong".to_string(),
         other => format!("internal error: {other}"),
     }
 }
@@ -155,27 +169,41 @@ fn internal(versions: Versions, reason: &str) -> String {
 /// was typed with its outcome, which is current for its own versions, and
 /// the other lines of the outcome.
 pub(crate) fn history_entry(entry: &Entry) -> Vec<String> {
-    let expression: String = entry
-        .input()
-        .items()
+    let id = entry.id();
+    let mut before = format!("{} => ", typed(entry));
+    outcome(entry, Freshness::Current)
+        .iter()
+        .map(|line| format!("{id}: {}{line}", std::mem::take(&mut before)))
+        .collect()
+}
+
+/// The line as it was typed: the expression alone for an evaluation, and
+/// otherwise the command with its variable, if the operation reads one, the
+/// expression and the operands.
+fn typed(entry: &Entry) -> String {
+    let mut typed = String::new();
+    if entry.operation() != Operation::Eval {
+        typed.push_str(&format!(":{} ", entry.operation().name()));
+    }
+    if entry.operation().reads_variable() {
+        typed.push_str(&format!("{} ", entry.variable()));
+    }
+    typed.push_str(&characters(entry.input()));
+    for (_, operand) in entry.lines().operands() {
+        typed.push(';');
+        typed.push_str(&characters(operand));
+    }
+    typed
+}
+
+/// The characters of a line.
+fn characters(line: &Snapshot) -> String {
+    line.items()
         .iter()
         .map(|item| match item {
             Item::Char(c) => *c,
             _ => char::REPLACEMENT_CHARACTER,
         })
-        .collect();
-    let typed = match entry.operation() {
-        Operation::Eval => expression,
-        operation if operation.reads_variable() => {
-            format!(":{} {} {expression}", operation.name(), entry.variable())
-        }
-        operation => format!(":{} {expression}", operation.name()),
-    };
-    let id = entry.id();
-    let mut before = format!("{typed} => ");
-    outcome(entry, Freshness::Current)
-        .iter()
-        .map(|line| format!("{id}: {}{line}", std::mem::take(&mut before)))
         .collect()
 }
 

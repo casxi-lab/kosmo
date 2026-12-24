@@ -22,16 +22,18 @@ the architecture.
 
 ## Using it
 
-The library has four functions for formula conversion. `convert` takes a
+The library has five functions for formula conversion. `convert` takes a
 snapshot of a line and gives its linear text, or the reason why there is none.
 `convert_from` does the same for a line that is read from another start symbol,
 such as a condition or a binding. `map_span` takes the same snapshot and the
 span of a kalyx error and gives the place in the line that the error is about.
 `read_back` takes the display text of a value and gives a snapshot of a
-separate line, or the reason why the value cannot be reused. `RequestLines`
-converts the lines of a request that has [operands](#operands-of-a-request)
-beside its input, reads its output line and maps the errors in them. The crate
-documentation has an example, which `cargo test` runs.
+separate line, or the reason why the value cannot be reused, and
+`read_back_as` does so for a value of any kind, from the start symbol of that
+kind. `RequestLines` converts the lines of a request that has
+[operands](#operands-of-a-request) beside its input, reads its output line and
+maps the errors in them. The crate documentation has an example, which
+`cargo test` runs.
 Run the library's tests from the repository root with:
 
 ```sh
@@ -86,6 +88,9 @@ numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 | Base of positions | An error names an operand, 0 for the input and $k$ for the $k$-th entry of the table, and a half-open range of bytes of the text of that operand, counted from 0, or no range. It maps back into the line of that operand by the rules of [error ranges](#error-ranges). An error line that names no operand has its range in the text of the input; without a range the error can also be about the request as a whole: an operand that is missing, the variable, or the bytes of all texts together | `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `an_error_about_a_whole_operand_maps_to_its_line` |
 | Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range, or, when the request has no operands, with the range of the whole input. kalyx checks this, not kosmo | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. Nothing else is added, left out or put in another order | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
+| Reading back by kind of value | The text of a value is read back from the start symbol of its kind: `term`, `function-value`, `real-algebraic` and `complex-algebraic` from `Start::Input`, so that a copy can go into a line, and `real-set`, `number-field` and `field-element` from the start symbol of the same name. The other 16 kinds are not read back, also when their text happens to be an expression. The condition and the assumptions of a value are not part of its text | `tests/read_back.rs`: `a_value_is_read_back_from_the_start_symbol_of_its_kind`, `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is`; `read_back::tests::the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only` |
+| Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its parts in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed, and the whole template gets brackets where the text would otherwise read differently, as in `2*(1/3)`. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | Come with the templates, first with fractions and superscripts and then with the other four |
+| Static tables of functions and operations | kalyx has no list of its functions and operations that a program can ask for, so the catalog of kosmo is a table for the locked version. An entry too many or too few fails a test, and every new version is checked against it | Come with the catalog of functions |
 
 kalyx reads more than an expression in some places: an operation can take a
 condition as its input, and the names `true` and `false` are truth values there.
@@ -286,17 +291,23 @@ translated, shows the name of the kind alone, as both do for every other kind.
 
 ## Reading back
 
-A copy of a value can be put back into a line when its kind is read from the
-start symbol `input`: `term`, `function-value`, `real-algebraic` and
-`complex-algebraic`. The kind decides, not the text, so a factorization is
-never put back although its text could be read. Only the text of the value is
-put back: a condition or an assumption of the value does not come along.
-
 The display text of a value is read back by typing it into a new line as one
-insertion. When that line is complete, its snapshot is returned, and a copy
-of it can be inserted into the line you are editing, with brackets where
-fragment insertion adds them. Its linear text is the display text itself, and
-kalyx 0.2.0 reads it as the same value.
+insertion. The line must be complete from the start symbol of the [kind of the
+value](#value-kinds). Its snapshot is then returned, and its linear text is the
+display text itself, which kalyx 0.2.0 reads as the same value. `read_back_as`
+takes the kind and the text; `read_back` takes the text of an expression.
+
+The kind decides, not the text. A copy of a value can be inserted into the line
+you are editing when its kind is read from `input`: `term`, `function-value`,
+`real-algebraic` and `complex-algebraic`. A set, a number field and an element
+of one are read back too, but a copy of one does not go into that line: kalyx
+does not read it as an expression, although the line would take `Iio(0)` as the
+call of a function that it does not know. kalyx 0.2.0 reads a set as the input
+and as an operand of its operations on sets, and a number field as an operand;
+none of its operations reads an element in the form in which it writes one. A
+factorization is never read back although its text could be read as an
+expression. Only the text of the value is read back: a condition or an
+assumption of the value does not come along.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text
@@ -440,14 +451,21 @@ are in `xtask/src/layout/tests.rs`.
    `the_answer_vectors_hold_forty_nine_ok_answers`,
    `answers_within_one_insertion_read_back_and_convert_to_the_same_terms`,
    `the_display_text_of_each_value_reads_back`;
-   `read_back::tests::display_text_reads_back_into_a_complete_line`.
+   `read_back::tests::display_text_reads_back_into_a_complete_line`. Two
+   values of each of the seven kinds that are read back give their display
+   text again from the start symbol of the kind, and one of each of the other
+   16 is not read back. Tests: `tests/read_back.rs`:
+   `a_value_is_read_back_from_the_start_symbol_of_its_kind`,
+   `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is`,
+   `the_values_are_two_of_each_kind_that_is_read_back_and_one_of_each_other`.
 10. A value that does not read back into a complete line is not reusable,
     with the reason, and nothing is inserted. Tests: `tests/read_back.rs`:
     `answers_longer_than_one_insertion_are_not_reusable`,
     `a_value_nested_deeper_than_a_line_is_not_reusable`;
     `read_back::tests::text_longer_than_one_insertion_is_not_reusable`,
     `read_back::tests::text_that_the_editing_structure_rejects_is_not_reusable`,
-    `read_back::tests::text_that_is_not_a_complete_line_is_not_reusable`.
+    `read_back::tests::text_that_is_not_a_complete_line_is_not_reusable`,
+    `read_back::tests::the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only`.
 11. No crate other than `kosmo-math-kalyx`, and not `xtask`, declares kalyx.
     Tests: `xtask/src/layout/tests.rs`:
     `rejects_kalyx_in_the_dev_dependencies_of_the_math_model`,

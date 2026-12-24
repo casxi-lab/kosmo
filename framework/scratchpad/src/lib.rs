@@ -19,6 +19,8 @@
 //!    from. It changes nothing; an incomplete or invalid line gives its holes
 //!    or its invalid part instead, and a variable longer than
 //!    [`MAX_VARIABLE_BYTES`] is not submitted.
+//!    [`Scratchpad::prepare_with_operands`] does the same for a request that
+//!    has operands beside the current line.
 //! 2. Once the job layer has answered, [`Scratchpad::accept`] takes the
 //!    pending value with the answer. An accepted submission becomes the
 //!    latest one and appends an [`Entry`] to the history, keyed by its job
@@ -97,10 +99,11 @@ pub use scratchpad::Scratchpad;
 /// history holds this many evicts the oldest entry first.
 ///
 /// There is no separate bound on the bytes of the history, because each
-/// entry is bounded already: its input holds at most 4,096 items, its
-/// variable at most [`MAX_VARIABLE_BYTES`] bytes, and the output line of its
-/// result at most the larger of 65,536 bytes and the `max_output_bytes` of
-/// its job's limits, which is 65,536 by default.
+/// entry is bounded already: its input and each of its operands hold at most
+/// 4,096 items, its variable at most [`MAX_VARIABLE_BYTES`] bytes, and the
+/// output line of its result at most the larger of 65,536 bytes and the
+/// `max_output_bytes` of its job's limits, which is 65,536 by default. How
+/// many operands there are is up to whoever submits.
 pub const MAX_HISTORY_ENTRIES: usize = 32;
 
 /// The most bytes of the variable of a submission. Preparing a complete

@@ -5,22 +5,23 @@
 use core::fmt;
 
 use kosmo_jobs::{JobId, Operation, StopReason, Terminal, TerminalState};
-use kosmo_math_kalyx::{NotConverted, read_output_line};
+use kosmo_math_kalyx::{LineNotConverted, NotConverted, RequestLines};
 use kosmo_math_model::Snapshot;
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::version::{Judgement, Versions};
 
-/// A submission that the job layer has not answered yet: the snapshot of
-/// the line that it was converted from, its three versions, its operation
-/// and its variable, from [`Scratchpad::prepare`](crate::Scratchpad::prepare).
+/// A submission that the job layer has not answered yet: the snapshots of
+/// the lines that it was converted from, its three versions, its operation
+/// and its variable, from [`Scratchpad::prepare`](crate::Scratchpad::prepare)
+/// or [`Scratchpad::prepare_with_operands`](crate::Scratchpad::prepare_with_operands).
 ///
 /// The Scratchpad keeps no pending submissions; whoever submits keeps this
 /// value until the job layer answers and hands it to
 /// [`Scratchpad::accept`](crate::Scratchpad::accept) with the answer. Only
-/// `prepare` builds one.
+/// these two build one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
-    input: Snapshot,
+    lines: RequestLines,
     versions: Versions,
     operation: Operation,
     variable: String,
@@ -28,13 +29,13 @@ pub struct Pending {
 
 impl Pending {
     pub(crate) fn new(
-        input: Snapshot,
+        lines: RequestLines,
         versions: Versions,
         operation: Operation,
         variable: &str,
     ) -> Pending {
         Pending {
-            input,
+            lines,
             versions,
             operation,
             variable: variable.to_string(),
@@ -43,7 +44,12 @@ impl Pending {
 
     /// The snapshot of the line that the submission was converted from.
     pub const fn input(&self) -> &Snapshot {
-        &self.input
+        self.lines.input()
+    }
+
+    /// That line with the lines of the operands beside it.
+    pub const fn lines(&self) -> &RequestLines {
+        &self.lines
     }
 
     /// The versions of the submission: the source version of its snapshot
@@ -65,16 +71,16 @@ impl Pending {
 }
 
 /// One entry of the history: an accepted submission, found by its job
-/// identity, with the snapshot and the versions it was prepared from, and
+/// identity, with the snapshots and the versions it was prepared from, and
 /// the outcome of its job once it was delivered.
 ///
 /// An entry is a snapshot of its own: editing the current line, reusing the
-/// entry and later results change none of its input, versions, operation
-/// and variable, and its outcome is written once.
+/// entry and later results change none of its input, operands, versions,
+/// operation and variable, and its outcome is written once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     id: JobId,
-    input: Snapshot,
+    lines: RequestLines,
     versions: Versions,
     operation: Operation,
     variable: String,
@@ -85,7 +91,7 @@ impl Entry {
     pub(crate) fn new(id: JobId, pending: Pending) -> Entry {
         Entry {
             id,
-            input: pending.input,
+            lines: pending.lines,
             versions: pending.versions,
             operation: pending.operation,
             variable: pending.variable,
@@ -100,7 +106,12 @@ impl Entry {
 
     /// The snapshot of the line that was submitted.
     pub const fn input(&self) -> &Snapshot {
-        &self.input
+        self.lines.input()
+    }
+
+    /// That line with the lines of the operands that were submitted with it.
+    pub const fn lines(&self) -> &RequestLines {
+        &self.lines
     }
 
     /// The versions of the submission.
@@ -130,7 +141,7 @@ impl Entry {
         if self.outcome.is_some() {
             return false;
         }
-        self.outcome = Some(Outcome::read(terminal, &self.input, self.versions));
+        self.outcome = Some(Outcome::read(terminal, &self.lines, self.versions));
         true
     }
 }
@@ -149,8 +160,8 @@ pub struct Outcome {
 impl Outcome {
     /// The outcome of `terminal`. A job of the Scratchpad has one request,
     /// so its terminal record delivers at most one line, which is read
-    /// against the snapshot and the versions of the submission.
-    fn read(terminal: &Terminal, input: &Snapshot, versions: Versions) -> Outcome {
+    /// against the snapshots and the versions of the submission.
+    fn read(terminal: &Terminal, lines: &RequestLines, versions: Versions) -> Outcome {
         let record = terminal.record();
         Outcome {
             state: record.state(),
@@ -159,7 +170,7 @@ impl Outcome {
             item: record
                 .lines()
                 .first()
-                .map(|line| read_output_line(line, versions, input)),
+                .map(|line| lines.read_output_line(line, versions)),
         }
     }
 
@@ -179,10 +190,10 @@ impl Outcome {
     }
 
     /// The display item of the job's output line: a value, a state, an
-    /// error placed in the submitted snapshot, or a line that could not be
-    /// read. `None` for a job that ended without a line, such as a
-    /// cancelled one, one that failed with an internal error, or one whose
-    /// deadline passed before its request ran.
+    /// error placed in the submitted line that it is about, the input or an
+    /// operand, or a line that could not be read. `None` for a job that ended
+    /// without a line, such as a cancelled one, one that failed with an
+    /// internal error, or one whose deadline passed before its request ran.
     pub const fn item(&self) -> Option<&DisplayItem> {
         self.item.as_ref()
     }
@@ -229,6 +240,8 @@ pub enum NotPrepared {
     /// The line is not converted: it is empty or incomplete, with its holes,
     /// or invalid, with its first invalid part.
     NotConverted(NotConverted),
+    /// The line converts, but the line of an operand beside it does not.
+    Operand(LineNotConverted),
 }
 
 impl fmt::Display for NotPrepared {
@@ -240,6 +253,7 @@ impl fmt::Display for NotPrepared {
                 crate::MAX_VARIABLE_BYTES
             ),
             NotPrepared::NotConverted(reason) => write!(f, "{reason}"),
+            NotPrepared::Operand(line) => write!(f, "{line}"),
         }
     }
 }
