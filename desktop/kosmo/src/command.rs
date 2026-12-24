@@ -6,8 +6,9 @@ use kosmo_sdk::kosmo_jobs::Operation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command<'a> {
     /// Submit `expression` with `operation` and `variable`: a line that does
-    /// not start with `:` is an expression to evaluate with an empty
-    /// variable, and `:expand` and `:diff` name their variable.
+    /// not start with `:` is an expression to evaluate, and a command word
+    /// names any other operation. `:expand`, `:diff`, `:roots` and `:factor`
+    /// name their variable; for the others it is empty.
     Submit {
         /// The operation of the request.
         operation: Operation,
@@ -31,10 +32,11 @@ pub(crate) enum Command<'a> {
 /// A line that starts with `:` is a command, and any other line, an empty
 /// one included, is an expression: `:` is outside the character set and in
 /// no expression of kalyx, so the two never mix. The command word runs to the
-/// first space or the end of the line. `:expand` and `:diff` take a
-/// variable and an expression, each after exactly one space: the variable is
-/// a run of bytes from 0x21 to 0x7E, passed on as it is for kalyx to judge,
-/// and the expression is all the bytes after it, spaces included.
+/// first space or the end of the line. `:expand`, `:diff`, `:roots` and
+/// `:factor` take a variable and an expression, each after exactly one space:
+/// the variable is a run of bytes from 0x21 to 0x7E, passed on as it is for
+/// kalyx to judge, and the expression is all the bytes after it, spaces
+/// included. `:fexpr` takes only an expression, after exactly one space.
 /// `:history` and `:quit` take nothing, not even a space.
 pub(crate) fn parse(line: &[u8]) -> Command<'_> {
     let Some(command) = line.strip_prefix(b":") else {
@@ -54,9 +56,17 @@ pub(crate) fn parse(line: &[u8]) -> Command<'_> {
         (b"history" | b"quit", Some(_)) => return Command::Malformed,
         (b"expand", _) => Operation::Expand,
         (b"diff", _) => Operation::Diff,
+        (b"roots", _) => Operation::Roots,
+        (b"factor", _) => Operation::Factor,
+        (b"fexpr", _) => Operation::Fexpr,
         _ => return Command::Unknown,
     };
-    match fields.and_then(variable_and_expression) {
+    let fields = if operation.reads_variable() {
+        fields.and_then(variable_and_expression)
+    } else {
+        fields.map(|expression| ("", expression))
+    };
+    match fields {
         Some((variable, expression)) => Command::Submit {
             operation,
             variable,
@@ -66,7 +76,8 @@ pub(crate) fn parse(line: &[u8]) -> Command<'_> {
     }
 }
 
-/// The variable and the expression of the fields of `:expand` or `:diff`.
+/// The variable and the expression of the fields of an operation that reads a
+/// variable.
 fn variable_and_expression(fields: &[u8]) -> Option<(&str, &[u8])> {
     let at = fields.iter().position(|&byte| byte == b' ')?;
     let (variable, expression) = (&fields[..at], &fields[at + 1..]);
@@ -100,6 +111,18 @@ mod tests {
             parse(b":diff y 2*y^3"),
             submit(Operation::Diff, "y", b"2*y^3")
         );
+        assert_eq!(
+            parse(b":roots x x^2-2"),
+            submit(Operation::Roots, "x", b"x^2-2")
+        );
+        assert_eq!(
+            parse(b":factor t t^2-1"),
+            submit(Operation::Factor, "t", b"t^2-1")
+        );
+        assert_eq!(
+            parse(b":fexpr log(x)"),
+            submit(Operation::Fexpr, "", b"log(x)")
+        );
         assert_eq!(parse(b":history"), Command::History);
         assert_eq!(parse(b":quit"), Command::Quit);
     }
@@ -124,6 +147,12 @@ mod tests {
             "kalyx judges the variable"
         );
         assert_eq!(parse(b":diff 2 x"), submit(Operation::Diff, "2", b"x"));
+        // Without a variable, everything after the first space is the
+        // expression.
+        for expression in [&b""[..], b" log(x)", b"x log(x)"] {
+            let line = [b":fexpr ", expression].concat();
+            assert_eq!(parse(&line), submit(Operation::Fexpr, "", expression));
+        }
     }
 
     #[test]
@@ -133,6 +162,8 @@ mod tests {
             b": quit",
             b":dif x x^2",
             b":eval 1",
+            b":root x x",
+            b":rootsx x",
             b":QUIT",
             b"::",
         ] {
@@ -151,6 +182,9 @@ mod tests {
             b":diff \xce\xb1 x^2",
             b":diff \x1bx x^2",
             b":diff x\x7f x^2",
+            b":roots x^2-2",
+            b":factor  x x",
+            b":fexpr",
             b":history 1",
             b":history ",
             b":quit now",

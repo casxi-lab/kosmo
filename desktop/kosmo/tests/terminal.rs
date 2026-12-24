@@ -155,6 +155,38 @@ fn diff_differentiates_in_the_variable_it_names() {
 }
 
 #[test]
+fn roots_factor_and_fexpr_submit_their_expressions() {
+    let ran = run_on(b":roots x x^2-2\n:factor t t^2-1\n:fexpr log(x)\n:history\n").unwrap();
+    let results = [
+        "roots (source 5, settings 0): root(-2 + x^2, (-2, -1)); multiplicity: 1; \
+         root(-2 + x^2, (1, 2)); multiplicity: 1",
+        "factorization (source 11, settings 0): (-1 + t)*(1 + t)",
+        "function-value (source 18, settings 0): log(x)",
+    ];
+    let condition = "condition (source 18, settings 0): x != 0";
+    assert_eq!(
+        ran.output().lines().collect::<Vec<_>>(),
+        [
+            results[0],
+            results[1],
+            results[2],
+            condition,
+            &format!("job 1: :roots x x^2-2 => {}", results[0]),
+            &format!("job 2: :factor t t^2-1 => {}", results[1]),
+            &format!("job 3: :fexpr log(x) => {}", results[2]),
+            &format!("job 3: {condition}"),
+        ]
+    );
+    assert_done(&ran);
+    let [roots, factor, fexpr] = ran.pad.history() else {
+        panic!("not three entries: {:?}", ran.pad.history());
+    };
+    assert_entry(roots, Operation::Roots, "x", "x^2-2");
+    assert_entry(factor, Operation::Factor, "t", "t^2-1");
+    assert_entry(fexpr, Operation::Fexpr, "", "log(x)");
+}
+
+#[test]
 fn history_lists_each_entry_with_its_line_and_result() {
     let ran = run_on(b"1/3+1/6\n:diff x x^2\n:history\n").unwrap();
     assert_eq!(

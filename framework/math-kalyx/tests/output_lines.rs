@@ -344,6 +344,13 @@ fn an_error_inside_a_request_says_where_it_is() -> Checked {
             TextPlace::Operand(Some(0..1)),
             " at bytes 0..1",
         ),
+        // kalyx writes an empty span where a text ends too early.
+        (
+            "2..2",
+            "1",
+            TextPlace::Operand(Some(2..2)),
+            " at bytes 2..2",
+        ),
         (
             "7..9",
             "2>ineq#0",

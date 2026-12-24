@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 51
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 55
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -55,6 +55,10 @@ shows](../math/formula-conversion.md#what-a-result-shows) describes:
 | `CmdSwitchOperation` | `cmd.switch_operation` | — | `Switch Operation` | `Operation wechseln` |
 | `CmdClearLine` | `cmd.clear_line` | — | `Clear Line` | `Zeile leeren` |
 | `CmdDifferentiateX` | `cmd.differentiate_x` | — | `Differentiate x` | `Nach x ableiten` |
+| `CmdRootsX` | `cmd.roots_x` | — | `Find Roots in x` | `Nullstellen in x finden` |
+| `CmdFactorX` | `cmd.factor_x` | — | `Factor in x` | `In x faktorisieren` |
+| `CmdExpandX` | `cmd.expand_x` | — | `Expand in x` | `In x ausmultiplizieren` |
+| `CmdShowCondition` | `cmd.show_condition` | — | `Show Condition` | `Bedingung anzeigen` |
 | `CmdScrollUp` | `cmd.scroll_up` | — | `Scroll Up` | `Nach oben scrollen` |
 | `CmdScrollDown` | `cmd.scroll_down` | — | `Scroll Down` | `Nach unten scrollen` |
 | `CmdPageUp` | `cmd.page_up` | — | `Page Up` | `Seite nach oben` |
@@ -123,7 +127,7 @@ shows](../math/formula-conversion.md#what-a-result-shows) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-51 pseudo-localized messages inside a `640 × 360` viewport across all four font
+55 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -157,12 +161,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `1,938` bytes |
-| `framework/ui/assets/l10n/de.msg` | `2,139` bytes |
+| `framework/ui/assets/l10n/en.msg` | `2,058` bytes |
+| `framework/ui/assets/l10n/de.msg` | `2,289` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `4,092` bytes |
+| Architecture-independent raw asset + string payload | `4,362` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `4,284` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `4,554` bytes |
 
 ## Requirements
 
@@ -170,7 +174,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 51 messages (including cardinal plural counts `0`,
+   other, and format all 55 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -184,9 +188,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 51 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 55 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 51 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 55 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

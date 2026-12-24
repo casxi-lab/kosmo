@@ -1,5 +1,6 @@
-//! Jobs of several requests that the kalyx runner executes on the job
-//! layer's host stub: the requests run in order, each with its own copy of
+//! The requests of a job that the kalyx runner executes on the job layer's
+//! host stub: each operation writes the line of its result. Several requests of
+//! a job run in order, each with its own copy of
 //! the job's limits; a fault does not stop the job, and a deadline seen
 //! between two requests keeps the line of the request that ran. A request
 //! with operands gives kalyx all of them, and their texts count together
@@ -48,6 +49,65 @@ fn each_request_of_a_job_gets_its_own_copy_of_the_limits() -> Checked {
     let finished = jobs.finished(id)?;
     assert_eq!(finished.requests().len(), 2);
     assert_eq!(finished.stop(), None);
+    Ok(())
+}
+
+#[test]
+fn each_operation_writes_the_line_of_its_result() -> Checked {
+    let mut jobs = KalyxJobs::new()?;
+    let session = jobs.layer.open_session()?;
+    for (operation, variable, input, rest) in [
+        (Operation::Eval, "", "1/3+1/6", "value\t1\t0\t0\t1/2"),
+        (
+            Operation::Expand,
+            "x",
+            "(x+1)^2",
+            "value\t1\t0\t0\t1 + 2*x + x^2",
+        ),
+        (Operation::Diff, "x", "x^3", "value\t1\t0\t0\t3*x^2"),
+        (
+            Operation::Roots,
+            "x",
+            "x^2-2",
+            "answer\t1\t0\t0\troots\troot(-2 + x^2, (-2, -1)); multiplicity: 1; \
+             root(-2 + x^2, (1, 2)); multiplicity: 1\t-\t-",
+        ),
+        (
+            Operation::Factor,
+            "x",
+            "x^2-1",
+            "answer\t1\t0\t0\tfactorization\t(-1 + x)*(1 + x)\t-\t-",
+        ),
+        (
+            Operation::Fexpr,
+            "",
+            "log(x)",
+            "answer\t1\t0\t0\tfunction-value\tlog(x)\tx != 0\t-",
+        ),
+    ] {
+        let line = typed(input)?;
+        // An operation that does not read the variable writes the same line
+        // for every one.
+        let variables = if operation.reads_variable() {
+            vec![variable]
+        } else {
+            vec![variable, "x", "2"]
+        };
+        for variable in variables {
+            let request = Request::new(operation, variable, line.text.as_str());
+            let id = jobs
+                .layer
+                .submit(Submission::new(session, line.versions, request))?;
+            let terminal = jobs.layer.wait(id).ok_or("no terminal state")?;
+            assert_eq!(terminal.record().state(), TerminalState::Completed);
+            assert_eq!(
+                terminal.record().lines(),
+                &[format!("{rest}\n").into_bytes()],
+                "{} {variable}",
+                operation.name()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -233,22 +293,25 @@ fn kalyx_reports_operands_that_do_not_fit_the_operation() -> Checked {
 fn an_operation_reads_its_variable_where_kalyx_does() -> Checked {
     use OperandRole::{Binding, Point};
     let mut jobs = KalyxJobs::new()?;
-    let cases: [(Operation, &[(OperandRole, &str)]); 6] = [
+    let cases: [(Operation, &[(OperandRole, &str)]); 9] = [
         (Operation::Eval, &[]),
         (Operation::Expand, &[]),
         (Operation::Diff, &[]),
         (Operation::Simplify, &[]),
         (Operation::Subs, &[(Binding, "x = 1")]),
         (Operation::At, &[(Point, "1")]),
+        (Operation::Roots, &[]),
+        (Operation::Factor, &[]),
+        (Operation::Fexpr, &[]),
     ];
     for (operation, operands) in cases {
         // No variable has this name, so whoever reads it reports it.
         let lines = lines("2", operands)?;
         let line = jobs.line_of(lines.request(operation, "!")?, lines.input())?;
-        let start = if operation.reads_variable() {
-            "error\t1\t0\t0\tSyntax\t-\t"
-        } else {
-            "value\t1\t0\t0\t2"
+        let start = match operation {
+            _ if operation.reads_variable() => "error\t1\t0\t0\tSyntax\t-\t",
+            Operation::Fexpr => "answer\t1\t0\t0\tfunction-value\t2\t",
+            _ => "value\t1\t0\t0\t2",
         };
         assert!(line.starts_with(start), "{operation:?}: {line}");
     }

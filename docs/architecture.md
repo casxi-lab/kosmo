@@ -938,13 +938,24 @@ not know formulas; `kosmo-math-controls` connects the two.
   tables are made of `Row`, stretchy `Operator` and `Table`. A result that the
   parser cannot read is one `Text`.
 - Every node has exactly one `Origin`: a template identity, or a block with an
-  item range. A node without a source has `Origin::Frame`. When one template is
-  drawn as several nodes, the outermost has the source and the parts it adds
-  are `Frame`: the bars of an absolute value, the `{`, the `Table`, the word
-  `otherwise` and presentation brackets. The `Row` that brackets a base has the
-  item range of the base in its block, and the fraction inside it keeps the
-  template identity. `boxes_of(Frame)` is empty, and at a `Frame` part
-  `origin_at` gives the nearest enclosing node with a source.
+  item range. A node without a source has `Origin::Frame`. No two nodes of a
+  tree have the same source, except holes at the same place, and a `Row`
+  together with the one node in it that is no hole: when only `-` is typed, the
+  row of the block and the sign are both the item 0, and the source names the
+  row. When one template is drawn as several nodes, the outermost has the
+  source and the parts it adds are `Frame`: the bars of an absolute value, the
+  `{`, the `Table`, the word `otherwise` and presentation brackets. The `Row`
+  that brackets a base has the item range of the base in its block, and the
+  fraction inside it keeps the template identity; in a tree made from text,
+  where both would have the range, the `Row` has it and the node inside is
+  `Frame`. `boxes_of(Frame)` is empty, and at a `Frame` part `origin_at` gives
+  the nearest enclosing node with a source.
+- In a tree made from an editing structure, the nodes of the `Row` of a block
+  cover all its items end to end. A tree made from text has no node for a
+  character that is not drawn, such as the `/` of a fraction or the name
+  `and`; it belongs to the innermost node whose source holds it.
+- Typed spaces are a `Text` node that is not drawn and has no width, and the
+  spacing rules look past it.
 - A node that merges several sources takes their smallest common enclosing
   origin. For a result the block is its [display
   block](#display-block-of-a-result). Version annotations and badges have no
@@ -1507,14 +1518,15 @@ job at a time in the order it receives them.
   reports), the runner port and their types are in `kosmo-jobs`, with no kalyx,
   krepi or thread types.
 - A request, provisionally `JobRequest`, is `#[non_exhaustive]` and built with
-  a constructor. It holds the job identity, the session, the operation (an
-  `#[non_exhaustive]` enum that begins with Eval, Expand and Diff), the
-  variable, which some operations read, the linear text, the ordered
-  [operands](#requests-groups-and-sessions) of the operations that take some,
-  `Versions { source, context, settings }` from `kosmo-math-model`, nine-field
-  limits, and the job deadline. The limits default to kosmo's own: `max_work`
-  1,000,000, and the other eight as in kalyx 0.2.0's `Limits::new()`. The
-  cancel flag is not in it; the work item carries the handle.
+  a constructor. It holds the job identity, the session, the
+  [operation](features/framework/job-layer.md#protocol-stub-fields) (an
+  `#[non_exhaustive]` enum), the variable, which some operations read, the
+  linear text, the ordered [operands](#requests-groups-and-sessions) of the
+  operations that take some, `Versions { source, context, settings }` from
+  `kosmo-math-model`, nine-field limits, and the job deadline. The limits
+  default to kosmo's own: `max_work` 1,000,000, and the other eight as in kalyx
+  0.2.0's `Limits::new()`. The cancel flag is not in it; the work item carries
+  the handle.
 - Reports are `Started(id)` and `Finished(id, request reports, stop)`. The stop
   is the one the backend saw: a cancellation or a passed deadline between
   requests, a forced stop or an exhausted CPU budget within a request, which
@@ -1536,7 +1548,7 @@ job at a time in the order it receives them.
 
 | kalyx `Request` field | Filled from |
 | --- | --- |
-| `operation` | The operation by kalyx's name: `eval`, `expand` or `diff`, and later operations as they are added; no other name can be submitted. `restore` is carried out by the runner and never becomes a kalyx request |
+| `operation` | The operation by kalyx's name, such as `eval` or `roots`: one of those that the job layer names, to which later operations are added; no other name can be submitted. `restore` is carried out by the runner and never becomes a kalyx request |
 | `variable` | `variable`, unchanged; kalyx judges it if the operation reads it |
 | `operands` | The operands, unchanged and in the order of the request; empty for an operation on the input alone |
 | `input` | The linear text, unchanged; mapping ranges back, those of operands included, stays with the submitter |
@@ -1712,7 +1724,7 @@ them, in tests.
 
 | Request outcome | Delivered line | Without `cancel_requested` | After `cancel_requested` | Stops the job |
 | --- | --- | --- | --- | --- |
-| `Ok(Settled::Value)` | `value` | `completed` | `cancelled`, line discarded | No |
+| `Ok(Settled::Value)` | `value` for an expression, `answer` for a value of another kind | `completed` | `cancelled`, line discarded | No |
 | `Ok(Settled::State)` | `state` | `completed` | `cancelled`, line discarded | No |
 | `Err` Fault | `error` or fallback | `failed` | `cancelled`, line discarded | No |
 | `Err` ResourceLimit | `error` or fallback | `failed` | `cancelled`, line discarded | No |
@@ -6014,6 +6026,7 @@ A component is a unit with its own role, contract and level.
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
+| Presentation tree (node kinds, origins, linear text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with a bounded exhaustive enumeration of the linear text of small formulas; numbered requirements, and the trees made from formulas and from results, `planned` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |
@@ -6032,7 +6045,7 @@ A component is a unit with its own role, contract and level.
 | Test support (script runner with checkpoint records, clock control, call probes, digests of pixels and data files) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
 | Basic controls (20 controls including buttons, separators, group boxes, progress indicators, grids, flex, fixed-height boxes, menus, 1-level submenus, menu rows, modal dialogs, single-line `TextInput`, and `CommandPalette` / `PaletteList` / `PaletteOption`) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 40 goldens, accessibility, appearance, menu/dialog, text-input/command-palette, and responsive matrix tests in `framework/controls/tests/`, optional `call-probes` (9 probes), and zero-literal static check in `xtask/src/layout/tokens.rs` |
 | Math controls (one-line formula editing, result view) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-controls/src/` and `framework/math-controls/tests/`, and the static check of literals in `xtask/src/layout/tokens.rs` |
-| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
+| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/structured_results.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
 | Display protocol v0 (provisional) codec and conformance suite | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |

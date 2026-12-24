@@ -37,7 +37,8 @@ use crate::part::Part;
 use crate::port::Jobs;
 use crate::{
     BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, OP_DIFF, OP_EVAL,
-    PROGRESS_NAME, RESULT_NAME, REUSE_INPUT, REUSE_RESULT, SWITCH_OPERATION,
+    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_ROOTS, PROGRESS_NAME, RESULT_NAME, REUSE_INPUT,
+    REUSE_RESULT, SWITCH_OPERATION,
 };
 
 /// Maximum queued relative scroll steps forwarded to the history [`ScrollView`].
@@ -51,31 +52,93 @@ pub enum Operation {
     Eval,
     /// Differentiate the line with respect to `x`.
     DiffX,
+    /// Find the real roots of the line as a polynomial in `x`.
+    RootsX,
+    /// Factor the line as a polynomial in `x`.
+    FactorX,
+    /// Expand the line as a polynomial in `x`.
+    ExpandX,
+    /// Read the line as a function, and give the condition under which the
+    /// result equals it.
+    Fexpr,
 }
 
 impl Operation {
-    /// The other operation, which `Ctrl+D` switches to.
+    /// Every operation, in the order of the menus.
+    pub const ALL: [Operation; 6] = [
+        Operation::Eval,
+        Operation::DiffX,
+        Operation::RootsX,
+        Operation::FactorX,
+        Operation::ExpandX,
+        Operation::Fexpr,
+    ];
+
+    /// The operation that `Ctrl+D` switches to: from evaluating to
+    /// differentiating with respect to `x`, and from any other back to
+    /// evaluating.
     pub const fn switched(self) -> Operation {
         match self {
             Operation::Eval => Operation::DiffX,
-            Operation::DiffX => Operation::Eval,
+            _ => Operation::Eval,
         }
     }
 
-    /// The operation as the view model record writes it: `eval` or
-    /// `diff x`.
+    /// The operation as the view model record writes it, such as `eval` or
+    /// `diff x`: its name in the job layer and the variable that it reads.
     pub const fn name(self) -> &'static str {
         match self {
             Operation::Eval => "eval",
             Operation::DiffX => "diff x",
+            Operation::RootsX => "roots x",
+            Operation::FactorX => "factor x",
+            Operation::ExpandX => "expand x",
+            Operation::Fexpr => "fexpr",
         }
     }
 
     /// The operation of the job layer and the variable of the request.
     const fn request(self) -> (kosmo_sdk::kosmo_jobs::Operation, &'static str) {
+        use kosmo_sdk::kosmo_jobs::Operation as Job;
         match self {
-            Operation::Eval => (kosmo_sdk::kosmo_jobs::Operation::Eval, ""),
-            Operation::DiffX => (kosmo_sdk::kosmo_jobs::Operation::Diff, "x"),
+            Operation::Eval => (Job::Eval, ""),
+            Operation::DiffX => (Job::Diff, "x"),
+            Operation::RootsX => (Job::Roots, "x"),
+            Operation::FactorX => (Job::Factor, "x"),
+            Operation::ExpandX => (Job::Expand, "x"),
+            Operation::Fexpr => (Job::Fexpr, ""),
+        }
+    }
+
+    /// The command that selects the operation.
+    pub const fn command(self) -> CommandId {
+        match self {
+            Operation::Eval => OP_EVAL,
+            Operation::DiffX => OP_DIFF,
+            Operation::RootsX => OP_ROOTS,
+            Operation::FactorX => OP_FACTOR,
+            Operation::ExpandX => OP_EXPAND,
+            Operation::Fexpr => OP_FEXPR,
+        }
+    }
+
+    /// The operation that the command `id` selects.
+    fn selected_by(id: CommandId) -> Option<Operation> {
+        Operation::ALL
+            .into_iter()
+            .find(|operation| operation.command() == id)
+    }
+
+    /// The message that names the operation in the menus and the palette, with
+    /// its English text.
+    const fn label(self) -> (MessageId, &'static str) {
+        match self {
+            Operation::Eval => (MessageId::CmdEvaluate, "Evaluate"),
+            Operation::DiffX => (MessageId::CmdDifferentiateX, "Differentiate x"),
+            Operation::RootsX => (MessageId::CmdRootsX, "Find Roots in x"),
+            Operation::FactorX => (MessageId::CmdFactorX, "Factor in x"),
+            Operation::ExpandX => (MessageId::CmdExpandX, "Expand in x"),
+            Operation::Fexpr => (MessageId::CmdShowCondition, "Show Condition"),
         }
     }
 }
@@ -86,7 +149,7 @@ impl Operation {
 pub enum Action {
     /// An editing operation of the input line.
     Edit(Edit),
-    /// `Ctrl+D`: switch the operation.
+    /// `Ctrl+D`: [switch](Operation::switched) the operation.
     SwitchOperation,
     /// Execute: submit the line with the operation.
     Execute,
@@ -124,7 +187,7 @@ pub enum Action {
     DialogActivate,
     /// Clear the current input line.
     ClearLine,
-    /// Explicitly select `Operation::Eval` or `Operation::DiffX`.
+    /// Select an operation.
     SelectOperation(Operation),
     /// Toggle between standard and high-contrast appearance tokens.
     ToggleHighContrast,
@@ -242,7 +305,7 @@ enum Blocked {
     NothingToRedo,
     /// The line holds no item.
     LineEmpty,
-    /// The line has a hole or is not an expression.
+    /// The line has a hole or an invalid part, so it has no text to submit.
     LineIncomplete,
 }
 
@@ -306,6 +369,7 @@ pub struct ActiveMenu {
     profile: KeyMapProfile,
     viewport_height: u32,
     reveal: Reveal<(Option<usize>, bool, u32, Appearance)>,
+    submenu_reveal: Reveal<(Option<usize>, Option<usize>, u32, Appearance)>,
 }
 
 impl ActiveMenu {
@@ -315,6 +379,21 @@ impl ActiveMenu {
         (
             self.open.selected_root(),
             self.open.open_submenu().is_some(),
+            self.viewport_height,
+            appearance,
+        )
+    }
+
+    /// The open submenu with its highlighted row, the height of the viewport,
+    /// and the appearance.
+    fn submenu_place(
+        &self,
+        appearance: Appearance,
+    ) -> (Option<usize>, Option<usize>, u32, Appearance) {
+        let open = self.open.open_submenu();
+        (
+            open.map(|(submenu, _)| submenu),
+            open.and_then(|(_, row)| row),
             self.viewport_height,
             appearance,
         )
@@ -761,6 +840,31 @@ impl<B: JobBackend> Calculator<B> {
         offset.is_some()
     }
 
+    /// The highlighted row of the open submenu, until the driver has compared it
+    /// with the layout.
+    pub(crate) fn submenu_row_to_compare(&self) -> Option<usize> {
+        let menu = self.active_menu.as_ref()?;
+        let (_, row) = menu.open.open_submenu()?;
+        if menu
+            .submenu_reveal
+            .is_due(&menu.submenu_place(self.appearance))
+        {
+            row
+        } else {
+            None
+        }
+    }
+
+    /// Keeps the offset that shows the whole of that row, or `None` when the
+    /// layout shows it already. Returns `true` if the submenu has to scroll.
+    pub(crate) fn submenu_row_compared(&mut self, offset: Option<Fx>) -> bool {
+        let Some(menu) = self.active_menu.as_mut() else {
+            return false;
+        };
+        menu.submenu_reveal.compared = Some((menu.submenu_place(self.appearance), offset));
+        offset.is_some()
+    }
+
     /// The highlighted option of the command palette, until the driver has
     /// compared it with the layout.
     pub(crate) fn palette_row_to_compare(&self) -> Option<usize> {
@@ -943,6 +1047,7 @@ impl<B: JobBackend> Calculator<B> {
             profile,
             viewport_height: crate::DEFAULT_POPUP_SIZE.1,
             reveal: Reveal::new(),
+            submenu_reveal: Reveal::new(),
         });
     }
 
@@ -1541,7 +1646,7 @@ impl<B: JobBackend> Calculator<B> {
                 None => state,
             }
         };
-        vec![
+        let mut states = vec![
             state(EVALUATE_SELECTION, text(MessageId::CmdEvaluate, "Evaluate")),
             state(CANCEL_JOB, text(MessageId::CmdCancel, "Cancel")),
             state(UNDO, text(MessageId::CmdUndo, "Undo")),
@@ -1558,13 +1663,6 @@ impl<B: JobBackend> Calculator<B> {
                 text(MessageId::CmdSwitchOperation, "Switch Operation"),
             ),
             state(CLEAR_LINE, text(MessageId::CmdClearLine, "Clear Line")),
-            state(OP_EVAL, text(MessageId::CmdEvaluate, "Evaluate"))
-                .checked(self.operation == Operation::Eval),
-            state(
-                OP_DIFF,
-                text(MessageId::CmdDifferentiateX, "Differentiate x"),
-            )
-            .checked(self.operation == Operation::DiffX),
             state(SCROLL_UP, text(MessageId::CmdScrollUp, "Scroll Up")),
             state(SCROLL_DOWN, text(MessageId::CmdScrollDown, "Scroll Down")),
             state(SCROLL_PAGE_UP, text(MessageId::CmdPageUp, "Page Up")),
@@ -1578,7 +1676,12 @@ impl<B: JobBackend> Calculator<B> {
                 CYCLE_FONT_TIER,
                 text(MessageId::CmdCycleFontTier, "Next Font Size"),
             ),
-        ]
+        ];
+        states.extend(Operation::ALL.map(|operation| {
+            let (message, english) = operation.label();
+            state(operation.command(), text(message, english)).checked(self.operation == operation)
+        }));
+        states
     }
 
     /// Returns the command-palette entries of the calculator for `profile`,
@@ -1592,19 +1695,18 @@ impl<B: JobBackend> Calculator<B> {
         self.command_states(profile)
             .into_iter()
             .filter(|st| {
-                matches!(
-                    st.id,
-                    EVALUATE_SELECTION
-                        | CANCEL_JOB
-                        | UNDO
-                        | REDO
-                        | SWITCH_OPERATION
-                        | CLEAR_LINE
-                        | OP_EVAL
-                        | OP_DIFF
-                        | TOGGLE_HIGH_CONTRAST
-                        | CYCLE_FONT_TIER
-                )
+                Operation::selected_by(st.id).is_some()
+                    || matches!(
+                        st.id,
+                        EVALUATE_SELECTION
+                            | CANCEL_JOB
+                            | UNDO
+                            | REDO
+                            | SWITCH_OPERATION
+                            | CLEAR_LINE
+                            | TOGGLE_HIGH_CONTRAST
+                            | CYCLE_FONT_TIER
+                    )
             })
             .collect()
     }
@@ -1631,11 +1733,7 @@ impl<B: JobBackend> Calculator<B> {
             act(REDO),
             act(OPEN_CONTEXT_MENU),
             MenuItem::Separator,
-            MenuItem::submenu(
-                text(MessageId::MenuOperation, "Operation"),
-                true,
-                vec![act(OP_EVAL), act(OP_DIFF)],
-            ),
+            operation_submenu(text(MessageId::MenuOperation, "Operation"), &states),
             MenuItem::Separator,
             act(SCROLL_UP),
             act(SCROLL_DOWN),
@@ -1658,11 +1756,7 @@ impl<B: JobBackend> Calculator<B> {
             act(REDO),
             act(CLEAR_LINE),
             MenuItem::Separator,
-            MenuItem::submenu(
-                text(MessageId::MenuOperation, "Operation"),
-                true,
-                vec![act(OP_EVAL), act(OP_DIFF)],
-            ),
+            operation_submenu(text(MessageId::MenuOperation, "Operation"), &states),
             MenuItem::Separator,
             act(SCROLL_UP),
             act(SCROLL_DOWN),
@@ -1707,11 +1801,7 @@ impl<B: JobBackend> Calculator<B> {
         let items = vec![
             act(EVALUATE_SELECTION),
             MenuItem::Separator,
-            MenuItem::submenu(
-                text(MessageId::MenuOperation, "Operation"),
-                true,
-                vec![act(OP_EVAL), act(OP_DIFF)],
-            ),
+            operation_submenu(text(MessageId::MenuOperation, "Operation"), &states),
         ];
         titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
@@ -2138,11 +2228,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(CLEAR_LINE, time, out);
             }
             kosmo_ui::Message::Own(Action::SelectOperation(op)) => {
-                let select = match op {
-                    Operation::Eval => OP_EVAL,
-                    Operation::DiffX => OP_DIFF,
-                };
-                self.dispatch_menu_command(select, time, out);
+                self.dispatch_menu_command(op.command(), time, out);
             }
             kosmo_ui::Message::Own(Action::ToggleHighContrast) => {
                 self.dispatch_menu_command(TOGGLE_HIGH_CONTRAST, time, out);
@@ -2254,14 +2340,12 @@ impl<B: JobBackend> App for Calculator<B> {
             DISMISS_OVERLAY => Some(Action::DismissOverlay),
             DIALOG_ACTIVATE => Some(Action::DialogActivate),
             CLEAR_LINE => Some(Action::ClearLine),
-            OP_EVAL => Some(Action::SelectOperation(Operation::Eval)),
-            OP_DIFF => Some(Action::SelectOperation(Operation::DiffX)),
             TOGGLE_HIGH_CONTRAST => Some(Action::ToggleHighContrast),
             CYCLE_FONT_TIER => Some(Action::CycleFontTier),
             COPY => Some(Action::Copy),
             CUT => Some(Action::Cut),
             PASTE => Some(Action::Paste),
-            _ => None,
+            id => Operation::selected_by(id).map(Action::SelectOperation),
         }
     }
 
@@ -2304,12 +2388,6 @@ impl<B: JobBackend> Calculator<B> {
             SWITCH_OPERATION => {
                 self.operation = self.operation.switched();
             }
-            OP_EVAL => {
-                self.operation = Operation::Eval;
-            }
-            OP_DIFF => {
-                self.operation = Operation::DiffX;
-            }
             CLEAR_LINE => {
                 if self.active_dialog.is_none() {
                     self.dialog_open_requested = true;
@@ -2333,7 +2411,11 @@ impl<B: JobBackend> Calculator<B> {
             CYCLE_FONT_TIER => {
                 self.cycle_font_tier();
             }
-            _ => {}
+            id => {
+                if let Some(operation) = Operation::selected_by(id) {
+                    self.operation = operation;
+                }
+            }
         }
     }
 }
@@ -2419,7 +2501,7 @@ impl MenuHeights {
 /// The estimated offset that shows the whole row `selected` in a viewport of
 /// the height `viewport_h`.
 fn menu_scroll_offset(
-    model: &MenuModel,
+    items: &[MenuItem],
     selected: Option<usize>,
     appearance: Appearance,
     viewport_h: u32,
@@ -2429,7 +2511,7 @@ fn menu_scroll_offset(
     };
     let heights = MenuHeights::new(appearance);
     let mut bottom_px = heights.header.saturating_add(heights.footer);
-    for item in model.items().iter().take(sel.saturating_add(1)) {
+    for item in items.iter().take(sel.saturating_add(1)) {
         bottom_px = bottom_px.saturating_add(heights.item(item));
     }
     let offset_px = bottom_px.saturating_sub(viewport_h);
@@ -2445,7 +2527,12 @@ fn build_menu_view(menu: &ActiveMenu, appearance: Appearance, locale: Locale) ->
         .reveal
         .offset(&menu.place(appearance))
         .unwrap_or_else(|| {
-            menu_scroll_offset(model, selected_root, appearance, menu.viewport_height)
+            menu_scroll_offset(
+                model.items(),
+                selected_root,
+                appearance,
+                menu.viewport_height,
+            )
         });
     let name = texts(locale)(MessageId::MenuCalculator, "Calculator menu");
     let mut root_menu = View::new(Key::new(0), Part::Menu(Menu::new(model.title())));
@@ -2485,7 +2572,13 @@ fn build_menu_view(menu: &ActiveMenu, appearance: Appearance, locale: Locale) ->
     if let Some((sub_idx, sub_sel)) = open_sub
         && let Some(MenuItem::Submenu { label, items, .. }) = model.items().get(sub_idx)
     {
-        let mut sub_view = View::new(Key::new(1), Part::Submenu(Submenu::new(label.as_str())));
+        let sub_scroll_y = menu
+            .submenu_reveal
+            .offset(&menu.submenu_place(appearance))
+            .unwrap_or_else(|| {
+                menu_scroll_offset(items, sub_sel, appearance, menu.viewport_height)
+            });
+        let mut sub_view = View::new(Key::new(0), Part::Submenu(Submenu::new(label.as_str())));
         for (idx, item) in items.iter().enumerate() {
             let key = idx as u64;
             let hl = sub_sel == Some(idx);
@@ -2515,7 +2608,13 @@ fn build_menu_view(menu: &ActiveMenu, appearance: Appearance, locale: Locale) ->
             ),
         )
         .child(root_scroll)
-        .child(sub_view.focused())
+        .child(
+            View::new(
+                Key::new(1),
+                Part::MenuScroll(ScrollView::new(Axis::Y, label.as_str()).request(sub_scroll_y)),
+            )
+            .child(sub_view.focused()),
+        )
         .region();
     }
     root_scroll.region()
@@ -2732,6 +2831,14 @@ fn texts(locale: Locale) -> impl Fn(MessageId, &str) -> String {
 /// holds another submenu.
 fn titled_menu(title: String, items: Vec<MenuItem>) -> MenuModel {
     MenuModel::new(title.clone(), items).unwrap_or_else(|_| MenuModel::empty(title))
+}
+
+/// The submenu named `label` that selects the operation, with every operation
+/// in its state of `states`.
+fn operation_submenu(label: String, states: &[CommandState]) -> MenuItem {
+    let select =
+        |operation: Operation| MenuItem::action(take_command_state(states, operation.command()));
+    MenuItem::submenu(label, true, Operation::ALL.map(select).to_vec())
 }
 
 fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {

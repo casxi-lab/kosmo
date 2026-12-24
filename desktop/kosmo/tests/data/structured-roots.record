@@ -1,0 +1,14 @@
+terminal roots (source 5, settings 0): root(-2 + x^2, (-2, -1)); multiplicity: 1; root(-2 + x^2, (1, 2)); multiplicity: 1
+terminal job 1: :roots x x^2-2 => roots (source 5, settings 0): root(-2 + x^2, (-2, -1)); multiplicity: 1; root(-2 + x^2, (1, 2)); multiplicity: 1
+checkpoint choose
+calculator operation eval
+calculator input x^2-2 cursor 5
+calculator result -
+calculator history 0
+submenu Evaluate, Differentiate x, [Find Roots in x], Factor in x, Expand in x, Show Condition
+checkpoint result
+calculator operation roots x
+calculator input x^2-2 cursor 5
+calculator result roots (source 5, settings 0): root(-2 + x^2, (-2, -1)); multiplicity: 1; root(-2 + x^2, (1, 2)); multiplicity: 1
+calculator history 1
+calculator entry 1 job 1: roots x x^2-2 => roots (source 5, settings 0): root(-2 + x^2, (-2, -1)); multiplicity: 1; root(-2 + x^2, (1, 2)); multiplicity: 1

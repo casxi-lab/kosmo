@@ -245,8 +245,10 @@ fn measure_highlighted_row_pixels(calc: &CalcClient) -> (usize, usize) {
         return (0, 0);
     };
     let row_widget = if let Some((_, Some(sub_sel))) = open.open_submenu() {
+        // `MenuScroll(ScrollView)` wraps the submenu too.
         st.children(root)
             .get(1)
+            .and_then(|&sub_scroll| st.children(sub_scroll).first())
             .and_then(|&sub_panel| st.children(sub_panel).get(sub_sel).copied())
     } else if let Some(sel) = open.selected_root() {
         // Root of the single-panel menu view is `MenuScroll(ScrollView)` wrapping `Menu`.

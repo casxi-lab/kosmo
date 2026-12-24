@@ -72,12 +72,19 @@ pub enum Operation {
     /// Gives the value of the text where the variable has the value of its
     /// one operand, with the role `point`.
     At,
+    /// Finds the real roots of the text as a polynomial in the variable.
+    Roots,
+    /// Factors the text as a polynomial in the variable.
+    Factor,
+    /// Reads the text as a function, and gives the condition under which the
+    /// result equals it.
+    Fexpr,
 }
 
 impl Operation {
     /// The name of the operation in kalyx's command entry: `eval`,
-    /// `expand`, `diff`, `simplify`, `subs` or `at`. No other name can be
-    /// submitted.
+    /// `expand`, `diff`, `simplify`, `subs`, `at`, `roots`, `factor` or
+    /// `fexpr`. No other name can be submitted.
     pub const fn name(self) -> &'static str {
         match self {
             Operation::Eval => "eval",
@@ -86,15 +93,30 @@ impl Operation {
             Operation::Simplify => "simplify",
             Operation::Subs => "subs",
             Operation::At => "at",
+            Operation::Roots => "roots",
+            Operation::Factor => "factor",
+            Operation::Fexpr => "fexpr",
         }
     }
 
-    /// Whether the operation reads the variable of its request. `eval`,
-    /// `simplify` and `subs` do not: their requests can have an empty one.
+    /// Whether the operation reads the variable of its request. One that
+    /// does not gives the same result for every variable, also for an empty
+    /// one, so whoever writes a request as text leaves the variable out.
+    ///
+    /// ```
+    /// use kosmo_jobs::Operation;
+    ///
+    /// assert!(Operation::Roots.reads_variable());
+    /// assert!(!Operation::Fexpr.reads_variable());
+    /// ```
     pub const fn reads_variable(self) -> bool {
         match self {
-            Operation::Expand | Operation::Diff | Operation::At => true,
-            Operation::Eval | Operation::Simplify | Operation::Subs => false,
+            Operation::Expand
+            | Operation::Diff
+            | Operation::At
+            | Operation::Roots
+            | Operation::Factor => true,
+            Operation::Eval | Operation::Simplify | Operation::Subs | Operation::Fexpr => false,
         }
     }
 }
@@ -493,17 +515,30 @@ mod tests {
 
     #[test]
     fn the_operations_have_the_names_of_the_command_entry() {
-        let names = [
+        let operations = [
             Operation::Eval,
             Operation::Expand,
             Operation::Diff,
             Operation::Simplify,
             Operation::Subs,
             Operation::At,
+            Operation::Roots,
+            Operation::Factor,
+            Operation::Fexpr,
         ];
         assert_eq!(
-            names.map(Operation::name),
-            ["eval", "expand", "diff", "simplify", "subs", "at"]
+            operations.map(|operation| (operation.name(), operation.reads_variable())),
+            [
+                ("eval", false),
+                ("expand", true),
+                ("diff", true),
+                ("simplify", false),
+                ("subs", false),
+                ("at", true),
+                ("roots", true),
+                ("factor", true),
+                ("fexpr", false),
+            ]
         );
     }
 

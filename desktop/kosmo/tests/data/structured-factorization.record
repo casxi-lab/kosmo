@@ -1,0 +1,14 @@
+terminal factorization (source 5, settings 0): (-1 + x)*(1 + x)
+terminal job 1: :factor x x^2-1 => factorization (source 5, settings 0): (-1 + x)*(1 + x)
+checkpoint choose
+calculator operation eval
+calculator input x^2-1 cursor 5
+calculator result -
+calculator history 0
+submenu Evaluate, Differentiate x, Find Roots in x, [Factor in x], Expand in x, Show Condition
+checkpoint result
+calculator operation factor x
+calculator input x^2-1 cursor 5
+calculator result factorization (source 5, settings 0): (-1 + x)*(1 + x)
+calculator history 1
+calculator entry 1 job 1: factor x x^2-1 => factorization (source 5, settings 0): (-1 + x)*(1 + x)

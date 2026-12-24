@@ -14,6 +14,13 @@ impl NodeId {
     /// The identity of the root block of every buffer.
     pub(crate) const ROOT: NodeId = NodeId(0);
 
+    /// The identity with the number `raw`, for a tree that is not made from
+    /// an editing buffer. A buffer numbers its blocks and templates itself:
+    /// an identity made here is one of its own only when the number is.
+    pub const fn new(raw: u64) -> NodeId {
+        NodeId(raw)
+    }
+
     /// The identity as a number.
     pub const fn get(self) -> u64 {
         self.0

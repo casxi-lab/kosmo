@@ -102,20 +102,21 @@ cross-process end-to-end, crash-recovery, disconnect, and call-relation tests.
 On a host computer, the `kosmo` program also computes one line at a time in a
 terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
 reads expressions and a few commands from standard input and writes exact
-results, such as `2*x` for the derivative of `x^2`, to standard output. Of the
-features above, the parts that it builds on work, as libraries: the editing
-structure of one-line formula input with local undo/redo, its conversion into
-the text that kalyx reads, the job layer that runs that text with kalyx, the
-display model that shows its exact results as lines of text, each value with
-the condition under which it holds, and the Scratchpad's history of
-submissions with per-line undo and reuse of inputs and
-results. The repository holds documentation, the kosmo logo, a commit hook,
-the repository checks, the layout table `layout.toml` and three product
-workspaces. The `display/` workspace has `kosmo-types`, the shared types of
-the framework and the display server: fixed-point geometry, logical time,
-focus generations and epochs, keyboard event records, pixel formats (including
-premultiplied alpha `Rgba8Premul`), buffer descriptions with the conversion of
-pixels between them, and damage regions; `kosmo-proto`, the provisional v0
+results, such as `2*x` for the derivative of `x^2`, to standard output. The
+calculator and the terminal both find roots, factor, expand and differentiate.
+Of the features above, the parts that it builds on work, as libraries: the
+editing structure of one-line formula input with local undo/redo, its
+conversion into the text that kalyx reads, the job layer that runs that text
+with kalyx, the display model that shows its exact results as lines of text,
+each value with the condition under which it holds, and the Scratchpad's
+history of submissions with per-line undo and reuse of inputs and results. The
+repository holds documentation, the kosmo logo, a commit hook, the repository
+checks, the layout table `layout.toml` and three product workspaces. The
+`display/` workspace has `kosmo-types`, the shared types of the framework and
+the display server: fixed-point geometry, logical time, focus generations and
+epochs, keyboard event records, pixel formats (including premultiplied alpha
+`Rgba8Premul`), buffer descriptions with the conversion of pixels between them,
+and damage regions; `kosmo-proto`, the provisional v0
 [display protocol](docs/features/display/proto.md) codec, bounded wire format
 (`MAX_FRAME = 512` bytes on `Session` v1 and `MAX_FRAME_V2 = 8_192` bytes on
 `Session` v2+), per-object version negotiation, 15-code wire error model,
@@ -179,9 +180,11 @@ display backend that presents composited frames across dynamic host preview
 windows and routes keyboard input over `winit` and `softbuffer`.
 The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
-snapshot capture and restore for local undo/redo, `kosmo-jobs`, which runs
-computations as [versioned jobs](docs/features/framework/job-layer.md),
-`kosmo-render`, which holds [display lists](docs/features/framework/rendering.md)
+snapshot capture and restore for local undo/redo and the [presentation
+tree](docs/architecture.md#presentation-tree) from which formulas will be
+typeset, `kosmo-jobs`, which runs computations as [versioned
+jobs](docs/features/framework/job-layer.md), `kosmo-render`, which holds
+[display lists](docs/features/framework/rendering.md)
 with their text form, the renderer interface, the rasterizer on `vello_cpu`
 supporting opaque and premultiplied-alpha rendering, and the wrapper of
 transcendental functions that rendering and layout call, `kosmo-text`, which
