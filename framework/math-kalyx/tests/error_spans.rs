@@ -362,13 +362,13 @@ fn in_operand(operand: usize, place: Place) -> TextPlace {
 }
 
 /// The kind of the error in `line`, an output line without its line feed, and
-/// its place in the lines `lines` of the request, as they read it.
-fn read(lines: &RequestLines, line: &str) -> Checked<(String, TextPlace)> {
+/// its place in the lines `lines` of the request of `operation`, as they read it.
+fn read(lines: &RequestLines, operation: Operation, line: &str) -> Checked<(String, TextPlace)> {
     let versions = Versions {
         source: lines.input().version(),
         ..Versions::default()
     };
-    let item = lines.read_output_line(format!("{line}\n").as_bytes(), versions);
+    let item = lines.read_output_line(operation, format!("{line}\n").as_bytes(), versions);
     match item.content {
         Content::Error { kind, place } => Ok((kind.name().to_string(), TextPlace::Input(place))),
         Content::ErrorAt { kind, place, .. } => Ok((kind.name().to_string(), place)),
@@ -445,10 +445,39 @@ fn an_error_in_any_line_of_a_request_maps_back_into_that_line() -> Checked {
             }
             Expected::At(index) => Place::Position(Position { block, index }),
         };
-        assert_eq!(lines.map_span(operand, Some(span))?, expected, "{typed:?}");
+        assert_eq!(
+            lines.map_span(Operation::Subs, operand, Some(span))?,
+            expected,
+            "{typed:?}"
+        );
         let expected = (kind.to_string(), in_operand(operand, expected));
-        assert_eq!(read(&lines, &output)?, expected, "{typed:?}");
+        assert_eq!(
+            read(&lines, Operation::Subs, &output)?,
+            expected,
+            "{typed:?}"
+        );
     }
+    Ok(())
+}
+
+#[test]
+fn an_error_in_a_condition_maps_back_past_the_brackets_that_it_needs() -> Checked {
+    let mut jobs = KalyxJobs::new()?;
+    let mut condition = line("true")?;
+    condition.type_char('/')?;
+    condition.insert_text("2")?;
+    condition.move_right();
+    condition.insert_text(" == 1/0")?;
+    let lines = RequestLines::new(condition.snapshot());
+    let request = lines.request(Operation::Ineq, "x")?;
+    assert_eq!(request.input(), "(true/2) == 1/0");
+    let output = jobs.line_of(request, lines.input())?;
+    let division = Fragment::new(lines.input().root(), 5..8).ok_or("a forward range")?;
+    let place = TextPlace::Input(Place::Fragment(division));
+    assert_eq!(
+        read(&lines, Operation::Ineq, &output)?,
+        ("DivisionByZero".to_string(), place)
+    );
     Ok(())
 }
 
@@ -466,7 +495,7 @@ fn a_reserved_name_is_not_bound_by_an_operand() -> Checked {
         let kind = "InvalidBinding".to_string();
         assert_eq!(located(&output)?, (kind.clone(), 1, Some(items)));
         let place = TextPlace::OperandLine(Place::Fragment(fragment));
-        assert_eq!(read(&lines, &output)?, (kind, place));
+        assert_eq!(read(&lines, Operation::Subs, &output)?, (kind, place));
     }
     Ok(())
 }
@@ -480,8 +509,8 @@ fn an_error_about_a_whole_operand_maps_to_its_line() -> Checked {
     let output = jobs.line_of(request, lines.input())?;
     let kind = "UnknownSymbol".to_string();
     assert_eq!(located(&output)?, (kind.clone(), 1, None));
-    assert_eq!(lines.map_span(1, None)?, Place::Line);
+    assert_eq!(lines.map_span(Operation::At, 1, None)?, Place::Line);
     let place = TextPlace::OperandLine(Place::Line);
-    assert_eq!(read(&lines, &output)?, (kind, place));
+    assert_eq!(read(&lines, Operation::At, &output)?, (kind, place));
     Ok(())
 }

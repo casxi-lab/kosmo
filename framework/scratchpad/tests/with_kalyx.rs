@@ -2,8 +2,9 @@
 //! terminal uses it: it prepares a submission, the terminal submits it,
 //! hands the answer to the Scratchpad, waits for the job and delivers its
 //! terminal state. The output lines that the other tests give the
-//! controllable backend are those that kalyx 0.2.0 writes here, and a value
-//! longer than one insertion is not reused.
+//! controllable backend are those that kalyx 0.2.0 writes here, an error in a
+//! condition lies on its items, and a value longer than one insertion is not
+//! reused.
 //!
 //! Each test shuts its job layer down and checks that the host stub's
 //! worker thread has ended.
@@ -13,9 +14,11 @@ mod support;
 use kosmo_jobs::stub::HostStub;
 use kosmo_jobs::{JobClock, JobId, JobLayer, Limits, Operation, SessionId};
 use kosmo_math_kalyx::{KalyxPreparer, KalyxRunner, NotReusable};
-use kosmo_math_model::Rejected;
+use kosmo_math_model::display::{Content, TextPlace};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion};
+use kosmo_math_model::{EditBuffer, Fragment, Place, Rejected};
 use kosmo_scratchpad::{Destination, NotReused, Part, Scratchpad};
+use kosmo_types::MonoTime;
 use support::{
     Checked, DERIVATIVE, DIVISION_BY_ZERO, EXPANDED, NEWER, OLDER, SUM, Still, ones, text, value_of,
 };
@@ -101,6 +104,34 @@ fn the_output_lines_of_the_tests_are_those_of_kalyx() -> Checked {
             ones(k)
         );
     }
+    shut_down(layer);
+    Ok(())
+}
+
+#[test]
+fn an_error_in_a_condition_lies_on_its_items() -> Checked {
+    let (mut layer, session) = kalyx()?;
+    let mut fraction = EditBuffer::new();
+    fraction.insert_text("true")?;
+    fraction.type_char('/')?;
+    fraction.insert_text("2")?;
+    let fraction = fraction.snapshot();
+    let mut pad = Scratchpad::new();
+    pad.insert_fragment_at(&fraction, fraction.line(), MonoTime::ZERO)?;
+    pad.insert_text(" == 1/0")?;
+    // The text of the condition, `(true/2) == 1/0`, has brackets that the line
+    // as an expression does not have.
+    assert_eq!(pad.line().items().len(), 8);
+    let (id, _) = run(&mut layer, session, &mut pad, Operation::Ineq, "x")?;
+    let entry = pad.entry(id).ok_or("no entry")?;
+    let outcome = entry.outcome().ok_or("no outcome")?;
+    let place = match &outcome.item().ok_or("no item")?.content {
+        Content::Error { place, .. } => TextPlace::Input(*place),
+        Content::ErrorAt { place, .. } => place.clone(),
+        other => return Err(format!("{other:?}").into()),
+    };
+    let division = Fragment::new(entry.input().root(), 5..8).ok_or("a forward range")?;
+    assert_eq!(place, TextPlace::Input(Place::Fragment(division)));
     shut_down(layer);
     Ok(())
 }

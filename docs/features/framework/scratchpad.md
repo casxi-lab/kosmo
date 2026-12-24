@@ -363,12 +363,13 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    `scratchpad::tests::reasons_name_what_was_not_accepted`.
 4. A delivered terminal state is judged against the current versions and
    the latest submission and goes into the entry of its own job, read
-   against the lines of the entry, whatever the judgement: a late result of
-   an older version goes only into its own entry and changes neither the
-   newer entry, nor the latest submission, nor the discard count. A job
-   without a line keeps its state and stop, and an entry keeps its first
-   outcome. Tests: `tests/history.rs`:
+   against the operation and the lines of the entry, whatever the
+   judgement: a late result of an older version goes only into its own entry
+   and changes neither the newer entry, nor the latest submission, nor the
+   discard count. A job without a line keeps its state and stop, and an entry
+   keeps its first outcome. Tests: `tests/history.rs`:
    `a_late_result_goes_only_into_the_entry_of_its_own_version`;
+   `tests/with_kalyx.rs`: `an_error_in_a_condition_lies_on_its_items`;
    `scratchpad::tests::a_result_goes_into_its_own_entry_whatever_its_judgement`,
    `scratchpad::tests::an_error_lies_in_the_submitted_snapshot_after_the_line_changed`,
    `scratchpad::tests::jobs_that_end_without_a_line_keep_their_state_and_stop`,

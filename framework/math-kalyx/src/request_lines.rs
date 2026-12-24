@@ -10,8 +10,9 @@ use kosmo_math_model::display::{Content, DisplayItem, TextPlace, Unreadable};
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Place, Snapshot, Start};
 
+use crate::output::read_line_from;
 use crate::span::{SpanOutside, map_span_from};
-use crate::{NotConverted, convert_from, read_output_line};
+use crate::{NotConverted, convert_from};
 
 /// The start symbol from which the input of `operation` is read: a condition
 /// for [`Operation::Ineq`], which solves one, and a value for every other
@@ -158,7 +159,8 @@ impl std::error::Error for OutsideRequest {}
 ///
 /// // kalyx reports the division by zero at the bytes 4..9 of operand 1.
 /// let division = Fragment::new(value.root(), 4..8).ok_or("a forward range")?;
-/// assert_eq!(lines.map_span(1, Some(4..9))?, Place::Fragment(division));
+/// let place = lines.map_span(Operation::Subs, 1, Some(4..9))?;
+/// assert_eq!(place, Place::Fragment(division));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,14 +202,17 @@ impl RequestLines {
 
     /// The line of operand `operand`, which is 0 for the input.
     pub fn line(&self, operand: usize) -> Option<&Snapshot> {
-        self.read_line(operand).map(|(_, line)| line)
+        match operand.checked_sub(1) {
+            None => Some(&self.input),
+            Some(index) => self.operands.get(index).map(|(_, line)| line),
+        }
     }
 
     /// The line of operand `operand` with the start symbol that it is read
-    /// from.
-    fn read_line(&self, operand: usize) -> Option<(Start, &Snapshot)> {
+    /// from in a request of `operation`.
+    fn read_line(&self, operation: Operation, operand: usize) -> Option<(Start, &Snapshot)> {
         match operand.checked_sub(1) {
-            None => Some((Start::Input, &self.input)),
+            None => Some((input_start(operation), &self.input)),
             Some(index) => {
                 let (role, line) = self.operands.get(index)?;
                 Some((role.start(), line))
@@ -239,28 +244,35 @@ impl RequestLines {
     }
 
     /// Maps the span of a kalyx error in operand `operand`, 0 for the input,
-    /// back into the line of that operand, as [`map_span`](crate::map_span) maps
-    /// it into a single line. An error without a span is about the whole line of the
+    /// back into the line of that operand, as [`map_span_from`] maps it into a
+    /// single line. An error without a span is about the whole line of the
     /// operand.
+    ///
+    /// `operation` is that of the [request](RequestLines::request) which gave
+    /// the error: it says from which start symbol the input was read.
     ///
     /// The span must be one of the text of that operand. The span of an output
     /// line can also be one of the text of an operand of a calculation inside
     /// the request: [`RequestLines::read_output_line`] tells the two apart.
     pub fn map_span(
         &self,
+        operation: Operation,
         operand: usize,
         span: Option<Range<usize>>,
     ) -> Result<Place, OutsideRequest> {
-        let (start, line) = self.read_line(operand).ok_or(OutsideRequest::Operand {
-            operand,
-            operands: self.operands.len(),
-        })?;
+        let (start, line) = self
+            .read_line(operation, operand)
+            .ok_or(OutsideRequest::Operand {
+                operand,
+                operands: self.operands.len(),
+            })?;
         map_span_from(line, start, span).map_err(OutsideRequest::Span)
     }
 
-    /// Reads an output line of kalyx 0.2.0 for the request of these lines, as
-    /// [`read_output_line`] reads it for the snapshot of the input, and
-    /// places an error in an operand in the line of that operand.
+    /// Reads an output line of kalyx 0.2.0 for the request of `operation` on
+    /// these lines, as [`read_output_line`](crate::read_output_line) reads it
+    /// for the snapshot of the input, and places an error in an operand in the
+    /// line of that operand.
     ///
     /// The place is [`TextPlace::OperandLine`] when the error is in the text
     /// of an operand itself, also when a calculation inside the request read
@@ -271,15 +283,20 @@ impl RequestLines {
     /// past the text of its operand [`Unreadable::SpanOutside`]. A span that
     /// runs backwards gives the first reason beside the input and the second
     /// in it.
-    pub fn read_output_line(&self, line: &[u8], versions: Versions) -> DisplayItem {
-        let mut item = read_output_line(line, versions, &self.input);
+    pub fn read_output_line(
+        &self,
+        operation: Operation,
+        line: &[u8],
+        versions: Versions,
+    ) -> DisplayItem {
+        let mut item = read_line_from(line, versions, &self.input, input_start(operation));
         if let Content::ErrorAt {
             location, place, ..
         } = &mut item.content
             && let TextPlace::Operand(span) = place
         {
             let operand = usize::try_from(location.operand).unwrap_or(usize::MAX);
-            match self.read_line(operand) {
+            match self.read_line(operation, operand) {
                 None => item.content = Content::Unreadable(Unreadable::Malformed),
                 Some((start, line)) if location.frames.iter().all(|frame| frame.operand == 0) => {
                     match map_span_from(line, start, span.take()) {

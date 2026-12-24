@@ -1,6 +1,7 @@
 use kosmo_math_model::{EditBuffer, Fragment, HoleKind, InvalidKind, Position};
 
 use super::*;
+use crate::read_output_line;
 
 fn line(text: &str) -> Snapshot {
     let mut buffer = EditBuffer::new();
@@ -165,21 +166,22 @@ fn a_span_maps_into_the_line_of_its_operand() {
         let block = lines.line(operand).unwrap().root();
         Ok(Place::Position(Position { block, index }))
     };
+    let map_span = |operand, span| lines.map_span(Operation::Subs, operand, span);
     // In the input `0.5+x/0`, and in the operands `x = 1/0` and ` y = 2 `.
-    assert_eq!(lines.map_span(0, Some(4..7)), fragment(0, 3..6));
-    assert_eq!(lines.map_span(1, Some(4..7)), fragment(1, 4..8));
-    assert_eq!(lines.map_span(2, Some(5..6)), fragment(2, 5..6));
+    assert_eq!(map_span(0, Some(4..7)), fragment(0, 3..6));
+    assert_eq!(map_span(1, Some(4..7)), fragment(1, 4..8));
+    assert_eq!(map_span(2, Some(5..6)), fragment(2, 5..6));
     // A space, the ends of two lines and a whole line.
-    assert_eq!(lines.map_span(2, Some(4..5)), fragment(2, 4..5));
-    assert_eq!(lines.map_span(0, Some(7..7)), position(0, 6));
-    assert_eq!(lines.map_span(1, Some(7..7)), position(1, 8));
-    assert_eq!(lines.map_span(2, None), Ok(Place::Line));
+    assert_eq!(map_span(2, Some(4..5)), fragment(2, 4..5));
+    assert_eq!(map_span(0, Some(7..7)), position(0, 6));
+    assert_eq!(map_span(1, Some(7..7)), position(1, 8));
+    assert_eq!(map_span(2, None), Ok(Place::Line));
 }
 
 #[test]
 fn a_place_outside_the_request_is_refused() {
     let lines = substitution("x+y", &["x = 1"]);
-    let outside = lines.map_span(2, Some(0..1)).unwrap_err();
+    let outside = lines.map_span(Operation::Subs, 2, Some(0..1)).unwrap_err();
     assert_eq!(
         outside,
         OutsideRequest::Operand {
@@ -193,8 +195,8 @@ fn a_place_outside_the_request_is_refused() {
     );
     assert!(lines.line(2).is_none());
     // The span fits the operand, but not the input.
-    assert!(lines.map_span(1, Some(4..5)).is_ok());
-    let outside = lines.map_span(0, Some(4..5)).unwrap_err();
+    assert!(lines.map_span(Operation::Subs, 1, Some(4..5)).is_ok());
+    let outside = lines.map_span(Operation::Subs, 0, Some(4..5)).unwrap_err();
     assert_eq!(
         outside,
         OutsideRequest::Span(SpanOutside { span: 4..5, len: 3 })
@@ -212,7 +214,9 @@ fn an_error_line_is_read_against_the_line_of_its_operand() {
     let read = |span: &str, location: &str| {
         let line =
             format!("error-at\t0\t0\t0\tDivisionByZero\t{span}\t-\t-\t-\t-\tzero\t{location}\n");
-        lines.read_output_line(line.as_bytes(), versions).content
+        lines
+            .read_output_line(Operation::Subs, line.as_bytes(), versions)
+            .content
     };
     let placed = |content: Content| match content {
         Content::ErrorAt { place, .. } => place,
@@ -247,7 +251,60 @@ fn an_error_line_is_read_against_the_line_of_its_operand() {
     // An error in the input is read as for a single line.
     let input = b"error\t0\t0\t0\tUnknownSymbol\t0..1\t-\t-\t-\t-\tfree\n";
     assert_eq!(
-        lines.read_output_line(input, versions),
+        lines.read_output_line(Operation::Subs, input, versions),
         read_output_line(input, versions, lines.input())
     );
+}
+
+/// The line of a condition that starts with a fraction, `true` over 2, and
+/// goes on with `rest`. Read as a condition it has a pair of brackets more in its
+/// text: at its start `true` would be the whole condition.
+fn condition(rest: &str) -> RequestLines {
+    let mut line = EditBuffer::new();
+    line.insert_text("true").unwrap();
+    line.type_char('/').unwrap();
+    line.insert_text("2").unwrap();
+    line.move_right();
+    line.insert_text(rest).unwrap();
+    RequestLines::new(line.snapshot())
+}
+
+#[test]
+fn a_span_of_the_input_is_one_of_the_text_that_its_operation_reads() {
+    for (operation, rest, text, span, items) in [
+        // Without the brackets the first span would end past the text and the
+        // second lie on other items.
+        (Operation::Ineq, " > 1/0", "(true/2) > 1/0", 11..14, 4..7),
+        (
+            Operation::Ineq,
+            " > 1/0 + x",
+            "(true/2) > 1/0 + x",
+            11..14,
+            4..7,
+        ),
+        (Operation::Eval, "+1/0", "true/2+1/0", 7..10, 2..5),
+    ] {
+        let lines = condition(rest);
+        let request = lines.request(operation, "x").unwrap();
+        assert_eq!(request.input(), text);
+        let division = Fragment::new(lines.input().root(), items).unwrap();
+        let division = Place::Fragment(division);
+        assert_eq!(
+            lines.map_span(operation, 0, Some(span.clone())),
+            Ok(division)
+        );
+        let fields = format!("{}..{}\t-\t-\t-\t-\tzero", span.start, span.end);
+        for line in [
+            format!("error\t0\t0\t0\tDivisionByZero\t{fields}\n"),
+            format!("error-at\t0\t0\t0\tDivisionByZero\t{fields}\t0>ineq#0\n"),
+        ] {
+            let item = lines.read_output_line(operation, line.as_bytes(), Versions::default());
+            let place = match item.content {
+                Content::Error { place, .. } => TextPlace::Input(place),
+                Content::ErrorAt { place, .. } => place,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(place, TextPlace::Input(division), "{line}");
+        }
+    }
 }

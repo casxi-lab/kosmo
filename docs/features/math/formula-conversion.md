@@ -179,11 +179,12 @@ uses:
   a value for the others, and each operand from the start symbol of its role, so
   `x = 2` is a complete binding and no complete point. Without operands the
   request is the one that the text of `convert_from` gives.
-- `map_span` takes the operand and the span of an error and gives the place in
-  the line of that operand, in the snapshot from which its text was converted.
-  An operand that the request does not have is refused.
-- `read_output_line` reads the [output line](#output-lines) of the request and
-  places an error in the line of the operand that it is about. In a calculation
+- `map_span` takes the operation, the operand and the span of an error and gives
+  the place in the line of that operand, in the snapshot from which its text was
+  converted. The operation says from which start symbol the input was read. An
+  operand that the request does not have is refused.
+- `read_output_line` reads the [output line](#output-lines) of the request of an
+  operation and places an error in the line of the operand that it is about. In a calculation
   that the request ran inside itself, only the first text is known to be that
   operand; an error in another one keeps its location and span. A line that
   names an operand which the request does not have, or a span outside the text
@@ -590,8 +591,10 @@ are in `xtask/src/layout/tests.rs`.
     of its operand, and an operand or a span that the request does not have is
     refused. Tests: `tests/error_spans.rs`:
     `an_error_in_any_line_of_a_request_maps_back_into_that_line`,
+    `an_error_in_a_condition_maps_back_past_the_brackets_that_it_needs`,
     `an_error_about_a_whole_operand_maps_to_its_line`;
     `request_lines::tests::a_span_maps_into_the_line_of_its_operand`,
+    `request_lines::tests::a_span_of_the_input_is_one_of_the_text_that_its_operation_reads`,
     `request_lines::tests::a_place_outside_the_request_is_refused`,
     `request_lines::tests::an_error_line_is_read_against_the_line_of_its_operand`.
 16. A request whose texts have exactly 65,536 bytes together is computed, and
