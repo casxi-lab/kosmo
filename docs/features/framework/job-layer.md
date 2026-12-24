@@ -194,7 +194,7 @@ under the same context.
   value with its condition, the state or the error from it with
   `read_output_line` of `kosmo-math-kalyx`, against the snapshot whose text it
   submitted, or with that of `RequestLines` against the snapshots of a request
-  with operands.
+  that has operands or whose input is a condition.
 
 ## Versions and echoes
 

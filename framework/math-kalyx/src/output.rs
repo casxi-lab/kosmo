@@ -25,6 +25,12 @@ const ERROR_AT_FIELDS: usize = 12;
 /// that request, and `snapshot` is the snapshot whose linear text it
 /// carried. The item always carries `versions`, whatever the line holds.
 ///
+/// That text must be the one that [`convert`](crate::convert) writes, which
+/// reads the snapshot from [`Start::Input`]. An operation whose input is read
+/// from another start symbol, such as an inequality, has its line read by
+/// [`RequestLines::read_output_line`], also when it has no operand beside its
+/// input: here its error would lie on other items or be unreadable.
+///
 /// The line is read as the output lines of kalyx 0.2.0 are written: UTF-8,
 /// fields separated by tabs and one final line feed, with no other ASCII
 /// control character; decimal numbers without a sign or leading zeros; and

@@ -33,9 +33,10 @@ and `map_span_from` does so for the snapshot and the start symbol of
 snapshot of a separate line, or the reason why the value cannot be reused.
 `read_back_as` does so for a value of any kind, from the start symbol of that
 kind, and `read_back_in_templates` with fractions and superscripts for its
-divisions and powers. `RequestLines` converts the lines of a request that has
-[operands](#operands-of-a-request) beside its input, reads its output line and
-maps the errors in them. The crate documentation has an example, which
+divisions and powers. `RequestLines` converts the lines of a request, reads its
+output line and maps the errors in them. A request that has
+[operands](#operands-of-a-request) beside its input needs it, and so does one
+whose input is a condition. The crate documentation has an example, which
 `cargo test` runs.
 Run the library's tests from the repository root with:
 
@@ -123,7 +124,9 @@ back to the line:
   what they hold, maps to all the items of that slot.
 - The text depends on the start symbol from which the line was converted: a
   condition that starts with a template can have a pair of brackets more. So
-  the span of an operand is mapped with the start symbol of its role.
+  the span of an error is mapped with the same start symbol: in the input that
+  of the operation, which `input_start` gives, and in an operand beside it that
+  of its role.
 - An empty span always maps to a position between two items: at the edge of
   a part, the position there or the nearest one before it, and inside a part,
   the position before the part. `-` maps to the whole line. A span that runs backwards or past the
@@ -184,9 +187,12 @@ uses:
   converted. The operation says from which start symbol the input was read. An
   operand that the request does not have is refused.
 - `read_output_line` reads the [output line](#output-lines) of the request of an
-  operation and places an error in the line of the operand that it is about. In a calculation
-  that the request ran inside itself, only the first text is known to be that
-  operand; an error in another one keeps its location and span. A line that
+  operation and places an error in the line of the operand that it is about, as
+  `map_span` does. The function of the same name outside `RequestLines` takes a
+  snapshot that `convert` converted, so it is not for the request of `ineq`,
+  although that has no operand beside its input. In a calculation that the
+  request ran inside itself, only the first text is known to be that operand; an
+  error in another one keeps its location and span. A line that
   names an operand which the request does not have, or a span outside the text
   of its operand, is an internal error like any other line that cannot be read.
 
