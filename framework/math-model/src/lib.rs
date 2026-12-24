@@ -150,7 +150,7 @@ pub enum InvalidKind {
     /// `derivative(x, x+1, 1)` or `substitute(x, 2 = 1)`.
     NotAName,
     /// The name of a binding that an earlier binding of the same call has,
-    /// once its `=` is there.
+    /// once both have their `=`.
     RepeatedName,
     /// A character that no formula holds, or a `!` without `=` after it.
     UnreadableCharacter,

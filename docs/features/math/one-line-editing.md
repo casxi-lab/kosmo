@@ -143,14 +143,16 @@ A line is split from the left, and a token is always as long as it can be:
   `< =` is a comparison and an equals sign;
 - the **equals sign** `=`, the **comma**, the **left bracket** and the **right
   bracket** are tokens of their own;
-- a `!` without a `=` directly after it is an **unreadable** character.
+- a `!` without a `=` directly after it is an **unreadable** character. Apart
+  from being an invalid part itself, it is read like a space, except that a name
+  before it is not the head of a call.
 
 Spaces only separate tokens and belong to none. `Snapshot::tokens()` gives the
 tokens of any line in reading order, each with its kind and its items.
 
 A name whose next token is a left bracket is the head of a **call**, with or
 without spaces between the two. A name that is not a head is a **bare name**, as
-is the `f` of `f!(x)`, whose next token is the `!`.
+is the `f` of `f!(x)`.
 
 ### What can stand where
 
@@ -162,7 +164,8 @@ value     = term , { ( "+" | "-" ) , term } ;
 term      = unary , { ( "*" | "/" ) , unary } ;
 unary     = "-" , unary | power ;
 power     = primary , [ "^" , unary ] ;
-primary   = number | bare name | call | "(" , value , ")" ;
+primary   = number | bare name | "(" , value , ")"
+          | call of a head that is no condition head ;
 condition = value , comparison , value | "true" | "false" | call of a condition head
           | call of a name that is not in the table ;
 binding   = bare name , "=" , value ;
@@ -181,11 +184,15 @@ call      = head , "(" , [ argument , { "," , argument } ] , ")" ;
 | `and`, `or` | Two or more conditions; condition heads |
 | `defined`, `is_complex`, `is_real`, `is_integer`, `is_positive`, `is_negative`, `is_nonnegative`, `is_nonpositive`, `is_zero`, `is_nonzero` | A value; condition heads |
 
+- The table is that of kalyx 0.2.0, the version that kosmo locks. kalyx gives
+  no list of its functions, so a test holds the version for which the table was
+  checked, and fails when another version is locked.
 - Brackets that are not those of a call hold a value, never a condition. The
   left side of a comparison is a value, so it can start with a call such as
   `sin(x)`.
-- `true` and `false` are conditions only as the first token of a condition;
-  everywhere else, also with a bracket after them, they are ordinary names.
+- `true` or `false` as the first token of a condition is the whole condition,
+  so `true > 0` is none. Everywhere else, and always with a left bracket after
+  them, the two are ordinary names.
 - kosmo does not judge a head that is not in the table. `f(x)`, `f(x, y)` and
   `pi(x)` are complete values, and `is_even(x)` is a complete condition;
   [kalyx reports](formula-conversion.md#linear-text) the names that it does not
@@ -238,9 +245,10 @@ first has the holes that its right bracket would show, and then its
 and `union()` have no argument and no hole; the brackets of every other call hold
 at least one argument.
 
-Filling each hole with what it misses, such as an operand, a comparison with
-its right side, or a comma with an argument, gives a complete line, unless a
-binding then repeats a name.
+Filling each hole with what its place asks for, such as an operand, a whole
+condition in the place of a condition, a comparison with its right side, or a
+comma with an argument, gives a complete line, unless a binding then repeats a
+name.
 
 ### Invalid parts
 
@@ -252,11 +260,11 @@ this table fit the same token, the row that stands first counts.
 | `MalformedNumber` | A run of digits and points that forms no number | `1.2.3` (0..5); `.` (0..1) |
 | `SurplusRightBracket` | A right bracket when no bracket is open | `1)` (1..2); `)(` (0..1) |
 | `SurplusComma` | A comma whose innermost open bracket is not that of a call, or after the last argument that the head takes | `1,2` (1..2); `(1,2)` (2..3); `sin(x, y)` (5..6) |
-| `MisplacedCondition` | A comparison where no condition is read, or a second one in a condition; the name of a condition head in a value; and the first token after a condition that is finished already, which is `true`, `false` or the call of a condition head | `x > 0` (2..3); `(x > 0)` (3..4); `1 + not(x > 0)` (4..7); in a condition `1 < x < 2` (6..7) and `true + 1` (5..6) |
-| `MisplacedEquals` | An equals sign outside a binding, a second one in a binding, or one after something that is no bare name | `x = 1` (2..3); `f(x = 1)` (4..5) |
+| `MisplacedCondition` | A comparison where no condition is read, or a second one in a condition; the name of a condition head in a value, with its left bracket after it; and the first token that goes on after `true`, `false` or the call of a condition head as a condition, which nothing can follow | `x > 0` (2..3); `(x > 0)` (3..4); `1 + not(x > 0)` (4..7); in a condition `1 < x < 2` (6..7), `true + 1` (5..6) and `true = 1` (5..6) |
+| `MisplacedEquals` | An equals sign outside a binding, a second one in a binding, or one after something other than a bare name; where only the name is missing, that is a hole | `x = 1` (2..3); `f(x = 1)` (4..5) |
 | `NotAName` | Where a bare name must stand, and in a binding up to its equals sign or its end: the first token that does not belong to one bare name. After a head that is the left bracket | `derivative(x, 2, 1)` (14..15); `derivative(x, f(x), 1)` (15..16); `substitute(x, x+1 = 2)` (15..16) |
-| `RepeatedName` | The name of a binding that an earlier binding of the same call has. It counts once its equals sign is there, since a name can go on until then | `substitute(x, x = 1, x = 2)` (21..22) |
-| `UnreadableCharacter` | An unreadable character | `!x` (0..1) |
+| `RepeatedName` | The name of a binding that an earlier binding of the same call has. Only names with their equals sign count, in both places, since a name can go on until then | `substitute(x, x = 1, x = 2)` (21..22) |
+| `UnreadableCharacter` | An unreadable character, whatever its place asks for; no other row fits it | `!x` (0..1); `derivative(x, !y, 1)` (14..15) |
 | `UnexpectedToken` | In a set, a field or an element of one, a token that the form does not allow, such as the argument in `reals(1)` | from `Start::RealSet` `x` (0..1) |
 
 ## The operation tree
@@ -474,7 +482,14 @@ file).
    reported. Tests: `tests/bounded_lines.rs`:
    `every_short_line_is_classified_as_the_grammar_reads_it` (every line of up
    to 5 characters over an alphabet of 10, against a recursive-descent
-   reading of the grammar written in the test);
+   reading of the grammar written in the test),
+   `every_short_line_with_commas_and_equals_signs_reads_as_the_rules_say` (the
+   111,110 lines of 1 to 5 of the characters `x 2 + - / ^ ( ) , =`, as an input
+   and as a binding, against a second reader that was written from this page
+   alone, with all their holes and the first invalid part),
+   `every_short_sequence_of_parts_reads_as_the_rules_say_in_every_place` (the
+   same for every sequence of up to three of 22 parts, such as `!`, `true` and
+   the heads of calls, from each start symbol and inside six calls);
    `parse::tests::calls_and_reserved_names_are_complete_operands`,
    `parse::tests::the_forms_of_the_grammar_are_complete`,
    `parse::tests::malformed_numbers_and_surplus_brackets_are_invalid`,
@@ -565,7 +580,7 @@ file).
     symbol: the nodes, their children in the order of the arguments, and their
     items, of which each other than a space belongs to exactly one part. Tests:
     `tests/operation_trees.rs`: `every_line_of_the_table_reads_as_it_says`
-    (130 lines written by hand, with a complete one for each function,
+    (134 lines written by hand, with a complete one for each function,
     constant, comparison and start symbol, which
     `the_table_covers_the_grammar` checks),
     `every_item_belongs_to_one_part_of_the_tree` (those lines and 137,561

@@ -352,6 +352,7 @@ fn a_condition_stands_only_where_one_is_read() {
     assert_eq!(invalid("piecewise(1 < x < 2, 1, 2)"), misplaced(16..17));
     assert_eq!(invalid("piecewise((x > 0), 1, 2)"), misplaced(13..14));
     assert_eq!(invalid("piecewise(true + 1 > 0, 1, 2)"), misplaced(15..16));
+    assert_eq!(invalid("piecewise(true = 1, 1, 2)"), misplaced(15..16));
     assert_eq!(invalid("piecewise(is_real(x) y, 1, 2)"), misplaced(21..22));
     assert_eq!(
         invalid("piecewise(x == not(y > 0), 1, 2)"),

@@ -1,6 +1,9 @@
-//! Helpers shared by the integration tests.
+//! Helpers shared by the integration tests, and in [`reference`] a second
+//! reader of lines.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
+
+pub mod reference;
 
 use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Item, Rejected};
 

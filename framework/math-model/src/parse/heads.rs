@@ -2,8 +2,12 @@
 //! knows, with the number of their arguments and what each argument is read
 //! as.
 //!
-//! The table follows the grammar of kalyx 0.2.0. A name that is not in it
-//! may still head a call in a value or a condition; only kalyx judges such a
+//! The table follows the grammar of kalyx 0.2.0 and changes with it: a
+//! function that kalyx adds needs its row here before kosmo can point out a
+//! missing or a surplus argument. `tests/typed_lines.rs` of
+//! `kosmo-math-kalyx` holds the version for which the table was checked and
+//! fails when another one is locked. A name that is not in the table may
+//! still head a call in a value or a condition; only kalyx judges such a
 //! name.
 
 /// What a place of a line is read as.

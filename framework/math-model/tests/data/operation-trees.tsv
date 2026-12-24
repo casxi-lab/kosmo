@@ -100,6 +100,7 @@ condition	1 < x < 2	invalid	MisplacedCondition@6..7	(< (< 1 x) 2)
 condition	(x > 0)	invalid	MisplacedCondition@3..4	(_ (group (> x 0)) _)
 condition	true == x	invalid	MisplacedCondition@5..7	(== true x)
 condition	true + 1	invalid	MisplacedCondition@5..6	(+ true 1)
+condition	true = 1	invalid	MisplacedCondition@5..6	(_ true 1) ?5..6
 binding	x == 1	invalid	MisplacedCondition@2..4	(== x 1)
 input	sin(x, y)	invalid	SurplusComma@5..6	sin[x y]
 input	rootn(8, 3, 1)	invalid	SurplusComma@10..11	rootn[8 3 1]
@@ -118,12 +119,15 @@ input	derivative(x, f(x), 1)	invalid	NotAName@15..16	derivative[x f[x] 1]
 input	substitute(x, x+1 = 2)	invalid	NotAName@15..16	substitute[x (_ (+ x 1) 2)] ?18..19
 binding	2 = 1	invalid	NotAName@0..1	(_ 2 1) ?2..3
 input	substitute(x, x = 1, x = 2)	invalid	RepeatedName@21..22	substitute[x (= x 1) (= x 2)]
+input	substitute(x, y, y = 2)	incomplete	MissingRelation@15	substitute[x (= y _) (= y 2)]
 input	1.2.3+x	invalid	MalformedNumber@0..5	(+ ? x)
 input	1)*2	invalid	SurplusRightBracket@1..2	(* 1 2) ?1..2
 input	)(	invalid	SurplusRightBracket@0..1	(_ _ (group _)) ?0..1
 input	x!	invalid	UnreadableCharacter@1..2	x ?1..2
 input	!x	invalid	UnreadableCharacter@0..1	x ?0..1
 condition	x ! = 1	invalid	UnreadableCharacter@2..3	(_ (_ x 1) _) ?2..3 ?4..5
+condition	true !	invalid	UnreadableCharacter@5..6	true ?5..6
+input	derivative(x, !y, 1)	invalid	UnreadableCharacter@14..15	derivative[x y 1] ?14..15
 condition	x < = 1	invalid	MisplacedEquals@4..5	(_ (< x _) 1) ?4..5
 set	1	invalid	UnexpectedToken@0..1	1
 set	x	invalid	UnexpectedToken@0..1	x

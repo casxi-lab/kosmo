@@ -644,8 +644,8 @@ impl<'a> Parser<'a> {
     fn admit(&mut self, token: Token, role: Role) {
         let held = self.frame.held;
         let kind = match (self.read_as(), role) {
-            (_, Role::Equals) => InvalidKind::MisplacedEquals,
             (Place::Condition, _) if held == Held::Whole => InvalidKind::MisplacedCondition,
+            (_, Role::Equals) => InvalidKind::MisplacedEquals,
             (Place::Condition, Role::Relation) if held != Held::Compared => return,
             (_, Role::Relation) => InvalidKind::MisplacedCondition,
             (Place::Value | Place::Condition, _) => return,

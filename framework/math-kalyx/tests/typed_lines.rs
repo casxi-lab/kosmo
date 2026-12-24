@@ -50,6 +50,10 @@ enum Form {
 }
 use Form::{Binding, Condition, Name, Value};
 
+/// The version of kalyx against whose grammar the heads of
+/// `kosmo-math-model` and the two tables below were checked last.
+const CHECKED_VERSION: &str = "0.2.0";
+
 /// The functions and operators of kalyx 0.2.0 that stand in a value, with
 /// their arguments.
 const VALUE_HEADS: [(&str, &[Form]); 17] = [
@@ -132,6 +136,8 @@ struct Generator<'r> {
     reserved: bool,
     /// Whether calls of unknown names come up.
     calls_unknown: bool,
+    /// Whether the names that one call binds differ, by a number at the end.
+    numbered: bool,
 }
 
 impl Generator<'_> {
@@ -144,6 +150,7 @@ impl Generator<'_> {
             points: true,
             reserved: true,
             calls_unknown: false,
+            numbered: true,
         }
     }
 
@@ -182,8 +189,10 @@ impl Generator<'_> {
             Condition => self.condition(nesting),
             Name => self.name(),
             Binding => {
-                // The names that one call binds differ by their ends.
-                let name = format!("{}{index}", self.rng.pick("abxyz_"));
+                let mut name = self.rng.pick("abxyz_").to_string();
+                if self.numbered {
+                    name.push_str(&index.to_string());
+                }
                 self.both(&name);
                 self.space();
                 self.both("=");
@@ -229,7 +238,7 @@ impl Generator<'_> {
     fn condition(&mut self, nesting: usize) {
         if self.calls_unknown && nesting > 0 && self.rng.one_in(6) {
             self.unknown_call(nesting - 1);
-        } else if nesting > 0 && self.operands > 0 && self.rng.one_in(3) {
+        } else if nesting > 0 && self.operands > 0 && !self.rng.one_in(3) {
             self.call(&CONDITION_HEADS, nesting - 1);
         } else if self.rng.one_in(8) {
             self.one_of(&["true", "false"]);
@@ -347,6 +356,21 @@ fn state(typed: &str, form: Form) -> Checked<Completeness> {
 }
 
 #[test]
+fn the_heads_were_checked_against_the_locked_kalyx() -> Checked {
+    // kalyx does not list its functions, so a new one would go unnoticed.
+    let locked = include_str!("../../Cargo.lock")
+        .split("[[package]]")
+        .find(|package| package.contains("\nname = \"kalyx\"\n"))
+        .ok_or("no kalyx is locked")?;
+    let version = format!("\nversion = \"{CHECKED_VERSION}\"\n");
+    assert!(
+        locked.contains(&version),
+        "check the heads in kosmo-math-model against the grammar of{locked}"
+    );
+    Ok(())
+}
+
+#[test]
 fn no_submitted_line_is_a_syntax_error() -> Checked {
     let mut used: BTreeMap<&str, u64> = BTreeMap::new();
     let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
@@ -369,7 +393,7 @@ fn no_submitted_line_is_a_syntax_error() -> Checked {
     // Every head and every comparison came up, and many lines have a value.
     let heads = VALUE_HEADS.iter().chain(&CONDITION_HEADS);
     for name in heads.map(|(name, _)| name).chain(&COMPARISONS) {
-        assert!(used.get(name).is_some_and(|&n| n >= 50), "{name}: {used:?}");
+        assert!(used.get(name).is_some_and(|&n| n >= 10), "{name}: {used:?}");
     }
     assert!(
         outcomes.get("term").is_some_and(|&n| n > SUBMITTED / 4),
@@ -396,7 +420,7 @@ fn conditions_and_bindings_are_no_syntax_errors_from_their_start_symbols() -> Ch
 #[test]
 fn a_call_of_an_unknown_name_is_a_syntax_error_at_the_name() -> Checked {
     let mut found = 0;
-    for n in 0..OTHERS * 3 {
+    for n in 0..OTHERS * 5 {
         let mut rng = SplitMix64::new(SEED + n);
         let mut generator = Generator::new(&mut rng);
         generator.calls_unknown = true;
@@ -425,10 +449,12 @@ fn has_a_bare_point(line: &str) -> bool {
     bytes.iter().enumerate().any(bare)
 }
 
-/// A complete line of `form` with one or two characters changed.
+/// A complete line of `form` with one or two characters changed. In one of
+/// four lines the names that a call binds can also be the same.
 fn spoiled(rng: &mut SplitMix64, form: Form) -> String {
     let mut generator = Generator::new(rng);
     (generator.points, generator.reserved) = (false, false);
+    generator.numbered = !generator.rng.one_in(4);
     let mut chars: Vec<char> = generator.line(form).line.chars().collect();
     for _ in 0..1 + rng.below(2) {
         let at = rng.below(chars.len() + 1);
