@@ -304,7 +304,8 @@ y ≠ 0
 - Its rows start at the left edge and end without spaces. They have no colours
   and no control sequences.
 - The default set is ASCII. Only the argument `--unicode` chooses the other one;
-  the environment, such as `LANG`, is not read.
+  the environment, such as `LANG`, is not read. The host's terminal has to draw
+  each sign of that set in one cell.
 - `:history` lists the lines alone.
 
 ## Exit codes
