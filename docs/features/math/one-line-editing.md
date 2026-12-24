@@ -66,7 +66,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 ## The line
 
 - A line is the root block of the editing structure, a sequence of items.
-  What you type gives only characters. The other items are
+  `insert_char` and `insert_text` insert only characters. The other items are
   [templates](two-dimensional-editing.md#the-templates), and both `Item` and
   `TemplateKind` are `#[non_exhaustive]`.
 - The character set has 77 characters: the digits, the ASCII letters, `_`,
@@ -84,6 +84,13 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
   items in order.
 
 ## Editing operations
+
+The table is about a line of characters. In a line with templates the cursor can
+stand in a slot. Inserting and deleting then work in that slot, and the arrow
+keys go from slot to slot; going to the start or the end, selecting all and
+clearing are still about the whole line.
+[Two-dimensional editing](two-dimensional-editing.md#typing) describes the
+operations at a template.
 
 | Operation | What it does |
 | --- | --- |
@@ -347,8 +354,8 @@ same items, identities and versions.
 
 ## Undo state and restoration
 
-`EditState` captures the editable state of one line — its content, cursor index
-and optional selection anchor — without the source version or the structure's
+`EditState` captures the editable state of one line — its content, its cursor
+and an optional selection — without the source version or the structure's
 identity counter. `EditState::new` takes characters and checks that the cursor
 and anchor lie within them and that the anchor differs from the cursor.
 
@@ -452,9 +459,9 @@ file).
    - `insert_fragment`: `insert_fragment_brackets_a_sum_after_times`,
      `insert_fragment_past_the_item_limit_is_rejected`,
      `insert_fragment_at_line_start_brackets_a_sum`.
-4. After every operation the cursor lies in the root between 0 and the number
-   of items, and a selection has its anchor in the root, distinct from the
-   cursor; a selection normalizes to a fragment. Tests:
+4. In a line of characters the cursor lies in the root between 0 and the number
+   of items after every operation, and a selection has its anchor in the root,
+   distinct from the cursor; a selection normalizes to a fragment. Tests:
    `structure::tests::a_selection_normalizes_to_a_fragment`;
    `tests/random_sequences.rs`: `random_edit_sequences_keep_the_invariants`.
 5. A rejected edit changes nothing: not the items, the cursor, the selection

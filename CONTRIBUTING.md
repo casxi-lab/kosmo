@@ -1811,7 +1811,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-controls::text_input` | `<TextInput as Control>::draw`, painting a token-driven single-line text input with selection and caret |
   | `kosmo-controls::command_palette` | `<CommandPalette as Control>::draw`, painting a modal command palette container |
   | `kosmo-controls::command_reason` | `MenuRow::reason_label` and `PaletteOption::reason_label`, giving the label of the reason that a disabled row shows |
-  | `kosmo-math-model::edit` | `EditBuffer::{insert_char, insert_text, insert_fragment, delete_backward, delete_forward, clear}`, editing the content of a line |
+  | `kosmo-math-model::edit` | `EditBuffer::{type_char, insert_char, insert_text, insert_fragment, insert_template, delete_backward, delete_forward, clear}`, editing the content of a line |
   | `kosmo-math-model::restore` | `EditBuffer::restore`, restoring a line's content, cursor and selection for undo and redo |
   | `kosmo-math-model::completeness` | `EditBuffer::completeness` and `Snapshot::completeness`, parsing a line to find its holes or its invalid part |
   | `kosmo-math-model::linear_text` | `linear_text`, writing a formula with its templates as one line of characters, for display, for copying and for kalyx |

@@ -1,17 +1,61 @@
 //! The notation in which the tests write formulas with templates: `{a|b}` is a
-//! fraction, `[a]` a superscript and `@` the cursor. Every other character
-//! stands for itself.
+//! fraction, `[a]` a superscript, `@` the cursor and `#` the other end of a
+//! selection. Every other character stands for itself.
 
 use core::mem;
 
-use crate::structure::{Item, NodeId, Position, Structure};
+use crate::structure::{Content, Item, NodeId, Position, Structure};
 use crate::template::TemplateKind;
 use crate::tree::Items;
 
-/// A formula and the place that is marked in it.
+/// The table of the cases of two-dimensional editing.
+const TABLE: &str = include_str!("../tests/data/template-cases.tsv");
+
+/// The rows of the table whose action is `action` or starts with it and a
+/// space: the case, what stands before, the rest of the action, what comes of
+/// it and the outcome.
+pub(crate) fn rows(action: &str) -> Vec<[&'static str; 5]> {
+    let rows = TABLE.lines().skip(1).map(|row| {
+        let cells: Vec<&str> = row.split('\t').collect();
+        <[&str; 5]>::try_from(cells).unwrap()
+    });
+    rows.filter_map(|[case, before, done, after, outcome]| {
+        let rest = done.strip_prefix(action)?;
+        (rest.is_empty() || rest.starts_with(' ')).then(|| {
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            [case, before, rest, after, outcome]
+        })
+    })
+    .collect()
+}
+
+/// Writes out `deep(n)` and `mixed(n)` of the table, with the second argument
+/// or the cursor in the innermost place. Every other formula is as it is.
+pub(crate) fn expand(formula: &str) -> String {
+    let levels = |rest: &str, kinds: &[[&str; 2]]| {
+        let rest = rest.strip_suffix(')').unwrap();
+        let (count, inside) = rest.split_once(", ").unwrap_or((rest, "@"));
+        let kinds = kinds.iter().cycle().take(count.parse().unwrap());
+        let open: String = kinds.clone().map(|[open, _]| *open).collect();
+        let close: Vec<&str> = kinds.map(|[_, close]| *close).collect();
+        let close: String = close.into_iter().rev().collect();
+        format!("{open}{inside}{close}")
+    };
+    if let Some(rest) = formula.strip_prefix("deep(") {
+        levels(rest, &[["{", "|}"]])
+    } else if let Some(rest) = formula.strip_prefix("mixed(") {
+        levels(rest, &[["(", ""], ["-", ""], ["{", "|}"], ["x[", "]"]])
+    } else {
+        formula.to_owned()
+    }
+}
+
+/// A formula and the places that are marked in it.
 pub(crate) struct Written {
     pub(crate) structure: Structure,
     pub(crate) cursor: Option<Position>,
+    /// The other end of the selection, in the block of the cursor.
+    pub(crate) anchor: Option<Position>,
 }
 
 impl Written {
@@ -34,7 +78,7 @@ struct Block {
 /// reading order.
 pub(crate) fn read(text: &str) -> Written {
     let mut structure = Structure::new();
-    let mut cursor = None;
+    let (mut cursor, mut anchor) = (None, None);
     let mut outer = Vec::new();
     let mut block = Block {
         id: NodeId::ROOT,
@@ -43,11 +87,16 @@ pub(crate) fn read(text: &str) -> Written {
     };
     for c in text.chars() {
         match c {
-            '@' => {
-                cursor = Some(Position {
+            '@' | '#' => {
+                let place = Some(Position {
                     block: block.id,
                     index: block.items.len(),
                 });
+                if c == '@' {
+                    cursor = place;
+                } else {
+                    anchor = place;
+                }
             }
             '{' | '[' => {
                 let kind = if c == '{' {
@@ -84,5 +133,48 @@ pub(crate) fn read(text: &str) -> Written {
     }
     assert!(outer.is_empty(), "{text} ends inside a slot");
     structure.set_block(block.id, block.items);
-    Written { structure, cursor }
+    Written {
+        structure,
+        cursor,
+        anchor,
+    }
+}
+
+/// Writes a formula with its cursor and, for a selection, the index of its
+/// other end in the block of the cursor.
+pub(crate) fn write(content: &Content, cursor: Position, anchor: Option<usize>) -> String {
+    fn write_block(
+        content: &Content,
+        block: NodeId,
+        marks: (Position, Option<usize>),
+        text: &mut String,
+    ) {
+        let (cursor, anchor) = marks;
+        let items = content.block(block).unwrap();
+        for index in 0..=items.len() {
+            if cursor == (Position { block, index }) {
+                text.push('@');
+            } else if cursor.block == block && anchor == Some(index) {
+                text.push('#');
+            }
+            match items.get(index) {
+                Some(&Item::Char(c)) => text.push(c),
+                Some(&Item::Template(template, kind)) => {
+                    let (open, close) = match kind {
+                        TemplateKind::Fraction => ('{', '}'),
+                        TemplateKind::Superscript => ('[', ']'),
+                    };
+                    for (number, &slot) in content.slots(template).iter().enumerate() {
+                        text.push(if number == 0 { open } else { '|' });
+                        write_block(content, slot, marks, text);
+                    }
+                    text.push(close);
+                }
+                None => {}
+            }
+        }
+    }
+    let mut text = String::new();
+    write_block(content, NodeId::ROOT, (cursor, anchor), &mut text);
+    text
 }

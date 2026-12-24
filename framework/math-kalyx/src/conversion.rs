@@ -51,9 +51,10 @@ impl std::error::Error for NotConverted {}
 /// point loses it, so `1.` is written `1`. Calls, their arguments and the
 /// reserved names `pi`, `i` and `undefined` are written as they are. A
 /// fraction is written as a division and a superscript as a power, with
-/// brackets around a slot that holds more than one operand and around the
-/// whole where kalyx would read other operations without them; the module of
-/// [`linear_text`] states the rules.
+/// brackets around a slot that is not a single operand, or that is an exponent
+/// with an exponent of its own, and around the whole where kalyx would read
+/// other operations without them. The section "Linear text" of
+/// `docs/features/math/two-dimensional-editing.md` states the rules.
 ///
 /// kalyx 0.2.0 reads `pi` and `i` as constants and a call of one of its
 /// functions, such as `sin(x)` or `rootn(8, 3)`, as that function. It reads
