@@ -47,7 +47,9 @@ use crate::{
 const MAX_PENDING_SCROLL_STEPS: usize = 32;
 
 /// The number of jobs of every submission, for all of which there has to be a
-/// place: the exact job alone, because kalyx 0.2.0 has no approximation.
+/// place: the exact job alone, because kalyx 0.2.0 has no approximation. With
+/// one, the number depends on the line: only a line that can be approximated
+/// directly is submitted as a pair.
 const JOBS: usize = 1;
 
 /// What Execute submits the line for.

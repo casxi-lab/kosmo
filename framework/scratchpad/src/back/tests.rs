@@ -6,7 +6,7 @@ use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{Limits, MAX_LIVE_JOBS, Operation, OutcomeKind, Rejected, Request};
 use kosmo_math_kalyx::{OperandRole, RequestLines};
 use kosmo_math_model::display::{Content, LimitId};
-use kosmo_math_model::version::{Judgement, Versions};
+use kosmo_math_model::version::{Judgement, SettingsVersion, Versions};
 use kosmo_math_model::{EditBuffer, Snapshot};
 use kosmo_ui::{ResultSlot, Shown, Tagged, UndoOutcome};
 
@@ -100,9 +100,9 @@ impl Bench {
         Ok(ids.try_into().map_err(|_| "not as many entries")?)
     }
 
-    /// Submits a pair whose approximate job answers with `approximate` once
-    /// it is released, and ends its exact job.
-    fn pair(&mut self, approximate: impl FnOnce(Versions) -> Plan) -> Checked<GroupId> {
+    /// Submits a pair whose approximate job answers with `approximate`, and
+    /// gives both jobs, the approximate one first, which wait to be released.
+    fn both(&mut self, approximate: impl FnOnce(Versions) -> Plan) -> Checked<[GroupId; 2]> {
         self.pad.clear()?;
         self.pad.insert_text("2/3")?;
         let versions = self.pad.versions();
@@ -115,11 +115,17 @@ impl Bench {
         let order = self.jobs.layer.backend().received();
         let backend = self.jobs.layer.controllable();
         backend.plan(order, held(approximate(versions)));
-        backend.plan(order + 1, value(versions, "2/3"));
+        backend.plan(order + 1, held(value(versions, "2/3")));
         let submitted = group.submit(&mut self.jobs.layer)?;
         self.pad.accept(pending, Ok(submitted.group))?;
-        self.end(GroupId::new(submitted.jobs[1]))?;
-        Ok(submitted.group)
+        Ok([submitted.group, GroupId::new(submitted.jobs[1])])
+    }
+
+    /// The same, with the exact job ended.
+    fn pair(&mut self, approximate: impl FnOnce(Versions) -> Plan) -> Checked<GroupId> {
+        let [id, exact] = self.both(approximate)?;
+        self.end(exact)?;
+        Ok(id)
     }
 
     /// An ended pair whose approximation has 6 digits.
@@ -360,6 +366,12 @@ fn a_back_computation_without_a_value_keeps_the_column_and_says_why() -> Checked
         Plan::new().request(report(OutcomeKind::State, versions, "IterationLimit"))
     })?;
     assert_eq!(state, NoValue::State("IterationLimit".into()));
+    // A report whose echo differs from the versions fails the job.
+    let failed = kept(&|mut versions| {
+        versions.settings = SettingsVersion::new(9);
+        Plan::new().request(report(OutcomeKind::Value, versions, "1"))
+    })?;
+    assert_eq!(failed, NoValue::Failed);
     Ok(())
 }
 
@@ -457,14 +469,19 @@ fn both_dropped(bench: &mut Bench, ids: [GroupId; 2], back: GroupId) -> Checked 
 fn an_accepted_submission_drops_the_back_computations() -> Checked {
     let (mut bench, ids, back) = one_runs_and_one_waits()?;
     bench.running()?;
-    both_dropped(&mut bench, ids, back)
+    both_dropped(&mut bench, ids, back)?;
+    assert!(ids.iter().all(|id| bench.pad.want(*id, Approximate, 6)));
+    Ok(())
 }
 
 #[test]
 fn leaving_a_display_mode_drops_the_back_computations() -> Checked {
     let (mut bench, ids, back) = one_runs_and_one_waits()?;
     bench.pad.drop_back_computations();
-    both_dropped(&mut bench, ids, back)
+    both_dropped(&mut bench, ids, back)?;
+    // Neither was tried in vain.
+    assert!(ids.iter().all(|id| bench.pad.want(*id, Approximate, 6)));
+    Ok(())
 }
 
 #[test]
@@ -479,6 +496,9 @@ fn the_user_cancels_the_one_that_runs_with_the_whole_queue() -> Checked {
     both_dropped(&mut bench, ids, back)?;
     assert_eq!(bench.pad.cancel_target(), None);
     assert!(!bench.pad.is_cancelling());
+    // Only the one that ran was tried in vain.
+    assert!(!bench.pad.want(ids[0], Approximate, 6));
+    assert!(bench.pad.want(ids[1], Approximate, 6));
     Ok(())
 }
 
@@ -509,7 +529,7 @@ fn more_digits_for_the_same_column_replace_the_one_that_runs() -> Checked {
     let back = bench.start((id, Approximate, 30))?;
     bench.end(back)?;
     assert_eq!(bench.approximation(id), Some(digits_of(30)));
-    assert_eq!(bench.state(id), None, "the cancelled one is forgotten");
+    assert_eq!(bench.state(id), None);
     Ok(())
 }
 
@@ -892,6 +912,13 @@ fn nothing_is_asked_for_before_the_first_result_has_ended() -> Checked {
     assert!(!bench.pad.want(exact, Polar, 30));
     bench.end(exact)?;
     bench.pad.ask(exact, Approximate, 30)?;
+
+    // Nothing is queued automatically while the exact job of a pair runs.
+    let [pair, exact] = bench.both(|versions| value(versions, &digits_of(6)))?;
+    bench.end(pair)?;
+    assert!(!bench.pad.want(pair, Polar, 30));
+    bench.end(exact)?;
+    assert!(bench.pad.want(pair, Polar, 30));
     let never = GroupId::new(bench.running()?.first());
     let mut other = Bench::new()?;
     refused(&mut other, never, NotAsked::NotInHistory(never));
@@ -948,6 +975,7 @@ fn one_that_ended_before_its_cancellation_was_tried() -> Checked {
         bench.pad.undo()?;
         assert!(matches!(reason(&bench, id)?, NoValue::Error(_)));
         assert!(!bench.pad.want(id, Approximate, 6));
+        assert!(matches!(reason(&bench, id)?, NoValue::Error(_)), "it stays");
         assert_eq!(bench.hand()?, None);
         Ok(())
     };
@@ -1089,6 +1117,148 @@ fn every_approximation_has_the_same_limits() -> Checked {
         assert_eq!(limits, Limits::APPROXIMATE);
         assert_eq!(limits.max_work, 10_000_000);
     }
+    Ok(())
+}
+
+// What an earlier one leaves once another was queued for its column: nothing,
+// whenever and however it ends.
+
+/// A bench with an entry for which 12 digits are being computed, and 30 were
+/// asked for since.
+fn replaced() -> Checked<(Bench, GroupId, GroupId)> {
+    let mut bench = Bench::new()?;
+    let [id] = bench.entries()?;
+    bench.pad.ask(id, Approximate, 12)?;
+    let back = bench.start((id, Approximate, 12))?;
+    bench.pad.ask(id, Approximate, 30)?;
+    assert_eq!(bench.cancels(), [back]);
+    assert_eq!(bench.state(id), Some(BackState::Queued { digits: 30 }));
+    Ok((bench, id, back))
+}
+
+#[test]
+fn a_replaced_one_that_ends_before_the_new_one_leaves_the_queue_says_nothing() -> Checked {
+    let (mut bench, id, back) = replaced()?;
+    bench.end(back)?;
+    assert_eq!(bench.state(id), Some(BackState::Queued { digits: 30 }));
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.state(id), None);
+    assert!(bench.pad.want(id, Approximate, 6), "it was not tried");
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_that_ends_after_the_new_one_left_the_queue_says_nothing() -> Checked {
+    let (mut bench, id, back) = replaced()?;
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.state(id), None);
+    bench.end(back)?;
+    assert_eq!(bench.state(id), None);
+    assert!(bench.pad.want(id, Approximate, 6), "it was not tried");
+    Ok(())
+}
+
+#[test]
+fn one_that_is_wanted_again_before_it_ends_says_nothing() -> Checked {
+    let mut bench = Bench::new()?;
+    let [id] = bench.entries()?;
+    assert!(bench.pad.want(id, Approximate, 6));
+    let back = bench.start((id, Approximate, 6))?;
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.cancels(), [back]);
+    assert!(bench.pad.want(id, Approximate, 6));
+    assert!(bench.cancels().is_empty(), "it is cancelled already");
+    bench.end(back)?;
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.state(id), None);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_says_nothing_when_the_new_one_has_nothing_to_compute() -> Checked {
+    let (mut bench, id, back) = replaced()?;
+    bench.end(back)?;
+    let session = bench.jobs.session;
+    let group = bench
+        .pad
+        .next_back_computation(session, 0, |_, _, _| BackInput::Leave(None));
+    assert_eq!(group, None);
+    assert_eq!(bench.state(id), None);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_says_nothing_when_the_entry_leaves_the_new_one() -> Checked {
+    let (mut bench, id, back) = replaced()?;
+    bench.end(back)?;
+    let back = bench.start((id, Approximate, 30))?;
+    assert!(bench.pad.delete_entry(id));
+    assert_eq!(bench.cancels(), [back]);
+    bench.end(back)?;
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
+    assert_eq!(bench.state(id), None);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_that_ends_after_its_entry_left_says_nothing() -> Checked {
+    let (mut bench, id, back) = replaced()?;
+    assert!(bench.pad.delete_entry(id));
+    bench.end(back)?;
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
+    assert_eq!(bench.state(id), None);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_that_reached_its_limit_says_nothing_but_was_tried() -> Checked {
+    let mut bench = Bench::new()?;
+    let [id] = bench.entries()?;
+    bench.pad.ask(id, Approximate, 12)?;
+    let handed = bench.hand_with(|versions, _| limited(versions))?;
+    let (_, back) = handed.ok_or("nothing to submit")?;
+    bench.finish(back)?;
+    bench.pad.ask(id, Approximate, 30)?;
+    assert_eq!(bench.cancels(), [back]);
+    bench.deliver(back)?;
+    assert_eq!(bench.state(id), Some(BackState::Queued { digits: 30 }));
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.state(id), None);
+    assert!(!bench.pad.want(id, Approximate, 6));
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_that_the_job_layer_refuses_says_nothing() -> Checked {
+    let mut bench = Bench::new()?;
+    let [id] = bench.entries()?;
+    bench.running()?;
+    bench.pad.ask(id, Approximate, 12)?;
+    bench.next(|versions, _| value(versions, "0"))?;
+    bench.pad.ask(id, Approximate, 30)?;
+    let refused = Err(Rejected::Full { live: 8 });
+    assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
+    assert_eq!(bench.state(id), Some(BackState::Queued { digits: 30 }));
+    bench.pad.drop_back_computations();
+    assert_eq!(bench.state(id), None);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_one_that_the_job_layer_refuses_is_not_queued_again() -> Checked {
+    let mut bench = Bench::new()?;
+    let [id] = bench.entries()?;
+    let submission = bench.running()?;
+    bench.pad.ask(id, Approximate, 30)?;
+    bench.next(|versions, _| value(versions, "0"))?;
+    bench.pad.ask(id, Approximate, 12)?;
+    let refused = Err(Rejected::Full { live: 8 });
+    assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
+    bench.end(submission)?;
+    let back = bench.start((id, Approximate, 12))?;
+    bench.end(back)?;
+    assert_eq!(bench.approximation(id), Some(digits_of(12)));
+    assert_eq!(bench.hand()?, None);
     Ok(())
 }
 
@@ -1313,7 +1483,7 @@ fn a_cancellation_waits_for_the_answer_of_the_job_layer() -> Checked {
 
     // A refused one is not queued again when its cancellation was asked for,
     // and says so.
-    let id = bench.six_digits()?;
+    let [id] = bench.entries()?;
     bench.running()?;
     bench.pad.ask(id, Approximate, 30)?;
     bench.next(|versions, _| value(versions, "0"))?;
@@ -1323,6 +1493,7 @@ fn a_cancellation_waits_for_the_answer_of_the_job_layer() -> Checked {
     assert_eq!(reason(&bench, id)?, NoValue::Cancelled);
     assert!(bench.cancels().is_empty());
     assert_eq!(bench.hand()?, None);
+    assert!(bench.pad.want(id, Approximate, 6), "it was not tried");
     Ok(())
 }
 

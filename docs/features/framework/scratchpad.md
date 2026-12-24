@@ -247,12 +247,13 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   `input` that answered `Wait` would answer something else.
 - **Results.** You deliver its terminal state like any other. A value takes the
   place of the whole column. Anything else leaves the column as it was, and
-  `back_state(id, column)` says how they stand: `Queued` or `Running`, each with
-  its digits, or `NoValue` with the reason why the last one that ended gave
-  none, which is a cancellation, a state, an error with the limit that it
-  reached, or that there was no expression. Queueing another forgets the reason.
-  A value that arrives after a request to cancel it still counts, and takes a
-  request for no more digits out of the queue.
+  `back_state(id, column)` says how the latest one stands: `Queued` or
+  `Running`, each with its digits, or `NoValue` with the reason, which is a
+  cancellation, a state, an error with the limit that it reached, a failure
+  without a result that could be read, or that there was no expression. Once
+  another is queued, the earlier one has no say any more, also when it ends
+  later. A value that arrives after a request to cancel it still counts, and
+  takes a request for no more digits out of the queue.
 - **Cancelling.** An accepted submission cancels the one that runs and empties
   the queue, and so do `drop_back_computations()`, for leaving a display mode,
   and the [cancellation by the user](#cancelling-and-free-places). A request for
@@ -743,7 +744,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     back-computation that runs and empty the queue; a request for the same
     column and an entry that leaves the history cancel only their own; an edit,
     a refused submission and a request for the other column cancel nothing. What
-    leaves the queue takes the reason of an earlier one along. Tests:
+    leaves the queue takes the reason of an earlier one along, also when that
+    one ends later. Tests:
     `back::tests::an_accepted_submission_drops_the_back_computations`,
     `back::tests::leaving_a_display_mode_drops_the_back_computations`,
     `back::tests::the_user_cancels_the_one_that_runs_with_the_whole_queue`,
@@ -755,7 +757,15 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::an_evicted_entry_loses_its_back_computation`,
     `back::tests::an_edit_cancels_nothing`,
     `back::tests::a_refused_submission_leaves_the_back_computations_alone`,
-    `back::tests::what_leaves_the_queue_takes_an_earlier_reason_along`.
+    `back::tests::what_leaves_the_queue_takes_an_earlier_reason_along`,
+    `back::tests::a_replaced_one_that_ends_before_the_new_one_leaves_the_queue_says_nothing`,
+    `back::tests::a_replaced_one_that_ends_after_the_new_one_left_the_queue_says_nothing`,
+    `back::tests::one_that_is_wanted_again_before_it_ends_says_nothing`,
+    `back::tests::a_replaced_one_says_nothing_when_the_new_one_has_nothing_to_compute`,
+    `back::tests::a_replaced_one_says_nothing_when_the_entry_leaves_the_new_one`,
+    `back::tests::a_replaced_one_that_ends_after_its_entry_left_says_nothing`,
+    `back::tests::a_replaced_one_that_reached_its_limit_says_nothing_but_was_tried`,
+    `back::tests::a_replaced_one_that_the_job_layer_refuses_says_nothing`.
 20. One back-computation runs at a time. The requests of the user go first, the
     last one before the others, and then the entries from newest to oldest,
     whenever they were queued. Nothing is asked for before the first result has
@@ -782,10 +792,11 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     terminal state, or the queue is emptied when none is to come or no identity
     is left. A queue that was emptied is not held. An unanswered submission
     holds the queue. A cancellation or a further request that comes before the
-    answer of the job layer takes effect with the answer, and one whose entry has
-    gone by then is not queued again. Tests:
+    answer of the job layer takes effect with the answer, and one that was
+    replaced or whose entry has gone by then is not queued again. Tests:
     `back::tests::a_full_job_layer_holds_the_queue_until_the_next_terminal_state`,
     `back::tests::a_refused_one_goes_back_to_its_place_in_the_queue`,
+    `back::tests::a_replaced_one_that_the_job_layer_refuses_is_not_queued_again`,
     `back::tests::a_full_job_layer_without_a_job_to_end_empties_the_queue`,
     `back::tests::a_job_layer_without_identities_empties_the_queue`,
     `back::tests::an_emptied_queue_is_not_held`,

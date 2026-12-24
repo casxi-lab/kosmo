@@ -1297,9 +1297,11 @@ fn cancel_goes_to_an_older_submission_that_still_runs() {
 fn every_operation_submits_as_many_jobs_as_it_needs_places() {
     for operation in Operation::ALL {
         let (mut calc, _jobs) = calculator();
+        // A line that could be approximated directly, as far as its operation
+        // reads an expression.
         let line = match operation.start() {
-            Start::Condition => "x>0",
-            _ => "x",
+            Start::Condition => "2>0",
+            _ => "2",
         };
         calc.pad.insert_text(line).unwrap();
         calc.operation = operation;
