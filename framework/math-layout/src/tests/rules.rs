@@ -343,6 +343,19 @@ fn delimiter_size() {
         assemblies(&boxes),
         [(2, [0, 1332, -768]), (2, [1060, 1332, -768])]
     );
+    // The two parts of a bar overlap by 1900 of their 2000, so they are cut
+    // 1050 above its bottom.
+    let cuts: Vec<i32> = boxes
+        .draws()
+        .iter()
+        .filter_map(|draw| match draw {
+            MathDraw::Assembly { pieces, .. } => Some(pieces),
+            _ => None,
+        })
+        .flat_map(|pieces| [pieces[0].top, pieces[1].bottom])
+        .map(|height| boxes.baseline().units() - height.units())
+        .collect();
+    assert_eq!(cuts, [282; 4]);
     // What is far higher may be half an em lower than the content.
     let need = |half: i32| {
         let whole = 2 * i64::from(half);
@@ -405,6 +418,14 @@ fn radical_excess() {
         glyphs(&lay_out(root(number("2")), sizes, &mut font).unwrap())[0].0
     };
     assert_eq!([1000, 1024].map(first), [31, 340]);
+    // The gap and the line are converted together, and half of an odd number
+    // is rounded down.
+    let line = |size: i32| {
+        let sizes = MathSizes::new([Fx::from_units(size); 3]);
+        let boxes = lay_out(root(number("2")), sizes, &mut Font::default());
+        rules_of(&boxes.unwrap())[0][1]
+    };
+    assert_eq!([977, 649].map(line), [940, 582]);
 }
 
 #[test]

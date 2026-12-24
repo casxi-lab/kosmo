@@ -123,7 +123,8 @@ const FALLBACK: MathGlyph = MathGlyph {
 pub struct Font {
     /// A constant with another value.
     pub changed: Option<(MathConstant, i32)>,
-    /// Whether the right bracket has kerns, which no golden needs.
+    /// Whether the right bracket and the radical sign have kerns, which no
+    /// golden needs.
     pub kerned: bool,
     /// Whether the x in math italic has a kern that draws a superscript over
     /// it, which no golden needs either.
@@ -319,6 +320,9 @@ impl MathMetrics for Font {
         }
         if self.kerned && Some(glyph.id) == id_of(')') && corner == Corner::TopRight {
             return if height < 400 { -60 } else { 33 };
+        }
+        if self.kerned && Some(glyph.id) == id_of('√') && corner == Corner::BottomLeft {
+            return -90;
         }
         if self.overlapping && glyph.id % LEVEL == ITALIC_X && corner == Corner::TopRight {
             return -300;

@@ -9,7 +9,7 @@ fn text(snapshot: &Snapshot) -> String {
         .iter()
         .map(|item| match item {
             Item::Char(c) => *c,
-            _ => char::REPLACEMENT_CHARACTER,
+            other => panic!("{other:?} is no character"),
         })
         .collect()
 }

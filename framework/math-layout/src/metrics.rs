@@ -7,9 +7,10 @@ use kosmo_types::{Fx, Rect};
 /// the font, except where they are an [`Fx`].
 ///
 /// The engine takes every value as it is given and puts nothing in the
-/// place of one that a font lacks, but a negative thickness of a line or
-/// space after a script counts as 0. A glyph without an italic correction or
-/// without kerns has 0 for them. The answers for one glyph stay the same.
+/// place of one that a font lacks, but a negative thickness of a line, space
+/// before a degree or space after a script counts as 0. A glyph without an
+/// italic correction or without kerns has 0 for them. The answers for one
+/// glyph stay the same.
 pub trait MathMetrics {
     /// The design units of the font `font` that make its size. The
     /// constants are in those of the font 0.
@@ -36,8 +37,9 @@ pub trait MathMetrics {
     /// meets it at `height` above its baseline.
     fn kern(&self, glyph: MathGlyph, corner: Corner, height: i32) -> i32;
 
-    /// Puts the taller glyphs for `glyph` in the place of what `out` holds,
-    /// from the lowest; none for a glyph that does not grow.
+    /// Puts the glyphs of greater heights for `glyph` in the place of what
+    /// `out` holds, from the lowest, which can be `glyph` itself; none for a
+    /// glyph that does not grow.
     fn variants(&self, glyph: MathGlyph, out: &mut Vec<Variant>);
 
     /// Puts the parts of which `glyph` is assembled when no variant is high
@@ -66,12 +68,12 @@ pub struct MathGlyph {
     pub missing: bool,
 }
 
-/// A glyph of a greater height for a sign that grows.
+/// One of the heights of a sign that grows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Variant {
     /// The glyph.
     pub glyph: MathGlyph,
-    /// Its height.
+    /// Its height, which a font can give a unit more than the outline has.
     pub advance: i32,
 }
 

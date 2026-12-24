@@ -1,0 +1,234 @@
+case	before	action	after	outcome
+C001	@	type /	{@|}	edit
+C002	x+1@	type /	x+{1|@}	edit
+C003	(x+1)@	type /	{x+1|@}	edit
+C004	2x@	type /	2{x|@}	edit
+C005	-x@	type /	-{x|@}	edit
+C006	x[2]@	type /	{x[2]|@}	edit
+C007	x^2@	type /	{x^2|@}	edit
+C008	x @	type /	{x|@}	edit
+C009	1+@	type /	1+{@|}	edit
+C010	sin(x)@	type /	{sin(x)|@}	edit
+C011	((x))@	type /	{(x)|@}	edit
+C012	()@	type /	{@|}	edit
+C013	{1|2}@	type /	{{1|2}|@}	edit
+C014	{1|2@}	type /	{1|{2|@}}	edit
+C015	x[2@]	type /	x[{2|@}]	edit
+C016	(1+2@	type /	(1+{2|@}	edit
+C017	12@3	type /	{12|@}3	edit
+C018	x@[2]	type /	{x|@}[2]	edit
+C019	x+1@	insert fraction	x+1{@|}	edit
+C020	x@	type ^	x[@]	edit
+C021	@	type ^	[@]	edit
+C022	1+@	type ^	1+[@]	edit
+C023	{1|2}@	type ^	{1|2}[@]	edit
+C024	x[2]@	type ^	x[2][@]	edit
+C025	x[2@]	type ^	x[2[@]]	edit
+C026	{x|@}	type ^	{x|[@]}	edit
+C027	x @	type ^	x [@]	edit
+C028	x+1@	type ^	x+1[@]	edit
+C029	x@[2]	type ^	x[@][2]	edit
+C030	x@	insert superscript	x[@]	edit
+C031	{1|@}	type 2	{1|2@}	edit
+C032	{1|2@}	type +	{1|2+@}	edit
+C033	#x+1@	type /	{x+1|@}	edit
+C034	@x+1#	type /	{x+1|@}	edit
+C035	1+#x@	type /	1+{x|@}	edit
+C036	#(x+1)@	type /	{(x+1)|@}	edit
+C037	{1|#2+x@}	type /	{1|{2+x|@}}	edit
+C038	{#1@|2}	type /	{{1|@}|2}	edit
+C039	#{1|2}@	type /	{{1|2}|@}	edit
+C040	#x+1@	insert fraction	{x+1|@}	edit
+C041	#x+1@	type ^	(x+1)[@]	edit
+C042	2*#x+1@	type ^	2*(x+1)[@]	edit
+C043	#-x@	type ^	(-x)[@]	edit
+C044	#x@	type ^	x[@]	edit
+C045	#(x+1)@	type ^	(x+1)[@]	edit
+C046	#{1|2}@	type ^	{1|2}[@]	edit
+C047	#x[2]@	type ^	x[2][@]	edit
+C048	1#23@	type ^	1(23)[@]	edit
+C049	#(x@	type ^	((x)[@]	edit
+C050	x#y@	type ^	x(y)[@]	edit
+C051	{#x+1@|2}	type ^	{(x+1)[@]|2}	edit
+C052	#x+1@	insert superscript	(x+1)[@]	edit
+C053	({1|2@}	type )	({1|2})@	edit
+C054	({1@|2}	type )	({1|2})@	edit
+C055	({1|@}	type )	({1|})@	edit
+C056	(x[2@]	type )	(x[2])@	edit
+C057	({1|x[2@]}	type )	({1|x[2]})@	edit
+C058	({1|x[2@]+1}	type )	({1|x[2)@]+1}	edit
+C059	({1|2@3}	type )	({1|2)@3}	edit
+C060	{1|(2@}	type )	{1|(2)@}	edit
+C061	{1|2@}	type )	{1|2)@}	edit
+C062	({1|2@})	type )	({1|2)@})	edit
+C063	f({1|2@}	type ,	f({1|2},@	edit
+C064	{1|2@}	type ,	{1|2,@}	edit
+C065	{1|2}@	backspace	{1|2@}	move
+C066	{1|}@	backspace	{1|@}	move
+C067	x[2]@	backspace	x[2@]	move
+C068	{1|2}x@	backspace	{1|2}@	edit
+C069	{1|23@}	backspace	{1|2@}	edit
+C070	{1|2@}	backspace	{1|@}	edit
+C071	{1|#2@}	backspace	{1|@}	edit
+C072	#{1|2}@	backspace	@	edit
+C073	#x[2]@	backspace	@	edit
+C074	x@[2]	backspace	@[2]	edit
+C075	@{1|2}	backspace	@{1|2}	none
+C076	{|@}	backspace	@	edit
+C077	{@|}	backspace	@	edit
+C078	{1|@}	backspace	1@	edit
+C079	{@|2}	backspace	@2	edit
+C080	{1+|@}	backspace	1+@	edit
+C081	{@1|}	backspace	@1	edit
+C082	{1|@2}	backspace	1/@2	edit
+C083	{@1|2}	backspace	@1/2	edit
+C084	{1|@2+x}	backspace	1/(@2+x)	edit
+C085	2{1|@3}	backspace	2(1/@3)	edit
+C086	2*{1|@3}	backspace	2*(1/@3)	edit
+C087	4/{1|@2}	backspace	4/(1/@2)	edit
+C088	-{1|@2}	backspace	-(1/@2)	edit
+C089	{1|@2}*3	backspace	1/@2*3	edit
+C090	y-{x+1|@2}	backspace	y-(x+1)/@2	edit
+C091	{1|@2}[x]	backspace	(1/@2)[x]	edit
+C092	2*{x+1|@}	backspace	2*(x+1@)	edit
+C093	x{3|@}	backspace	x(3@)	edit
+C094	{{1|2}|@3}	backspace	{1|2}/@3	edit
+C095	{1|@{2|3}}	backspace	1/@{2|3}	edit
+C096	{1|{2|@3}}	backspace	{1|2/@3}	edit
+C097	{{1|@2}|3}	backspace	{1/@2|3}	edit
+C098	x[{1|@2}]	backspace	x[1/@2]	edit
+C099	{1|@ }	backspace	1@	edit
+C100	piecewise({true|@2} == x, 1, 2)	backspace	piecewise((true/@2) == x, 1, 2)	edit
+C101	x[@]	backspace	x@	edit
+C102	x[@2]	backspace	x^@2	edit
+C103	x[@a+b]	backspace	x^(@a+b)	edit
+C104	x[@-2]	backspace	x^(@-2)	edit
+C105	x[@a[b]]	backspace	x^(@a[b])	edit
+C106	x[2][@3]	backspace	x[2]^@3	edit
+C107	x[@2][3]	backspace	(x^@2)[3]	edit
+C108	[@2]	backspace	^@2	edit
+C109	{(1|@2}	backspace	{(1|@2}	rejected
+C110	{(1|@}	backspace	{(1|@}	rejected
+C111	x[@2)]	backspace	x[@2)]	rejected
+C112	{{(1|2}|@3}	backspace	{(1|2}/@3	edit
+C113	@{1|2}	delete	{@1|2}	move
+C114	@{|2}	delete	{@|2}	move
+C115	x@[2]	delete	x[@2]	move
+C116	{1|2}@	delete	{1|2}@	none
+C117	{1|@23}	delete	{1|@3}	edit
+C118	{@1|2}	delete	{@|2}	edit
+C119	{#1@|2}	delete	{@|2}	edit
+C120	{@|}	delete	@	edit
+C121	{1@|}	delete	1@	edit
+C122	{@|2}	delete	@2	edit
+C123	{1|2@}	delete	1/2@	edit
+C124	{1@|2}	delete	1@/2	edit
+C125	{1|2@}4	delete	(1/2@)4	edit
+C126	{3|@}4	delete	(3@)4	edit
+C127	x[@]	delete	x@	edit
+C128	x[2@]	delete	x^2@	edit
+C129	x[2@]+1	delete	x^2@+1	edit
+C130	x[2@]3	delete	(x^2@)3	edit
+C131	{1@|2)}	delete	{1@|2)}	rejected
+C132	{1|@}	fragment x+1	{1|x+1@}	edit
+C133	{1|2*@}	fragment x+1	{1|2*(x+1)@}	edit
+C134	2*@	fragment {1|2}	2*{1|2}@	edit
+C135	x[@]	fragment {1|2}	x[{1|2}@]	edit
+C136	{1|#2@}	fragment 3	{1|3@}	edit
+C137	{@|3}	insert 1/2	{1/2@|3}	edit
+C138	@	read 1/2+1/3	{1|2}+{1|3}@	edit
+C139	@	read x^2/3	{x[2]|3}@	edit
+C140	@	read (1/2)^x	({1|2})[x]@	edit
+C141	@	read x^(x)^(x)	x[(x)[x]]@	edit
+C142	@	read (x)^((x))	(x)[(x)]@	edit
+C143	2*@	read x+1	2*(x+1)@	edit
+C144	@	read 1/	1/@	edit
+C145	@	read -1/2	{-1|2}@	edit
+C146	@	read a*b/c	{a*b|c}@	edit
+C147	@	read pi^(-1)	pi[-1]@	edit
+C148	deep(63)	type /	deep(64)	edit
+C149	deep(64)	type /	deep(64)	rejected
+C150	deep(64)	type ^	deep(64)	rejected
+C151	deep(64)	type (	deep(64)	rejected
+C152	deep(64)	type -	deep(64)	rejected
+C153	mixed(64)	type 1	mixed(64, 1@)	edit
+C154	mixed(64)	type -	mixed(64)	rejected
+C155	@{1|2}	right	{@1|2}	move
+C156	{1@|2}	right	{1|@2}	move
+C157	{1|2@}	right	{1|2}@	move
+C158	{1|2}@	left	{1|2@}	move
+C159	{1|@2}	left	{1@|2}	move
+C160	{@1|2}	left	@{1|2}	move
+C161	@{|}	right	{@|}	move
+C162	x@[2]	right	x[@2]	move
+C163	x[@2]	left	x@[2]	move
+C164	{1|#2+3@}	left	{1|@2+3}	move
+C165	1+{2|3@}	home	@1+{2|3}	move
+C166	1+{2|3@}+4	end	1+{2|3}+4@	move
+C167	@1+{|2}	next hole	1+{@|2}	move
+C168	{@|}	next hole	{|@}	move
+C169	{|@}	next hole	{|@}	none
+C170	@+{|2}	next hole	+{@|2}	move
+C171	{|}@	previous hole	{|@}	move
+C172	[2]@	previous hole	@[2]	move
+C173	2x@	previous hole	2@x	move
+C174	{1|2}@	previous hole	{1|2}@	none
+C175	{1|2@}	extend right	#{1|2}@	move
+C176	{1@|2}	extend right	#{1|2}@	move
+C177	{@1|2}	extend left	@{1|2}#	move
+C178	{{1|2@}|3}	extend right	{#{1|2}@|3}	move
+C179	{#{1|2}@|3}	extend right	#{{1|2}|3}@	move
+C180	1+#{2|3}@+4	extend right	1+#{2|3}+@4	move
+C181	{1|#23@}	extend right	#{1|23}@	move
+C182	x[2@]	extend right	#x[2]@	move
+C183	x[@2]	extend left	@x[2]#	move
+C184	12@[3]	extend right	#12[3]@	move
+C185	1#2@[3]	extend right	#12[3]@	move
+C186	1+x[2]@	extend left	1+@x[2]#	move
+C187	+[2@]	extend right	+#[2]@	move
+C188	#{1|2}@	extend left	@{1|2}	move
+C189	@{1|2}#	extend right	{1|2}@	move
+C190	@x[2]#	extend right	x[2]@	move
+C191	#x[2]@	extend left	#x@[2]	move
+C192	x[2][3]@	extend left	@x[2][3]#	move
+C193	(x+1)[2]@	extend left	@(x+1)[2]#	move
+C194	{#1@|2}	extend left	{@1|2}	move
+C195	{1|2@}	select all	#{1|2}@	move
+C196	{1|}	display	1/□	text
+C197	{|}	display	□/□	text
+C198	x[]	display	x^□	text
+C199	[2]	display	□^2	text
+C200	2{1|3}	display	2□(1/3)	text
+C201	{(1|2}	display	((1□)/2	text
+C202	{2)|3}	display	(2))/3	text
+C203	{.5|1.}	display	.5/1.	text
+C204	1)+	display	1)+□	text
+C205	{2)+|3}	display	(2)+□)/3	text
+C206	2*{(1|2}	display	2*((1□)/2	text
+C207	{x+1|2}	convert	(x+1)/2	text
+C208	{(x+1)|2}	convert	(x+1)/2	text
+C209	{a*b|c}	convert	(a*b)/c	text
+C210	{1|{1|2}}	convert	1/(1/2)	text
+C211	{x[2]|3}	convert	x^2/3	text
+C212	2*{1|3}	convert	2*(1/3)	text
+C213	3/{1|2}	convert	3/(1/2)	text
+C214	{1|2}*3	convert	1/2*3	text
+C215	{1|2}/3	convert	1/2/3	text
+C216	1+{2|3}	convert	1+2/3	text
+C217	-{1|2}	convert	-(1/2)	text
+C218	{1|2}[x]	convert	(1/2)^x	text
+C219	({1|2})[x]	convert	(1/2)^x	text
+C220	2[-1]	convert	2^(-1)	text
+C221	-x[2]	convert	-x^2	text
+C222	x[x[2]]	convert	x^(x^2)	text
+C223	x[x][x]	convert	(x^x)^x	text
+C224	x[(x)[x]]	convert	x^((x)^x)	text
+C225	(x)[(x)]	convert	(x)^(x)	text
+C226	x[2]^3	convert	(x^2)^3	text
+C227	2^x[3]	convert	2^x^3	text
+C228	{.5|1.}	convert	0.5/1	text
+C229	piecewise({true|2} == x, 1, 2)	convert	piecewise((true/2) == x, 1, 2)	text
+C230	piecewise({true[2]|3} == x, 1, 2)	convert	piecewise((true^2/3) == x, 1, 2)	text
+C231	piecewise(true[2] == x, 1, 2)	convert	-	rejected
+C232	x[(x]	convert	-	rejected
+C233	{1|}	convert	-	rejected

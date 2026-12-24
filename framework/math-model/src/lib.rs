@@ -8,17 +8,22 @@
 //! [`presentation`] module holds the tree of a formula in two dimensions,
 //! which a layout engine sets.
 //!
-//! An [`EditBuffer`] holds one line as a root block of characters. Editing
-//! operations insert and delete characters, move the cursor, select and copy
-//! fragments; each checks its limits first and changes nothing when it is
-//! rejected. Holes are not stored: [`parse`] derives them from the line with
-//! the grammar of kalyx 0.2.0, so incomplete input such as `1/□` stays
-//! representable. It gives the [`OperationTree`] of the line, which says
-//! which operation works on which operands and where each of them stands;
+//! An [`EditBuffer`] holds one line as a root block of characters and
+//! two-dimensional templates, such as fractions, whose slots are blocks of
+//! their own. Editing operations insert and delete characters, move the
+//! cursor, select and copy fragments; each checks its limits first and changes
+//! nothing when it is rejected. Holes are not stored: [`parse`] derives them
+//! from the line with the grammar of kalyx 0.2.0, so incomplete input such as
+//! `1/□` stays representable. It gives the [`OperationTree`] of the line, which
+//! says which operation works on which operands and where each of them stands;
 //! [`EditBuffer::completeness`] is the state of that tree. A computation
-//! receives a [`Snapshot`], never the buffer, so its result cannot change
-//! what is being edited; [`Snapshot::tokens`] gives the tokens that the
-//! parser reads, from which the line is converted for kalyx.
+//! receives a [`Snapshot`], never the buffer, so its result cannot change what
+//! is being edited; [`Snapshot::tokens`] gives the tokens that the parser
+//! reads.
+//!
+//! [`linear_text`] writes a formula with its templates as one line of
+//! characters, for display, for copying and for kalyx, and
+//! [`Snapshot::read_templates`] reads such a line back into templates.
 //!
 //! ```
 //! use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Item};
@@ -54,26 +59,35 @@ extern crate alloc;
 
 mod buffer;
 pub mod display;
+mod linear_text;
 mod parse;
 pub mod presentation;
 mod structure;
+mod template;
+#[cfg(test)]
+mod test_notation;
 mod tree;
 pub mod version;
 
 pub use buffer::{EditBuffer, EditState, Rejected, Snapshot};
+pub use linear_text::{LinearText, PartKind, TextPart, Writing, linear_text};
 pub use parse::parse;
-pub use structure::{Fragment, Item, NodeId, Place, Position, Selection, TemplateKind};
+pub use structure::{Fragment, Item, NodeId, Place, Position, Selection};
+pub use template::TemplateKind;
 pub use tree::{BinaryOp, Brackets, Items, OpId, OpKind, OperationTree, Origin, RelationOp, Start};
 
-/// The most items a line holds. Every character is one item and one byte.
+/// The most items a line holds, those of its slots included. Every character
+/// is one item and one byte, and a template is one item beside what its slots
+/// hold.
 pub const MAX_ITEMS: usize = 4096;
 
 /// The most bytes that one insertion of text or of a fragment holds.
 pub const MAX_INSERT_BYTES: usize = 4096;
 
-/// The deepest parse a line may have: each bracket pair and each unary minus
-/// sign adds one level for what it encloses, so `((1))` and `--1` have the
-/// depth 2. Exponents and chains of binary operators add none.
+/// The deepest a line may nest: each slot of a template, each bracket pair and
+/// each unary minus sign adds one level for what it encloses, so `((1))` and
+/// `--1` have the depth 2, and so has a fraction in a numerator. Exponents
+/// that are written as characters and chains of binary operators add none.
 pub const MAX_PARSE_DEPTH: usize = 64;
 
 /// Whether a line is complete, incomplete or invalid; every line is exactly
@@ -96,7 +110,7 @@ pub struct Hole {
     /// What is missing.
     pub kind: HoleKind,
     /// Where it is missing: at the start of the token after it, or at the
-    /// end of the line when no token follows.
+    /// end of its block, the line or a slot, when no token follows.
     pub position: Position,
 }
 
@@ -106,11 +120,12 @@ pub struct Hole {
 pub enum HoleKind {
     /// The line holds no token, only spaces or nothing.
     EmptyLine,
-    /// An operand is missing, as in `1/`, `+1` or `()`, or a whole condition,
-    /// binding or name, as after the comma of `substitute(x, )`.
+    /// An operand is missing, as in `1/`, `+1`, `()` or an empty slot, or a
+    /// whole condition, binding or name, as after the comma of
+    /// `substitute(x, )`.
     MissingOperand,
     /// Two operands follow each other without an operator, as in `2x` or
-    /// `2(x+1)`.
+    /// `2(x+1)`, or with a template beside an operand.
     MissingOperator,
     /// A condition is only a value, as in `piecewise(x, 1, 2)`, and misses
     /// its comparison and the right side; or a binding is only a name, as in
@@ -119,7 +134,7 @@ pub enum HoleKind {
     /// A call has fewer arguments than its head takes, as in `rootn(8)`;
     /// there is one hole for each missing argument, at the end of the call.
     MissingArgument,
-    /// A left bracket is not closed; the hole is at the end of the line.
+    /// A left bracket is not closed; the hole is at the end of its block.
     MissingRightBracket,
 }
 
@@ -196,6 +211,8 @@ pub enum TokenKind {
     LeftBracket,
     /// `)`.
     RightBracket,
+    /// A two-dimensional template, with all that its slots hold.
+    Template,
     /// Any other character, such as a `!` without `=` after it, which makes
     /// the line invalid.
     Unreadable,
