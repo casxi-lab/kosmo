@@ -569,10 +569,14 @@ fn operands_are_prepared_from_lines_of_their_own() -> Checked {
         (OperandRole::Binding, operand("x = 1")?),
         (OperandRole::Binding, operand("y")?),
     ];
-    let Err(NotPrepared::Operand(line)) = prepare(&pad, incomplete.clone()) else {
+    let Err(reason) = prepare(&pad, incomplete.clone()) else {
         return Err("an incomplete operand was prepared".into());
     };
-    assert_eq!(line.operand, 2);
+    assert!(matches!(&reason, NotPrepared::Operand(line) if line.operand == 2));
+    assert_eq!(
+        reason.to_string(),
+        "operand 2: the line is incomplete: it has a hole at position 1"
+    );
     // The current line comes first.
     pad.insert_char('+')?;
     assert!(matches!(

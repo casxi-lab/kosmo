@@ -471,7 +471,7 @@ impl Scratchpad {
     /// prepared submission with its pending value.
     ///
     /// When the job layer accepted the submission as job `id`, the job
-    /// becomes the latest submission and its entry, with the snapshot and
+    /// becomes the latest submission and its entry, with the snapshots and
     /// the versions of `pending`, is appended to the history; when the
     /// history held [`MAX_HISTORY_ENTRIES`] entries, the oldest is evicted
     /// first. The job of an evicted entry is not cancelled: its terminal
@@ -522,9 +522,9 @@ impl Scratchpad {
     ///
     /// The result is judged against the Scratchpad's current versions and
     /// latest submission, from the job's identity and versions. The terminal
-    /// state goes into the entry of its job, read against the entry's
-    /// snapshot, whatever the judgement: the entry keeps the result of its
-    /// own submission. Without an entry, because it was evicted or the job
+    /// state goes into the entry of its job, read against the lines of the
+    /// entry, whatever the judgement: the entry keeps the result of its own
+    /// submission. Without an entry, because it was evicted or the job
     /// was never accepted here, the terminal state counts toward the discard
     /// count. An entry that has an outcome already keeps it.
     ///

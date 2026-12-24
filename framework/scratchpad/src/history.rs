@@ -190,10 +190,10 @@ impl Outcome {
     }
 
     /// The display item of the job's output line: a value, a state, an
-    /// error placed in the submitted snapshot, or a line that could not be
-    /// read. `None` for a job that ended without a line, such as a
-    /// cancelled one, one that failed with an internal error, or one whose
-    /// deadline passed before its request ran.
+    /// error placed in the submitted line that it is about, the input or an
+    /// operand, or a line that could not be read. `None` for a job that ended
+    /// without a line, such as a cancelled one, one that failed with an
+    /// internal error, or one whose deadline passed before its request ran.
     pub const fn item(&self) -> Option<&DisplayItem> {
         self.item.as_ref()
     }

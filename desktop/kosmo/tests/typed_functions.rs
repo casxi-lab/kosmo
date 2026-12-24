@@ -96,6 +96,17 @@ fn an_operand_that_is_not_complete_is_named_and_nothing_is_submitted() -> Checke
         ),
         // The expression comes first.
         (":subs x+; x =", "MissingOperand at position 2"),
+        (":subs x$; y$ = 1", "OutsideCharacterSet at position 1"),
+        // A character that a line rejects comes before a line that is not
+        // complete, in whichever of the lines it stands.
+        (
+            ":subs x+; y$ = 1",
+            "OutsideCharacterSet at position 2 of operand 1",
+        ),
+        (
+            ":subs x; x = ; y$ = 1",
+            "OutsideCharacterSet at position 2 of operand 2",
+        ),
         (":at x x^2", "MalformedCommand"),
     ] {
         let (output, pad) = run_on(typed.as_bytes())?;
@@ -117,6 +128,21 @@ fn an_error_in_an_operand_is_placed_in_its_line() -> Checked {
          error (source 7, settings 0): InvalidBinding at items 1..2 of operand 2\n\
          error (source 11, settings 0): DivisionByZero at items 0..3\n\
          error (source 15, settings 0): DivisionByZero at items 1..4 of operand 1\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn at_takes_a_quotient_of_polynomials_and_a_rational_number() -> Checked {
+    let (output, _) = run_on(
+        b":at x sin(x); 1\n:at x x^2; sqrt(2)\n:subs sin(x); x = y\n:subs x+1; x = sqrt(2)\n",
+    )?;
+    assert_eq!(
+        output,
+        "error (source 6, settings 0): NotPolynomial on the whole line\n\
+         error (source 10, settings 0): NotPolynomial on the whole line of operand 1\n\
+         value (source 17, settings 0): sin(y)\n\
+         value (source 21, settings 0): 1 + sqrt(2)\n"
     );
     Ok(())
 }

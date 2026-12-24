@@ -133,7 +133,7 @@ after the update pass and brings each answer back in the next round.
 2. `accept(pending, answer)` takes the pending value with the job layer's
    answer, `Result<JobId, kosmo_jobs::Rejected>`, as `submit` returns it. An
    accepted submission becomes the latest one, appends an entry to the
-   history with the snapshot and the versions of the pending value, commits
+   history with the snapshots and the versions of the pending value, commits
    and clears the current line's local undo/redo stack, and returns its job
    identity. A refused submission changes nothing (including the local
    undo/redo stack): it appends no entry and does not become the latest, and
@@ -208,12 +208,12 @@ of a different job that has an entry here.
 
 The outcome of an entry keeps the job's terminal state, its stop, whether it
 failed with an internal error, and the display item of its output line,
-which `read_output_line` reads against the entry's snapshot, so an error
-lies on the items of the submitted line, never on a later state of the
-current line. A job of the Scratchpad has one request, so it delivers at
-most one line. A job that ended without a line, such as a cancelled job, one
-that failed with an internal error or one whose deadline passed before its
-request ran, keeps only its state and stop.
+which is read against the lines of the entry, so an error lies on the items of
+the submitted line that it is about, the input or an operand, never on a later
+state of the current line. A job of the Scratchpad has one request, so it
+delivers at most one line. A job that ended without a line, such as a cancelled
+job, one that failed with an internal error or one whose deadline passed before
+its request ran, keeps only its state and stop.
 
 The Scratchpad keeps no current result. Whoever shows one writes the result
 of a delivery judged current into its result slot.
@@ -229,7 +229,9 @@ display text is read back into a line of its own when it is reused, as
 kind of the value comes first: the text of an expression or an algebraic
 number is read back, the roots of a polynomial or its factors never are. The
 text must then read as a complete line. The condition and the assumptions of a
-value are no part of its text and do not come along. Any range of either line
+value are no part of its text and do not come along. Neither do the operands of
+an entry: reusing the input of a substitution takes its expression without the
+bindings, whose lines `Entry::lines` gives. Any range of either line
 can be reused, not only one that forms an operand. The copy gets brackets
 where [fragment insertion](../math/one-line-editing.md#editing-operations)
 gives them.
@@ -282,7 +284,7 @@ input line:
 ## Memory only
 
 The Scratchpad and its entries hold no path, file or document: a history
-entry is a snapshot of a submitted line with its result, and nothing of the
+entry holds snapshots of submitted lines with their result, and nothing of the
 Scratchpad reaches a document. `kosmo-scratchpad` is a core library, so its
 `src/`, unit tests included, uses none of the interfaces that the
 [platform boundary](../../architecture.md#platform-boundary) forbids, among
@@ -336,13 +338,17 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    operation, variable, session, limits, time limit and versions, and
    changes nothing; an empty, incomplete or invalid line gives its holes or
    its first invalid part whatever the variable, and a complete line with a
-   variable longer than 4,096 bytes gives the variable's own reason. Tests:
+   variable longer than 4,096 bytes gives the variable's own reason. Operands
+   are prepared from the snapshots of their own lines, in their order, with the
+   versions of the current line; the first that is not complete is named by its
+   number, after the current line. Tests:
    `scratchpad::tests::preparing_changes_neither_the_line_nor_its_version`,
    `scratchpad::tests::a_prepared_job_carries_the_line_its_versions_limits_and_time_limit`,
    `scratchpad::tests::lines_that_are_not_complete_give_their_holes_or_invalid_part`,
-   `scratchpad::tests::a_variable_longer_than_its_bound_is_not_prepared`.
+   `scratchpad::tests::a_variable_longer_than_its_bound_is_not_prepared`,
+   `scratchpad::tests::operands_are_prepared_from_lines_of_their_own`.
 3. An accepted submission becomes the latest and appends one entry with
-   the snapshot and versions it was prepared from, also when the line
+   the snapshots and versions it was prepared from, also when the line
    changed before the answer; a refused submission, or an identity that
    does not come after the latest, changes nothing. Tests:
    `tests/history.rs`: `an_entry_keeps_the_line_as_it_was_prepared`,
@@ -353,7 +359,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    `scratchpad::tests::reasons_name_what_was_not_accepted`.
 4. A delivered terminal state is judged against the current versions and
    the latest submission and goes into the entry of its own job, read
-   against the entry's snapshot, whatever the judgement: a late result of
+   against the lines of the entry, whatever the judgement: a late result of
    an older version goes only into its own entry and changes neither the
    newer entry, nor the latest submission, nor the discard count. A job
    without a line keeps its state and stop, and an entry keeps its first

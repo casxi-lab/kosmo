@@ -70,10 +70,9 @@ pub fn read_back(display_text: &str) -> Result<Snapshot, NotReusable> {
 ///
 /// The snapshot is complete from the start symbol of the kind, and
 /// [`convert_from`](crate::convert_from) with the same start symbol gives
-/// the display text again. A set, a number field and an element of one stand
-/// only in the operands of an operation: [`ValueKind::is_input`] says whether
-/// a value can go into a line of input, not whether its text is a complete
-/// line.
+/// the display text again. The text of a set, of a number field and of an
+/// element of one is no expression, so it does not go into a line of
+/// expression input: [`ValueKind::is_input`] says whether a value does.
 ///
 /// ```
 /// use kosmo_math_kalyx::{NotReusable, convert_from, read_back_as};

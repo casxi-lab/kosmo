@@ -87,7 +87,7 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
 | `:diff <variable> <expression>` | Differentiates that polynomial with respect to the variable | One line: the result, or an input error |
 | `:simplify <expression>` | Writes the expression in kalyx's simplified form | One line: the result, or an input error |
 | `:subs <expression>; <name> = <value>` | Replaces the name in the expression by the value. More bindings follow, each after its own `;`; all take effect at once | One line: the result, or an input error |
-| `:at <variable> <expression>; <value>` | Gives the value of the expression where the variable has that value | One line: the result, or an input error |
+| `:at <variable> <expression>; <value>` | Gives the value of the expression, a quotient of polynomials, where the variable has that value, a rational number | One line: the result, or an input error |
 | `:history` | Lists the history, oldest first | One line for each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
 
@@ -104,6 +104,10 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   of the line, spaces included. `;` is outside the character set of a line,
   so it is in no expression; in a line without operands it is a character
   that the expression cannot hold.
+- `:at` reads its expression as a quotient of polynomials in the variable with
+  rational coefficients. A function in it, as in `:at x sin(x); 1`, and a
+  value that is not rational, as in `:at x x^2; sqrt(2)`, give the error
+  `NotPolynomial`. `:subs` takes both: `:subs sin(x); x = y` gives `sin(y)`.
 - `:history` and `:quit` take nothing after them, not even a space.
 - A command word that is not in the table writes
   `input error: UnknownCommand`, and a command whose fields do not fit it,
@@ -154,11 +158,15 @@ inside an expression, words such as `diff` and `expand` are ordinary names.
   expression. An input error of an operand ends with ` of operand <k>`, where
   `<k>` counts the operands from 1 and the position counts from the first
   byte after its `;`: `:subs x; x = ` writes
-  `input error: MissingOperand at position 5 of operand 1`. The expression is
-  checked first, and then the operands in their order. An error that kalyx
-  finds in an operand is placed in its line in the same way: `:at x 1/x; 1/0`
-  writes `error (source 3, settings 0): DivisionByZero at items 1..4 of
-  operand 1`.
+  `input error: MissingOperand at position 5 of operand 1`. First the
+  expression and then the operands, in their order, are entered; only when all
+  of them are entered whole are they checked, in the same order, for being
+  complete. So a character that one of these lines rejects is reported even
+  when an earlier line is not complete: `:subs x+; y$ = 1` writes
+  `input error: OutsideCharacterSet at position 2 of operand 1`. An error that
+  kalyx finds in an operand is placed in its line in the same way:
+  `:at x 1/x; 1/0` writes `error (source 3, settings 0): DivisionByZero at
+  items 1..4 of operand 1`.
 - A complete line is submitted on the job layer with kosmo's [default
   limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
   the terminal waits until the job has reached its terminal state before it
@@ -406,7 +414,8 @@ that always reads 0, so no test sleeps or reads the wall clock.
    expression is submitted as an evaluation with an empty variable,
    `:expand` and `:diff` with their operation and variable and only the
    expression entered, `:simplify`, `:subs` and `:at` with their operation and
-   operands, `:history` lists the entries with their lines and
+   operands, of which `:at` takes only a quotient of polynomials and a rational
+   number, `:history` lists the entries with their lines and
    results and changes neither the current line nor its source version, and
    `:quit` ends the terminal. Tests: `tests/terminal.rs`:
    `an_expression_line_is_submitted_as_eval`,
@@ -416,7 +425,8 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `history_without_entries_writes_nothing`,
    `quit_ends_the_terminal_without_reading_further`;
    `tests/typed_functions.rs`:
-   `an_entry_keeps_the_lines_of_its_operands`;
+   `an_entry_keeps_the_lines_of_its_operands`,
+   `at_takes_a_quotient_of_polynomials_and_a_rational_number`;
    `command::tests::each_form_of_the_syntax_gives_its_command`,
    `command::tests::operands_come_after_semicolons_with_their_spaces`,
    `command::tests::every_line_without_a_colon_first_is_an_expression`,
@@ -438,7 +448,8 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `an_entered_line_has_the_structure_written_out_directly`.
 6. A line that is not entered whole or not complete writes the position of
    the rejected byte, every hole or the first invalid part, and submits
-   nothing; for an operand it writes which one. Tests:
+   nothing; for an operand it writes which one. A byte that is rejected in any
+   line of a command comes before a line that is not complete. Tests:
    `tests/typed_functions.rs`:
    `an_operand_that_is_not_complete_is_named_and_nothing_is_submitted`;
    `tests/terminal.rs`:
