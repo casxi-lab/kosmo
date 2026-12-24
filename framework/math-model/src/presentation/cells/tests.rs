@@ -1,5 +1,5 @@
 use super::*;
-use crate::presentation::{Notation, TooDeep};
+use crate::presentation::{Notation, Table, TooDeep};
 use crate::{EditBuffer, HoleKind, Origin, Start};
 
 /// The node of `kind` without a source.
@@ -33,6 +33,10 @@ fn grid(node: Node) -> (Vec<String>, usize) {
     let grid = CharacterGrid::draw(&tree, Charset::Ascii, 80, 40).unwrap();
     assert!(grid.rows().iter().all(|row| row.len() == grid.columns()));
     (grid.rows().to_vec(), grid.baseline())
+}
+
+fn rows(rows: &[&str]) -> Vec<String> {
+    rows.iter().map(|row| (*row).to_owned()).collect()
 }
 
 /// The only row of `node`.
@@ -130,6 +134,7 @@ fn what_draws_nothing_has_no_rows() {
         text(""),
         text(" "),
         node(NodeKind::ErrorMark(text(""))),
+        node(NodeKind::ConditionList(Vec::new())),
     ] {
         assert_eq!(grid(nothing), (Vec::new(), 0));
     }
@@ -198,35 +203,80 @@ fn a_bracket_is_as_tall_as_what_it_encloses() {
 }
 
 #[test]
-fn what_follows_a_piecewise_value_stands_beside_no_condition() {
-    let cases: [(&str, &[&str]); 4] = [
+fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
+    let cases: [(&str, &[&str]); 9] = [
         (
             "piecewise(x > 100000, 1, 2) + 1",
-            &["{ 1  x > 100000", "{               + 1", "{ 2  otherwise"],
+            &["{ 1  x > 100000", "{                 + 1", "{ 2  otherwise"],
         ),
         (
             "2*piecewise(z > 0, x, y)*x",
-            &["  { x  z > 0", "2*{             *x", "  { y  otherwise"],
+            &["  { x  z > 0", "2*{                *x", "  { y  otherwise"],
         ),
         (
             "(piecewise(x > 0, 1, 2) - y)/2",
             &[
                 " { 1  x > 0",
-                " {              - y",
+                " {                - y",
                 " { 2  otherwise",
-                "--------------------",
-                "         2",
+                "----------------------",
+                "          2",
             ],
         ),
         // The inner table is the last value, with `otherwise` to its right.
         (
             "piecewise(x > 0, 1, piecewise(y > 0, 2, 3)) + z",
             &[
-                "{ 1               x > 0",
-                "{                           + z",
+                "{ 1                x > 0",
+                "{                              + z",
                 "{ { 2  y > 0",
-                "{ {               otherwise",
+                "{ {                otherwise",
                 "{ { 3  otherwise",
+            ],
+        ),
+        // Parts of more than one row reach into the rows of the conditions.
+        (
+            "piecewise(x > 100000, 1, 2)*rootn(y, 3)",
+            &[
+                "{ 1  x > 100000    3  _",
+                r"{                 * \/y",
+                "{ 2  otherwise",
+            ],
+        ),
+        (
+            "piecewise(x > 100000, 1, 2)*(1/3)",
+            &[
+                r"{ 1  x > 100000    / 1 \",
+                "{                 *|---|",
+                r"{ 2  otherwise     \ 3 /",
+            ],
+        ),
+        (
+            "sqrt(piecewise(x > 100000, 1, 2))*y^2",
+            &[
+                "  _______________",
+                " |{ 1  x > 100000     2",
+                " |{                 *y",
+                r"\/{ 2  otherwise",
+            ],
+        ),
+        (
+            "piecewise(x > 100000, 1, 2)/3*y^2",
+            &[
+                " { 1  x > 100000",
+                " {",
+                " { 2  otherwise       2",
+                "-----------------   *y",
+                "        3",
+            ],
+        ),
+        // A bracket parts them already.
+        (
+            "(piecewise(x > 100000, 1, 2))*y^2",
+            &[
+                r"/{ 1  x > 100000\  2",
+                "|{              |*y",
+                r"\{ 2  otherwise /",
             ],
         ),
     ];
@@ -248,6 +298,62 @@ fn what_follows_a_piecewise_value_stands_beside_no_condition() {
             }
         }
     }
+}
+
+#[test]
+fn a_table_with_an_odd_number_of_rows_has_the_baseline_of_the_middle_one() {
+    let (base, exponent) = (name("x"), name("n"));
+    let tall = node(NodeKind::Superscript { base, exponent });
+    let cells = vec![name("a"), name("b"), tall, name("c"), name("d"), name("e")];
+    let table = Table::new(2, cells).unwrap();
+    assert_eq!(
+        grid(node(NodeKind::Table(table))),
+        (
+            rows(&["a   b", "     ", " n   ", "x   c", "     ", "d   e"]),
+            3
+        )
+    );
+}
+
+#[test]
+fn conditions_are_parted_by_a_blank_row_when_one_of_them_is_tall() {
+    let (base, exponent) = (name("y"), name("n"));
+    let tall = node(NodeKind::Superscript { base, exponent });
+    let list = |conditions| grid(node(NodeKind::ConditionList(conditions)));
+    assert_eq!(list(vec![name("x"), name("z")]), (rows(&["x", "z"]), 0));
+    assert_eq!(
+        list(vec![name("x"), tall]),
+        (rows(&["x ", "  ", " n", "y "]), 0)
+    );
+}
+
+#[test]
+fn a_fraction_keeps_its_line_beside_other_parts() {
+    let half = || {
+        node(NodeKind::Fraction {
+            numerator: name("x"),
+            denominator: name("y"),
+        })
+    };
+    let minus = || sign(Operator::prefix(Symbol::Minus));
+    // A minus sign would look like a part of the line.
+    for nodes in [vec![minus(), half()], vec![minus(), row(vec![half()])]] {
+        assert_eq!(grid(row(nodes)).0, ["   x ", "- ---", "   y "]);
+    }
+    assert_eq!(one_row(row(vec![minus(), minus(), name("x")])), "--x");
+    // The mark is as long as the marked part, whose baseline it keeps.
+    let marked = |part| grid(node(NodeKind::ErrorMark(part)));
+    assert_eq!(marked(half()), (rows(&[" x ", "---", " y ", "^^^"]), 1));
+    // A subscript is under the whole base, and at its right side.
+    let (base, subscript, exponent) = (half(), name("i"), name("10"));
+    assert_eq!(
+        grid(node(NodeKind::SubSuperscript {
+            base,
+            subscript,
+            exponent
+        })),
+        (rows(&["   10", " x   ", "---  ", " y   ", "   i "]), 2)
+    );
 }
 
 #[test]

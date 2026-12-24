@@ -10,18 +10,29 @@
 
 use core::iter;
 
-use super::{Identifier, Node, NodeKind, Operator, PresentationTree, Symbol, visible_form};
+use super::{Form, Identifier, Node, NodeKind, Operator, PresentationTree, Symbol, visible_form};
+
+/// The spaces between two columns of a table.
+const COLUMN_GAP: usize = 2;
+
+/// The spaces between a piecewise value and what stands to its right. More than
+/// between two columns, so that a fraction or a root with a degree, which
+/// reaches into the rows of the conditions, does not look like a part of one.
+const PIECEWISE_GAP: usize = 3;
 
 /// The characters that a [`CharacterGrid`] is drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Charset {
     /// The printable characters of ASCII. A sign that is not among them is
     /// written as it is typed, such as `<=`, and the connectives as the words
-    /// `and`, `or` and `not`.
+    /// `and`, `or` and `not`. The signs ± and ≈, which cannot be typed, are
+    /// `+/-` and `~`.
     #[default]
     Ascii,
     /// The signs of mathematical notation, and box-drawing characters for
-    /// lines and tall brackets.
+    /// lines and tall brackets. A terminal has to draw each of them in one
+    /// cell. Some are of ambiguous width, such as `≤` and `─`, and a terminal
+    /// that is set to draw those in two cells needs the other set.
     Unicode,
 }
 
@@ -87,6 +98,7 @@ impl Strokes {
             before: false,
             // Only a table stands after a brace.
             after: self.alone == '{',
+            is_open: false,
         }
     }
 }
@@ -182,6 +194,9 @@ struct Drawn {
     before: bool,
     /// Whether there is a space between it and what stands after it.
     after: bool,
+    /// Whether a piecewise value reaches its right side, where no bracket
+    /// closes it.
+    is_open: bool,
 }
 
 impl Drawn {
@@ -193,6 +208,7 @@ impl Drawn {
             baseline: 0,
             before: false,
             after: false,
+            is_open: false,
         }
     }
 
@@ -233,24 +249,45 @@ enum Step<'a> {
     Enter(&'a Node),
     /// From its children, which are the last ones that were drawn.
     Leave(&'a Node),
+    /// After a child of a row: the row is given up as soon as it is too long,
+    /// so that little of a long sum is drawn in vain.
+    Beside,
 }
 
 impl Pen {
     /// The whole tree under `root`.
     fn tree(&self, root: &Node) -> Option<Drawn> {
         let mut drawn: Vec<Drawn> = Vec::new();
+        // The width of each row around the step, without its spaces.
+        let mut widths: Vec<usize> = Vec::new();
         let mut steps = vec![Step::Enter(root)];
         while let Some(step) = steps.pop() {
             match step {
                 Step::Enter(node) => {
                     steps.push(Step::Leave(node));
                     let first = steps.len();
-                    steps.extend(node.children().map(Step::Enter));
+                    if matches!(node.kind(), NodeKind::Row(_)) {
+                        widths.push(0);
+                        let beside = |child| [Step::Enter(child), Step::Beside];
+                        steps.extend(node.children().flat_map(beside));
+                    } else {
+                        steps.extend(node.children().map(Step::Enter));
+                    }
                     if let Some(children) = steps.get_mut(first..) {
                         children.reverse();
                     }
                 }
+                Step::Beside => {
+                    let width = widths.last_mut()?;
+                    *width += drawn.last()?.width;
+                    if *width > self.columns {
+                        return None;
+                    }
+                }
                 Step::Leave(node) => {
+                    if matches!(node.kind(), NodeKind::Row(_)) {
+                        widths.pop();
+                    }
                     let first = drawn.len().checked_sub(node.children().count())?;
                     let children = drawn.split_off(first);
                     drawn.push(self.node(node, children)?);
@@ -369,7 +406,8 @@ impl Pen {
         let above = parts.iter().map(|part| part.baseline).max().unwrap_or(0);
         let below = parts.iter().map(Drawn::below).max().unwrap_or(0);
         let mut placed: Vec<Placed> = Vec::new();
-        let (mut left, mut before, mut after) = (0, false, false);
+        let (mut left, mut before, mut after, mut is_open) = (0, false, false, false);
+        let mut previous = None;
         for (node, part) in nodes.iter().zip(parts) {
             let strokes = self.strokes_of(node);
             let part = strokes.map_or(part, |strokes| strokes.drawn(above, below));
@@ -378,10 +416,16 @@ impl Pen {
             }
             if placed.is_empty() {
                 before = part.before;
-            } else if after || part.before {
+            } else if is_open && !is_closing(node) {
+                left += PIECEWISE_GAP;
+            } else if after || part.before || previous.is_some_and(|sign| run_together(sign, node))
+            {
                 left += 1;
             }
+            let is_table = matches!(node.kind(), NodeKind::Table(_));
+            is_open = part.is_open || (is_table && previous.is_some_and(is_brace));
             after = part.after;
+            previous = Some(node);
             let width = part.width;
             placed.push((left, above - part.baseline, part));
             left += width;
@@ -390,7 +434,7 @@ impl Pen {
             return Some(Drawn::nothing());
         }
         let mut row = self.place(left, above + 1 + below, above, placed)?;
-        (row.before, row.after) = (before, after);
+        (row.before, row.after, row.is_open) = (before, after, is_open);
         Some(row)
     }
 
@@ -406,6 +450,7 @@ impl Pen {
     /// that the line of a fraction is longer than those inside it.
     fn fraction(&self, over: Drawn, under: Drawn) -> Option<Drawn> {
         let width = over.width.max(under.width) + 2;
+        let is_open = over.is_open || under.is_open;
         let line = self.line(vec![self.charset.pick('-', '─'); width])?;
         let baseline = over.height();
         let height = baseline + 1 + under.height();
@@ -415,7 +460,9 @@ impl Pen {
             (0, baseline, line),
             (centered(&under), baseline + 1, under),
         ];
-        self.place(width, height, baseline, parts)
+        let mut fraction = self.place(width, height, baseline, parts)?;
+        fraction.is_open = is_open;
+        Some(fraction)
     }
 
     /// The scripts stand to the right of the base, one wholly above it and the
@@ -426,12 +473,15 @@ impl Pen {
         let width = left + subscript.width.max(exponent.width);
         let height = under + subscript.height();
         let baseline = top + base.baseline;
+        let is_open = exponent.is_open || subscript.is_open;
         let parts = vec![
             (left, 0, exponent),
             (0, top, base),
             (left, under, subscript),
         ];
-        self.place(width, height, baseline, parts)
+        let mut scripts = self.place(width, height, baseline, parts)?;
+        scripts.is_open = is_open;
+        Some(scripts)
     }
 
     /// The degree stands to the left of the hook, above its row.
@@ -449,18 +499,21 @@ impl Pen {
         let left = degree.width;
         let right = left + sign.width;
         let (width, baseline) = (right + inside.width, top + 1 + inside.baseline);
+        let is_open = inside.is_open;
         let parts = vec![
             (0, height - 1 - degree.height(), degree),
             (left, top, sign),
             (right, top, line),
             (right, top + 1, inside),
         ];
-        self.place(width, height, baseline, parts)
+        let mut root = self.place(width, height, baseline, parts)?;
+        root.is_open = is_open;
+        Some(root)
     }
 
     /// A blank row parts the rows. The baseline is the one in the middle, so
-    /// that what follows a piecewise value never stands beside a condition; a
-    /// table with an odd number of rows has that of its middle row.
+    /// that a sign after a piecewise value stands beside no condition; a table
+    /// with an odd number of rows has that of its middle row.
     fn table(&self, cells: Vec<Drawn>, columns: usize) -> Option<Drawn> {
         let (mut drawn, rows) = self.stack(cells, columns, 1)?;
         let (top, baseline) = *rows.get(rows.len() / 2)?;
@@ -479,21 +532,24 @@ impl Pen {
         Some(drawn)
     }
 
-    /// `cells` in rows of `columns` with `blank` rows between two of them, two
-    /// spaces between two columns, each cell at the left of its column and on
-    /// the baseline of its row, and the top and the baseline of each row. The
-    /// baseline of the whole is that of the first row.
+    /// `cells` in rows of `columns` with `blank` rows between two of them, each
+    /// cell at the left of its column and on the baseline of its row, and the
+    /// top and the baseline of each row. The baseline of the whole is that of
+    /// the first row.
     fn stack(
         &self,
         cells: Vec<Drawn>,
         columns: usize,
         blank: usize,
     ) -> Option<(Drawn, Vec<(usize, usize)>)> {
-        let gaps = 2 * (columns - 1);
+        let gaps = COLUMN_GAP * (columns - 1);
         let mut widths = vec![0; columns];
         for row in cells.chunks(columns) {
-            for (width, cell) in widths.iter_mut().zip(row) {
-                *width = cell.width.max(*width);
+            for (k, (width, cell)) in widths.iter_mut().zip(row).enumerate() {
+                // Nothing stands beside the last column.
+                let is_beside = usize::from(cell.is_open && k + 1 < columns);
+                let more = is_beside * (PIECEWISE_GAP - COLUMN_GAP);
+                *width = (cell.width + more).max(*width);
             }
         }
         let mut placed: Vec<Placed> = Vec::new();
@@ -510,11 +566,12 @@ impl Pen {
             let mut left = 0;
             for (cell, width) in row.into_iter().zip(&widths) {
                 placed.push((left, baseline - cell.baseline, cell));
-                left += width + 2;
+                left += width + COLUMN_GAP;
             }
             height = baseline + 1 + below;
         }
-        let &(_, first) = rows.first()?;
+        // A list can be empty, and a table never is.
+        let first = rows.first().map_or(0, |&(_, baseline)| baseline);
         let width = widths.iter().sum::<usize>() + gaps;
         Some((self.place(width, height, first, placed)?, rows))
     }
@@ -522,12 +579,12 @@ impl Pen {
     /// The marked part above a row of `^` as long as it is.
     fn marked(&self, part: Drawn) -> Option<Drawn> {
         let (width, height, baseline) = (part.width, part.height(), part.baseline);
-        let (before, after) = (part.before, part.after);
+        let (before, after, is_open) = (part.before, part.after, part.is_open);
         let mark = Drawn::line(vec!['^'; width]);
         let height_with_mark = height + mark.height();
         let parts = vec![(0, 0, part), (0, height, mark)];
         let mut drawn = self.place(width, height_with_mark, baseline, parts)?;
-        (drawn.before, drawn.after) = (before, after);
+        (drawn.before, drawn.after, drawn.is_open) = (before, after, is_open);
         Some(drawn)
     }
 
@@ -556,8 +613,34 @@ impl Pen {
             baseline,
             before: false,
             after: false,
+            is_open: false,
         })
     }
+}
+
+/// Whether `node` is the right bracket or bar of a pair.
+fn is_closing(node: &Node) -> bool {
+    matches!(node.kind(), NodeKind::Operator(sign) if sign.is_stretchy() && sign.form() == Form::Postfix)
+}
+
+/// Whether `node` is the brace before the table of a piecewise value.
+fn is_brace(node: &Node) -> bool {
+    matches!(node.kind(), NodeKind::Operator(sign) if sign.is_stretchy() && sign.symbol() == Symbol::LeftBrace)
+}
+
+/// Whether `node` is a minus sign that would look like a part of the line of
+/// the fraction that `next` starts with.
+fn run_together(node: &Node, mut next: &Node) -> bool {
+    if !matches!(node.kind(), NodeKind::Operator(sign) if sign.symbol() == Symbol::Minus) {
+        return false;
+    }
+    while let NodeKind::Row(nodes) = next.kind() {
+        let Some(first) = nodes.first() else {
+            return false;
+        };
+        next = first;
+    }
+    matches!(next.kind(), NodeKind::Fraction { .. })
 }
 
 /// The children, when there are `N` of them.
