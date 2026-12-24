@@ -300,17 +300,22 @@ fn a_fraction_centers_its_parts_over_a_line_around_the_axis() {
 
 #[test]
 fn the_lengths_of_a_shift_are_added_before_they_are_converted() {
+    let rise = |root: Node, size: i32, index: usize| {
+        let mut font = Font::default();
+        let sizes = MathSizes::scaled(Fx::from_units(size), &font);
+        place(&lay_out(root, sizes, &mut font).unwrap(), index).rise
+    };
     // The denominator is 989 high at the size 1088, and 140 + 25 - 250 = -85
     // units are -92: 897 is above 14 pixels. By themselves -225 and 140 are
     // -245 and 152, which leaves 896. At the size 512 it is 620 high, and -85
     // units are -44: 576 is 9 pixels, while -115 and 72 would leave 577.
-    let rise = |size: i32| {
-        let mut font = Font::default();
-        let sizes = MathSizes::scaled(Fx::from_units(size), &font);
-        let root = fraction(number("1"), half());
-        place(&lay_out(root, sizes, &mut font).unwrap(), 2).rise
-    };
-    assert_eq!([1088, 512].map(rise), [-960, -576]);
+    let below = || fraction(number("1"), half());
+    assert_eq!([1088, 512].map(|size| rise(below(), size, 2)), [-960, -576]);
+    // The numerator reaches 320 below its baseline at both sizes, and 250 +
+    // 25 + 130 = 405 units are 257 and 320: 577 is above 9 pixels, and 640 is
+    // 10. By themselves 275 and 130 are 174 and 82, or 218 and 103.
+    let above = || fraction(half(), number("1"));
+    assert_eq!([634, 791].map(|size| rise(above(), size, 1)), [640, 640]);
 }
 
 #[test]
