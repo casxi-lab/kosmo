@@ -35,7 +35,7 @@ impl ResultPart {
 
     /// The characters of the part: only the beginning of its text when
     /// [`ResultPart::cut_from`] says so. [`Content::copied_text`] gives the
-    /// whole text.
+    /// whole texts of all parts together.
     pub const fn block(&self) -> &DisplayBlock {
         &self.block
     }

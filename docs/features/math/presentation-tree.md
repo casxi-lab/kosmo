@@ -82,8 +82,8 @@ with kalyx 0.2.0.
    `a_root_with_a_degree_is_drawn_for_rootn_only`,
    `bars_are_drawn_for_abs_only`, `a_table_is_drawn_for_piecewise_only`.
 4. A tree changes signs, drops brackets and adds brackets only where the table
-   of rewritings says so. The list of conditions of a result (10) is the only
-   other change. Tests in `from_tree::tests`:
+   of rewritings says so. The lists of conditions and of assumptions of a
+   result (10) are the only other changes. Tests in `from_tree::tests`:
    `signs_and_constants_change_their_characters_and_nothing_else`,
    `a_fraction_and_a_superscript_drop_one_pair_of_brackets`,
    `a_piecewise_base_gets_brackets_that_have_its_origin`,
