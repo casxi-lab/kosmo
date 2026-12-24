@@ -1041,8 +1041,10 @@ written, so that what the screen shows can be typed.
 `CharacterGrid::draw` draws a presentation tree in rows of characters, each of
 which takes one cell of a terminal. It uses no font and nothing of the layout
 engine. There are two character sets: the printable characters of ASCII, and
-the signs of mathematical notation with box-drawing characters. A tree that
-needs more columns or rows than it is given is not drawn. The signs are:
+the signs of mathematical notation with box-drawing characters. Some of those
+are of ambiguous width in Unicode, such as `≤` and `─`; a terminal that is set
+to draw them in two cells needs the ASCII set. A tree that needs more columns or
+rows than it is given is not drawn. The signs are:
 
 | Sign | Unicode | ASCII | Spaces |
 | --- | --- | --- | --- |
@@ -1075,8 +1077,9 @@ needs more columns or rows than it is given is not drawn. The signs are:
 In ASCII a sign is written as it is typed, unless what is drawn is an ASCII
 character already, as the `=` for `==` is. The connectives have no typed sign
 of their own and are words, since `/\` would look like a part of a tall
-bracket. A sign has no space where nothing stands beside it, and there is never
-more than one space between two parts.
+bracket. ± and ≈, which cannot be typed, are `+/-` and `~`. A sign has no space
+where nothing stands beside it, and except after a piecewise value there is
+never more than one space between two parts.
 
 | Part | Unicode | ASCII |
 | --- | --- | --- |
@@ -1087,7 +1090,7 @@ more than one space between two parts.
 | Brace of two or more rows | `⎧` and `⎩`, `⎨` in the row of the baseline and `⎪` in the others | `{` in each row |
 | Hole | `□` | `[]` |
 | Ellipsis | `⋯` | `...` |
-| Error mark | `^` in a row below | `^` in a row below |
+| Error mark, as long as what it marks | `^` in a row below | `^` in a row below |
 | Badge, with a space before it | `[text]` | `[text]` |
 | Any other character outside ASCII | `\u{h}` | `\u{h}` |
 
@@ -1098,17 +1101,22 @@ more than one space between two parts.
   baseline of what it holds.
 - The line of a fraction is two characters longer than the longer one of its
   sides, so the line of a fraction is always longer than those inside it. The
-  sides are centered; an odd space goes to the right.
+  sides are centered; an odd space goes to the right. A minus sign before a
+  fraction has a space after it, or it would look like a part of the line.
 - An exponent stands to the right of its base and wholly above it, and a
   subscript wholly below it. So `x^2` takes two rows.
 - The line over a radicand is as long as the radicand. A degree stands to the
   left of the hook, its last row above that of the hook.
 - Brackets, bars and the brace are as tall as what they enclose.
 - The cells of a table stand at the left of their columns, with two spaces
-  between columns and a blank row between rows. So what follows a piecewise value
-  never stands beside one of its conditions, as if it were a part of it. A blank
-  row parts conditions one below the other only when one of them has more than one
-  row.
+  between columns and a blank row between rows. A blank row parts conditions one
+  below the other only when one of them has more than one row.
+- Nothing closes a piecewise value at its right side, so what follows could look
+  like a part of a condition. A sign after it stands beside the blank row in the
+  middle, and three spaces part it from everything to its right, also when it is
+  under a root, in a fraction or the value of another one. A fraction or a root
+  with a degree does reach into the rows of the conditions, but not close to
+  them. A right bracket or a bar follows without a space.
 - How many cells a character outside ASCII takes is not known, so a text shows
   it by its code point. A piece of text from a result is the only place where
   one can occur.

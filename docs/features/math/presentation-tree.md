@@ -128,14 +128,18 @@ with kalyx 0.2.0.
     `result::tests::each_assumption_is_a_text`; `tests/presented_results.rs`:
     `conditions_and_assumptions_stand_one_below_the_other`.
 11. A grid has the frozen rows for each of 24 formulas in both character sets,
-    and its signs are those of the architecture page. Tests:
+    and its signs and parts are those of the architecture page. Tests:
     `tests/character_grids.rs`:
     `twenty_four_formulas_are_drawn_as_they_were_written_down`,
-    `the_signs_are_those_that_the_architecture_page_lists`;
+    `the_signs_are_those_that_the_architecture_page_lists`,
+    `the_parts_are_those_that_the_architecture_page_lists`;
     `cells::tests::a_typed_sign_is_drawn_as_it_is_typed`,
     `cells::tests::signs_are_parted_from_what_stands_beside_them_only`,
     `cells::tests::a_bracket_is_as_tall_as_what_it_encloses`,
-    `cells::tests::what_follows_a_piecewise_value_stands_beside_no_condition`,
+    `cells::tests::what_follows_a_piecewise_value_is_parted_from_its_conditions`,
+    `cells::tests::a_table_with_an_odd_number_of_rows_has_the_baseline_of_the_middle_one`,
+    `cells::tests::conditions_are_parted_by_a_blank_row_when_one_of_them_is_tall`,
+    `cells::tests::a_fraction_keeps_its_line_beside_other_parts`,
     `cells::tests::a_degree_stands_beside_the_hook_and_reaches_above_the_root`.
 12. Every row of a grid has as many characters as the grid has columns, and a
     grid in ASCII has only printable characters of ASCII. A tree that needs more

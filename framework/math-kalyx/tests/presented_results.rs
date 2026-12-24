@@ -2,8 +2,8 @@
 //! request, with its condition and its assumptions, becomes blocks of
 //! characters and trees. Values of every kind are computed: seven kinds have a
 //! structure, and the other 16 are one text and one row of characters. Every
-//! node says which characters of the output line it shows. A line that shows a
-//! value of the seven kinds can be typed again, and kalyx takes it for the same
+//! node says which characters of the output line it shows. The line of a value
+//! of five of the seven kinds is typed again, and kalyx takes it for the same
 //! value.
 
 mod support;
@@ -158,7 +158,7 @@ fn is_the_same_in_a_field(case: &Computed, typed: &str) -> Checked<bool> {
 }
 
 // The terminal takes no value of these five kinds, so they are given to kalyx
-// here. The tests of the terminal type a term and a function value again.
+// here.
 #[test]
 fn a_line_typed_again_is_the_same_value_with_the_same_text() -> Checked {
     let mut read = Vec::new();

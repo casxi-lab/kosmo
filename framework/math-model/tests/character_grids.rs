@@ -1,7 +1,7 @@
 //! The character grid: 24 formulas in both character sets, which
 //! `tests/data/character-grids-ascii.txt` and `character-grids-unicode.txt`
 //! hold as they were written down from the rules, the size of every small
-//! formula, and the characters that `docs/architecture.md` lists.
+//! formula, and the characters that both tables of `docs/architecture.md` list.
 
 mod support;
 
@@ -217,14 +217,28 @@ fn every_formula_of_three_levels_fills_its_grid() {
             assert_eq!(same.as_ref(), Some(&grid));
             assert_eq!(CharacterGrid::draw(&tree, charset, columns - 1, rows), None);
             assert_eq!(CharacterGrid::draw(&tree, charset, columns, rows - 1), None);
-            let other = seen.insert(written(&grid), &formula.line);
+            let other = seen.insert(grid.rows().join("\n"), &formula.line);
             assert_eq!(other, None, "{}", formula.line);
         }
     }
 }
 
+/// The text of the section `name` of the architecture page.
+fn section(name: &str) -> String {
+    // Read when the test runs: a file outside the workspace is not part of a
+    // package.
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/architecture.md");
+    let page = fs::read_to_string(page).unwrap_or_default();
+    let (_, rest) = page
+        .split_once(&format!("\n### {name}\n"))
+        .unwrap_or_default();
+    rest.split_once("\n### ")
+        .map_or("", |(section, _)| section)
+        .to_owned()
+}
+
 /// The cells of each row of the table with the heading `heading` in a section
-/// of the architecture page, without the code marks around a cell.
+/// of the architecture page.
 fn listed(section: &str, heading: &str) -> Vec<Vec<String>> {
     let table = section.split_once(heading).map_or("", |(_, table)| table);
     // The first line parts the heading from the rows.
@@ -236,7 +250,7 @@ fn listed(section: &str, heading: &str) -> Vec<Vec<String>> {
         // A bar in a cell is written `\|`.
         let line = line.replace("\\|", "\u{1}");
         let cells = line.trim_matches('|').split('|');
-        let plain = |cell: &str| cell.trim().trim_matches('`').replace('\u{1}', "|");
+        let plain = |cell: &str| cell.trim().replace('\u{1}', "|");
         cells.map(plain).collect()
     })
     .collect()
@@ -257,18 +271,13 @@ fn between_names(symbol: Symbol, charset: Charset) -> Option<String> {
 
 #[test]
 fn the_signs_are_those_that_the_architecture_page_lists() {
-    // Read when the test runs: a file outside the workspace is not part of a
-    // package.
-    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/architecture.md");
-    let page = fs::read_to_string(page).unwrap();
-    let section = |name: &str| {
-        let (_, rest) = page.split_once(&format!("\n### {name}\n")).unwrap();
-        rest.split_once("\n### ").unwrap().0
-    };
-    let signs = listed(
-        section("Character grid"),
+    let mut signs = listed(
+        &section("Character grid"),
         "| Sign | Unicode | ASCII | Spaces |\n",
     );
+    for cell in signs.iter_mut().flatten() {
+        *cell = cell.trim_matches('`').to_owned();
+    }
     let names: Vec<&str> = signs.iter().map(|cells| cells[0].as_str()).collect();
     let all: Vec<String> = Symbol::ALL.iter().map(|sign| format!("{sign:?}")).collect();
     assert_eq!(names, all);
@@ -308,7 +317,7 @@ fn the_signs_are_those_that_the_architecture_page_lists() {
     let ellipsis = CharacterGrid::draw(&ellipsis, Charset::Unicode, 80, 40).unwrap();
     drawn.extend(ellipsis.rows().concat().chars());
     let operators = listed(
-        section("Operators"),
+        &section("Operators"),
         "| Characters | Form | Left, right |\n",
     );
     let is_sign = |c: &char| !c.is_ascii_alphanumeric() && !" `+,(){}=<>.".contains(*c);
@@ -324,6 +333,79 @@ fn the_signs_are_those_that_the_architecture_page_lists() {
     assert!("+,(){|=<>".chars().all(|c| drawn.contains(&c)), "{drawn:?}");
     // With `/` and `^`, which only a line that is being typed has.
     assert_eq!(drawn.len(), 21 + 2);
+}
+
+/// One node for each row of the table of parts, with how the row starts and
+/// the characters that are drawn beside those of the part.
+fn parts() -> Option<Vec<(&'static str, Node, &'static str)>> {
+    let power = |base| {
+        let exponent = name("x");
+        node(NodeKind::Superscript { base, exponent })
+    };
+    let pair = |inside| {
+        row(vec![
+            sign(Operator::opening(Symbol::LeftBracket)),
+            inside,
+            sign(Operator::closing(Symbol::RightBracket)),
+        ])
+    };
+    let cells = vec![power(power(name("x"))), name("x")];
+    let table = node(NodeKind::Table(Table::new(1, cells)?));
+    Some(vec![
+        ("The constant", name("pi"), ""),
+        (
+            "Line of a fraction",
+            node(NodeKind::Fraction {
+                numerator: name("x"),
+                denominator: name("x"),
+            }),
+            "x",
+        ),
+        ("Root", node(NodeKind::SquareRoot(power(name("x")))), "x"),
+        ("Brackets", pair(power(power(name("x")))), "x"),
+        (
+            "Brace",
+            row(vec![sign(Operator::opening(Symbol::LeftBrace)), table]),
+            "x",
+        ),
+        ("Hole", node(NodeKind::Hole(HoleKind::MissingOperand)), ""),
+        (
+            "Ellipsis",
+            node(NodeKind::Ellipsis(Ellipsis::new(1, Elided::Terms))),
+            "",
+        ),
+        ("Error mark", node(NodeKind::ErrorMark(name("x"))), "x"),
+        ("Badge", node(NodeKind::Badge("text".into())), ""),
+        // The page writes `h` for the number of the character.
+        ("Any other", node(NodeKind::Text("\u{e9}".into())), "e9"),
+    ])
+}
+
+#[test]
+fn the_parts_are_those_that_the_architecture_page_lists() {
+    let listed = listed(&section("Character grid"), "| Part | Unicode | ASCII |\n");
+    let parts = parts().unwrap();
+    assert_eq!(listed.len(), parts.len());
+    for (cells, (start, node, beside)) in listed.iter().zip(parts) {
+        assert!(cells[0].starts_with(start), "{start}: {cells:?}");
+        let tree = PresentationTree::new(node);
+        for (charset, cell) in [(Charset::Unicode, &cells[1]), (Charset::Ascii, &cells[2])] {
+            // The characters between code marks, and those of the drawing.
+            let marked = cell.split('`').skip(1).step_by(2);
+            let mut expected: BTreeSet<char> = marked.flat_map(str::chars).collect();
+            if start == "Any other" {
+                assert!(expected.remove(&'h'), "{cell}");
+            }
+            let grid = CharacterGrid::draw(&tree, charset, 80, 40).unwrap();
+            let drawn: BTreeSet<char> = grid
+                .rows()
+                .iter()
+                .flat_map(|row| row.chars())
+                .filter(|&c| c != ' ' && !beside.contains(c))
+                .collect();
+            assert_eq!(drawn, expected, "{start}: {charset:?}");
+        }
+    }
 }
 
 #[test]

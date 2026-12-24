@@ -22,6 +22,6 @@ is `?`. After the tree, `?from..to` gives each character that stays outside it.
 `character-grids-ascii.txt` and `character-grids-unicode.txt` hold 24 formulas
 as the [character grid](../../../../docs/architecture.md#character-grid) draws
 them, one file for each character set: `input` is a line, `condition` the
-condition of a result, and `nodes` a tree that the test makes itself. They were
-written down from the rules before anything was drawn, and
-`tests/character_grids.rs` compares them.
+condition of a result, and `nodes` a tree that the test makes itself. They are
+written down from the rules on that page and not copied from what the program
+draws. `tests/character_grids.rs` compares them.
