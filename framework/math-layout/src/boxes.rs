@@ -216,7 +216,7 @@ impl MathBoxes {
             }
         }
         let stops = stops_of(&mut boxes, sizes);
-        // A cursor after a root can be behind it.
+        // A cursor after a root or a table can be behind it.
         let width = boxes
             .first()
             .map_or(0, |root| root.cell.shape.leaning_width());

@@ -1473,7 +1473,9 @@ pub trait MathMetrics {
 A line of a formula is what stands side by side on one baseline: the items of a
 row, those of the rows in it, and the base of a script. A numerator, an
 exponent, a radicand, a cell and a condition of a list each have a line of their
-own. The list has none: a cursor at an end of it is that of the condition there.
+own. The list has none: a cursor at an end of it is that of the condition there,
+even when the `and(` or the `)` of the list is in between. A point there and the
+way up or down lead to the position in the condition.
 
 - **`caret`.** A cursor has no width. It is one em of the size of its line high,
   from fx(3, $s$, 4) above the baseline on. Between two items it stands in the
@@ -1502,9 +1504,10 @@ own. The list has none: a cursor at an end of it is that of the condition there.
   is beside the cursor between it and its base and after it, not before the
   base. If there is none, it goes outwards from the slot of the cursor. At each
   level it takes another slot of the same template on that side, and then the
-  line around the template if this is on that side. A degree and its radicand
-  are not above each other. The side goes by the baseline of the line that the
-  cursor comes from, at every level. Of several lines of one template the one
+  line around the template if this is on that side. The conditions of a list are
+  the slots of one template. A degree and its radicand are not above each other.
+  The side goes by the baseline of the line that the cursor comes from, at every
+  level. Of several lines of one template the one
   with the closest baseline counts, and of its positions the one closest to `x`,
   the left one of two. With a template on each side of the cursor, each has such
   a position, and the one closer to `x` counts, again the left one of two. The
