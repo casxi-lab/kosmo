@@ -290,10 +290,11 @@ impl Scratchpad {
     /// it back.
     ///
     /// Its jobs run on, and their results still go into it. Its
-    /// back-computation is cancelled, and those of it that wait leave the
-    /// queue, which goes on without them. The current line, the versions and
-    /// the latest submission stay as they are, and so does a result slot that
-    /// shows the entry.
+    /// back-computation is cancelled, which
+    /// [`take_cancels`](Scratchpad::take_cancels) then has, and those of it
+    /// that wait leave the queue, which goes on without them. The current line,
+    /// the versions and the latest submission stay as they are, and so does a
+    /// result slot that shows the entry.
     pub fn delete_entry(&mut self, id: GroupId) -> bool {
         let entries = self.history.extract_if(.., |entry| entry.id() == id);
         let entries = entries.collect();
@@ -693,8 +694,9 @@ impl Scratchpad {
     /// Accepting also commits and clears the current line's local undo/redo
     /// stack, leaving submitted history entries immutable, and it drops the
     /// back-computations, as
-    /// [`drop_back_computations`](Scratchpad::drop_back_computations) does;
-    /// it returns `id`.
+    /// [`drop_back_computations`](Scratchpad::drop_back_computations) does, so
+    /// [`take_cancels`](Scratchpad::take_cancels) can have one to cancel. It
+    /// returns `id`.
     ///
     /// When the job layer refused the submission, nothing changes (including
     /// the local undo/redo stack), and the refusal comes back as
@@ -814,6 +816,7 @@ impl Scratchpad {
             ),
             destination,
             entry,
+            back: None,
         }
     }
 
@@ -836,11 +839,14 @@ impl Scratchpad {
                 self.back.satisfy(&running.wanted);
             }
             Some(entry) => {
+                // One that ended by itself before its cancellation was tried
+                // all the same.
+                let ended = outcome.state() != TerminalState::Cancelled;
                 if asked != Some(Cause::Gone) {
                     entry.note_no_value(column, NoValue::of(&outcome));
-                }
-                if asked.is_none() {
-                    entry.note_in_vain(column);
+                    if asked.is_none() || ended {
+                        entry.note_in_vain(column);
+                    }
                 }
             }
         }
@@ -853,6 +859,7 @@ impl Scratchpad {
                 Destination::Discarded
             },
             entry: found.then_some(group),
+            back: Some(column),
         }
     }
 
@@ -861,10 +868,11 @@ impl Scratchpad {
     ///
     /// The request goes to the front of the queue, in place of one that
     /// waits there for the same column. A back-computation that runs for the
-    /// same column is cancelled, and the column keeps its value until the new
-    /// one has another. Nothing is queued while the approximate job of the
-    /// group runs, or the exact one of a group without it, since an
-    /// approximation takes the exact value where it can.
+    /// same column is cancelled, which
+    /// [`take_cancels`](Scratchpad::take_cancels) then has, and the column
+    /// keeps its value until the new one has another. Nothing is queued while
+    /// the approximate job of the group runs, or the exact one of a group
+    /// without it, since an approximation takes the exact value where it can.
     ///
     /// # Errors
     ///
@@ -879,34 +887,52 @@ impl Scratchpad {
             return Err(NotAsked::FirstNotEnded);
         }
         self.back.ask(id, column, digits);
+        self.forget_no_value(id, column);
         Ok(())
+    }
+
+    /// Forgets why an earlier back-computation gave no value, because another
+    /// is queued: should that one leave the queue, nothing is left of either.
+    fn forget_no_value(&mut self, id: GroupId, column: BackColumn) {
+        if let Some(entry) = find_mut(&mut self.history, id) {
+            entry.forget_no_value(column);
+        }
     }
 
     /// Queues an approximation with `digits` digits for the column `column`
     /// of the entry of the group `id`, as a display mode does that shows this
     /// column, and tells whether it did.
     ///
-    /// It does so when the column has no value, no approximation for it runs
-    /// or waits, and none was tried in vain. An approximation was tried in
-    /// vain when it ended without a value, and as soon as the user cancelled
-    /// it; one that was cancelled for another reason was not. Those queued
-    /// here go from the newest entry to the oldest, behind what the user
-    /// asked for. Whether there is an expression to compute is up to the
-    /// caller.
+    /// It does so when every job of the group has ended, the column has no
+    /// value, no approximation for it runs or waits, and none was tried in
+    /// vain. An approximation was tried in vain when it ended without a value,
+    /// and as soon as the user cancelled it; one that ended because it was
+    /// cancelled for another reason was not. Those queued here go from the
+    /// newest entry to the oldest, behind what the user asked for. Whether
+    /// there is an expression to compute is up to the caller.
+    ///
+    /// Call it at two moments only: for every entry when the display mode is
+    /// entered, and in that mode for an entry when the last job of its group
+    /// has ended. Do not call it when a back-computation has ended, for which
+    /// [`Delivery::back`](crate::Delivery::back) is set: one that an accepted
+    /// submission cancelled would come back at once.
     pub fn want(&mut self, id: GroupId, column: BackColumn, digits: u32) -> bool {
         let missing = |entry: &Entry| {
-            let has = entry.column(column);
-            !has.has_value() && !has.is_pending() && !entry.was_in_vain(column)
+            let has_value = entry.column(column).has_value();
+            !entry.is_pending() && !has_value && !entry.was_in_vain(column)
         };
         let wanted = self.entry(id).is_some_and(missing) && !self.back.is_busy_with(id, column);
         if wanted {
             self.back.want(id, column, digits);
+            self.forget_no_value(id, column);
         }
         wanted
     }
 
-    /// Cancels the back-computation that runs and empties the queue, as
-    /// leaving a display mode does. An accepted submission does so too.
+    /// Cancels the back-computation that runs, which
+    /// [`take_cancels`](Scratchpad::take_cancels) then has, and empties the
+    /// queue, as leaving a display mode does. An accepted submission does so
+    /// too.
     pub fn drop_back_computations(&mut self) {
         self.back.cancel(Cause::Stopped);
         self.back.empty();
@@ -915,7 +941,12 @@ impl Scratchpad {
     /// The back-computation to submit now, a group of one job in the session
     /// `session`, or `None` when there is none.
     ///
-    /// At most one runs, from here until its terminal state is delivered.
+    /// At most one runs, from here until its terminal state is delivered. So
+    /// ask again after every call that can let the next one go, which are
+    /// [`ask`](Scratchpad::ask), [`want`](Scratchpad::want),
+    /// [`deliver`](Scratchpad::deliver), [`accept`](Scratchpad::accept) and
+    /// [`accept_back`](Scratchpad::accept_back), and when an `input` that said
+    /// to wait would say something else.
     /// `unanswered` is the number of submissions of the caller that the job
     /// layer has not answered; while there is one, nothing is handed out,
     /// because its acceptance drops the queue. `input` says what to submit
@@ -1006,9 +1037,11 @@ impl Scratchpad {
         }
     }
 
-    /// How the latest back-computation of the column `column` of the entry
-    /// of the group `id` stands, or `None` when there was none or it gave a
-    /// value.
+    /// How the back-computations of the column `column` of the entry of the
+    /// group `id` stand: the one that waits, or else the one that runs, or
+    /// else why the last one that ended gave no value. `None` when there was
+    /// none, when the last one gave a value, and when another was queued after
+    /// it had ended and has left the queue.
     pub fn back_state(&self, id: GroupId, column: BackColumn) -> Option<BackState> {
         let entry = self.entry(id)?;
         let no_value = || entry.no_value(column).cloned().map(BackState::NoValue);
@@ -1075,6 +1108,7 @@ impl Scratchpad {
     /// [`drop_back_computations`](Scratchpad::drop_back_computations),
     /// [`delete_entry`](Scratchpad::delete_entry) and
     /// [`clear_history`](Scratchpad::clear_history).
+    #[must_use = "each group is given once, and runs on when it is not cancelled"]
     pub fn take_cancels(&mut self) -> Vec<GroupId> {
         let back = self.back.take_cancel();
         self.open.take_cancels().chain(back).collect()
@@ -1085,12 +1119,14 @@ impl Scratchpad {
     ///
     /// Of the [`MAX_LIVE_JOBS`] places these are taken: one by each job of a
     /// submission and by a back-computation that has not ended, one by each
-    /// of the `unanswered` jobs that the caller has submitted without an
-    /// answer yet, and those of
-    /// [`set_unreported`](Scratchpad::set_unreported).
-    pub fn has_room(&self, jobs: usize, unanswered: usize) -> bool {
+    /// of the `unanswered_jobs`, and those of
+    /// [`set_unreported`](Scratchpad::set_unreported). The `unanswered_jobs`
+    /// are the jobs of the submissions of the caller that have no answer yet,
+    /// two for a pair. A back-computation without an answer is not among them:
+    /// it has its place from when it is handed out.
+    pub fn has_room(&self, jobs: usize, unanswered_jobs: usize) -> bool {
         let back = usize::from(self.back.running().is_some());
-        let taken = [self.open.jobs(), back, self.unreported, unanswered];
+        let taken = [self.open.jobs(), back, self.unreported, unanswered_jobs];
         let taken = taken.into_iter().fold(0, usize::saturating_add);
         jobs <= MAX_LIVE_JOBS.saturating_sub(taken)
     }

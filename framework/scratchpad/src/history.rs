@@ -117,7 +117,7 @@ impl Column {
 /// What an entry keeps of the back-computations of a column.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Tries {
-    /// Why the latest one gave no value.
+    /// Why the latest one that ended gave no value, until another is queued.
     no_value: Option<NoValue>,
     /// Whether an approximation was tried in vain, so none is queued
     /// automatically.
@@ -227,8 +227,8 @@ impl Entry {
     }
 
     /// Why the latest back-computation of `column` that has ended gave no
-    /// value, or `None` when it gave one or there was none.
-    pub const fn no_value(&self, column: BackColumn) -> Option<&NoValue> {
+    /// value, unless another was queued after it.
+    pub(crate) const fn no_value(&self, column: BackColumn) -> Option<&NoValue> {
         self.tries(column).no_value.as_ref()
     }
 
@@ -293,6 +293,12 @@ impl Entry {
     /// stays as it is.
     pub(crate) fn note_no_value(&mut self, column: BackColumn, reason: NoValue) {
         self.tries_mut(column).no_value = Some(reason);
+    }
+
+    /// Forgets why an earlier back-computation of `column` gave no value,
+    /// because another is queued.
+    pub(crate) fn forget_no_value(&mut self, column: BackColumn) {
+        self.tries_mut(column).no_value = None;
     }
 
     /// Notes that `column` was tried in vain.
@@ -383,6 +389,10 @@ pub struct Delivery {
     /// The entry of the job, for a back-computation the entry that it was
     /// for, unless the terminal state was discarded.
     pub entry: Option<GroupId>,
+    /// The column that the job was to fill when it was a back-computation,
+    /// and `None` for a job of a submission. The end of a back-computation is
+    /// no reason to [`want`](crate::Scratchpad::want) another one.
+    pub back: Option<BackColumn>,
 }
 
 /// Where a delivered terminal state went.
@@ -435,12 +445,16 @@ impl fmt::Display for NotPrepared {
 
 impl core::error::Error for NotPrepared {}
 
-/// Why [`Scratchpad::accept`](crate::Scratchpad::accept) appended no entry.
-/// Nothing of the Scratchpad changed.
+/// Why [`Scratchpad::accept`](crate::Scratchpad::accept) appended no entry, or
+/// why no back-computation runs after
+/// [`Scratchpad::accept_back`](crate::Scratchpad::accept_back).
+///
+/// Nothing of the Scratchpad changed, but for a back-computation that the job
+/// layer refused: that one goes back to the queue or is dropped.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NotAccepted {
-    /// The job layer refused the submission.
+    /// The job layer refused the submission or the back-computation.
     Refused(kosmo_jobs::Rejected),
     /// The identity does not come after the last job that was accepted,
     /// of the latest submission or of a back-computation after it, so it is

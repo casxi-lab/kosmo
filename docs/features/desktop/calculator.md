@@ -163,7 +163,7 @@ of `kosmo-calc`:
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
-| The running-job progress indicator (shown only when animated ticks run for an active job) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
+| The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
 | The history scroll viewport | `Role::ScrollView` | `History scroll`, `HISTORY_SCROLL_NAME` | None |
 | The history grid | `Role::Grid` | `History`, `HISTORY_NAME` | None |
 | An entry of the history grid, a list item | `Role::ListItem` | Its text | None |
@@ -429,9 +429,10 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
   submitted again, while it runs. Only when every one of the 8 places of the job
   layer is taken can the line not be evaluated, until a job has ended. A job
   that was cancelled before it started keeps its place until the job in front of
-  it has ended. A submission takes one place; an operation that is submitted as
-  a pair of jobs needs two, so with one place left it is disabled for the same
-  reason. The reasons of an empty and of an incomplete line come first.
+  it has ended. `Evaluate` needs as many free places as the submission has jobs.
+  Every operation submits one job now. A pair of an exact and an approximate job
+  needs two places, so with one place left it is disabled for the same reason.
+  The reasons of an empty and of an incomplete line come first.
 - Right after a submission there is nothing to undo or to redo, since a
   submission clears that history.
 - The names of the commands, the titles of the menus and the reasons come from
@@ -778,6 +779,9 @@ subprocess startup and shutdown timeouts.
     `tests/frame_clock_call_relations.rs`:
     `calculator_running_job_drives_progress_indicator_via_frame_clock_and_returns_idle`;
     in `desktop/kosmo`, `calculator::tests::calculator_display_entrypoint_drives_progress_indicator_and_returns_idle`.
+    The indicator stays until the last job has ended, also when the entry of the
+    job has left the history, and the job can still be cancelled. Test:
+    `app::tests::the_progress_goes_on_after_the_entry_has_left_the_history`.
 19. On `PlatformEvent::SurfaceLost`, `kosmo-ui::run`, `kosmo_calc::run_animated`,
     and `kosmo calc --display <path>` destroy the invalidated surface locally
     with zero wire frames, recreate the main surface on the new epoch, trigger a
@@ -882,3 +886,12 @@ subprocess startup and shutdown timeouts.
     first hole of an incomplete line, not to the nearest one, and leaves the
     cursor of an invalid line where it is; neither line changes. Test:
     `app::tests::execute_goes_to_the_first_hole_of_an_unfinished_line`.
+27. Nothing is submitted without a place in the job layer for each of its jobs.
+    Of two presses of Execute in one round only the one that has a place submits,
+    so the job layer refuses none; a job that was cancelled before it started
+    keeps its place until the backend is done with it; and a place that comes
+    back enables `Evaluate` again without anything that the user does. Tests:
+    `app::tests::every_operation_submits_as_many_jobs_as_it_needs_places`,
+    `app::tests::evaluate_is_disabled_and_says_why_while_no_place_is_free`,
+    `app::tests::two_presses_of_execute_in_one_round_submit_only_what_has_a_place`,
+    `app::tests::a_cancelled_job_holds_its_place_until_the_backend_is_done_with_it`.

@@ -5,6 +5,7 @@ use kosmo_sdk::kosmo_jobs::{
 };
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
+use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
 use kosmo_sdk::kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
@@ -1193,6 +1194,50 @@ fn cancel_goes_to_an_older_submission_that_still_runs() {
         "entry 2 job 1: eval 1 => internal error (source 1, settings 0): the job was cancelled"
     );
     assert!(!calc.app.has_running_job());
+}
+
+#[test]
+fn every_operation_submits_as_many_jobs_as_it_needs_places() {
+    for operation in Operation::ALL {
+        let (mut calc, _jobs) = calculator();
+        calc.pad.insert_text("x").unwrap();
+        calc.operation = operation;
+        assert!(calc.submission().is_some(), "{operation:?}");
+        assert_eq!(calc.unanswered(), JOBS, "{operation:?}");
+    }
+}
+
+#[test]
+fn the_progress_goes_on_after_the_entry_has_left_the_history() {
+    let mut calc = Driven::new();
+    let held = Plan::new().gate(Gate::Between(0), Release::Manual);
+    calc.jobs.layer_mut().controllable().plan(0, held);
+    calc.submit(1);
+    let first = calc.app.pad.latest().unwrap();
+    calc.app.set_progress_phase(Some(40));
+    // As many other submissions as the history has entries come and end.
+    for order in 1..=MAX_HISTORY_ENTRIES {
+        calc.submit(1);
+        calc.end(order);
+        calc.round(Vec::new());
+    }
+    assert!(calc.app.pad.entry(first).is_none());
+    assert!(
+        calc.app
+            .pad
+            .history()
+            .iter()
+            .all(|entry| !entry.is_pending())
+    );
+    assert!(calc.app.has_running_job());
+    assert_eq!(calc.app.progress_phase(), Some(40));
+    assert_eq!(calc.reason(CANCEL_JOB), None);
+
+    let controllable = calc.jobs.layer_mut().controllable();
+    controllable.release(0, Gate::Between(0));
+    calc.round(Vec::new());
+    assert!(!calc.app.has_running_job());
+    assert_eq!(calc.app.progress_phase(), None);
 }
 
 #[test]

@@ -147,12 +147,12 @@ after the update pass and brings each answer back in the next round.
    of its group. A refused submission changes nothing (including the local
    undo/redo stack): it appends no entry and does not become the latest, and
    the refusal comes back as `NotAccepted::Refused`. An identity that does
-   not come after the last job of the latest accepted group, which a second
-   answer or another job layer would give, comes back as
-   `NotAccepted::NotAfterLatest` and changes nothing either. The job layer did
-   accept those jobs, and they run on: unless they are the jobs of an entry
-   already, as for a second answer, cancel them or take their terminal states
-   without delivering them to the Scratchpad.
+   not come after the last job that was accepted, of a submission or of a
+   [back-computation](#back-computations), which a second answer or another job
+   layer would give, comes back as `NotAccepted::NotAfterLatest` and changes
+   nothing either. The job layer did accept those jobs, and they run on: unless
+   they are the jobs of an entry already, as for a second answer, cancel them or
+   take their terminal states without delivering them to the Scratchpad.
 
 `prepare_with_operands` does the same for a request that has
 [operands](../math/formula-conversion.md#operands-of-a-request) beside the
@@ -218,9 +218,13 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   changes nothing when no entry has the identity, or while the approximate job
   of the group runs; for a group without one the exact job counts.
   `want(id, column, digits)` is for a display mode that shows the column: it
-  queues one when the column has no value, none for it runs or waits, and none
-  was tried in vain, and tells whether it did. Whether there is an expression to
-  compute, and when to call it, is up to you.
+  queues one when every job of the group has ended, the column has no value,
+  none for it runs or waits, and none was tried in vain, and tells whether it
+  did. Whether there is an expression to compute is up to you. Call it at two
+  moments only: for every entry when the display mode is entered, and in that
+  mode for an entry when the last job of its group has ended. The end of a
+  back-computation, for which `Delivery` has the column in `back`, is no such
+  moment: one that a new submission cancelled would come back at once.
 - **The queue.** At most one back-computation runs. What the user asked for goes
   first, the last request before the others, and then what was queued
   automatically, from the newest entry to the oldest, whenever it was queued.
@@ -236,25 +240,29 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   queue waits; or `Leave`, which takes it out of the queue, with the reason when
   there is no expression to compute, and without one when nothing has to be
   computed. Every one runs with `Limits::APPROXIMATE`, also after an earlier one
-  reached a limit.
+  reached a limit. Ask for the next one after every `ask`, `want`, `deliver`,
+  `accept` and `accept_back`, since each of them can let it go, and when an
+  `input` that answered `Wait` would answer something else.
 - **Results.** You deliver its terminal state like any other. A value takes the
   place of the whole column. Anything else leaves the column as it was, and
-  `back_state(id, column)` says how the latest one stands: `Queued` or
-  `Running`, each with its digits, or `NoValue` with the reason, which is a
-  cancellation, a state, an error with the limit that it reached, or that there
-  was no expression. A value that arrives after a request to cancel it still
-  counts, and takes a request for no more digits out of the queue.
+  `back_state(id, column)` says how they stand: `Queued` or `Running`, each with
+  its digits, or `NoValue` with the reason why the last one that ended gave
+  none, which is a cancellation, a state, an error with the limit that it
+  reached, or that there was no expression. Queueing another forgets the reason.
+  A value that arrives after a request to cancel it still counts, and takes a
+  request for no more digits out of the queue.
 - **Cancelling.** An accepted submission cancels the one that runs and empties
   the queue, and so do `drop_back_computations()`, for leaving a display mode,
   and the [cancellation by the user](#cancelling-and-free-places). A request for
   the same column of the same entry cancels only the one that runs, and waits
   for it to end; one for the other column just waits. When an entry leaves the
   history, only its own back-computation goes with it. An edit of the line
-  cancels nothing. What leaves the queue leaves no trace in its entry.
+  cancels nothing. What a cancellation takes out of the queue leaves no trace in
+  its entry.
 - **Tried in vain.** `want` queues nothing for a column for which an
   approximation has ended without a value, or that the user has asked to cancel.
-  One that was cancelled for another reason does not count, and the user can
-  still `ask`.
+  One that ended because it was cancelled for another reason does not count, and
+  the user can still `ask`.
 - **A full job layer.** One that was refused with `Full` goes back to its place
   in the queue, and nothing is given before the next terminal state. When no job
   runs that could give one, or the job layer has no identities left, the queue
@@ -275,12 +283,15 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   job layer has no identity yet and is given after the answer.
 - `has_running_job()` says whether a job of a submission runs, also one whose
   entry was evicted. A back-computation does not count.
-- `has_room(jobs, unanswered)` says whether the job layer has room for that many
-  more jobs. Of its 8 places, one is taken by each job of a submission and by a
-  back-computation that has not ended, by each of your `unanswered` jobs, and by
-  each job that has ended here but not in the backend, as a job does that was
-  cancelled before it started. The Scratchpad cannot see the last ones, so you
-  tell it their number with `set_unreported`.
+- `has_room(jobs, unanswered_jobs)` says whether the job layer has room for that
+  many more jobs. Of its 8 places, one is taken by each job of a submission and
+  by a back-computation that has not ended, by each job of your submissions that
+  have no answer yet, and by each job that has ended here but not in the
+  backend, as a job does that was cancelled before it started. The Scratchpad
+  cannot see the last two, so you give it the number of the first of them here
+  and of the second with `set_unreported`. A back-computation without an answer
+  is not among your `unanswered_jobs`: the Scratchpad has counted it since it was
+  handed out.
 
 ## History
 
@@ -369,6 +380,8 @@ of a different job that has an entry here.
 - `entry`: the identity of the group whose entry has the job, or `None` when the
   terminal state was discarded. The entry may be a deleted one, which
   `kept_entry` finds.
+- `back`: the column that a back-computation was to fill, and `None` for a job of
+  a submission.
 
 For a [back-computation](#back-computations), `entry` is the entry that it was
 for, and `destination` is `Entry` also when it gave no value. It is never judged
@@ -542,7 +555,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
 3. An accepted submission becomes the latest and appends one entry with
    the snapshots and versions it was prepared from, also when the line
    changed before the answer; a refused submission, or an identity that
-   does not come after the last job of the latest, changes nothing. Tests:
+   does not come after the last job that was accepted, changes nothing. Tests:
    `tests/history.rs`: `an_entry_keeps_the_line_as_it_was_prepared`,
    `a_refused_submission_appends_no_entry_and_is_not_the_latest`,
    `the_second_job_of_a_pair_is_not_the_next_submission`;
@@ -694,8 +707,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
 19. An accepted submission, leaving a display mode and the user cancel the
     back-computation that runs and empty the queue; a request for the same
     column and an entry that leaves the history cancel only their own; an edit,
-    a refused submission and a request for the other column cancel nothing.
-    Tests:
+    a refused submission and a request for the other column cancel nothing. What
+    leaves the queue takes the reason of an earlier one along. Tests:
     `back::tests::an_accepted_submission_drops_the_back_computations`,
     `back::tests::leaving_a_display_mode_drops_the_back_computations`,
     `back::tests::the_user_cancels_the_one_that_runs_with_the_whole_queue`,
@@ -706,11 +719,15 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::the_first_reason_for_a_cancellation_stays`,
     `back::tests::an_evicted_entry_loses_its_back_computation`,
     `back::tests::an_edit_cancels_nothing`,
-    `back::tests::a_refused_submission_leaves_the_back_computations_alone`.
+    `back::tests::a_refused_submission_leaves_the_back_computations_alone`,
+    `back::tests::what_leaves_the_queue_takes_an_earlier_reason_along`.
 20. One back-computation runs at a time. The requests of the user go first, the
     last one before the others, and then the entries from newest to oldest,
     whenever they were queued. Nothing is asked for before the first result has
-    ended, and what was tried in vain is not queued automatically again. Tests:
+    ended, and nothing is queued automatically before every job of the group has.
+    What was tried in vain is not queued automatically again, also when it ended
+    before its cancellation. The end of a back-computation is told from that of a
+    submission. Tests:
     `back::tests::what_the_user_asks_for_goes_first_and_then_the_newest_entry`,
     `back::tests::one_that_is_queued_later_goes_by_its_entry_too`,
     `back::tests::one_without_a_value_lets_the_next_one_go`,
@@ -718,7 +735,9 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::leaving_a_display_mode_is_no_attempt`,
     `back::tests::one_that_the_user_cancelled_is_not_queued_automatically_again`,
     `back::tests::a_first_approximation_without_a_value_is_not_repeated_automatically`,
-    `back::tests::an_exact_job_without_a_value_is_no_attempt`.
+    `back::tests::an_exact_job_without_a_value_is_no_attempt`,
+    `back::tests::one_that_ended_before_its_cancellation_was_tried`,
+    `back::tests::the_end_of_a_back_computation_is_told_from_that_of_a_submission`.
 21. The text of a back-computation is asked for when it is submitted; one
     without an expression, or for which nothing has to be computed, makes way
     for the next, and one that cannot be submitted yet holds the queue. Tests:
@@ -728,7 +747,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     terminal state, or the queue is emptied when none is to come or no identity
     is left. A queue that was emptied is not held. An unanswered submission
     holds the queue. A cancellation or a further request that comes before the
-    answer of the job layer takes effect with the answer. Tests:
+    answer of the job layer takes effect with the answer, and one whose entry has
+    gone by then is not queued again. Tests:
     `back::tests::a_full_job_layer_holds_the_queue_until_the_next_terminal_state`,
     `back::tests::a_refused_one_goes_back_to_its_place_in_the_queue`,
     `back::tests::a_full_job_layer_without_a_job_to_end_empties_the_queue`,
@@ -736,6 +756,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::an_emptied_queue_is_not_held`,
     `back::tests::an_unanswered_submission_holds_the_queue`,
     `back::tests::a_cancellation_waits_for_the_answer_of_the_job_layer`,
+    `back::tests::a_refused_one_whose_entry_has_gone_holds_nobody_up`,
     `back::tests::more_digits_before_the_answer_cancel_the_one_that_was_handed_out`,
     `back::tests::an_identity_that_a_back_computation_used_is_not_new`.
 23. The user's cancellation goes to the latest submission, then to the
