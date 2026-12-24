@@ -485,6 +485,7 @@ not pass through an editing buffer and cannot be edited.
 // kosmo-math-model
 impl DisplayBlock {
     pub fn new(text: &str) -> Result<DisplayBlock, DisplayBlockError>;
+    pub fn text(&self) -> &str;
     pub fn items(&self) -> Items<'_>;                                // read by the same parser
     pub fn text_of(&self, fragment: Fragment) -> Option<&str>;
 }
@@ -505,7 +506,7 @@ pub const MAX_DISPLAY_BYTES: usize = 65_536;
 - A text of 65,536 bytes is accepted and one of 65,537 is refused; the caller
   cuts it first and states its length, as before.
 - The seven kinds of value that [the parser](#one-parser) reads are parsed from
-  this block and drawn in two dimensions; every other result is one text node.
+  this block and drawn in two dimensions; every other value is one text node.
 
 | Input | Expected |
 | --- | --- |
@@ -513,6 +514,22 @@ pub const MAX_DISPLAY_BYTES: usize = 65_536;
 | `a`, U+202E, `b` | Three items; the second is drawn as `\u{202e}` and its text is still the character |
 | `a`, a tab, `b` | `Control { byte: 1 }` |
 | 65,536 times `1`; 65,537 times `1` | Accepted; `TooLong { bytes: 65_537 }` |
+
+`DisplayItem::parts` gives a value in two dimensions: a block with its
+[presentation tree](#presentation-tree) for the value, one for its condition and
+one for its assumptions, as the lines of the result have a line for each. A
+state, an error and an output line that could not be read have no parts.
+
+- Every block of a result has the identity 0. An origin names items of its own
+  block and says nothing about another one.
+- The parts share the 65,536 bytes as the lines do, so each holds the text of
+  its line. A part that is cut gives the length of the whole text and is one
+  `Text`: the beginning of a formula can be another formula.
+- A condition is read from the start symbol of conditions. When its outermost
+  operation is `and`, the conditions that it joins are a `ConditionList`, one
+  below the other, whose origin is the call. An `and` further inside is drawn
+  with ∧. Several assumptions are a `ConditionList` too, each a `Text`; they are
+  separated by a comma and a space.
 
 ## Versions
 
@@ -1016,6 +1033,10 @@ written, so that what the screen shows can be typed.
   comparison, an `and` or an `or`: `and(or(a == 0, b == 0), c == 0)` is drawn
   as $(a = 0 \lor b = 0) \land c = 0$. The row has the call as its origin, each
   ∧ and ∨ the comma in its place, and ¬ the name `not`.
+- The conditions that the outermost `and` of a result's condition joins stand
+  one below the other instead, without ∧, as [display block of a
+  result](#display-block-of-a-result) says. The commas between them have no
+  node.
 - Which functions exist comes from the function catalog that kosmo keeps for
   the locked kalyx version; a function without a row above is drawn by its
   name.
@@ -6109,7 +6130,7 @@ A component is a unit with its own role, contract and level.
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
-| Presentation tree (node kinds, origins, linear text, the trees of lines of text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back and whose origins cover the line; numbered requirements, and the trees made from results, `planned` |
+| Presentation tree (node kinds, origins, linear text, the trees of lines of text and of results) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back and whose origins cover the line; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |
