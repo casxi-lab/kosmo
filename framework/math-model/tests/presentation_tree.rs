@@ -909,6 +909,11 @@ fn calls_and_conditions_are_written_back_from_their_origins() {
     }
 }
 
+/// Whether `node`, or a node inside it, is a mark that the line does not have.
+fn has_an_added_mark(node: &Node) -> bool {
+    node.origin() == Origin::Frame || node.children().any(has_an_added_mark)
+}
+
 /// Every formula of at most three levels is written back, and the text of its
 /// tree means what the line means.
 #[test]
@@ -924,6 +929,8 @@ fn every_formula_of_three_levels_is_written_back_from_its_origins() {
         assert_eq!(&meaning(&read, read.root()), means, "{line}");
 
         let tree = written_back(line, Start::Input);
+        // These lines have all the brackets that they need.
+        assert!(!has_an_added_mark(tree.root()), "{line}");
         let mut again = EditBuffer::new();
         again.insert_text(&tree.linear_text()).unwrap();
         let again = parse(&again.snapshot().content(), Start::Input);
