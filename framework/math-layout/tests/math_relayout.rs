@@ -177,9 +177,10 @@ fn nodes_of(root: &Node) -> Vec<(Node, Option<usize>)> {
 }
 
 /// Checks the layout of `after` after `before`, of which `laid_out` nodes are
-/// new or around what is new.
+/// new or around what is new, and the way back.
 fn check(before: &Node, after: &Node, laid_out: usize) -> MathBoxes {
     let boxes = set_after(after, &set(before));
+    set_after(before, &boxes);
     #[cfg(feature = "call-probes")]
     assert_eq!(boxes.work().laid_out, laid_out, "{}", after.linear_text());
     // The counts are not compiled without the feature.
@@ -373,19 +374,44 @@ fn boxes_are_equal_only_when_all_is_the_same() {
     assert_eq!(set(&moved).draws(), one.draws());
     assert_ne!(one, set(&moved));
     assert_ne!(one, lay_out(&sum(Expr::One, Expr::X), 999, None).unwrap());
-    // The same tree with another font.
-    let root = write(&half()).root;
-    let in_font = |changed| {
-        let mut font = Font {
-            changed,
-            ..Font::default()
-        };
+    // Also when nothing of the formula has the other size.
+    let in_sizes = |smallest: i32| {
+        let sizes = MathSizes::new([SIZE, 700, smallest].map(Fx::from_units));
+        let tree = PresentationTree::new(write(&Expr::X).root);
+        layout(&tree, sizes, &mut Font::default(), None).unwrap()
+    };
+    assert_eq!(in_sizes(550), in_sizes(550));
+    assert_ne!(in_sizes(550), in_sizes(549));
+}
+
+#[test]
+fn boxes_in_two_fonts_are_not_equal() {
+    let set_in = |root: &Node, mut font: Font| {
         let sizes = MathSizes::scaled(Fx::from_units(SIZE), &font);
         layout(&PresentationTree::new(root.clone()), sizes, &mut font, None).unwrap()
     };
-    let thicker = in_font(Some((MathConstant::FractionRuleThickness, 90)));
-    assert_eq!(in_font(None), set(&root));
-    assert_ne!(in_font(None), thicker);
+    let with = |constant, value| Font {
+        changed: Some((constant, value)),
+        ..Font::default()
+    };
+    // With a thicker fraction line all nodes are where they were.
+    let root = write(&half()).root;
+    let thicker = with(MathConstant::FractionRuleThickness, 61);
+    assert_ne!(set(&root), set_in(&root, thicker));
+    // With another space after a script only the width is another one.
+    let root = write(&binary(Binary::Power, &Expr::X, &Expr::X)).root;
+    let wider = set_in(&root, with(MathConstant::SpaceAfterScript, 60));
+    assert_eq!(set(&root).draws(), wider.draws());
+    assert_ne!(set(&root), wider);
+    // Here only the place of the space in the text is.
+    let root = formulas::node(NodeKind::Text("a b".into()), Origin::Frame);
+    let uneven = Font {
+        uneven: true,
+        ..Font::default()
+    };
+    let uneven = set_in(&root, uneven);
+    assert_eq!(set(&root).draws(), uneven.draws());
+    assert_ne!(set(&root), uneven);
 }
 
 #[test]

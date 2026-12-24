@@ -198,8 +198,8 @@ impl Pairs<'_> {
 
     /// Makes partners of the nodes `new` and `old`, which stand side by side:
     /// each of the one after the other when they are as many, and otherwise
-    /// from both ends as far as they are the same. Whether partners are alike
-    /// at all is still to be seen.
+    /// from both ends as far as they are the same. How much alike partners are
+    /// is still to be seen.
     fn align(&mut self, new: &[usize], old: &[usize]) {
         let least = new.len().min(old.len());
         let (mut front, mut back) = (0, 0);
@@ -254,12 +254,12 @@ impl Pairs<'_> {
         self.new[index].end - index == self.old[other].cell.end - other
     }
 
-    /// Whether the two are the same with all nodes below them.
+    /// Whether the two have the same nodes in the same order below them.
     fn are_same(&mut self, index: usize, other: usize) -> bool {
         self.are_as_large(index, other)
             && (index..self.new[index].end)
                 .zip(other..)
-                .all(|(own, other)| self.are_as_large(own, other) && self.are_alike(own, other))
+                .all(|(own, other)| self.are_alike(own, other))
     }
 
     /// The new nodes that are the same as their partners with all nodes below

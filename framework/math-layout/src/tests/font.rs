@@ -129,6 +129,8 @@ pub struct Font {
     /// Whether the x in math italic has a kern that draws a superscript over
     /// it, which no golden needs either.
     pub overlapping: bool,
+    /// Whether the upright a is wider by as much as the space is narrower.
+    pub uneven: bool,
 }
 
 /// The constants of the font, no two of them equal.
@@ -300,7 +302,12 @@ impl MathMetrics for Font {
         if glyph == FALLBACK {
             return 1024;
         }
-        values(glyph.id)[0]
+        let wider = match glyph.id {
+            1 if self.uneven => -10,
+            UPRIGHT if self.uneven => 10,
+            _ => 0,
+        };
+        values(glyph.id)[0] + wider
     }
 
     fn italics_correction(&self, glyph: MathGlyph) -> i32 {

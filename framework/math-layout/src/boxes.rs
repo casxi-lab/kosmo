@@ -385,10 +385,9 @@ impl PartialEq for MathBoxes {
         let root = |boxes: &MathBoxes| boxes.boxes.first().map(|own| own.cell.node.clone());
         let place = |own: &NodeBox| (own.x, own.y, own.cell.shape.width, own.cell.shape.reach);
         let places = self.boxes.iter().map(place);
-        // The style, the color and the items of a node follow from the tree,
-        // and the places for a cursor from all of these.
+        // The other parts of the boxes, such as the size of the formula and
+        // the places for a cursor, follow from these.
         self.sizes == other.sizes
-            && (self.size, self.baseline) == (other.size, other.baseline)
             && root(self) == root(other)
             && places.eq(other.boxes.iter().map(place))
             && self.lists.lefts == other.lists.lefts
