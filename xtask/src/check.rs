@@ -17,6 +17,13 @@ use crate::{commits, deps, docs, fetch, golden, layout, receipt, workflows};
 /// layout table, which the fetch and deps steps read from the table.
 pub const WORKSPACES: [&str; 4] = ["xtask", "display", "framework", "desktop"];
 
+/// The workspaces whose tests the `test` step builds with one command and
+/// runs with the next, so that building and running each have a duration of
+/// their own in the receipt and all of [`COMMAND_TIMEOUT`]. The first command
+/// is the second with `--no-run`, so the second finds the test binaries built
+/// and builds only the documentation tests.
+pub const TESTS_BUILT_FIRST: [&str; 1] = ["framework"];
+
 /// The packages that the clippy and test steps build once more with
 /// features of their own turned on, as `(workspace, package, features)`,
 /// the features separated by commas: `kosmo-server` with its test-only
@@ -230,6 +237,25 @@ fn per_workspace(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
         .collect()
 }
 
+/// The command that runs the tests of each workspace, with the command that
+/// builds them just before it for a workspace of [`TESTS_BUILT_FIRST`]; the
+/// time of that one is recorded as `<workspace>_build_ms`.
+fn workspace_tests() -> Vec<Cmd> {
+    WORKSPACES
+        .iter()
+        .zip(per_workspace(&["test", "--workspace", "--locked"], &[]))
+        .flat_map(|(workspace, run)| {
+            let build = TESTS_BUILT_FIRST.contains(workspace).then(|| {
+                let mut build = run.clone();
+                build.args.push("--no-run".to_string());
+                build.timing = format!("{workspace}_build_ms");
+                build
+            });
+            build.into_iter().chain([run])
+        })
+        .collect()
+}
+
 /// The same Cargo command for each workspace of `ORDINARY_PASSES`, over
 /// the workspace without the member, offline; its time is recorded as
 /// `<workspace>_without_<member>_ms`.
@@ -373,7 +399,7 @@ pub fn steps() -> Vec<Step> {
             name: "test",
             action: Action::Commands(
                 [
-                    per_workspace(&["test", "--workspace", "--locked"], &[]),
+                    workspace_tests(),
                     feature_passes(&["test", "--locked"], &[]),
                     probe_passes(&["test", "--locked"], &[]),
                 ]
@@ -723,6 +749,10 @@ mod tests {
                 if step.name == "clippy" {
                     expected.push("framework/Cargo.toml");
                 }
+                // The command that builds the tests of the framework.
+                if step.name == "test" {
+                    expected.insert(2, "framework/Cargo.toml");
+                }
                 // The test-hooks/test-capture passes and the probe passes of
                 // the display, framework, and desktop workspaces.
                 if step.name == "clippy" || step.name == "test" {
@@ -737,6 +767,56 @@ mod tests {
                 }
                 assert_eq!(targets, expected, "{}", step.name);
             }
+        }
+    }
+
+    #[test]
+    fn the_tests_of_the_framework_are_built_by_one_command_and_run_by_the_next() {
+        let step = steps()
+            .into_iter()
+            .find(|step| step.name == "test")
+            .expect("there is a test step");
+        let Action::Commands(commands) = step.action else {
+            panic!("the test step runs Cargo");
+        };
+        // Written out in full: the command that runs the tests is the one of
+        // every other workspace, and the one just before it differs from it
+        // only in `--no-run` and in the name of its duration.
+        let expected = [
+            (
+                "xtask_ms",
+                "test --workspace --locked --manifest-path xtask/Cargo.toml",
+            ),
+            (
+                "display_ms",
+                "test --workspace --locked --manifest-path display/Cargo.toml",
+            ),
+            (
+                "framework_build_ms",
+                "test --workspace --locked --manifest-path framework/Cargo.toml --no-run",
+            ),
+            (
+                "framework_ms",
+                "test --workspace --locked --manifest-path framework/Cargo.toml",
+            ),
+            (
+                "desktop_ms",
+                "test --workspace --locked --manifest-path desktop/Cargo.toml",
+            ),
+        ];
+        let passes = FEATURE_PASSES.len() + PROBE_PASSES.len();
+        let (defaults, _) = commands.split_at(commands.len() - passes);
+        let found: Vec<(&str, String)> = defaults
+            .iter()
+            .map(|cmd| (cmd.timing.as_str(), cmd.args.join(" ")))
+            .collect();
+        assert_eq!(
+            found,
+            expected.map(|(timing, args)| (timing, args.to_string()))
+        );
+        for cmd in defaults {
+            assert_eq!(cmd.program, cargo(), "{}", cmd.shown());
+            assert_eq!(cmd.env, offline(), "{}", cmd.shown());
         }
     }
 

@@ -50,7 +50,11 @@ order and stops at the first one that fails:
    [the fetch and deps steps](#the-fetch-and-deps-steps) describes;
 4. `fmt`, `clippy` with warnings as errors, and `test --locked`, in each
    workspace that `WORKSPACES` in `xtask/src/check.rs` lists: `xtask`,
-   `display`, `framework` and `desktop`. `clippy` then lints each workspace
+   `display`, `framework` and `desktop`. For each workspace that
+   `TESTS_BUILT_FIRST` lists, so far `framework`, `test` takes two commands,
+   one after the other: the first, with `--no-run`, only builds the tests, and
+   the second, the same command without it, runs them, the documentation tests
+   included. `clippy` then lints each workspace
    that `ORDINARY_PASSES` lists once more, without one of its members and
    without test targets, so far `framework` without `kosmo-testkit`: that
    member turns on the test hooks of `kosmo-platform` through an ordinary
@@ -163,7 +167,8 @@ determinism](#golden-images-and-determinism) states. It records the commit,
 whether the working tree was clean before and after the run, each step with
 its status, duration and the values it observed (for the `fmt`, `clippy` and
 `test` steps, the duration of each workspace's command in milliseconds, as
-`<workspace>_ms`, of each pass without a member, as
+`<workspace>_ms`, of the command that only builds the tests of a workspace, as
+`<workspace>_build_ms`, of each pass without a member, as
 `<workspace>_without_<member>_ms`, of each feature pass, as
 `<package>_<feature>_ms`, and of each probe pass, as
 `<workspace>_call-probes_ms`; for the `fetch` step and the `cargo metadata`
@@ -203,7 +208,10 @@ parallel jobs, the job that takes longest counts:
 The budget is distinct from the timeouts, which stop a run that hangs:
 `.github/workflows/check.yml` sets a 45-minute job timeout, and `xtask` enforces
 a 300-second timeout for each command (`COMMAND_TIMEOUT` in
-`xtask/src/check.rs`).
+`xtask/src/check.rs`). The tests of `framework` are built by one command and run
+by the next, so the line for one command and the timeout hold for each of the
+two: `framework_build_ms` and `framework_ms` in the `test` step of a receipt.
+Receipts from before the two were separate hold their sum as `framework_ms`.
 
 The remedies, in order:
 
@@ -1932,7 +1940,8 @@ build turns them on. kosmo uses no coverage tools, neither
 When call probes were first introduced on `framework/`, the hosted check took
 these times, in milliseconds, as the receipts of those early runs recorded
 them: the ten steps together, the test command of `framework/` (`framework_ms`
-of the `test` step) and the passes with call probes.
+of the `test` step, which then also built the tests) and the passes with call
+probes.
 
 | Commit | Run | Ten steps | Test of `framework/` | Passes with call probes |
 | --- | --- | --- | --- | --- |
