@@ -37,11 +37,12 @@
 //!   drawn and take no width, and the spacing goes by what stands before and
 //!   after them.
 //!
-//! A tree made from a line of text shows less than the line has: the `/` of
-//! a fraction, the brackets that a fraction or a superscript makes needless,
-//! and the name and the brackets of a call that is drawn as a shape or with
-//! ∧, ∨ or ¬ need no node. Such a character belongs to the innermost node
-//! whose origin holds it.
+//! A tree made from a line of text shows less than the line has: spaces, the
+//! `/` of a fraction, the brackets that a fraction or a superscript makes
+//! needless, and the name and the brackets of a call that is drawn as a shape
+//! or with ∧, ∨ or ¬ need no node. Such a character belongs to the innermost
+//! node whose origin holds it. [`PresentationTree::of_line`] makes these
+//! trees.
 //!
 //! # One node for each origin
 //!
@@ -94,8 +95,10 @@
 use alloc::sync::Arc;
 use core::{fmt, mem};
 
+use crate::display::MAX_DISPLAY_BYTES;
 use crate::{HoleKind, Origin};
 
+mod from_tree;
 mod invisible;
 mod linear;
 mod symbol;
@@ -118,6 +121,13 @@ pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
 /// for more levels. The bound is for whoever goes through a tree with calls
 /// inside each other, as a layout does and its `Debug` output.
 pub const MAX_LEVELS: usize = 512;
+
+/// The most nodes of a tree that [`PresentationTree::of_line`] makes, as many
+/// as the bytes of the longest display text. Only a text that has little
+/// beside brackets and signs needs more. A layout engine has a bound of its
+/// own, which can be lower: what it does not set has to be a tree before parts
+/// of it can be left out.
+pub const MAX_NODES: usize = MAX_DISPLAY_BYTES;
 
 /// A formula as a tree of nodes, ready to be laid out. It is read-only, and
 /// a copy of it shares the nodes.

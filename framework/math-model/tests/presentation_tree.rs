@@ -779,6 +779,151 @@ fn meaning(tree: &OperationTree, node: OpId) -> String {
     }) + ")"
 }
 
+/// A line of text with what it means, as [`meaning`] writes it.
+struct Typed {
+    line: String,
+    means: String,
+    binds: Binds,
+}
+
+impl Typed {
+    /// The line beside something that binds as `least` does, in brackets
+    /// where it would be read differently.
+    fn beside(&self, least: Binds) -> String {
+        if self.binds < least {
+            format!("({})", self.line)
+        } else {
+            self.line.clone()
+        }
+    }
+}
+
+/// The formulas of at most `levels` levels, where 1 and x have one level, a
+/// minus sign adds one to its operand and an operation one to the deeper of
+/// its two operands.
+fn typed_formulas(levels: usize) -> Vec<Typed> {
+    let leaf = |line: &str, means: &str| Typed {
+        line: line.to_owned(),
+        means: means.to_owned(),
+        binds: Binds::One,
+    };
+    let mut formulas = vec![leaf("1", "2"), leaf("x", "x")];
+    if levels == 1 {
+        return formulas;
+    }
+    // Each sign with how it binds and what its operands need. A minus sign
+    // binds looser than `^` and tighter than `*`, and `^` groups to the right.
+    let signs = [
+        ("+", Binds::Sum, Binds::Sum, Binds::Product),
+        ("-", Binds::Sum, Binds::Sum, Binds::Product),
+        ("*", Binds::Product, Binds::Product, Binds::Negation),
+        ("/", Binds::Product, Binds::Product, Binds::Negation),
+        ("^", Binds::Power, Binds::One, Binds::Negation),
+    ];
+    let operands = typed_formulas(levels - 1);
+    formulas.extend(operands.iter().map(|operand| Typed {
+        line: format!("-{}", operand.beside(Binds::Negation)),
+        means: format!("(neg {})", operand.means),
+        binds: Binds::Negation,
+    }));
+    for (sign, binds, left_needs, right_needs) in signs {
+        formulas.extend(operands.iter().flat_map(|left| {
+            operands.iter().map(move |right| Typed {
+                line: left.beside(left_needs) + sign + &right.beside(right_needs),
+                means: format!("({sign} {} {})", left.means, right.means),
+                binds,
+            })
+        }));
+    }
+    formulas
+}
+
+/// The items that `node` shows, which every node of these trees that has a
+/// source names in the block 0.
+fn items_shown(node: &Node) -> Option<(usize, usize)> {
+    match node.origin() {
+        Origin::Fragment(items) => {
+            assert_eq!(items.block(), NodeId::new(0));
+            Some((items.start(), items.end()))
+        }
+        Origin::Template(_) => unreachable!("a line of text has no template"),
+        Origin::Frame => None,
+    }
+}
+
+/// Writes what `node` shows into the places of `line` that its origin names,
+/// from the tree alone: a sign, a name or a number writes itself, and the
+/// places that no child names are the `/` of a fraction, the `^` of a
+/// superscript and the brackets around the whole of a row. On the way it checks
+/// that the origins of the children lie inside that of the node, one after the
+/// other, and that no other node has the same.
+fn write_back(node: &Node, line: &mut Vec<Option<char>>) {
+    let (start, end) = items_shown(node).unwrap();
+    let written = match node.kind() {
+        NodeKind::Number(digits) => digits.clone(),
+        NodeKind::Identifier(name) => name.written().to_owned(),
+        NodeKind::Operator(sign) => sign.symbol().written().to_owned(),
+        NodeKind::Fraction { .. } => "/".to_owned(),
+        NodeKind::Superscript { .. } => "^".to_owned(),
+        NodeKind::Row(_) => "()".to_owned(),
+        other => unreachable!("no {} in these formulas", other.name()),
+    };
+    let mut left_over: Vec<usize> = Vec::new();
+    let mut next = start;
+    for child in node.children() {
+        let (from, to) = items_shown(child).unwrap();
+        assert!(next <= from && from < to && to <= end, "{node:?}");
+        assert_ne!((from, to), (start, end), "{node:?}");
+        left_over.extend(next..from);
+        next = to;
+        write_back(child, line);
+    }
+    left_over.extend(next..end);
+    // Brackets are there or not; every other node writes all that it has.
+    if matches!(node.kind(), NodeKind::Row(_)) && left_over.is_empty() {
+        return;
+    }
+    assert_eq!(left_over.len(), written.chars().count(), "{node:?}");
+    if matches!(node.kind(), NodeKind::Row(_)) {
+        assert_eq!(left_over, [start, end - 1], "{node:?}");
+    }
+    for (place, c) in left_over.into_iter().zip(written.chars()) {
+        assert_eq!(line[place].replace(c), None, "{node:?}");
+    }
+}
+
+/// Every formula of at most three levels: its tree is made alike twice, its
+/// origins cover the line without a gap, an overlap or a repetition, and the
+/// line written from the tree alone is the line that was read. The text of the
+/// tree means what the line means.
+#[test]
+fn every_formula_of_three_levels_is_written_back_from_its_origins() {
+    let formulas = typed_formulas(3);
+    assert_eq!(formulas.len(), 2_906);
+    for Typed { line, means, .. } in &formulas {
+        let mut buffer = EditBuffer::new();
+        buffer.insert_text(line).unwrap();
+        let snapshot = buffer.snapshot();
+        let content = snapshot.content();
+        let read = parse(&content, Start::Input);
+        assert_eq!(&meaning(&read, read.root()), means, "{line}");
+
+        let tree = PresentationTree::of_line(&content, Start::Input);
+        assert_eq!(tree, PresentationTree::of_line(&content, Start::Input));
+        assert_eq!(items_shown(tree.root()), Some((0, line.len())), "{line}");
+        let mut written = vec![None; line.len()];
+        write_back(tree.root(), &mut written);
+        let written: Option<String> = written.into_iter().collect();
+        assert_eq!(written.as_ref(), Some(line));
+
+        let mut again = EditBuffer::new();
+        again.insert_text(&tree.linear_text()).unwrap();
+        let again = parse(&again.snapshot().content(), Start::Input);
+        assert_eq!(again.completeness(), Completeness::Complete, "{line}");
+        assert_eq!(&meaning(&again, again.root()), means, "{line}");
+    }
+}
+
 /// Every formula of two operations, one inside the other or beside it, reads
 /// back from its line as what its picture means, and so do those of three
 /// whose other operands are single. The conditions are made of comparisons of
