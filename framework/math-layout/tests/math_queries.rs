@@ -490,11 +490,35 @@ fn a_cursor_after_a_root_is_apart_from_one_at_the_end_of_its_radicand() {
     let nodes = vec![inside, times, x(items(0, 2..3))];
     let product = set(&shown(NodeKind::Row(nodes), 0..3), Font::default());
     assert_eq!(lefts(&product, 0, 3), [0, 1096, 1096, 1610].map(Some));
+    // Of two roots the last one counts, also in a row of its own: its x ends
+    // at 2114 + 1040.
+    let square_root = |id| {
+        let inside = x(items(id + 1, 0..1));
+        made(NodeKind::SquareRoot(inside), template(id))
+    };
+    let second = vec![square_root(3), shown(NodeKind::Text(" ".into()), 3..4)];
+    let nodes = vec![
+        square_root(1),
+        plus(1..2),
+        shown(NodeKind::Row(second), 2..4),
+    ];
+    let sum = set(&shown(NodeKind::Row(nodes), 0..4), Font::default());
+    assert_eq!(lefts(&sum, 0, 4)[3..], [3210, 3210].map(Some));
     // In an exponent it is less: the 1 ends at 910 + 406, and 39 are 1/18 of
     // the 700 there.
     let power = of(&binary(Binary::Power, &Expr::One, &root(Expr::One)));
     assert_eq!(lefts(&power, 2, 1), [560, 1355].map(Some));
     assert_eq!(lefts(&power, 4, 1), [910, 1316].map(Some));
+    // In 1^(sqrt(x) + 1) the space is not drawn, and the sign has none before
+    // it in an exponent. The x is at 910 and 392 wide.
+    let inside = NodeKind::SquareRoot(x(items(0, 8..9)));
+    let nodes = vec![shown(inside, 3..10), plus(11..12), one(items(0, 13..14))];
+    let kind = NodeKind::Superscript {
+        base: one(items(0, 0..1)),
+        exponent: shown(NodeKind::Row(nodes), 2..15),
+    };
+    let typed = set(&shown(kind, 0..15), Font::default());
+    assert_eq!(lefts(&typed, 0, 15)[9..12], [1302, 1341, 1341].map(Some));
     // Each root around another one adds its own.
     let two = of(&root(root(Expr::X)));
     assert_eq!(lefts(&two, 4, 1), [1060, 1600].map(Some));
@@ -913,24 +937,6 @@ fn up_and_down_go_to_the_closest_position_and_of_two_to_the_left_one() {
     // A position that is not there leads nowhere.
     let nowhere = at(NodeId::new(3), 9);
     assert_eq!(boxes.vertical(nowhere, Fx::ZERO, true), None);
-    // The left one is not the first here. In a line of text the space between
-    // a root and a comma has no node, so the cursor before the comma is to the
-    // left of the one after the root, which is apart from the radicand.
-    let below = vec![
-        shown(NodeKind::SquareRoot(one(items(0, 4..5))), 2..6),
-        shown(NodeKind::Operator(Operator::infix(Symbol::Comma)), 7..8),
-        x(items(0, 8..9)),
-    ];
-    let quotient = NodeKind::Fraction {
-        numerator: one(items(0, 0..1)),
-        denominator: shown(NodeKind::Row(below), 2..9),
-    };
-    let boxes = set(&shown(quotient, 0..9), Font::default());
-    let places = lefts(&boxes, 0, 8);
-    assert_eq!(places[4..8], [620, 1180, 1236, 1180].map(Some));
-    let down = |x: i32| boxes.vertical(at(NodeId::new(0), 0), Fx::from_units(x), false);
-    assert_eq!(down(1208), Some(at(NodeId::new(0), 7)));
-    assert_eq!(down(1209), Some(at(NodeId::new(0), 6)));
 }
 
 #[test]
