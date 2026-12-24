@@ -6,7 +6,7 @@
 //! which renders each result as lines of text against the versions it was
 //! computed from, with the condition under which it holds. The
 //! [`presentation`] module holds the tree of a formula in two dimensions,
-//! which a layout engine sets.
+//! which a layout engine sets, and draws it in rows of characters.
 //!
 //! An [`EditBuffer`] holds one line as a root block of characters and
 //! two-dimensional templates, such as fractions, whose slots are blocks of
