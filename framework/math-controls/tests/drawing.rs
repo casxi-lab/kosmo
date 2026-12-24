@@ -16,8 +16,8 @@ use kosmo_math_controls::{MAX_MATH_ITEMS, MAX_MATH_NODES};
 use kosmo_math_model::Origin;
 use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
 use kosmo_render::{Command, DisplayList, Path, PathElement};
-use kosmo_text::{FontSet, MATH, SANS};
-use kosmo_types::{Fx, Point, Rect, round};
+use kosmo_text::{FontGlyph, FontSet, MATH, SANS};
+use kosmo_types::{Fx, Point, Rect, Size, round};
 use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontTier, Output, TOKENS, Tokens};
 use support::formulas::{self, FORMULAS};
 use support::golden::{self, HEADER, tall_fraction, tree};
@@ -255,7 +255,7 @@ fn at(x: i32, y: i32) -> Point {
 fn drawn_formula(formula: Node, tokens: Tokens, fonts: &mut FontSet) -> Checked<Vec<Command>> {
     let app = Calc::with_math(PresentationTree::new(formula), at(512, 512));
     let (_, output) = Ran::first_with_tokens(app, ROOM.0, ROOM.1, tokens, fonts)?;
-    Ok(frame(&output)?.commands().iter().cloned().collect())
+    Ok(frame(&output)?.commands().to_vec())
 }
 
 /// Whether `commands` draw nothing but one run of Fira Sans, as a formula
@@ -344,13 +344,17 @@ struct Canvas {
 impl Canvas {
     /// The canvas of `formula` at (8, 8) pixels.
     fn of(formula: Node, tokens: Tokens, fonts: &mut FontSet) -> Checked<Canvas> {
+        let frame = drawn_formula(formula, tokens, fonts)?;
+        Canvas::with(&frame, tokens, fonts)
+    }
+
+    /// The canvas with the commands `frame` of a frame on it.
+    fn with(frame: &[Command], tokens: Tokens, fonts: &mut FontSet) -> Checked<Canvas> {
         let (width, height) = ROOM;
-        let app = Calc::with_math(PresentationTree::new(formula), at(512, 512));
-        let (_, output) = Ran::first_with_tokens(app, width, height, tokens, fonts)?;
-        let pixels = golden::draw(&output, width, height, tokens, fonts)?;
+        let pixels = golden::draw_commands(frame, width, height, tokens, fonts)?;
         let mut groups = vec![Point::default()];
         let mut commands = Vec::new();
-        for command in frame(&output)?.commands() {
+        for command in frame {
             let place = groups.last().copied().ok_or("no group")?;
             match command {
                 Command::PushClip { offset, .. } => {
@@ -468,8 +472,80 @@ fn a_bar_of_parts_has_no_seam() -> Checked {
     Ok(())
 }
 
+/// The right end of the ink of the sign of a root, the leftmost sign on
+/// `canvas`, in 1/64 pixel. It is the end of the hook.
+fn end_of_hook(canvas: &Canvas, fonts: &mut FontSet) -> Checked<i32> {
+    let mut signs = canvas.signs();
+    for (place, command) in &canvas.commands {
+        let Command::Glyphs {
+            font, size, glyphs, ..
+        } = command
+        else {
+            continue;
+        };
+        for glyph in glyphs {
+            let drawn = FontGlyph {
+                font: *font,
+                id: glyph.id,
+                missing: false,
+            };
+            let origin = place.translated(glyph.origin.x, glyph.origin.y);
+            let ink = fonts.math().ink(drawn, *size);
+            signs.push(edges(ink, origin.ok_or("the place does not fit")?));
+        }
+    }
+    let first = signs.iter().min_by_key(|[left, ..]| *left);
+    Ok(first.ok_or("no sign")?[2])
+}
+
+/// How much less ink a pixel at the join of a root has than the rule of the
+/// root in the same row, at most, where the hook of the root ends at `hook`.
+///
+/// The join is every column from the one with the end of the hook to the one
+/// with the left end of the rule. Whatever lies between the two ends is in
+/// these columns, so a gap is in no other, wherever the rule starts. To the
+/// left of both ends there is the slope of the hook, which has less ink.
+fn lack_at_the_join(canvas: &Canvas, hook: i32) -> Checked<u8> {
+    // The rule of the root is above those of the fractions.
+    let rules = canvas.rules();
+    let highest = rules.iter().min_by_key(|[_, top, ..]| *top);
+    let [left, top, right, bottom] = *highest.ok_or("no rule")?;
+    let middle = (left + right).div_euclid(128);
+    let mut most = 0;
+    for y in top.div_euclid(64)..beyond(bottom) {
+        let expected = canvas.ink(middle, y)?;
+        for x in left.min(hook).div_euclid(64)..=left.max(hook).div_euclid(64) {
+            most = most.max(expected.saturating_sub(canvas.ink(x, y)?));
+        }
+    }
+    Ok(most)
+}
+
+/// The commands `frame` with the highest rule moved to the right by `moved`
+/// of 1/64 pixel and `shorter` by as much.
+fn with_the_rule_moved(frame: &[Command], moved: i32, shorter: i32) -> Checked<Vec<Command>> {
+    let mut frame = frame.to_vec();
+    let rules = frame.iter_mut().filter_map(|command| match command {
+        Command::FillRect { rect, .. } => Some(rect),
+        _ => None,
+    });
+    let rule = rules.min_by_key(|rect| rect.origin().y).ok_or("no rule")?;
+    let (origin, size) = (rule.origin(), rule.size());
+    let width = Fx::from_units(size.width().units() - shorter);
+    *rule = Rect::new(
+        origin
+            .translated(Fx::from_units(moved), Fx::default())
+            .ok_or("the rule does not fit")?,
+        Size::new(width, size.height()).ok_or("no rule is left")?,
+    );
+    Ok(frame)
+}
+
 #[test]
 fn the_rule_of_a_root_meets_its_hook() -> Checked {
+    /// The ink that two edges in one pixel cover less than one that goes
+    /// through it, at most.
+    const ROUNDING: u8 = 16;
     let mut fonts = font_set()?;
     let mut roots = vec![(
         "assembled",
@@ -479,38 +555,26 @@ fn the_rule_of_a_root_meets_its_hook() -> Checked {
     for tier in TIERS {
         roots.push(("a glyph", tier, tree("square-root")?));
     }
-    // Two edges that share a pixel cover it a little less than one that goes
-    // through it. A gap of a quarter of a pixel takes 57 from the ink of a row
-    // that the rule covers.
-    let most = 16;
-    let mut lacking = Vec::new();
     for (what, tier, root) in roots {
         let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
-        let canvas = Canvas::of(root, tokens, &mut fonts)?;
+        let frame = drawn_formula(root, tokens, &mut fonts)?;
+        let canvas = Canvas::with(&frame, tokens, &mut fonts)?;
+        let hook = end_of_hook(&canvas, &mut fonts)?;
+        let lack = lack_at_the_join(&canvas, hook)?;
+        assert!(lack <= ROUNDING, "{what} at {tier:?}: {lack}");
+        // The same frame with a gap of a quarter of a pixel, once with the
+        // whole rule farther to the right and once with a shorter one, is
+        // told from one without.
         let rules = canvas.rules();
-        // The rule of the root is above those of the fractions.
-        let [left, top, right, bottom] = *rules
-            .iter()
-            .min_by_key(|[_, top, ..]| *top)
-            .ok_or("no rule")?;
-        let middle = (left + right).div_euclid(128);
-        for y in top.div_euclid(64)..beyond(bottom) {
-            let expected = canvas.ink(middle, y)?;
-            // The hook ends a quarter of a pixel behind the left end of the
-            // rule, so a gap would be in this column or the next one. To the
-            // left there is the slope of the hook alone.
-            let join = left.div_euclid(64);
-            for x in [join, join + 1] {
-                let found = canvas.ink(x, y)?;
-                if found.saturating_add(most) < expected {
-                    lacking.push(format!(
-                        "{what} at {tier:?}: {found} in the column {x} of the row {y}, not {expected}"
-                    ));
-                }
-            }
+        let left = rules.iter().min_by_key(|[_, top, ..]| *top);
+        let moved = hook + 16 - left.ok_or("no rule")?[0];
+        for shorter in [0, moved] {
+            let apart = with_the_rule_moved(&frame, moved, shorter)?;
+            let canvas = Canvas::with(&apart, tokens, &mut fonts)?;
+            let lack = lack_at_the_join(&canvas, hook)?;
+            assert!(lack > ROUNDING, "{what} at {tier:?}, {shorter}: {lack}");
         }
     }
-    assert!(lacking.is_empty(), "{lacking:#?}");
     Ok(())
 }
 
@@ -533,7 +597,7 @@ fn stacked(levels: usize) -> Node {
 fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
     let mut fonts = font_set()?;
     let text = |characters: usize| {
-        let text = NodeKind::Text("a".repeat(characters).into());
+        let text = NodeKind::Text("a".repeat(characters));
         Node::new(text, Origin::Frame).map_err(failed)
     };
     for (what, last, beyond) in [
