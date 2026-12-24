@@ -508,6 +508,7 @@ fn more_digits_for_the_same_column_replace_the_one_that_runs() -> Checked {
     let back = bench.start((id, Approximate, 30))?;
     bench.end(back)?;
     assert_eq!(bench.approximation(id), Some(digits_of(30)));
+    assert_eq!(bench.state(id), None, "the cancelled one is forgotten");
     Ok(())
 }
 
