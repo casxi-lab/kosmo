@@ -518,6 +518,11 @@ fn a_fraction_keeps_its_line_beside_other_parts() {
         grid(row(vec![minus(), power(half())])).0,
         ["     n", "   x  ", "- --- ", "   y  "]
     );
+    // The minus sign can end a part that starts with something else.
+    assert_eq!(
+        grid(row(vec![row(vec![name("z"), minus()]), half()])).0,
+        ["    x ", "z- ---", "    y "]
+    );
     // Only a line that starts the part does so.
     assert_eq!(
         grid(row(vec![minus(), row(vec![name("z"), half()])])).0,
