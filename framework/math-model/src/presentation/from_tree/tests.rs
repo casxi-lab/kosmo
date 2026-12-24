@@ -1,6 +1,6 @@
 use super::*;
+use crate::NodeId;
 use crate::presentation::MAX_LEVELS;
-use crate::{EditBuffer, NodeId};
 
 /// The block of the lines here.
 const BLOCK: NodeId = NodeId::new(3);
@@ -33,7 +33,10 @@ fn dump(node: &Node) -> String {
         other => other.name().to_lowercase(),
     };
     let origin = match node.origin() {
-        Origin::Fragment(part) => format!(":{}..{}", part.start(), part.end()),
+        Origin::Fragment(part) => {
+            assert_eq!(part.block(), BLOCK);
+            format!(":{}..{}", part.start(), part.end())
+        }
         Origin::Template(id) => format!(":template {}", id.get()),
         Origin::Frame => String::new(),
     };
@@ -145,6 +148,11 @@ fn a_table_is_drawn_for_piecewise_only() {
                 "row:0..42[{ table[1:16..17 true:10..14 row:19..41[{ table[2:36..37 \
                  false:29..34 x:39..40 \"otherwise\"]] \"otherwise\"]]",
             ),
+            // Without brackets it is a name like any other.
+            (
+                "piecewise + 1",
+                "row:0..13[piecewise:0..9 +:10..11 1:12..13]",
+            ),
             (
                 "piecewises(x)",
                 "row:0..13[piecewises:0..10 row:10..13[(:10..11 x:11..12 ):12..13]]",
@@ -174,6 +182,17 @@ fn the_terms_of_a_sum_and_the_factors_of_a_product_stand_in_one_row() {
             ),
             ("-x+1", "row:0..4[row:0..2[−:0..1 x:1..2] +:2..3 1:3..4]"),
             ("--x", "row:0..3[−:0..1 row:1..3[−:1..2 x:2..3]]"),
+            // Beside a sign, a minus sign and a function keep a node of their
+            // own.
+            ("-x*y", "row:0..4[row:0..2[−:0..1 x:1..2] ⋅:2..3 y:3..4]"),
+            (
+                "f(x)+1",
+                "row:0..6[row:0..4[f:0..1 row:1..4[(:1..2 x:2..3 ):3..4]] +:4..5 1:5..6]",
+            ),
+            (
+                "f(x)*2",
+                "row:0..6[row:0..4[f:0..1 row:1..4[(:1..2 x:2..3 ):3..4]] ⋅:4..5 2:5..6]",
+            ),
             (
                 "a*b/c*d",
                 "row:0..7[frac:0..5[row:0..3[a:0..1 ⋅:1..2 b:2..3] c:4..5] ⋅:5..6 d:6..7]",
@@ -308,6 +327,13 @@ fn connectives_stand_between_their_operands() {
                 "row:0..14[¬:0..3 row:4..13[¬:4..7 true:8..12]]",
             ),
             (
+                "not(is_real(x))",
+                "row:0..15[¬:0..3 row:4..14[is_real:4..11 row:11..14[(:11..12 x:12..13 \
+                 ):13..14]]]",
+            ),
+            // Without brackets they are names like any other.
+            ("and > 0", "row:0..7[and:0..3 >:4..5 0:6..7]"),
+            (
                 "is_real(x)",
                 "row:0..10[is_real:0..7 row:7..10[(:7..8 x:8..9 ):9..10]]",
             ),
@@ -347,6 +373,8 @@ fn spaces_belong_to_the_node_around_them() {
             (" x ^ 2 ", "row:0..7[sup:1..6[x:1..2 2:5..6]]"),
             (" a+b", "row:0..4[row:1..4[a:1..2 +:2..3 b:3..4]]"),
             ("x^( y )", "sup:0..7[x:0..1 row:2..7[y:4..5]]"),
+            // Between a function and its brackets, that of the call has it.
+            ("f (x)", "row:0..5[f:0..1 row:2..5[(:2..3 x:3..4 ):4..5]]"),
         ],
     );
 }
@@ -384,14 +412,15 @@ fn every_start_symbol_has_its_formulas() {
 
 #[test]
 fn a_tree_has_at_most_as_many_nodes_as_a_display_text_has_bytes() {
+    assert_eq!(MAX_NODES, 65_536);
     // Every 1 and every + is a node, and the row around them.
     let sum = |ones: usize| vec!["1"; ones].join("+");
     let most = MAX_NODES / 2;
     let fits = read(&sum(most), Start::Input);
     assert_eq!(fits.root().count(), MAX_NODES);
     assert_eq!(fits.root().levels(), 2);
-    // A minus sign and the row that it stands in with the first 1.
-    let over = read(&format!("-{}", sum(most)), Start::Input);
+    // The space makes one node more: the row of the whole line.
+    let over = read(&format!(" {}", sum(most)), Start::Input);
     assert!(matches!(over.root().kind(), NodeKind::Text(_)));
     assert_eq!(over.root().count(), 1);
 }
@@ -404,14 +433,4 @@ fn a_formula_nests_as_deep_as_a_tree_may() {
     assert_eq!(deepest.root().levels(), MAX_LEVELS);
     let deeper = read(&roots(MAX_LEVELS), Start::Input);
     assert!(matches!(deeper.root().kind(), NodeKind::Text(_)));
-}
-
-#[test]
-fn a_line_with_a_block_of_its_own_names_it() {
-    let mut line = EditBuffer::new();
-    line.insert_text("x/2").unwrap();
-    let snapshot = line.snapshot();
-    let tree = PresentationTree::of_line(&snapshot.content(), Start::Input);
-    let whole = Origin::Fragment(snapshot.line());
-    assert_eq!(tree.root().origin(), whole);
 }
