@@ -2,15 +2,20 @@
 
 use std::fmt;
 
-use kosmo_math_model::{Completeness, EditBuffer, Rejected, Snapshot};
+use kosmo_math_model::display::ValueKind;
+use kosmo_math_model::{Completeness, EditBuffer, Rejected, Snapshot, Start, parse};
 
 use crate::NotConverted;
 
-/// Why a value cannot be reused: its display text does not read back into
-/// a complete line. Nothing is inserted anywhere.
+/// Why a value cannot be reused: it is of a kind that is not read back, or
+/// its display text does not read back into a complete line. Nothing is
+/// inserted anywhere.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotReusable {
+    /// The text of a value of this kind is only shown and copied, whatever
+    /// it holds.
+    Kind(ValueKind),
     /// The editing structure rejected the text, for example as longer than
     /// one insertion may be.
     Rejected(Rejected),
@@ -21,6 +26,11 @@ pub enum NotReusable {
 impl fmt::Display for NotReusable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            NotReusable::Kind(kind) => write!(
+                f,
+                "the value cannot be reused: a value of the kind {} is only shown",
+                kind.name()
+            ),
             NotReusable::Rejected(rejected) => write!(f, "the value cannot be reused: {rejected}"),
             NotReusable::NotComplete(reason) => write!(f, "the value cannot be reused: {reason}"),
         }
@@ -47,12 +57,50 @@ impl std::error::Error for NotReusable {}
 pub fn read_back(display_text: &str) -> Result<Snapshot, NotReusable> {
     #[cfg(feature = "call-probes")]
     kosmo_testkit::probe!("kosmo-math-kalyx::read_back");
+    read_back_from(display_text, Start::Input)
+}
+
+/// Reads the display text of a value of the kind `kind` back, as
+/// [`read_back`] does for an expression, from the start symbol
+/// [`ValueKind::start`] of that kind.
+///
+/// Seven of the 23 kinds are read back. The other 16 give
+/// [`NotReusable::Kind`], also when the text happens to be an expression, as
+/// that of a factorization is: the line would no longer say what it is.
+///
+/// The snapshot is complete from the start symbol of the kind. A set, a
+/// number field and an element of one are therefore no line of input, and
+/// [`convert_from`](crate::convert_from) with the same start symbol gives
+/// the display text again.
+///
+/// ```
+/// use kosmo_math_kalyx::{NotReusable, convert_from, read_back_as};
+/// use kosmo_math_model::Start;
+/// use kosmo_math_model::display::ValueKind;
+///
+/// let set = read_back_as(ValueKind::RealSet, "union(Iio(0), Ioi(1))")?;
+/// assert_eq!(
+///     convert_from(&set, Start::RealSet).as_deref(),
+///     Ok("union(Iio(0), Ioi(1))")
+/// );
+/// assert_eq!(
+///     read_back_as(ValueKind::Factorization, "(-1 + t)*(1 + t)"),
+///     Err(NotReusable::Kind(ValueKind::Factorization))
+/// );
+/// # Ok::<(), NotReusable>(())
+/// ```
+pub fn read_back_as(kind: ValueKind, display_text: &str) -> Result<Snapshot, NotReusable> {
+    let start = kind.start().ok_or(NotReusable::Kind(kind))?;
+    read_back_from(display_text, start)
+}
+
+/// Types `text` into a line of its own, which must be complete from `start`.
+fn read_back_from(text: &str, start: Start) -> Result<Snapshot, NotReusable> {
     let mut buffer = EditBuffer::new();
-    buffer
-        .insert_text(display_text)
-        .map_err(NotReusable::Rejected)?;
-    match buffer.completeness() {
-        Completeness::Complete => Ok(buffer.snapshot()),
+    buffer.insert_text(text).map_err(NotReusable::Rejected)?;
+    let snapshot = buffer.snapshot();
+    match parse(&snapshot.content(), start).completeness() {
+        Completeness::Complete => Ok(snapshot),
         Completeness::Incomplete(holes) => {
             Err(NotReusable::NotComplete(NotConverted::Incomplete(holes)))
         }

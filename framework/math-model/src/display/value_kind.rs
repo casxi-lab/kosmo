@@ -1,5 +1,7 @@
 //! The kinds of value that kalyx 0.2.0 writes.
 
+use crate::Start;
+
 /// The kind of an exact value, as kalyx 0.2.0 names it. It says how the
 /// display text of the value is written and whether the text can be read
 /// back.
@@ -130,26 +132,38 @@ impl ValueKind {
         ValueKind::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
-    /// The start symbol of the grammar of kalyx that reads the display text
-    /// of a value of this kind back as the same value, or `None` for a kind
-    /// whose text is only shown and copied. The text of such a kind may
-    /// happen to be an expression; the kind decides, not the text.
-    pub const fn start_symbol(self) -> Option<&'static str> {
+    /// The start symbol from which the display text of a value of this kind
+    /// is read back as the same value, or `None` for a kind whose text is
+    /// only shown and copied. The text of such a kind may happen to be an
+    /// expression; the kind decides, not the text.
+    pub const fn start(self) -> Option<Start> {
         match self {
             ValueKind::Term
             | ValueKind::FunctionValue
             | ValueKind::RealAlgebraic
-            | ValueKind::ComplexAlgebraic => Some("input"),
-            ValueKind::RealSet => Some("set_input"),
-            ValueKind::NumberField => Some("field_input"),
-            ValueKind::FieldElement => Some("element_input"),
+            | ValueKind::ComplexAlgebraic => Some(Start::Input),
+            ValueKind::RealSet => Some(Start::RealSet),
+            ValueKind::NumberField => Some(Start::NumberField),
+            ValueKind::FieldElement => Some(Start::FieldElement),
+            _ => None,
+        }
+    }
+
+    /// The name of the start symbol [`start`](ValueKind::start) in the
+    /// grammar of kalyx.
+    pub const fn start_symbol(self) -> Option<&'static str> {
+        match self.start() {
+            Some(Start::Input) => Some("input"),
+            Some(Start::RealSet) => Some("set_input"),
+            Some(Start::NumberField) => Some("field_input"),
+            Some(Start::FieldElement) => Some("element_input"),
             _ => None,
         }
     }
 
     /// Whether the display text of a value of this kind can go into a line
-    /// of input: its start symbol is that of an expression.
+    /// of input: it is read back as an expression.
     pub fn is_input(self) -> bool {
-        self.start_symbol() == Some("input")
+        self.start() == Some(Start::Input)
     }
 }
