@@ -148,10 +148,13 @@ impl core::error::Error for NotAsked {}
 /// of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cause {
-    /// The user cancelled it, a new submission was accepted, a display mode
-    /// was left, or the user asked for another number of digits: the entry
-    /// says that it was cancelled.
+    /// The user cancelled it, a new submission was accepted or a display mode
+    /// was left: the entry says that it was cancelled.
     Stopped,
+    /// Another was queued for its column since, whether it was cancelled for
+    /// that or before: the entry says what becomes of that one, and nothing of
+    /// this one.
+    Replaced,
     /// Its entry left the history, which is no word about the
     /// approximation: the entry keeps no trace of it.
     Gone,
@@ -270,8 +273,17 @@ impl Back {
         self.queue(refused);
     }
 
-    /// Puts `wanted` in its place in the queue.
+    /// Puts `wanted` in its place in the queue. One that runs for the same
+    /// column is replaced, and cancelled unless it is already.
     fn queue(&mut self, wanted: Wanted) {
+        if let Some(running) = &mut self.running
+            && running.wanted.is_for(wanted.group, wanted.column)
+        {
+            running.cancel = Some(Cause::Replaced);
+            if !running.cancelling.asked() {
+                running.cancelling = Cancelling::Asked;
+            }
+        }
         let first = |other: &&Wanted| !wanted.goes_before(other);
         let at = self.queue.iter().take_while(first).count();
         self.queue.insert(at, wanted);
@@ -298,9 +310,6 @@ impl Back {
             digits,
             asked: Some(self.asked),
         });
-        if self.runs_for(group, column) {
-            self.cancel(Cause::Stopped);
-        }
     }
 
     /// Queues one automatically.
@@ -333,19 +342,18 @@ impl Back {
         self.runs_for(group, column) || self.waits_for(group, column).is_some()
     }
 
-    /// How the latest one for the column stands, while it has not ended.
+    /// How the latest one for the column stands, while it has not ended. It is
+    /// not the one that runs when that was replaced.
     pub(crate) fn state(&self, group: GroupId, column: BackColumn) -> Option<BackState> {
         if let Some(wanted) = self.waits_for(group, column) {
             let digits = wanted.digits;
             return Some(BackState::Queued { digits });
         }
         let running = self.running.as_ref()?;
-        running
-            .wanted
-            .is_for(group, column)
-            .then_some(BackState::Running {
-                digits: running.wanted.digits,
-            })
+        let latest = running.cancel != Some(Cause::Replaced);
+        (latest && running.wanted.is_for(group, column)).then_some(BackState::Running {
+            digits: running.wanted.digits,
+        })
     }
 
     /// Whether a cancellation by the user has something to act on here.

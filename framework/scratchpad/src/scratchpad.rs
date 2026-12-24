@@ -907,7 +907,8 @@ impl Scratchpad {
                 self.back.satisfy(&running.wanted);
             }
             Some(entry) => {
-                if asked != Some(Cause::Gone) {
+                let replaced = running.cancel == Some(Cause::Replaced);
+                if asked != Some(Cause::Gone) && !replaced {
                     entry.note_no_value(column, NoValue::of(&outcome));
                 }
                 if asked.is_none() {
@@ -1081,7 +1082,7 @@ impl Scratchpad {
                 if let Some(running) = self.back.finish() {
                     match running.cancel {
                         None => self.back.put_back(running.wanted),
-                        Some(Cause::Gone) => {}
+                        Some(Cause::Gone | Cause::Replaced) => {}
                         Some(Cause::Stopped) => {
                             let Wanted { group, column, .. } = running.wanted;
                             let mut kept = kept_mut(&mut self.history, &mut self.removed);
@@ -1102,11 +1103,10 @@ impl Scratchpad {
         }
     }
 
-    /// How the back-computations of the column `column` of the entry of the
-    /// group `id` stand: the one that waits, or else the one that runs, or
-    /// else why the last one that ended gave no value. `None` when there was
-    /// none, when the last one gave a value, and when another was queued after
-    /// it had ended and has left the queue.
+    /// How the latest back-computation of the column `column` of the entry of
+    /// the group `id` stands. `None` when there was none, when it gave a value,
+    /// and when it left the queue without a reason. An earlier one has no say
+    /// any more, also when it ends later.
     pub fn back_state(&self, id: GroupId, column: BackColumn) -> Option<BackState> {
         let entry = self.entry(id)?;
         let no_value = || entry.no_value(column).cloned().map(BackState::NoValue);
