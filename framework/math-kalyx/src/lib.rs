@@ -133,4 +133,4 @@ pub use output::read_output_line;
 pub use read_back::{NotReusable, read_back, read_back_as, read_back_in_templates};
 pub use request_lines::{LineNotConverted, OperandRole, OutsideRequest, RequestLines};
 pub use runner::{JobFlag, KalyxPreparer, KalyxRunner};
-pub use span::{SpanOutside, map_span};
+pub use span::{SpanOutside, map_span, map_span_from};

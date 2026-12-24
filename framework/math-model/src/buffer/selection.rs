@@ -1,6 +1,6 @@
 //! Selecting across the slots of templates, and the way from hole to hole.
 
-use std::collections::BTreeSet;
+use alloc::collections::BTreeSet;
 
 use super::{EditBuffer, tree_of};
 use crate::parse::parse;
