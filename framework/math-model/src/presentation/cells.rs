@@ -20,6 +20,10 @@ const COLUMN_GAP: usize = 2;
 /// reaches into the rows of the conditions, does not look like a part of one.
 const PIECEWISE_GAP: usize = 3;
 
+/// The line of a fraction while its parts are put together. In ASCII it becomes
+/// `-` only in the finished grid, so that until then it is no minus sign.
+const LINE: char = '─';
+
 /// The characters that a [`CharacterGrid`] is drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Charset {
@@ -158,8 +162,13 @@ impl CharacterGrid {
             rows,
         };
         let drawn = pen.tree(tree.root())?;
+        let written = |c| match c {
+            LINE => charset.pick('-', LINE),
+            _ => c,
+        };
+        let row = |row: Vec<char>| row.into_iter().map(written).collect();
         Some(CharacterGrid {
-            rows: drawn.rows.into_iter().map(String::from_iter).collect(),
+            rows: drawn.rows.into_iter().map(row).collect(),
             columns: drawn.width,
             baseline: drawn.baseline,
         })
@@ -196,11 +205,6 @@ struct Drawn {
     /// Whether a piecewise value reaches its right side, where no bracket
     /// closes it.
     is_open: bool,
-    /// Whether the line of a fraction starts its baseline.
-    starts_with_line: bool,
-    /// Whether a minus sign ends it, which would look like a part of a line
-    /// that follows.
-    ends_with_minus: bool,
 }
 
 impl Drawn {
@@ -213,8 +217,6 @@ impl Drawn {
             before: false,
             after: false,
             is_open: false,
-            starts_with_line: false,
-            ends_with_minus: false,
         }
     }
 
@@ -230,6 +232,14 @@ impl Drawn {
 
     const fn height(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Whether it ends with a minus sign that would look like a part of the
+    /// line of a fraction with which `next` starts, whatever the line is in.
+    fn runs_into(&self, next: &Drawn) -> bool {
+        let last = self.rows.get(self.baseline).and_then(|row| row.last());
+        let first = next.rows.get(next.baseline).and_then(|row| row.first());
+        matches!(last, Some('-' | '−')) && first == Some(&LINE)
     }
 
     /// The number of rows under the baseline.
@@ -399,7 +409,6 @@ impl Pen {
         // A word is parted from what it denies, and ¬ is not.
         let is_word = symbol == Symbol::Not && self.charset == Charset::Ascii;
         sign.after = operator.is_spaced() || is_word;
-        sign.ends_with_minus = symbol == Symbol::Minus;
         Some(sign)
     }
 
@@ -416,8 +425,7 @@ impl Pen {
         let above = parts.iter().map(|part| part.baseline).max().unwrap_or(0);
         let below = parts.iter().map(Drawn::below).max().unwrap_or(0);
         let mut placed: Vec<Placed> = Vec::new();
-        let (mut left, mut after, mut is_open, mut ends_with_minus) = (0, false, false, false);
-        let (mut before, mut starts_with_line) = (false, false);
+        let (mut left, mut before, mut after, mut is_open) = (0, false, false, false);
         let mut previous = None;
         for (node, part) in nodes.iter().zip(parts) {
             let strokes = self.strokes_of(node);
@@ -426,15 +434,20 @@ impl Pen {
                 continue;
             }
             if placed.is_empty() {
-                (before, starts_with_line) = (part.before, part.starts_with_line);
+                before = part.before;
             } else if is_open && !is_closing(node) {
                 left += PIECEWISE_GAP;
-            } else if after || part.before || (ends_with_minus && part.starts_with_line) {
+            } else if after
+                || part.before
+                || placed
+                    .last()
+                    .is_some_and(|(.., last)| last.runs_into(&part))
+            {
                 left += 1;
             }
             let is_table = matches!(node.kind(), NodeKind::Table(_));
             is_open = part.is_open || (is_table && previous.is_some_and(is_brace));
-            (after, ends_with_minus) = (part.after, part.ends_with_minus);
+            after = part.after;
             previous = Some(node);
             let width = part.width;
             placed.push((left, above - part.baseline, part));
@@ -445,7 +458,6 @@ impl Pen {
         }
         let mut row = self.place(left, above + 1 + below, above, placed)?;
         (row.before, row.after, row.is_open) = (before, after, is_open);
-        (row.starts_with_line, row.ends_with_minus) = (starts_with_line, ends_with_minus);
         Some(row)
     }
 
@@ -462,7 +474,7 @@ impl Pen {
     fn fraction(&self, over: Drawn, under: Drawn) -> Option<Drawn> {
         let width = over.width.max(under.width) + 2;
         let is_open = over.is_open || under.is_open;
-        let line = self.line(vec![self.charset.pick('-', '─'); width])?;
+        let line = self.line(vec![LINE; width])?;
         let baseline = over.height();
         let height = baseline + 1 + under.height();
         let centered = |part: &Drawn| (width - part.width) / 2;
@@ -472,7 +484,7 @@ impl Pen {
             (centered(&under), baseline + 1, under),
         ];
         let mut fraction = self.place(width, height, baseline, parts)?;
-        (fraction.is_open, fraction.starts_with_line) = (is_open, true);
+        fraction.is_open = is_open;
         Some(fraction)
     }
 
@@ -486,14 +498,13 @@ impl Pen {
         let height = under + subscript.height();
         let baseline = top + base.baseline;
         let is_open = base.is_open || exponent.is_open || subscript.is_open;
-        let starts_with_line = base.starts_with_line;
         let parts = vec![
             (left, 0, exponent),
             (0, top, base),
             (left, under, subscript),
         ];
         let mut scripts = self.place(width, height, baseline, parts)?;
-        (scripts.is_open, scripts.starts_with_line) = (is_open, starts_with_line);
+        scripts.is_open = is_open;
         Some(scripts)
     }
 
@@ -597,13 +608,11 @@ impl Pen {
     fn marked(&self, part: Drawn) -> Option<Drawn> {
         let (width, height, baseline) = (part.width, part.height(), part.baseline);
         let (before, after, is_open) = (part.before, part.after, part.is_open);
-        let (starts_with_line, ends_with_minus) = (part.starts_with_line, part.ends_with_minus);
         let mark = Drawn::line(vec!['^'; width]);
         let height_with_mark = height + mark.height();
         let parts = vec![(0, 0, part), (0, height, mark)];
         let mut drawn = self.place(width, height_with_mark, baseline, parts)?;
         (drawn.before, drawn.after, drawn.is_open) = (before, after, is_open);
-        (drawn.starts_with_line, drawn.ends_with_minus) = (starts_with_line, ends_with_minus);
         Some(drawn)
     }
 

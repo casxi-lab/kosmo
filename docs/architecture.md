@@ -1110,8 +1110,8 @@ never more than one space between two parts.
   baseline of what it holds.
 - The line of a fraction is two characters longer than the longer one of its
   sides, so the line of a fraction is always longer than those inside it. The
-  sides are centered; an odd space goes to the right. A minus sign before a
-  fraction has a space after it, or it would look like a part of the line.
+  sides are centered; an odd space goes to the right. A minus sign directly
+  before that line has a space after it, or it would look like a part of it.
 - An exponent stands to the right of its base and wholly above it, and a
   subscript wholly below it. So `x^2` takes two rows.
 - The line over a radicand is as long as the radicand. A degree stands to the
@@ -6220,7 +6220,7 @@ A component is a unit with its own role, contract and level.
 | Component | Crates | Role | Level | Evidence |
 | --- | --- | --- | --- | --- |
 | Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | [Building and checking](../CONTRIBUTING.md#building-and-checking) for the steps of `cargo xtask check`, the table of [`std` on the device](#standard-library-on-the-device) in `xtask/std-paths.toml`, and [dependencies](../CONTRIBUTING.md#dependencies) for their rules and the weekly security advisory job; tests in `xtask/src/` |
-| Line-mode terminal frontend | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
+| Line-mode terminal frontend (lines, and formulas in two dimensions above them) | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |

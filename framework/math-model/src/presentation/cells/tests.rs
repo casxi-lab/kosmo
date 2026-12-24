@@ -460,12 +460,42 @@ fn a_fraction_keeps_its_line_beside_other_parts() {
     let minus = || sign(Operator::prefix(Symbol::Minus));
     // A minus sign would look like a part of the line, however far inside the
     // fraction is and also when something that is not drawn is between them.
+    let table = Table::new(1, vec![half()]).unwrap();
     for nodes in [
         vec![minus(), half()],
         vec![minus(), row(vec![row(vec![half()])])],
         vec![minus(), text(""), half()],
+        vec![minus(), node(NodeKind::ConditionList(vec![half()]))],
+        vec![minus(), node(NodeKind::Table(table))],
     ] {
         assert_eq!(grid(row(nodes)).0, ["   x ", "- ---", "   y "]);
+    }
+    // The degree of a root can have its line in the row of the baseline too.
+    let tree = read("-rootn(x/sqrt(y), n/2)");
+    for (charset, expected) in [
+        (
+            Charset::Ascii,
+            [
+                "       _____",
+                "   n  |  x  ",
+                "- --- |-----",
+                "   2  |   _ ",
+                r"     \/ \/y ",
+            ],
+        ),
+        (
+            Charset::Unicode,
+            [
+                "     ┌────",
+                "   n │ x  ",
+                "− ───│────",
+                "   2 │ ┌─ ",
+                "     √ √y ",
+            ],
+        ),
+    ] {
+        let grid = CharacterGrid::draw(&tree, charset, 80, 40).unwrap();
+        assert_eq!(grid.rows(), expected);
     }
     let marked = |part| node(NodeKind::ErrorMark(part));
     assert_eq!(
