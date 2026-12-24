@@ -8,19 +8,6 @@ fn snapshot(text: &str) -> Snapshot {
     buffer.snapshot()
 }
 
-fn linear(text: &str) -> Linear {
-    Linear::of(&snapshot(text))
-}
-
-/// The items and bytes of each piece of the linear writing of `text`.
-fn pieces(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
-    linear(text)
-        .pieces
-        .into_iter()
-        .map(|piece| (piece.items, piece.bytes))
-        .collect()
-}
-
 #[test]
 fn numbers_with_a_point_at_either_end_are_normalized() {
     for (line, text) in [
@@ -99,50 +86,20 @@ fn invalid_lines_give_their_invalid_part_and_no_text() {
 }
 
 #[test]
-fn each_token_and_each_space_is_one_piece() {
-    assert_eq!(
-        pieces(" .5 +f(1.)"),
-        [
-            (0..1, 0..1),
-            (1..3, 1..4),
-            (3..4, 4..5),
-            (4..5, 5..6),
-            (5..6, 6..7),
-            (6..7, 7..8),
-            (7..9, 8..9),
-            (9..10, 9..10),
-        ]
-    );
-    assert_eq!(linear(" .5 +f(1.)").text, " 0.5 +f(1)");
-    assert_eq!(pieces(""), []);
-}
-
-#[test]
-fn the_pieces_cover_every_item_and_byte_in_order() {
-    for line in [
-        "",
-        "   ",
-        ".5+1./0",
-        "x^.5",
-        "2/0.",
-        "piecewise(x>=.5, 1.,!= = )",
-        " (1. +  .25) * f (x) ",
-        "1.2.3)",
-        "..5.",
-        ".",
+fn templates_are_written_with_brackets_where_they_need_them() {
+    for (line, text) in [
+        ("1/2 + 1/3", "1/2 + 1/3"),
+        ("2*(1/3)", "2*(1/3)"),
+        ("(x+1)/.5", "(x+1)/0.5"),
+        ("(1/2)^x", "(1/2)^x"),
+        ("x^(y^2)", "x^(y^2)"),
+        ("(x^y)^2.", "(x^y)^2"),
+        ("rootn(x^2/3, 1/4)", "rootn(x^2/3, 1/4)"),
     ] {
-        let linear = linear(line);
-        let (mut item, mut byte) = (0, 0);
-        for piece in &linear.pieces {
-            assert_eq!(
-                (piece.items.start, piece.bytes.start),
-                (item, byte),
-                "{line}"
-            );
-            assert!(piece.items.start < piece.items.end, "{line}");
-            assert!(piece.bytes.start < piece.bytes.end, "{line}");
-            (item, byte) = (piece.items.end, piece.bytes.end);
-        }
-        assert_eq!((item, byte), (line.len(), linear.text.len()), "{line}");
+        let line = Snapshot::read_templates(line, Start::Input)
+            .unwrap()
+            .unwrap();
+        let converted = convert(&line).unwrap();
+        assert_eq!(converted, text);
     }
 }

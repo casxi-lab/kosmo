@@ -368,7 +368,8 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
         // brackets is an item of its own, whose signs end no operand here.
         let mut signs = 0;
         let mut next = item_from(cells, index + 1, cell.end);
-        let depth = depth + next.map_or(0, |first| encloses(&cells[first]));
+        let pair = next.filter(|_| is_unit(cells, index));
+        let depth = depth + pair.map_or(0, |first| encloses(&cells[first]));
         if let Some(table) = next.and_then(|first| table_after(cells, first, cell.end)) {
             piecewise = Some(table);
         }
@@ -391,10 +392,10 @@ fn check_depth(cells: &[Cell]) -> Result<(), TooLarge> {
     Ok(())
 }
 
-/// How many levels deeper than a row the nodes in it are when `first` is the
-/// first of them: one in brackets that are typed and in bars, but none in
-/// brackets that are only added and after a brace, whose table counts for its
-/// cells.
+/// How many levels deeper than a pair of brackets or bars the nodes in it are
+/// when `first` is its first sign: one in brackets that are typed and in bars,
+/// but none in brackets that are only added and after a brace, whose table
+/// counts for its cells.
 fn encloses(first: &Cell) -> usize {
     let counts = growing(first).is_some_and(|sign| match sign.symbol() {
         Symbol::Bar => true,

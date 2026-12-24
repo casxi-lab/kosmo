@@ -1,14 +1,11 @@
 use super::*;
 use crate::parse;
+use crate::test_notation::read;
 
 /// The tree of `text` from `start`.
 fn tree(text: &str, start: Start) -> OperationTree {
     let items: Vec<Item> = text.chars().map(Item::Char).collect();
-    let content = Items {
-        block: NodeId::ROOT,
-        items: &items,
-    };
-    parse(&content, start)
+    parse(&Items::of_characters(NodeId::ROOT, &items), start)
 }
 
 fn range(tree: &OperationTree, node: OpId) -> std::ops::Range<usize> {
@@ -145,4 +142,162 @@ fn a_node_of_another_tree_is_answered_for_without_a_panic() {
     assert_eq!(small.name(foreign), None);
     assert!(small.children(foreign).is_empty());
     assert!(small.commas(foreign).is_empty());
+}
+
+/// The tree of a formula with templates.
+fn tree_of(formula: &str, start: Start) -> OperationTree {
+    parse(&read(formula).items(), start)
+}
+
+#[test]
+fn a_template_is_one_node_over_its_item_and_its_base() {
+    // The fraction is 1 with the slots 2 and 3, the superscript 4 with 5.
+    let tree = tree_of("2*{x|3}[y+1]", Start::Input);
+    let raised = tree.children(tree.root())[1];
+    assert_eq!(
+        tree.kind(raised),
+        OpKind::Template(TemplateKind::Superscript)
+    );
+    assert_eq!(tree.origin(raised), Origin::Template(NodeId::new(4)));
+    assert_eq!(tree.range(raised).map(Fragment::range), Some(2..4));
+    assert_eq!(tree.sign(raised).map(Fragment::range), Some(3..4));
+    assert_eq!(tree.name(raised), None);
+    let &[base, exponent] = tree.children(raised) else {
+        panic!("a superscript has its base and its exponent");
+    };
+    assert_eq!(tree.kind(base), OpKind::Template(TemplateKind::Fraction));
+    assert_eq!(tree.range(base).map(Fragment::range), Some(2..3));
+    assert_eq!(tree.kind(exponent), OpKind::Binary(BinaryOp::Add));
+    let place = tree.range(exponent).unwrap();
+    assert_eq!((place.block(), place.range()), (NodeId::new(5), 0..3));
+    let slots: Vec<NodeId> = tree
+        .children(base)
+        .iter()
+        .map(|&slot| tree.range(slot).unwrap().block())
+        .collect();
+    assert_eq!(slots, [NodeId::new(2), NodeId::new(3)]);
+}
+
+#[test]
+fn a_superscript_binds_tighter_than_a_power_and_groups_from_the_left() {
+    let kinds = |formula: &str| {
+        let tree = tree_of(formula, Start::Input);
+        let children = tree.children(tree.root());
+        let kinds: Vec<OpKind> = children.iter().map(|&child| tree.kind(child)).collect();
+        (tree.kind(tree.root()), kinds)
+    };
+    let raised = OpKind::Template(TemplateKind::Superscript);
+    assert_eq!(kinds("x[2][3]"), (raised, vec![raised, OpKind::Number]));
+    let power = OpKind::Binary(BinaryOp::Power);
+    assert_eq!(kinds("2^x[3]"), (power, vec![OpKind::Number, raised]));
+    assert_eq!(kinds("-x[2]"), (OpKind::Negate, vec![raised]));
+    assert_eq!(
+        kinds("[2]"),
+        (raised, vec![OpKind::Missing, OpKind::Number])
+    );
+}
+
+#[test]
+fn the_holes_and_the_first_invalid_part_come_from_every_block() {
+    let holes = |formula: &str| -> Vec<(HoleKind, u64, usize)> {
+        tree_of(formula, Start::Input)
+            .holes()
+            .iter()
+            .map(|hole| (hole.kind, hole.position.block.get(), hole.position.index))
+            .collect()
+    };
+    use HoleKind::{MissingOperand, MissingOperator, MissingRightBracket};
+    assert_eq!(
+        holes("{|  }"),
+        [(MissingOperand, 2, 0), (MissingOperand, 3, 2)]
+    );
+    assert_eq!(
+        holes("[]"),
+        [(MissingOperand, 0, 0), (MissingOperand, 2, 0)]
+    );
+    assert_eq!(
+        holes("+2{(1|x}"),
+        [
+            (MissingOperand, 0, 0),
+            (MissingOperator, 0, 2),
+            (MissingRightBracket, 2, 2)
+        ]
+    );
+    let invalid = |formula: &str| match tree_of(formula, Start::Input).completeness() {
+        Completeness::Invalid(Invalid { kind, fragment }) => {
+            (kind, fragment.block().get(), fragment.range())
+        }
+        other => panic!("{formula} is not invalid: {other:?}"),
+    };
+    let surplus = InvalidKind::SurplusRightBracket;
+    assert_eq!(invalid("{1|2)}+3)"), (surplus, 3, 1..2));
+    assert_eq!(invalid("1)+{1|2)}"), (surplus, 0, 1..2));
+    // A bracket pairs only in its block.
+    assert_eq!(invalid("({1|2)})"), (surplus, 3, 1..2));
+    // A slot holds a value, not a condition.
+    let condition = InvalidKind::MisplacedCondition;
+    assert_eq!(invalid("{x>0|2}"), (condition, 2, 1..2));
+}
+
+#[test]
+fn a_condition_can_start_with_a_template() {
+    let state = |formula| tree_of(formula, Start::Condition).completeness();
+    assert_eq!(state("{true|2} == x"), Completeness::Complete);
+    assert_eq!(state("x[2] > {1|2}"), Completeness::Complete);
+    // The word is the whole condition when it is the first token itself.
+    for formula in ["true[2] == x", "true/2 == x"] {
+        assert!(
+            matches!(state(formula), Completeness::Invalid(_)),
+            "{formula}"
+        );
+    }
+    let tree = tree_of("{1|2} == {1|2}", Start::Condition);
+    let &[left, right] = tree.children(tree.root()) else {
+        panic!("a comparison has two sides");
+    };
+    assert!(tree.starts_condition(left) && !tree.starts_condition(right));
+}
+
+#[test]
+fn slots_brackets_and_minus_signs_add_up_to_the_depth() {
+    let depth = |formula: &str| tree_of(formula, Start::Input).depth();
+    assert_eq!(depth("{1|2}"), 1);
+    assert_eq!(depth("x[2][3]"), 1);
+    assert_eq!(depth("{1|{2|3}}"), 2);
+    assert_eq!(depth("(1+{-2|3})"), 3);
+    assert_eq!(depth("-{1|2}+{1|{(2)|3}}"), 3);
+    assert_eq!(depth("({1|2}"), 2);
+    assert_eq!(depth("(1){1|2}"), 1);
+}
+
+#[test]
+fn trees_are_compared_without_places_and_brackets() {
+    let same = |one: &str, other: &str| {
+        tree_of(one, Start::Input).same_operations(&tree_of(other, Start::Input))
+    };
+    for (one, other) in [
+        ("{x+1|2}", "(x+1)/2"),
+        ("{x|(2)}", "((x))/2"),
+        ("x[2]", "x^2"),
+        ("x[2][3]", "(x^2)^3"),
+        ("{|2}", "/2"),
+        ("{.5|1.}", "0.5/1"),
+        ("2{1|3}", "2(1/3)"),
+        ("x )", "x)"),
+    ] {
+        assert!(same(one, other), "{one} and {other}");
+    }
+    for (one, other) in [
+        ("{x|2}", "2/x"),
+        ("{x|2}", "x^2"),
+        ("x[2][3]", "x^2^3"),
+        ("x", "y"),
+        ("1", "x"),
+        ("1.0", "1"),
+        ("f(x)", "f(x, x)"),
+        ("x)", "x"),
+        ("-x", "x"),
+    ] {
+        assert!(!same(one, other), "{one} and {other}");
+    }
 }

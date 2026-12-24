@@ -265,6 +265,9 @@ fn a_sign_without_parts_takes_its_largest_glyph() {
         font: Font,
         variants: usize,
         parts: Vec<Part>,
+        /// Whether the sign itself is the first of its taller glyphs, one unit
+        /// higher than its ink.
+        own_first: bool,
     }
     impl MathMetrics for Few {
         fn units_per_em(&self, font: u8) -> u16 {
@@ -291,6 +294,10 @@ fn a_sign_without_parts_takes_its_largest_glyph() {
         fn variants(&self, glyph: MathGlyph, out: &mut Vec<crate::Variant>) {
             self.font.variants(glyph, out);
             out.truncate(self.variants);
+            if self.own_first {
+                let advance = 901;
+                out.insert(0, crate::Variant { glyph, advance });
+            }
         }
         fn assembly(&self, _glyph: MathGlyph, out: &mut Vec<Part>) {
             out.clone_from(&self.parts);
@@ -307,6 +314,7 @@ fn a_sign_without_parts_takes_its_largest_glyph() {
             font: Font::default(),
             variants,
             parts: parts.to_vec(),
+            own_first: false,
         };
         let sizes = MathSizes::new([Fx::from_units(1000); 3]);
         let tall = Engine::new(&mut font, sizes, Vec::new()).tall('(', 1000, need);
@@ -320,10 +328,28 @@ fn a_sign_without_parts_takes_its_largest_glyph() {
     let low = |height| [part(0, 0, height, true)];
     assert_eq!(height(2, &low(1), 5000), (false, 1800));
     assert_eq!(height(0, &low(1), 5000), (true, 1024));
+    // Without a taller glyph the sign itself counts, 900 high. So many
+    // different extenders are there once each.
+    let once = |count| vec![part(0, 0, 1, true); count];
+    assert_eq!(height(0, &once(900), 5000), (false, 900));
+    assert_eq!(height(0, &once(901), 5000), (true, 901));
     // Lower parts are of no use beside a glyph that is as high.
     assert_eq!(height(2, &low(2), 5000), (true, 2048));
     let as_high = [part(0, 0, 777, false), part(0, 0, 1, true)];
     assert_eq!(height(2, &as_high, 5000), (false, 1800));
+    // A sign that is the first of its own taller glyphs is not taller.
+    let taller = |need: i64| {
+        let mut font = Few {
+            font: Font::default(),
+            variants: 2,
+            parts: Vec::new(),
+            own_first: true,
+        };
+        let sizes = MathSizes::new([Fx::from_units(1000); 3]);
+        let tall = Engine::new(&mut font, sizes, Vec::new()).tall('(', 1000, need);
+        matches!(tall, Tall::Glyph { taller: true, .. })
+    };
+    assert_eq!([900, 901, 902].map(taller), [false, false, true]);
 }
 
 #[test]

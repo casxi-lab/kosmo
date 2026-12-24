@@ -25,12 +25,9 @@ impl Engine<'_> {
             MathConstant::RadicalDisplayStyleVerticalGap
         };
         let value = |constant| i64::from(self.metrics.constant(constant));
+        let thickness = value(MathConstant::RadicalRuleThickness).max(0);
         // The gap and the line, converted together.
-        let above = fx(
-            value(gap) + value(MathConstant::RadicalRuleThickness),
-            size,
-            units,
-        );
+        let above = fx(value(gap) + thickness, size, units);
         let inside = self.cells[radicand].shape;
         let ink = inside.reach.unwrap_or(Reach { top: 0, bottom: 0 });
         let need = ink.top - ink.bottom + above;
@@ -46,13 +43,16 @@ impl Engine<'_> {
 
         let mut ascent = bound(top + self.constant(MathConstant::RadicalExtraAscender, size));
         let mut left = 0;
+        // Where the degree ends, which can be behind the radicand.
+        let mut degree_end = 0;
         if let Some(degree) = degree {
             let shape = self.cells[degree].shape;
             let width = shape.leaning_width();
             let before = self.constant(MathConstant::RadicalKernBeforeDegree, size);
             let after = self.constant(MathConstant::RadicalKernAfterDegree, size);
             let before = before.max(0);
-            left = bound(before + width + after.max(-width));
+            degree_end = bound(before + width);
+            left = bound(degree_end + after.max(-width));
             let raise = self
                 .metrics
                 .constant(MathConstant::RadicalDegreeBottomRaisePercent);
@@ -69,15 +69,14 @@ impl Engine<'_> {
         let start = bound(left + sign.width);
         let width = inside.leaning_width();
         self.place(radicand, start, 0);
-        let thickness = self.constant(MathConstant::RadicalRuleThickness, size);
         self.draw(Drawn::Rule(Area {
             left: bound(start - INTO_THE_SIGN),
             top,
             width: bound(width + INTO_THE_SIGN),
-            height: thickness.max(0),
+            height: fx(thickness, size, units),
         }))?;
         Ok(Shape {
-            width: bound(start + width),
+            width: bound(start + width).max(degree_end),
             reach: Some(Reach {
                 top: ascent,
                 bottom: bottom.min(ink.bottom),
