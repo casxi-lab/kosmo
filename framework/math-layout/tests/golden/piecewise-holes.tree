@@ -1,0 +1,32 @@
+math-boxes 1
+size 7521 2458 baseline 1370
+0 parent - kind Row origin items 0 0 1 level 0 display at 0 1370 width 7521 ink 1341 832
+1 parent 0 kind Row origin template 1 level 0 display at 0 1370 width 7521 ink 1341 832
+2 parent 1 kind Operator origin - level 0 display at 0 1370 width 492 ink 1258 704
+3 parent 1 kind Table origin - level 0 display at 663 1370 width 6858 ink 1341 832
+4 parent 3 kind Row origin items 3 0 2 level 0 compact at 663 922 width 1046 ink 893 0
+5 parent 4 kind Superscript origin template 5 level 0 compact at 663 922 width 1046 ink 893 0
+6 parent 5 kind Identifier origin items 3 0 1 level 0 compact at 663 922 width 553 ink 512 0
+7 parent 5 kind Number origin items 6 0 1 level 1 compact at 1247 538 width 416 ink 509 0
+8 parent 3 kind Hole origin items 2 0 0 level 0 compact at 2733 922 width 626 ink 576 0
+9 parent 3 kind Hole origin items 4 0 0 level 0 compact at 663 2202 width 626 ink 576 0
+10 parent 3 kind Text origin - level 0 compact at 2733 2202 width 4788 ink 737 0
+assembly size 1024 text
+piece 0:322 at 0 2074 from 1586 to 2074
+piece 0:323 at 0 1609 from 1428 to 1586
+piece 0:324 at 0 1502 from 758 to 1428
+piece 0:325 at 0 782 from 600 to 758
+piece 0:326 at 0 573 from 112 to 600
+glyph 0:223 size 1024 at 663 922 text
+glyph 0:1052 size 717 at 1247 538 text
+hole at 2790 346 size 512 576
+hole at 720 1626 size 512 576
+glyph 0:114 size 1024 at 2733 2202 text
+glyph 0:119 size 1024 at 3265 2202 text
+glyph 0:107 size 1024 at 3797 2202 text
+glyph 0:104 size 1024 at 4329 2202 text
+glyph 0:117 size 1024 at 4861 2202 text
+glyph 0:122 size 1024 at 5393 2202 text
+glyph 0:108 size 1024 at 5925 2202 text
+glyph 0:118 size 1024 at 6457 2202 text
+glyph 0:104 size 1024 at 6989 2202 text

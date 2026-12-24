@@ -1,9 +1,10 @@
-//! The marks of kosmo itself: the holes of a line that misses something.
+//! The marks of kosmo itself: the holes of a line that misses something, and
+//! the line below an error.
 
 use kosmo_math_model::HoleKind;
 
 use crate::metrics::MathConstant;
-use crate::sizes::fx;
+use crate::sizes::{bound, fx};
 use crate::tree::{Area, Drawn, Engine, Reach, Shape, TooLarge};
 
 impl Engine<'_> {
@@ -53,5 +54,21 @@ impl Engine<'_> {
                 })
             }
         }
+    }
+
+    /// Draws the line below what the error mark `index` is around, which has
+    /// the shape `shape`: as thick as a fraction line and as far below the
+    /// ink, or the baseline where no ink is below it. It is not in the shape
+    /// of the mark, so a mark moves nothing.
+    pub(crate) fn underline(&mut self, index: usize, shape: &Shape) -> Result<(), TooLarge> {
+        let thickness = self.constant(MathConstant::FractionRuleThickness, self.size(index));
+        let thickness = thickness.max(0);
+        let below = shape.reach.map_or(0, |ink| ink.bottom).min(0);
+        self.draw(Drawn::Rule(Area {
+            left: 0,
+            top: bound(below - thickness),
+            width: shape.width,
+            height: thickness,
+        }))
     }
 }

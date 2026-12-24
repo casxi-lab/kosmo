@@ -1,6 +1,6 @@
 //! The limits on a tree, and lengths that are cut.
 
-use kosmo_math_model::presentation::Table;
+use kosmo_math_model::presentation::{Elided, Ellipsis};
 use kosmo_math_model::{Fragment, HoleKind, NodeId};
 use kosmo_types::{Point, Rect, Size};
 
@@ -72,7 +72,7 @@ fn nested(levels: usize, inner: Node, wrap: fn(Node) -> Node) -> Node {
 #[test]
 fn a_formula_nests_at_most_64_deep() {
     let one = || number("1");
-    let wraps: [fn(Node) -> Node; 12] = [
+    let wraps: [fn(Node) -> Node; 14] = [
         |node| fraction(node, number("1")),
         |node| fraction(number("1"), node),
         |node| power(number("1"), node),
@@ -86,6 +86,12 @@ fn a_formula_nests_at_most_64_deep() {
         |node| root_of(number("1"), node),
         typed_brackets,
         |node| bars(vec![node]),
+        // A piecewise value counts for its cells, also with marks inside.
+        |node| cases(vec![node, text("a")]),
+        |node| {
+            let brace = sign(Operator::opening(Symbol::LeftBrace));
+            row(vec![mark(brace), mark(table(1, vec![number("1"), node]))])
+        },
     ];
     assert_eq!(MAX_DEPTH, 64);
     for wrap in wraps {
@@ -94,12 +100,16 @@ fn a_formula_nests_at_most_64_deep() {
     }
     // The base of a script is not deeper than the script, nor is a node of a
     // row deeper than the row, also between brackets without a source.
-    let level: [fn(Node) -> Node; 5] = [
+    let level: [fn(Node) -> Node; 8] = [
         |node| power(node, number("1")),
         |node| indexed(node, number("1")),
         |node| both(node, number("1"), number("1")),
         |node| row(vec![node]),
         |node| brackets(vec![node]),
+        // Nor is what kosmo adds a level, nor a table by itself.
+        mark,
+        |inside| node(NodeKind::ConditionList(vec![inside])),
+        |node| table(1, vec![node]),
     ];
     for wrap in level {
         assert_eq!(refusal(nested(200, one(), wrap)), None);
@@ -212,7 +222,7 @@ fn the_operand_of_a_prefix_sign_ends_where_the_model_ends_it() {
         assert_eq!(after(64, vec![line.clone()]), None, "{line:?}");
     }
     // A brace is one with the table after it, and nothing else is.
-    let table = node(NodeKind::Table(Table::new(1, vec![number("1")]).unwrap()));
+    let table = table(1, vec![number("1")]);
     let brace = sign(Operator::opening(Symbol::LeftBrace));
     let bracket = sign(Operator::opening(Symbol::LeftBracket));
     for (first, inside) in [(brace, number("1")), (bracket, table)] {
@@ -276,6 +286,10 @@ impl MathMetrics for Extreme {
         self.length
     }
 
+    fn x_height(&self) -> i32 {
+        self.length
+    }
+
     fn glyph(&self, _c: char, _level: u8) -> MathGlyph {
         MathGlyph {
             font: 0,
@@ -326,16 +340,33 @@ impl MathMetrics for Extreme {
     }
 }
 
+/// The largest coordinate, 2^18 pixels.
+const MOST: i64 = 1 << 24;
+
+/// Checks that no number in the text of `boxes` is larger than the largest
+/// coordinate.
+fn check_numbers(boxes: &MathBoxes) {
+    let text = boxes.text();
+    for word in text.split_whitespace() {
+        if let Ok(number) = word.parse::<i64>() {
+            assert!((-MOST..=MOST).contains(&number), "{number} in {text}");
+        }
+    }
+}
+
 #[test]
 fn every_coordinate_is_cut_to_the_largest() {
-    let most = 1 << 24;
     let formula = || {
         let inner = row(vec![name("a"), infix(Symbol::Plus)]);
         let sum = row(vec![inner, text("a b")]);
         let missing = node(NodeKind::Hole(HoleKind::MissingOperator));
         let quotient = fraction(sum, fraction(number("12"), missing));
         let inside = brackets(vec![root_of(bars(vec![quotient]), name("n"))]);
-        both(power(inside, name("ab")), name("a"), name("b"))
+        let scripts = both(power(inside, name("ab")), name("a"), name("b"));
+        let dots = node(NodeKind::Ellipsis(Ellipsis::new(1, Elided::Terms)));
+        let marked = mark(row(vec![dots, node(NodeKind::Badge("a".into()))]));
+        let conditions = vec![scripts, marked];
+        cases(vec![node(NodeKind::ConditionList(conditions)), text("a")])
     };
     let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
     let mut assembled = 0;
@@ -348,26 +379,32 @@ fn every_coordinate_is_cut_to_the_largest() {
             let mut font = Extreme { length, advance };
             let boxes = lay_out(formula(), sizes, &mut font).unwrap();
             assembled += assemblies(&boxes).len();
+            check_numbers(&boxes);
             let text = boxes.text();
-            for word in text.split_whitespace() {
-                let Ok(number) = word.parse::<i64>() else {
-                    continue;
-                };
-                assert!((-most..=most).contains(&number), "{length} {size:?} {text}");
-            }
             // Nothing starts to the left of the formula or ends before it
             // starts, and the formula holds the box of every node.
             let whole = i64::from(boxes.size().width().units());
             for index in 0..formula().count() {
                 let Place { x, width, .. } = place(&boxes, index);
                 assert!(x >= 0 && width >= 0, "{length} {size:?} {text}");
-                let end = i64::from(x + width).min(most);
+                let end = i64::from(x + width).min(MOST);
                 assert!(end <= whole, "{length} {size:?} {text}");
             }
         }
     }
     // Signs that are made of parts are among them.
     assert!(assembled >= 40, "{assembled}");
+    // Many columns and many rows add up to more than an i32 holds.
+    let digits = |columns| table(columns, vec![number("1"); 200]);
+    for (length, columns) in lengths
+        .into_iter()
+        .flat_map(|length| [(length, 1), (length, 200)])
+    {
+        let advance = i32::MAX;
+        let mut font = Extreme { length, advance };
+        let sizes = MathSizes::new([Fx::MAX; 3]);
+        check_numbers(&lay_out(digits(columns), sizes, &mut font).unwrap());
+    }
     // The sizes are cut as well.
     let sizes = MathSizes::new([Fx::MIN, Fx::ZERO, Fx::MAX]);
     let units = |sizes: MathSizes| [0, 1, 2].map(|level| sizes.at(level).units());

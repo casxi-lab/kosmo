@@ -4,11 +4,17 @@ use kosmo_math_model::HoleKind;
 use kosmo_math_model::presentation::{Form, NodeKind, Operator, Symbol};
 
 use crate::sizes::{bound, fx};
-use crate::tree::{Engine, Reach, Shape, TooLarge, growing, item_from};
+use crate::tree::{Engine, Reach, Shape, TooLarge, growing, is_mark, item_from, opens_table};
 
 /// The space beside a multiplication sign that is not drawn next to a name
 /// of two or more letters, in 1/18 em.
 const BESIDE_A_NAME: i64 = 3;
+
+/// The space between the brace of a piecewise value and its table, in 1/18 em.
+const BEFORE_A_TABLE: i64 = 3;
+
+/// The space before a badge, in 1/18 em.
+const BEFORE_A_BADGE: i64 = 9;
 
 /// The spaces around an item of a row, in 1/18 em, and whether it encloses
 /// what stands beside it.
@@ -75,6 +81,7 @@ impl Sides {
 
 /// The item that was placed last, with the end of its box.
 struct Placed {
+    index: usize,
     sides: Sides,
     shape: Shape,
     right: i32,
@@ -123,6 +130,13 @@ impl Engine<'_> {
                     if times && (last.shape.name || own.name) {
                         space += BESIDE_A_NAME;
                     }
+                    space += match kind {
+                        NodeKind::Badge(_) => BEFORE_A_BADGE,
+                        NodeKind::Table(_) if opens_table(&self.cells[last.index]) => {
+                            BEFORE_A_TABLE
+                        }
+                        _ => 0,
+                    };
                     let gap = bound(last.shape.italic + fx(space, size, 18));
                     bound(last.right + gap).max(0)
                 }
@@ -141,6 +155,7 @@ impl Engine<'_> {
                 shape.first = own.first;
             }
             last = Some(Placed {
+                index: item,
                 sides,
                 shape: own,
                 right,
@@ -155,7 +170,7 @@ impl Engine<'_> {
         for blank in blanks {
             self.place(blank, shape.width, 0);
         }
-        self.fold_loose(index);
+        self.fold_loose(index)?;
         Ok(shape)
     }
 
@@ -182,24 +197,24 @@ impl Engine<'_> {
         Ok(())
     }
 
-    /// Gives the loose rows whose nodes stand in the row `index` their shapes,
+    /// Gives the loose nodes whose nodes stand in the row `index` their shapes,
     /// around the boxes of their nodes, and measures the places of these from
     /// them instead of from the row `index`.
-    fn fold_loose(&mut self, index: usize) {
+    fn fold_loose(&mut self, index: usize) -> Result<(), TooLarge> {
         let end = self.cells[index].end;
-        // Those below another node than a loose row stand in a row there.
-        let mut rows = Vec::new();
+        // Those below another node than a loose one stand in a row there.
+        let mut found = Vec::new();
         let mut next = index + 1;
         while next < end {
             if self.cells[next].loose {
-                rows.push(next);
+                found.push(next);
                 next += 1;
             } else {
                 next = self.cells[next].end;
             }
         }
-        // From the end, so the nodes of a loose row come before it.
-        for loose in rows.into_iter().rev() {
+        // From the end, so the nodes of a loose node come before it.
+        for loose in found.into_iter().rev() {
             let (from, to) = (loose + 1, self.cells[loose].end);
             // The first node is the leftmost, unless one leans back over it.
             let (mut left, mut right) = (self.cells[from].left, 0);
@@ -218,8 +233,13 @@ impl Engine<'_> {
                 self.cells[child].left -= left;
                 child = self.cells[child].end;
             }
-            self.cells[loose].shape = shape;
+            let from = self.drawn();
+            if is_mark(&self.cells[loose]) {
+                self.underline(loose, &shape)?;
+            }
+            self.finish(loose, from, shape);
             self.place(loose, left, 0);
         }
+        Ok(())
     }
 }
