@@ -574,9 +574,11 @@ that always reads 0, so no test sleeps or reads the wall clock.
    line of its own, `:history` lists the entries with their lines and results
    and changes neither the current line nor its source version, and `:quit` ends
    the terminal. The expression of `:at` is a quotient of polynomials in its
-   variable and its value a rational number. Tests:
+   variable and its value a rational number. Each submission reaches the job
+   layer as a group. Tests:
    `tests/terminal.rs`:
    `an_expression_line_is_submitted_as_eval`,
+   `a_line_reaches_the_job_layer_as_a_group`,
    `expand_submits_its_expression_in_its_variable`,
    `diff_differentiates_in_the_variable_it_names`,
    `roots_factor_and_fexpr_submit_their_expressions`,

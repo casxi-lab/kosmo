@@ -298,12 +298,6 @@ impl Entry {
         true
     }
 
-    /// Notes that the user cancelled the jobs of its group: an approximate
-    /// one that has not ended counts as tried in vain from now on.
-    pub(crate) fn cancelled(&mut self) {
-        self.approximate_tries.in_vain |= self.approximate.is_pending();
-    }
-
     /// Writes the value `outcome` of a back-computation in the place of the
     /// whole column.
     pub(crate) fn replace(&mut self, column: BackColumn, outcome: Outcome) {

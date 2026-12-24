@@ -272,6 +272,25 @@ fn the_result_view_follows_an_entry_that_was_deleted() {
 }
 
 #[test]
+fn a_result_that_arrives_after_an_edit_goes_only_to_its_entry() {
+    let (mut app, mut jobs) = calculator();
+    let gate = Some(Gate::Finished);
+    submit(&mut app, &mut jobs, "1+2", value("3"), gate);
+    // No later submission: the line alone has changed since.
+    app.pad.insert_char('0').unwrap();
+    jobs.layer_mut().controllable().release(0, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    let expected = [
+        "operation eval",
+        "input 1+20 cursor 4",
+        "result -",
+        "history 1",
+        "entry 1 job 1: eval 1+2 => value (source 1, settings 0): 3",
+    ];
+    assert_eq!(app.record(), expected);
+}
+
+#[test]
 fn the_list_shows_the_newest_entries_newest_first() {
     let (mut app, mut jobs) = calculator();
     let total = MAX_SHOWN_ENTRIES + 2;
@@ -1052,6 +1071,8 @@ struct Driven {
     jobs: Jobs<ControllableBackend>,
     runtime: Runtime<Calc>,
     receipts: Vec<Receipt<Jobs<ControllableBackend>>>,
+    /// The number of submissions that the job layer has refused.
+    refused: usize,
     time: u64,
 }
 
@@ -1064,6 +1085,7 @@ impl Driven {
             jobs,
             runtime: Runtime::new(),
             receipts: Vec::new(),
+            refused: 0,
             time: 0,
         };
         driven.round(vec![Event::FocusIn {
@@ -1084,6 +1106,10 @@ impl Driven {
         input.unfinished_jobs = self.jobs.take_reports(&mut input.reports);
         let mut round = self.runtime.round(&mut self.app, input);
         self.receipts = execute(&mut self.jobs, round.take_effects());
+        let receipts = self.receipts.iter();
+        self.refused += receipts
+            .filter(|receipt| matches!(receipt, Receipt::Rejected(_)))
+            .count();
         let output = round.finish(&self.app);
         output.next_deadline == Some(time.saturating_add_nanos(JOB_POLL_INTERVAL))
     }
@@ -1204,6 +1230,7 @@ fn two_presses_of_execute_in_one_round_submit_only_what_has_a_place() {
     calc.submit(MAX_LIVE_JOBS - 1);
     calc.press(false, 2);
     // The second was not handed out, so there is no refusal to answer it.
+    assert_eq!(calc.refused, 0);
     assert_eq!(calc.jobs.layer().backend().received(), MAX_LIVE_JOBS);
     assert_eq!(calc.app.pad.history().len(), MAX_LIVE_JOBS);
     assert!(calc.app.pending.is_empty());

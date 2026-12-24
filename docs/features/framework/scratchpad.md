@@ -190,8 +190,10 @@ architecture. This is what the Scratchpad does:
   the request that you give. It has the session, the versions and the time limit
   of the exact job and the limits `Limits::APPROXIMATE`, and it goes first.
   Whether the line can be approximated directly, and what the request then is,
-  is up to you; the frontends of kosmo submit the exact job alone for now,
-  because kalyx 0.2.0 has no approximation.
+  is up to you, but its text and its operands have to be those of the exact job:
+  the result is read against the operation and the lines of the entry, so a
+  position in an error is one in the submitted line. The frontends of kosmo
+  submit the exact job alone for now, because kalyx 0.2.0 has no approximation.
 - **All or none.** The calculator and the line-mode terminal hand every group to
   the job layer through `GroupRequest::submit`, which calls
   [`submit_group`](job-layer.md#jobs-and-bounds). A pair needs two free places:
@@ -257,7 +259,8 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   still `ask`.
 - **A full job layer.** One that was refused with `Full` goes back to its place
   in the queue, and nothing is given before the next terminal state. When no job
-  runs that could give one, the queue is emptied.
+  runs that could give one, or the job layer has no identities left, the queue
+  is emptied.
 
 ## Cancelling and free places
 
@@ -719,6 +722,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::a_cancelled_back_computation_keeps_the_column`,
     `back::tests::a_value_that_came_before_its_cancellation_is_kept`,
     `back::tests::a_late_value_with_more_digits_takes_out_what_asks_for_fewer`,
+    `back::tests::a_late_value_with_fewer_digits_leaves_what_asks_for_more`,
+    `back::tests::a_value_with_a_condition_is_a_value_too`,
     `back::tests::a_result_of_another_entry_stays_in_the_slot`,
     `back::tests::every_approximation_has_the_same_limits`.
 19. An accepted submission, leaving a display mode and the user cancel the
@@ -733,6 +738,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::more_digits_for_the_same_column_replace_the_one_that_runs`,
     `back::tests::the_other_column_waits_for_the_one_that_runs`,
     `back::tests::an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along`,
+    `back::tests::the_first_reason_for_a_cancellation_stays`,
     `back::tests::an_evicted_entry_loses_its_back_computation`,
     `back::tests::an_edit_cancels_nothing`,
     `back::tests::a_refused_submission_leaves_the_back_computations_alone`.
@@ -742,22 +748,27 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     ended, and what was tried in vain is not queued automatically again. Tests:
     `back::tests::what_the_user_asks_for_goes_first_and_then_the_newest_entry`,
     `back::tests::one_that_is_queued_later_goes_by_its_entry_too`,
+    `back::tests::one_without_a_value_lets_the_next_one_go`,
     `back::tests::nothing_is_asked_for_before_the_first_result_has_ended`,
     `back::tests::leaving_a_display_mode_is_no_attempt`,
     `back::tests::one_that_the_user_cancelled_is_not_queued_automatically_again`,
-    `back::tests::a_first_approximation_without_a_value_is_not_repeated_automatically`.
+    `back::tests::a_first_approximation_without_a_value_is_not_repeated_automatically`,
+    `back::tests::an_exact_job_without_a_value_is_no_attempt`.
 21. The text of a back-computation is asked for when it is submitted; one
     without an expression, or for which nothing has to be computed, makes way
     for the next, and one that cannot be submitted yet holds the queue. Tests:
     `back::tests::one_without_an_expression_says_why_and_the_next_one_goes`,
     `back::tests::one_that_cannot_be_submitted_yet_holds_the_queue`.
 22. A refused back-computation goes back to its place and waits for the next
-    terminal state, or the queue is emptied when none is to come. An unanswered
-    submission holds the queue. A cancellation or a further request that comes
-    before the answer of the job layer takes effect with the answer. Tests:
+    terminal state, or the queue is emptied when none is to come or no identity
+    is left. A queue that was emptied is not held. An unanswered submission
+    holds the queue. A cancellation or a further request that comes before the
+    answer of the job layer takes effect with the answer. Tests:
     `back::tests::a_full_job_layer_holds_the_queue_until_the_next_terminal_state`,
     `back::tests::a_refused_one_goes_back_to_its_place_in_the_queue`,
     `back::tests::a_full_job_layer_without_a_job_to_end_empties_the_queue`,
+    `back::tests::a_job_layer_without_identities_empties_the_queue`,
+    `back::tests::an_emptied_queue_is_not_held`,
     `back::tests::an_unanswered_submission_holds_the_queue`,
     `back::tests::a_cancellation_waits_for_the_answer_of_the_job_layer`,
     `back::tests::more_digits_before_the_answer_cancel_the_one_that_was_handed_out`,

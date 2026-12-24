@@ -12,13 +12,13 @@ use std::fmt;
 pub trait JobPort {
     /// A job request, which the application builds.
     type Request: fmt::Debug;
-    /// The identity that an accepted submission gets; a cancellation names
-    /// a job by it.
+    /// The identity that an accepted submission gets, of one job or of several
+    /// together; a cancellation names the submission by it.
     type Submission: Clone + PartialEq + fmt::Debug;
     /// Why the port refused a submission.
     type Rejection: fmt::Debug;
     /// The port's answer to a cancellation, which only the event handling
-    /// record keeps; the terminal state of the job comes as a report.
+    /// record keeps; the terminal states of the jobs come as reports.
     type CancelAnswer: fmt::Debug;
     /// A job report, such as a terminal state with its result.
     type Report: fmt::Debug;

@@ -217,9 +217,11 @@ mod tests {
         let limits = Limits::new();
         let prepared = pad.prepare(jobs.session, Operation::Eval, "", limits, Some(7))?;
         let exact = prepared.group.exact.clone();
+        assert_eq!(prepared.pending.jobs(), 1);
         let prepared = prepared
             .with_approximate(eval("replaced"))
             .with_approximate(eval("approximate 2/3"));
+        assert_eq!(prepared.pending.jobs(), 2);
         let pair: Vec<_> = prepared.group.jobs().cloned().collect();
         assert_eq!(pair.len(), 2);
         assert_eq!(pair[0].requests(), [eval("approximate 2/3")]);

@@ -1,6 +1,7 @@
 //! The Scratchpad: one line of formula input, the submission of the line as
-//! a versioned job, a bounded history of what was submitted with the
-//! results, and the reuse of inputs and results of the history in the line.
+//! a versioned group of one or two jobs, a bounded history of what was
+//! submitted with the results, and the reuse of inputs and results of the
+//! history in the line.
 //! All of its state is in memory: it reads and writes no file and refers to
 //! no document.
 //!
@@ -13,12 +14,12 @@
 //! A submission takes two steps, because the job layer answers it apart
 //! from building it:
 //!
-//! 1. [`Scratchpad::prepare`] converts the current line into the
-//!    `Submission` of one request of the job layer `kosmo-jobs`, and gives a
-//!    [`Pending`] value with the snapshot and the versions it was converted
-//!    from. It changes nothing; an incomplete or invalid line gives its holes
-//!    or its invalid part instead, and a variable longer than
-//!    [`MAX_VARIABLE_BYTES`] is not submitted.
+//! 1. [`Scratchpad::prepare`] converts the current line into one request of
+//!    the job layer `kosmo-jobs`, and gives a [`Prepared`] value: the jobs to
+//!    submit, here one, and a [`Pending`] value with the snapshot and the
+//!    versions it was converted from. It changes nothing; an incomplete or
+//!    invalid line gives its holes or its invalid part instead, and a variable
+//!    longer than [`MAX_VARIABLE_BYTES`] is not submitted.
 //!    [`Scratchpad::prepare_with_operands`] does the same for a request that
 //!    has operands beside the current line, and
 //!    [`Prepared::with_approximate`] adds a second job that approximates.
@@ -33,9 +34,9 @@
 //! The Scratchpad holds no job layer: whoever holds the job layer submits,
 //! waits or polls, and hands each terminal state to
 //! [`Scratchpad::deliver`], which writes it into its column of the entry of
-//! its group. The history keeps at most [`MAX_HISTORY_ENTRIES`] entries and evicts the
-//! oldest; a terminal state whose entry was evicted counts toward the
-//! discard count. [`Scratchpad::reuse`] inserts a copy of a range of an
+//! its group. The history keeps at most [`MAX_HISTORY_ENTRIES`] entries and
+//! evicts the oldest; a terminal state whose entry was evicted counts toward
+//! the discard count. [`Scratchpad::reuse`] inserts a copy of a range of an
 //! entry's input, or of its value read back into a line, at the cursor.
 //! [`Scratchpad::delete_entry`] and [`Scratchpad::clear_history`] delete
 //! entries, and [`Scratchpad::undo`] brings them back once the line has no edit
