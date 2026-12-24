@@ -207,7 +207,9 @@ fn the_texts_of_a_request_have_the_limit_of_its_input_together() -> Checked {
     let full = |text: &str| format!("{text:<MAX_ITEMS$}");
     let request = |first: &str| -> Checked<Request> {
         let mut bindings = vec![full(first)];
-        bindings.extend(('b'..='o').map(|name| full(&format!("{name} = 1"))));
+        // `i` is a constant, which no binding takes.
+        let names = ('b'..='p').filter(|&name| name != 'i');
+        bindings.extend(names.map(|name| full(&format!("{name} = 1"))));
         assert_eq!(bindings.len(), 15);
         let operands: Vec<_> = bindings
             .iter()
