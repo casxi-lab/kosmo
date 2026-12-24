@@ -29,6 +29,12 @@ pub(crate) fn rows(action: &str) -> Vec<[&'static str; 5]> {
     .collect()
 }
 
+/// The formulas that stand before the actions of the table.
+pub(crate) fn formulas() -> impl Iterator<Item = &'static str> {
+    let rows = TABLE.lines().skip(1);
+    rows.map(|row| row.split('\t').nth(1).unwrap())
+}
+
 /// Writes out `deep(n)` and `mixed(n)` of the table, with the second argument
 /// or the cursor in the innermost place. Every other formula is as it is.
 pub(crate) fn expand(formula: &str) -> String {

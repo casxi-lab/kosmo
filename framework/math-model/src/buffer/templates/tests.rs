@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::Snapshot;
-use crate::test_notation::{expand, read, rows, write};
+use crate::buffer::LINE_START;
+use crate::test_notation::{expand, formulas, read, rows, write};
 use crate::version::SourceVersion;
 
 /// A buffer with a formula, its cursor and its selection.
@@ -10,7 +11,7 @@ fn buffer(formula: &str) -> EditBuffer {
     let formula = read(&expand(formula));
     EditBuffer {
         structure: formula.structure,
-        cursor: formula.cursor.unwrap(),
+        cursor: formula.cursor.unwrap_or(LINE_START),
         anchor: formula.anchor.map(|anchor| anchor.index),
         version: SourceVersion::default(),
     }
@@ -307,39 +308,36 @@ fn a_rejected_template_says_why() {
 
 #[test]
 fn the_cursor_passes_every_position_once() {
-    for formula in ["@", "@12", "@{1+x|}", "@1+{x[2]|{|3}}[y] ", "@[[x]]"] {
+    let mut read = 0;
+    for formula in formulas().chain(["@", "@12", "@1+{x[2]|{|3}}[y] ", "@[[x]]"]) {
+        read += 1;
         let mut line = buffer(formula);
-        let mut positions = vec![line.cursor()];
-        loop {
+        line.move_to_start();
+        let positions = line.structure.content().positions();
+        for &position in &positions {
+            assert_eq!(line.cursor(), position, "{formula}");
             line.move_right();
-            if positions.last() == Some(&line.cursor()) {
-                break;
-            }
-            positions.push(line.cursor());
         }
-        // Each block has one position more than it has items.
-        let content = line.structure.content();
-        let blocks = line
-            .structure
-            .content()
-            .all_items()
-            .map(|item| match *item {
-                Item::Template(template, _) => content.slots(template).len(),
-                Item::Char(_) => 0,
-            })
-            .sum::<usize>()
-            + 1;
-        assert_eq!(positions.len(), content.count() + blocks, "{formula}");
-        assert_eq!(line.cursor(), content.end(NodeId::ROOT), "{formula}");
+        // At the end the cursor stays.
+        assert_eq!(Some(&line.cursor()), positions.last(), "{formula}");
         for &position in positions.iter().rev() {
             assert_eq!(line.cursor(), position, "{formula}");
             line.move_left();
         }
-        assert_eq!(line.cursor(), positions[0], "{formula}");
+        assert_eq!(Some(&line.cursor()), positions.first(), "{formula}");
+        // Each block has one position more than it has items.
+        let content = line.structure.content();
+        let slots = content.all_items().map(|item| match *item {
+            Item::Template(template, _) => content.slots(template).len(),
+            Item::Char(_) => 0,
+        });
+        let blocks = 1 + slots.sum::<usize>();
+        assert_eq!(positions.len(), content.count() + blocks, "{formula}");
         let unique: BTreeSet<(NodeId, usize)> = positions
             .iter()
             .map(|position| (position.block, position.index))
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
+    assert_eq!(read, 233 + 4);
 }
