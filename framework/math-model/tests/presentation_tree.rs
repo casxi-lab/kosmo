@@ -9,7 +9,8 @@ use kosmo_math_model::presentation::{
     PresentationTree, Symbol, Table, TooDeep,
 };
 use kosmo_math_model::{
-    Completeness, EditBuffer, Fragment, HoleKind, NodeId, Origin, Start, parse,
+    BinaryOp, Completeness, EditBuffer, Fragment, HoleKind, NodeId, OpId, OpKind, OperationTree,
+    Origin, RelationOp, Start, parse,
 };
 
 /// The node of `kind` without a source.
@@ -547,8 +548,55 @@ fn conditions_are_written_as_calls_without_the_added_brackets() {
     let row_of = |left| row(vec![left, infix(Symbol::And), zero("c")]).linear_text();
     assert_eq!(row_of(typed), "and((or(a == 0, b == 0)), c == 0)");
     assert_eq!(row_of(marked), "and((or(a == 0, b == 0)), c == 0)");
-    let alone = added_brackets(vec![zero("a")]);
-    assert_eq!(alone.linear_text(), "(a == 0)");
+    // Brackets that were added stay where something stands beside them.
+    let alone = added_brackets(vec![row(vec![name("x"), infix(Symbol::Plus), number("1")])]);
+    assert_eq!(alone.linear_text(), "x + 1");
+    let beside = row(vec![number("2"), infix(Symbol::Times), alone]);
+    assert_eq!(beside.linear_text(), "2*(x + 1)");
+    // A mark on a typed bracket does not make it an added one.
+    let open = Fragment::new(NodeId::new(0), 0..1).map_or(Origin::Frame, Origin::Fragment);
+    let open = Node::new(
+        NodeKind::Operator(Operator::opening(Symbol::LeftBracket)),
+        open,
+    )
+    .unwrap();
+    let close = node(NodeKind::Operator(Operator::closing(Symbol::RightBracket)));
+    let marked = row(vec![node(NodeKind::ErrorMark(open)), zero("a"), close]);
+    assert_eq!(row_of(marked), "and((a == 0), c == 0)");
+
+    // Commas bind looser than connectives and ¬, and a pair holds together
+    // what it encloses.
+    let not = || row(vec![prefix(Symbol::Not), added_brackets(vec![zero("a")])]);
+    let call = |inside| row(vec![name("f"), typed_brackets(inside)]).linear_text();
+    let comma = || infix(Symbol::Comma);
+    assert_eq!(call(vec![either.clone()]), "f(or(a == 0, b == 0))");
+    assert_eq!(
+        call(vec![either.clone(), comma(), name("x")]),
+        "f(or(a == 0, b == 0), x)"
+    );
+    assert_eq!(
+        call(vec![name("x"), comma(), not(), comma(), either.clone()]),
+        "f(x, not(a == 0), or(a == 0, b == 0))"
+    );
+    assert_eq!(
+        bars(vec![either.clone()]).linear_text(),
+        "abs(or(a == 0, b == 0))"
+    );
+    assert_eq!(call(vec![name("x"), comma()]), "f(x,)");
+    assert_eq!(call(vec![comma(), comma(), name("x")]), "f(, , x)");
+
+    // As a base each is one operand, whatever it starts with, and a name
+    // before bars is no call.
+    let square = |base| power(base, number("2")).linear_text();
+    let zero_first = relation(number("0"), Symbol::Equal, name("a"));
+    let also = row(vec![zero_first, infix(Symbol::Or), zero("b")]);
+    assert_eq!(square(also), "or(0 == a, b == 0)^2");
+    assert_eq!(square(either.clone()), "or(a == 0, b == 0)^2");
+    assert_eq!(square(not()), "not(a == 0)^2");
+    assert_eq!(
+        square(row(vec![name("f"), bars(vec![name("x")])])),
+        "(fabs(x))^2"
+    );
 
     let list = |nodes| node(NodeKind::ConditionList(nodes)).linear_text();
     assert_eq!(
@@ -564,6 +612,245 @@ fn conditions_are_written_as_calls_without_the_added_brackets() {
         list(vec![text("x: positive"), text("y: real")]),
         "x: positive, y: real"
     );
+}
+
+/// A formula as a presentation shows it, with what it means: its operations
+/// written in front of their operands, without brackets that only group.
+#[derive(Clone)]
+struct Shown {
+    tree: Node,
+    means: String,
+    binds: Binds,
+}
+
+/// How tightly the parts of a row hold together, the loosest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Binds {
+    Sum,
+    Product,
+    Negation,
+    Power,
+    /// One node or one pair.
+    One,
+}
+
+fn shown(tree: Node, means: String) -> Shown {
+    let binds = Binds::One;
+    Shown { tree, means, binds }
+}
+
+impl Shown {
+    /// The formula in a row beside something that binds as `least` does.
+    fn beside(&self, least: Binds) -> Node {
+        if self.binds < least {
+            typed_brackets(vec![self.tree.clone()])
+        } else {
+            self.tree.clone()
+        }
+    }
+
+    /// The formulas made of this one alone.
+    fn alone(&self) -> Vec<Shown> {
+        let (tree, means) = (|| self.tree.clone(), &self.means);
+        vec![
+            shown(root(tree()), format!("(sqrt {means})")),
+            shown(bars(vec![tree()]), format!("(abs {means})")),
+            shown(typed_brackets(vec![tree()]), means.clone()),
+            shown(added_brackets(vec![tree()]), means.clone()),
+            shown(
+                row(vec![name("f"), typed_brackets(vec![tree()])]),
+                format!("(f {means})"),
+            ),
+            Shown {
+                tree: row(vec![prefix(Symbol::Minus), self.beside(Binds::Negation)]),
+                means: format!("(neg {means})"),
+                binds: Binds::Negation,
+            },
+            Shown {
+                tree: node(NodeKind::ErrorMark(tree())),
+                ..self.clone()
+            },
+        ]
+    }
+
+    /// The formulas made of this one and `other`.
+    fn with(&self, other: &Shown) -> Vec<Shown> {
+        let means = |sign: &str| format!("({sign} {} {})", self.means, other.means);
+        let joined = |symbol, sign, binds, right| Shown {
+            tree: row(vec![self.beside(binds), infix(symbol), other.beside(right)]),
+            means: means(sign),
+            binds,
+        };
+        let caret = Shown {
+            tree: row(vec![
+                self.beside(Binds::One),
+                infix(Symbol::Caret),
+                other.beside(Binds::Negation),
+            ]),
+            means: means("^"),
+            binds: Binds::Power,
+        };
+        let (one, two) = (|| self.tree.clone(), || other.tree.clone());
+        let third_root = node(NodeKind::NthRoot {
+            radicand: one(),
+            degree: two(),
+        });
+        let arguments = typed_brackets(vec![one(), infix(Symbol::Comma), two()]);
+        vec![
+            joined(Symbol::Plus, "+", Binds::Sum, Binds::Product),
+            joined(Symbol::Minus, "-", Binds::Sum, Binds::Product),
+            joined(Symbol::Times, "*", Binds::Product, Binds::Negation),
+            joined(Symbol::Slash, "/", Binds::Product, Binds::Negation),
+            caret,
+            shown(fraction(one(), two()), means("/")),
+            shown(power(one(), two()), means("^")),
+            shown(third_root, means("rootn")),
+            shown(row(vec![name("f"), arguments]), means("f")),
+        ]
+    }
+
+    /// The comparisons of this value with `other`.
+    fn compared(&self, other: &Shown) -> Vec<Shown> {
+        let signs = [(Symbol::LessOrEqual, "<="), (Symbol::Equal, "==")];
+        let compare = |(symbol, sign)| {
+            let tree = relation(self.tree.clone(), symbol, other.tree.clone());
+            shown(tree, format!("({sign} {} {})", self.means, other.means))
+        };
+        signs.map(compare).to_vec()
+    }
+}
+
+/// What a line means that is read from `node` on, as [`Shown`] writes it.
+fn meaning(tree: &OperationTree, node: OpId) -> String {
+    let head = match tree.kind(node) {
+        OpKind::Group => return meaning(tree, tree.children(node)[0]),
+        OpKind::Name => return tree.name(node).unwrap().to_owned(),
+        // The only number in these formulas.
+        OpKind::Number => return "2".to_owned(),
+        OpKind::Call => tree.name(node).unwrap(),
+        OpKind::Negate => "neg",
+        OpKind::Binary(BinaryOp::Add) => "+",
+        OpKind::Binary(BinaryOp::Subtract) => "-",
+        OpKind::Binary(BinaryOp::Multiply) => "*",
+        OpKind::Binary(BinaryOp::Divide) => "/",
+        OpKind::Binary(BinaryOp::Power) => "^",
+        OpKind::Relation(RelationOp::LessOrEqual) => "<=",
+        OpKind::Relation(RelationOp::Equal) => "==",
+        _ => "?",
+    };
+    let children = tree.children(node).iter();
+    children.fold(format!("({head}"), |text, &child| {
+        text + " " + &meaning(tree, child)
+    }) + ")"
+}
+
+/// Every formula of two operations, one inside the other or beside it, reads
+/// back from its line as what its picture means, and so do those of three
+/// whose other operands are single. The conditions are made of comparisons of
+/// such values, ∧, ∨ and ¬, and stand in piecewise values and in calls too.
+#[test]
+fn every_small_formula_reads_back_as_what_it_shows() {
+    let two = shown(number("2"), "2".to_owned());
+    let x = shown(name("x"), "x".to_owned());
+    let half = shown(fraction(two.tree.clone(), x.tree.clone()), "(/ 2 x)".into());
+    let square = shown(power(x.tree.clone(), two.tree.clone()), "(^ x 2)".into());
+    let combine = |left: &[Shown], right: &[Shown]| -> Vec<Shown> {
+        let pairs = left.iter().flat_map(|a| right.iter().map(move |b| (a, b)));
+        pairs.flat_map(|(a, b)| a.with(b)).collect()
+    };
+    let single = [two, x, half, square];
+    let mut small: Vec<Shown> = single.iter().flat_map(Shown::alone).collect();
+    small.extend(combine(&single, &single));
+    let mut values = [combine(&small, &single), combine(&single, &small)].concat();
+    values.extend(small.iter().flat_map(Shown::alone));
+    values.extend(small.clone());
+
+    // Conditions, and what they stand in.
+    let compared = |left: &[Shown], right: &[Shown]| -> Vec<Shown> {
+        let pairs = left.iter().flat_map(|a| right.iter().map(move |b| (a, b)));
+        pairs.flat_map(|(a, b)| a.compared(b)).collect()
+    };
+    let joined = |left: &Shown, right: &Shown, bracketed: bool| -> Vec<Shown> {
+        let operand = |shown: &Shown| match bracketed {
+            true => added_brackets(vec![shown.tree.clone()]),
+            false => shown.tree.clone(),
+        };
+        let join = |(symbol, head)| {
+            let tree = row(vec![operand(left), infix(symbol), right.tree.clone()]);
+            shown(tree, format!("({head} {} {})", left.means, right.means))
+        };
+        [(Symbol::And, "and"), (Symbol::Or, "or")]
+            .map(join)
+            .to_vec()
+    };
+    let negated = |inside: &Shown| {
+        let brackets = added_brackets(vec![inside.tree.clone()]);
+        let tree = row(vec![prefix(Symbol::Not), brackets]);
+        shown(tree, format!("(not {})", inside.means))
+    };
+    let plain = compared(&single, &single);
+    let mut conditions = plain.clone();
+    for (left, right) in plain.iter().zip(plain.iter().rev()) {
+        conditions.extend(joined(left, right, false));
+    }
+    conditions.extend(plain.iter().map(negated));
+    let nested: Vec<Shown> = conditions
+        .iter()
+        .flat_map(|inside| [vec![negated(inside)], joined(inside, &plain[0], true)].concat())
+        .collect();
+    conditions.extend(nested);
+    let mut holders = Vec::new();
+    for condition in &conditions {
+        for value in &single {
+            let cells = [&condition.tree, &single[1].tree].map(Node::clone);
+            let [condition_cell, last] = cells;
+            let table = vec![value.tree.clone(), condition_cell, last, text("otherwise")];
+            let means = format!("(piecewise {} {} x)", condition.means, value.means);
+            holders.push(shown(piecewise(table), means));
+        }
+        // No function takes these, but a line can hold them.
+        let first = vec![condition.tree.clone(), infix(Symbol::Comma), name("x")];
+        let last = vec![name("x"), infix(Symbol::Comma), condition.tree.clone()];
+        for (inside, means) in [
+            (first, format!("(f {} x)", condition.means)),
+            (last, format!("(f x {})", condition.means)),
+            (
+                vec![condition.tree.clone()],
+                format!("(f {})", condition.means),
+            ),
+        ] {
+            holders.push(shown(row(vec![name("f"), typed_brackets(inside)]), means));
+        }
+    }
+    // Beside something, what a condition stands in counts, not which one it is:
+    // these are holders of each kind.
+    let some: Vec<Shown> = holders.iter().step_by(16).cloned().collect();
+    values.extend(combine(&some, &single[1..2]));
+    values.extend(combine(&single[1..2], &some));
+    values.extend(holders);
+    conditions.extend(compared(&small, &single));
+    conditions.extend(compared(&single, &small));
+
+    assert_eq!((values.len(), conditions.len()), (21_376, 3_264));
+    let mut different = Vec::new();
+    for (formulas, start) in [(values, Start::Input), (conditions, Start::Condition)] {
+        for formula in formulas {
+            let written = formula.tree.linear_text();
+            let mut line = EditBuffer::new();
+            // A line that cannot be typed stays empty.
+            let _ = line.insert_text(&written);
+            let snapshot = line.snapshot();
+            let tree = parse(&snapshot.content(), start);
+            let read = meaning(&tree, tree.root());
+            if read != formula.means {
+                different.push((written, formula.means, read));
+            }
+        }
+    }
+    different.sort_by_key(|(written, ..)| written.len());
+    let count = different.len();
+    different.truncate(5);
+    assert!(count == 0, "{count} differ, such as {different:#?}");
 }
 
 #[test]

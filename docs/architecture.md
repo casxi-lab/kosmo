@@ -1517,10 +1517,10 @@ job at a time in the order it receives them.
   reports), the runner port and their types are in `kosmo-jobs`, with no kalyx,
   krepi or thread types.
 - A request, provisionally `JobRequest`, is `#[non_exhaustive]` and built with
-  a constructor. It holds the job identity, the session, the operation (an
-  `#[non_exhaustive]` enum that begins with Eval, Expand and Diff), the
-  variable of these three, the linear text, the ordered
-  [operands](#requests-groups-and-sessions) of the later operations,
+  a constructor. It holds the job identity, the session, the
+  [operation](features/framework/job-layer.md#protocol-stub-fields) (an
+  `#[non_exhaustive]` enum), its variable if it reads one, the linear text, the
+  ordered [operands](#requests-groups-and-sessions) of the later operations,
   `Versions { source, context, settings }` from `kosmo-math-model`, nine-field
   limits, and the job deadline. The limits default to kosmo's own: `max_work`
   1,000,000, and the other eight as in kalyx 0.2.0's `Limits::new()`. The
@@ -6023,7 +6023,7 @@ A component is a unit with its own role, contract and level.
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
-| Presentation tree (node kinds, origins, linear text) | `kosmo-math-model` | Presentation | A0 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs` |
+| Presentation tree (node kinds, origins, linear text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with a bounded exhaustive enumeration of the linear text of small formulas; numbered requirements, and the trees made from formulas and from results, `planned` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |

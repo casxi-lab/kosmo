@@ -116,7 +116,7 @@ pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
 ///
 /// Making, comparing, writing and dropping a tree take no more of the stack
 /// for more levels. The bound is for whoever goes through a tree with calls
-/// inside each other, as a layout does.
+/// inside each other, as a layout does and its `Debug` output.
 pub const MAX_LEVELS: usize = 512;
 
 /// A formula as a tree of nodes, ready to be laid out. It is read-only, and
@@ -256,8 +256,10 @@ impl Node {
     ///   spaces that were typed are left out.
     /// - Roots, bars and a piecewise table are written as the calls `sqrt`,
     ///   `rootn`, `abs` and `piecewise`, and the connectives as `and`, `or`
-    ///   and `not`. A connective drops the brackets that were added only to
-    ///   show it.
+    ///   and `not`.
+    /// - Brackets that were added only to show a part, which are
+    ///   [`Origin::Frame`], are left out around the whole subtree and around
+    ///   an operand of a connective, an argument of a call here.
     /// - Brackets are added where the line would read differently without
     ///   them: around a numerator, a denominator, an exponent and a base
     ///   that is not one operand, around a base or an exponent that has a

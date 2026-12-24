@@ -4,6 +4,7 @@
 //! The parts that wait are a list, not calls inside each other.
 
 use core::fmt::Write as _;
+use core::slice;
 
 use super::{Elided, Ellipsis, Form, Node, NodeKind, Operator, Symbol, Table};
 use crate::Origin;
@@ -13,8 +14,8 @@ enum Part<'n> {
     Text(&'n str),
     Ellipsis(Ellipsis),
     Node(&'n Node),
-    /// A row, or a part of a row between two connectives, as [`along`] gives
-    /// its nodes.
+    /// A row, or a part of a row between two commas or two connectives, as
+    /// [`along`] gives its nodes.
     Row(Vec<&'n Node>),
 }
 
@@ -22,7 +23,7 @@ enum Part<'n> {
 pub(super) fn text_of(node: &Node) -> String {
     let mut out = String::new();
     // The next part is the last one.
-    let mut waiting = vec![Part::Node(node)];
+    let mut waiting = vec![by_itself(node)];
     while let Some(part) = waiting.pop() {
         let known = waiting.len();
         match part {
@@ -104,6 +105,11 @@ fn push_operand<'n>(node: &'n Node, raised: Raised, out: &mut Vec<Part<'n>>) {
     }
 }
 
+/// `node` where nothing surrounds it.
+fn by_itself(node: &Node) -> Part<'_> {
+    Part::Row(without_added_brackets(&along(slice::from_ref(node))))
+}
+
 fn push_in_brackets<'n>(node: &'n Node, out: &mut Vec<Part<'n>>) {
     out.extend([Part::Text("("), Part::Node(node), Part::Text(")")]);
 }
@@ -136,13 +142,12 @@ fn push_operator(operator: Operator, before: bool, after: bool, out: &mut Vec<Pa
                 | Symbol::Application
                 | Symbol::Slash
                 | Symbol::Caret
-                | Symbol::Comma
         );
     if spaced && before {
         out.push(Part::Text(" "));
     }
     out.push(Part::Text(operator.symbol().written()));
-    if (spaced || operator.symbol() == Symbol::Comma) && after {
+    if spaced && after {
         out.push(Part::Text(" "));
     }
 }
@@ -173,15 +178,19 @@ fn is_unit(nodes: &[Node]) -> bool {
     first.is_some_and(|sign| sign.is_stretchy())
 }
 
-/// Pushes the parts of a row, or of a part of a row between two connectives.
+/// Pushes the parts of a row, or of a part of a row between two commas or two
+/// connectives. What binds the loosest is looked for first, after a pair that
+/// encloses the whole.
 fn push_row<'n>(nodes: &[&'n Node], out: &mut Vec<Part<'n>>) {
-    // Before the connectives: what a pair encloses belongs together.
-    if let Some((brackets, inside)) = bracketed(nodes) {
-        // A connective is written as a call, which needs none around it.
-        let only_shown = brackets == Origin::Frame && connective(inside).is_some();
-        out.push(Part::Text(if only_shown { "" } else { "(" }));
+    if let Some((pair, inside)) = enclosed(nodes) {
+        out.push(Part::Text(match pair {
+            Pair::Brackets | Pair::AddedBrackets => "(",
+            Pair::Bars => "abs(",
+        }));
         out.push(Part::Row(inside.to_vec()));
-        out.push(Part::Text(if only_shown { "" } else { ")" }));
+        out.push(Part::Text(")"));
+    } else if nodes.iter().any(|node| is_comma(node)) {
+        push_arguments(nodes, out);
     } else if let Some(connective) = connective(nodes) {
         push_connective(connective, nodes, out);
     } else if let [first, operand @ ..] = nodes
@@ -189,13 +198,6 @@ fn push_row<'n>(nodes: &[&'n Node], out: &mut Vec<Part<'n>>) {
     {
         out.push(Part::Text("not("));
         out.push(Part::Row(without_added_brackets(operand)));
-        out.push(Part::Text(")"));
-    } else if let [open, inside @ .., close] = nodes
-        && is_sign(open, Symbol::Bar, Form::Prefix)
-        && is_sign(close, Symbol::Bar, Form::Postfix)
-    {
-        out.push(Part::Text("abs("));
-        out.push(Part::Row(inside.to_vec()));
         out.push(Part::Text(")"));
     } else if let Some(table) = piecewise(nodes) {
         push_piecewise(table, out);
@@ -211,6 +213,20 @@ fn push_row<'n>(nodes: &[&'n Node], out: &mut Vec<Part<'n>>) {
                 out.push(Part::Node(node));
             }
         }
+    }
+}
+
+/// Pushes what stands between the commas of a row, and the commas.
+fn push_arguments<'n>(nodes: &[&'n Node], out: &mut Vec<Part<'n>>) {
+    let mut written = 0;
+    for argument in nodes.split(|node| is_comma(node)) {
+        if written > 0 {
+            let last = written == nodes.len();
+            out.push(Part::Text(if last { "," } else { ", " }));
+        }
+        out.push(Part::Row(argument.to_vec()));
+        // With the comma after it.
+        written += argument.len() + 1;
     }
 }
 
@@ -235,26 +251,18 @@ fn push_connective<'n>(symbol: Symbol, nodes: &[&'n Node], out: &mut Vec<Part<'n
     out.push(Part::Text(")"));
 }
 
-/// The operand of a connective without the brackets that were added to show
-/// it: they have no source, and the grammar of conditions has no brackets.
-fn without_added_brackets<'n>(operand: &[&'n Node]) -> Vec<&'n Node> {
-    if let [only] = operand
+/// `part` without a pair of brackets around it that was only added to set it
+/// off from what stands beside it. Nothing does when it is written by itself or
+/// as an argument of `and`, `or` or `not`, and the grammar of conditions has no
+/// brackets.
+fn without_added_brackets<'n>(part: &[&'n Node]) -> Vec<&'n Node> {
+    if let [only] = part
         && let NodeKind::Row(nodes) = only.kind()
-        && let Some((Origin::Frame, inside)) = bracketed(&along(nodes))
+        && let Some((Pair::AddedBrackets, inside)) = enclosed(&along(nodes))
     {
         return inside.to_vec();
     }
-    operand.to_vec()
-}
-
-/// The origin of the brackets and what they enclose, when `nodes` are one
-/// pair of brackets.
-fn bracketed<'a, 'n>(nodes: &'a [&'n Node]) -> Option<(Origin, &'a [&'n Node])> {
-    let [open, inside @ .., _] = nodes else {
-        return None;
-    };
-    let round = is_pair(nodes) && is_sign(open, Symbol::LeftBracket, Form::Prefix);
-    round.then_some((open.origin(), inside))
+    part.to_vec()
 }
 
 /// The table of a piecewise value: `{` and a table whose rows are a value
@@ -330,7 +338,7 @@ fn push_conditions<'n>(nodes: &'n [Node], out: &mut Vec<Part<'n>>) {
         if k > 0 {
             out.push(Part::Text(", "));
         }
-        out.push(Part::Node(node));
+        out.push(by_itself(node));
     }
     out.push(Part::Text(if joined { ")" } else { "" }));
 }
@@ -349,6 +357,10 @@ fn sign_of(node: &Node) -> Option<Operator> {
         NodeKind::Operator(operator) => Some(*operator),
         _ => None,
     }
+}
+
+fn is_comma(node: &Node) -> bool {
+    is_sign(node, Symbol::Comma, Form::Infix)
 }
 
 fn is_sign(node: &Node, symbol: Symbol, form: Form) -> bool {
@@ -401,43 +413,72 @@ fn alone(node: &Node) -> &Node {
 fn is_operand(node: &Node) -> bool {
     match alone(node).kind() {
         NodeKind::Operator(_) | NodeKind::Fraction { .. } | NodeKind::Ellipsis(_) => false,
-        NodeKind::Row(nodes) => match along(nodes).as_slice() {
-            [name, rest @ ..] if matches!(name.kind(), NodeKind::Identifier(_)) => {
-                let rest = match rest {
-                    [sign, rest @ ..] if is_sign(sign, Symbol::Application, Form::Infix) => rest,
-                    rest => rest,
-                };
-                matches!(rest, [only] if is_bracketed(only)) || is_pair(rest)
-            }
-            nodes => {
-                is_pair(nodes)
-                    || piecewise(nodes).is_some()
-                    || connective(nodes).is_some()
-                    || nodes
-                        .first()
-                        .is_some_and(|first| is_sign(first, Symbol::Not, Form::Prefix))
-            }
-        },
+        NodeKind::Row(nodes) => {
+            let nodes = along(nodes);
+            enclosed(&nodes).is_some() || is_call(&nodes)
+        }
         _ => true,
     }
 }
 
-/// Whether `node` is a row that is one pair of brackets.
-fn is_bracketed(node: &Node) -> bool {
-    matches!(node.kind(), NodeKind::Row(nodes) if is_pair(&along(nodes)))
+/// Whether `nodes` are written as one call: a function and its brackets, a
+/// piecewise value, or conditions that a connective or ¬ stands before.
+fn is_call(nodes: &[&Node]) -> bool {
+    if nodes.iter().any(|node| is_comma(node)) {
+        return false;
+    }
+    let is_negation = |first: &&Node| is_sign(first, Symbol::Not, Form::Prefix);
+    piecewise(nodes).is_some()
+        || connective(nodes).is_some()
+        || nodes.first().is_some_and(is_negation)
+        || is_function(nodes)
 }
 
-/// Whether `nodes` are one pair of brackets or bars and what it encloses.
-/// Brackets that belong together are a row of their own, so the first and
-/// the last node belong to each other when they stretch.
-fn is_pair(nodes: &[&Node]) -> bool {
-    let [open, .., close] = nodes else {
+/// Whether `nodes` are the name of a function and its brackets.
+fn is_function(nodes: &[&Node]) -> bool {
+    let (name, brackets) = match nodes {
+        [name, brackets] => (name, brackets),
+        [name, sign, brackets] if is_sign(sign, Symbol::Application, Form::Infix) => {
+            (name, brackets)
+        }
+        _ => return false,
+    };
+    let NodeKind::Row(row) = brackets.kind() else {
         return false;
     };
-    let stretches = |node, form| {
-        sign_of(node).is_some_and(|operator| operator.is_stretchy() && operator.form() == form)
+    let pair = enclosed(&along(row)).map(|(pair, _)| pair);
+    matches!(name.kind(), NodeKind::Identifier(_))
+        && matches!(pair, Some(Pair::Brackets | Pair::AddedBrackets))
+}
+
+/// The signs around a row that is one pair.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pair {
+    Brackets,
+    /// Brackets without a source, which a presentation adds.
+    AddedBrackets,
+    Bars,
+}
+
+/// The pair of brackets or bars that `nodes` are, and what it encloses.
+/// Brackets that belong together are a row of their own, so the first and the
+/// last node belong to each other when they stretch.
+fn enclosed<'a, 'n>(nodes: &'a [&'n Node]) -> Option<(Pair, &'a [&'n Node])> {
+    let [open, inside @ .., close] = nodes else {
+        return None;
     };
-    stretches(open, Form::Prefix) && stretches(close, Form::Postfix)
+    let (left, right) = (sign_of(open)?, sign_of(close)?);
+    let pair = match (left.symbol(), right.symbol()) {
+        (Symbol::LeftBracket, Symbol::RightBracket) if open.origin() == Origin::Frame => {
+            Pair::AddedBrackets
+        }
+        (Symbol::LeftBracket, Symbol::RightBracket) => Pair::Brackets,
+        (Symbol::Bar, Symbol::Bar) => Pair::Bars,
+        _ => return None,
+    };
+    let stretches =
+        left == Operator::opening(left.symbol()) && right == Operator::closing(right.symbol());
+    stretches.then_some((pair, inside))
 }
 
 /// Whether `node` is written with a superscript at its end.
