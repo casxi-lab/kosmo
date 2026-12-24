@@ -158,7 +158,7 @@ const BETWEEN: &str = ", ";
 /// The assumptions of `block`, each a text of its own.
 fn of_assumptions(block: &DisplayBlock) -> PresentationTree {
     let items = block.items();
-    let origin = |start, end| Origin::Fragment(Fragment::between(items.block, start, end));
+    let origin = |start, end| Origin::Fragment(Fragment::between(items.block(), start, end));
     let mut start = 0;
     let mut texts = Vec::new();
     for text in block.text().split(BETWEEN) {
@@ -170,7 +170,7 @@ fn of_assumptions(block: &DisplayBlock) -> PresentationTree {
         return PresentationTree::of_text(&items);
     }
     let list = NodeKind::ConditionList(texts);
-    Node::new(list, origin(0, items.items.len()))
+    Node::new(list, origin(0, items.items().len()))
         .map_or_else(|_| PresentationTree::of_text(&items), PresentationTree::new)
 }
 

@@ -5,6 +5,7 @@
 
 pub mod formulas;
 pub mod reference;
+pub mod small_formulas;
 
 use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Item, Rejected};
 
@@ -15,14 +16,17 @@ pub fn line(text: &str) -> Result<EditBuffer, Rejected> {
     Ok(buffer)
 }
 
-/// The characters of `items`. No template can exist yet; one would show as
-/// U+FFFD, which no line can hold.
+/// The characters of `items`, none of which is a template.
+#[allow(
+    clippy::panic,
+    reason = "a template where a test expects a character fails the test"
+)]
 pub fn text(items: &[Item]) -> String {
     items
         .iter()
         .map(|item| match item {
             Item::Char(c) => *c,
-            _ => '\u{fffd}',
+            other => panic!("{other:?} is no character"),
         })
         .collect()
 }

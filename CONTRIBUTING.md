@@ -1780,7 +1780,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  97 probes are these, each named after its crate and entry:
+  98 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1815,6 +1815,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::edit` | `EditBuffer::{insert_char, insert_text, insert_fragment, delete_backward, delete_forward, clear}`, editing the content of a line |
   | `kosmo-math-model::restore` | `EditBuffer::restore`, restoring a line's content, cursor and selection for undo and redo |
   | `kosmo-math-model::completeness` | `EditBuffer::completeness` and `Snapshot::completeness`, parsing a line to find its holes or its invalid part |
+  | `kosmo-math-model::linear_text` | `linear_text`, writing a formula with its templates as one line of characters, for display, for copying and for kalyx |
   | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
   | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering the first line of a display item, with the value, the state or the error |
   | `kosmo-math-model::parts` | `DisplayItem::parts`, making a block with its presentation tree for each part of a result |

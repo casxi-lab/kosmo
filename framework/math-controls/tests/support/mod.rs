@@ -293,13 +293,17 @@ pub fn typed(text: &str) -> Checked<EditBuffer> {
     Ok(line)
 }
 
-/// The characters of `items`, with U+FFFD for an item without one.
+/// The characters of `items`, none of which is a template.
+#[allow(
+    clippy::panic,
+    reason = "a template where a test expects a character fails the test"
+)]
 pub fn text_of(items: &[Item]) -> String {
     items
         .iter()
         .map(|item| match item {
             Item::Char(c) => *c,
-            _ => '\u{fffd}',
+            other => panic!("{other:?} is no character"),
         })
         .collect()
 }
