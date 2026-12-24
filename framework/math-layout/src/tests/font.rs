@@ -131,6 +131,9 @@ pub struct Font {
     pub overlapping: bool,
     /// Whether the upright a is wider by as much as the space is narrower.
     pub uneven: bool,
+    /// Whether the left bracket is of the font of the fallback, where it leans
+    /// and has a kern, which no golden needs either.
+    pub foreign: bool,
 }
 
 /// The constants of the font, no two of them equal.
@@ -206,19 +209,10 @@ fn tall(id: u16) -> Option<[i32; 3]> {
 /// The place in [`GROWING`] of the sign with the glyph `glyph`, and the
 /// number of its first taller glyph.
 fn grows(glyph: MathGlyph) -> Option<(usize, u16)> {
-    let place = GROWING.iter().position(|(sign, ..)| {
-        let own = id_of(*sign);
-        glyph.font == 0 && own == Some(glyph.id)
-    })?;
+    let place = GROWING
+        .iter()
+        .position(|(sign, ..)| id_of(*sign) == Some(glyph.id))?;
     Some((place, TALL + 10 * u16::try_from(place).ok()?))
-}
-
-fn math_glyph(id: u16) -> MathGlyph {
-    MathGlyph {
-        font: 0,
-        id,
-        missing: false,
-    }
 }
 
 /// The values of the letter `index`, with the advance widths and the italic
@@ -285,7 +279,7 @@ impl MathMetrics for Font {
     fn glyph(&self, c: char, level: u8) -> MathGlyph {
         match id_of(c) {
             Some(id) => MathGlyph {
-                font: 0,
+                font: u8::from(self.foreign && c == '('),
                 id: id + LEVEL * u16::from(level),
                 missing: false,
             },
@@ -314,6 +308,9 @@ impl MathMetrics for Font {
         if glyph == FALLBACK {
             return 256;
         }
+        if glyph.font == 1 {
+            return 512;
+        }
         values(glyph.id)[3]
     }
 
@@ -324,6 +321,9 @@ impl MathMetrics for Font {
                 Corner::TopRight => 512,
                 _ => 0,
             };
+        }
+        if glyph.font == 1 {
+            return if corner == Corner::BottomLeft { -90 } else { 0 };
         }
         if self.kerned && Some(glyph.id) == id_of(')') && corner == Corner::TopRight {
             return if height < 400 { -60 } else { 33 };
@@ -353,7 +353,7 @@ impl MathMetrics for Font {
         if let Some((place, first)) = grows(glyph) {
             let taller = GROWING[place].1.iter().zip(first..);
             out.extend(taller.map(|([_, bottom, top], id)| Variant {
-                glyph: math_glyph(id),
+                glyph: MathGlyph { id, ..glyph },
                 advance: top - bottom,
             }));
         }
@@ -365,7 +365,7 @@ impl MathMetrics for Font {
             let parts = GROWING[place].2.iter().zip(first + 2..);
             out.extend(
                 parts.map(|(([_, bottom, top], [start, end], extender), id)| Part {
-                    glyph: math_glyph(id),
+                    glyph: MathGlyph { id, ..glyph },
                     start: *start,
                     end: *end,
                     advance: top - bottom,
@@ -383,7 +383,7 @@ impl MathMetrics for Font {
         let (units, [advance, bottom, top, _]) = if glyph == FALLBACK {
             (2048, [1024, 0, 1536, 0])
         } else {
-            (1000, values(glyph.id))
+            (i64::from(self.units_per_em(glyph.font)), values(glyph.id))
         };
         // The ink of every glyph starts 40 units after its origin and ends
         // 40 units before the next one.

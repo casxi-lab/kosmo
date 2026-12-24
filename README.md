@@ -183,7 +183,7 @@ windows and routes keyboard input over `winit` and `softbuffer`.
 The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
 snapshot capture and restore for local undo/redo and the [presentation
-tree](docs/architecture.md#presentation-tree) from which formulas will be
+tree](docs/features/math/presentation-tree.md) from which formulas will be
 typeset, `kosmo-math-layout`, which places the glyphs and lines of
 [formulas](docs/features/math/typesetting.md) with fractions, roots,
 scripts and tables and which no program uses yet, `kosmo-jobs`, which runs
