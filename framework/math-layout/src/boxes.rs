@@ -1,0 +1,308 @@
+//! A formula that is laid out: the boxes of its nodes and what is drawn.
+
+use core::fmt::{self, Write as _};
+
+use kosmo_math_model::Origin;
+use kosmo_math_model::presentation::NodeKind;
+use kosmo_types::{Fx, Point, Rect, Size};
+
+use crate::metrics::MathGlyph;
+use crate::sizes::{MathSizes, bound, fx};
+use crate::tree::{Area, Cell, Part};
+
+/// Something to draw of a formula, measured from its top left corner with
+/// `y` growing down.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MathDraw {
+    /// A glyph.
+    Glyph {
+        /// The glyph.
+        glyph: MathGlyph,
+        /// Its size.
+        size: Fx,
+        /// Its origin, which is on the baseline.
+        origin: Point,
+        /// Its color.
+        ink: Ink,
+    },
+    /// A filled rectangle, such as a fraction line.
+    Rule {
+        /// The rectangle.
+        rect: Rect,
+        /// Its color.
+        ink: Ink,
+    },
+    /// The frame of an empty place.
+    Hole {
+        /// The outer edge of the frame.
+        rect: Rect,
+    },
+}
+
+/// What something is drawn for. Whoever draws it has a color for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ink {
+    /// The formula itself.
+    Text,
+    /// A mark that the formula does not have, such as that an operator is
+    /// missing.
+    Secondary,
+}
+
+impl Ink {
+    /// The ink of a node of `kind`.
+    fn of(kind: &NodeKind) -> Ink {
+        match kind {
+            NodeKind::Hole(_) => Ink::Secondary,
+            _ => Ink::Text,
+        }
+    }
+
+    /// The word for it in the text of the boxes.
+    fn word(self) -> &'static str {
+        match self {
+            Ink::Text => "text",
+            Ink::Secondary => "secondary",
+        }
+    }
+}
+
+/// A formula that is laid out. Points are measured from its top left corner,
+/// with `y` growing down.
+pub struct MathBoxes {
+    size: Size,
+    baseline: Fx,
+    boxes: Vec<NodeBox>,
+    draws: Vec<MathDraw>,
+    missing: usize,
+}
+
+/// The box of one node: its cell, and the left end of its baseline.
+struct NodeBox {
+    cell: Cell,
+    x: i32,
+    y: i32,
+}
+
+impl MathBoxes {
+    /// The nodes `cells` with the shapes and places that they were given,
+    /// which draw `parts`.
+    pub(crate) fn placed(cells: Vec<Cell>, parts: &[Part], sizes: MathSizes) -> MathBoxes {
+        let mut boxes: Vec<NodeBox> = Vec::with_capacity(cells.len());
+        // Every line of the formula has room for a cursor of one em, three
+        // quarters of it above the baseline, so also a line of a sign alone.
+        let (mut above, mut below) = (0, 0);
+        for cell in cells {
+            let (x, rise) = match cell.parent.map(|parent| &boxes[parent]) {
+                Some(parent) => (bound(parent.x + cell.left), bound(parent.y + cell.rise)),
+                None => (0, 0),
+            };
+            let size = sizes.at(cell.style.level).units();
+            let room = fx(3, size, 4);
+            above = above.max(rise + room);
+            below = below.max(size - room - rise);
+            if let Some(reach) = cell.shape.reach {
+                above = above.max(rise + reach.top);
+                below = below.max(-rise - reach.bottom);
+            }
+            boxes.push(NodeBox { cell, x, y: rise });
+        }
+        // Up to here `y` was the height above the baseline of the formula.
+        let baseline = bound(above);
+        for own in &mut boxes {
+            own.y = bound(baseline - own.y);
+        }
+        let mut draws = Vec::with_capacity(parts.len());
+        let mut missing = 0;
+        for own in &boxes {
+            let ink = Ink::of(own.cell.node.kind());
+            let size = sizes.at(own.cell.style.level);
+            let (from, to) = own.cell.shape.parts;
+            for part in &parts[from..to] {
+                draws.push(match *part {
+                    Part::Glyph { glyph, left } => {
+                        missing += usize::from(glyph.missing);
+                        MathDraw::Glyph {
+                            glyph,
+                            size,
+                            origin: point(bound(own.x + left), own.y),
+                            ink,
+                        }
+                    }
+                    Part::Rule(area) => MathDraw::Rule {
+                        rect: own.rect(area),
+                        ink,
+                    },
+                    Part::Hole(area) => MathDraw::Hole {
+                        rect: own.rect(area),
+                    },
+                });
+            }
+        }
+        let width = boxes
+            .first()
+            .map_or(0, |root| root.cell.shape.leaning_width());
+        MathBoxes {
+            size: size_of(width, bound(baseline + below)),
+            baseline: Fx::from_units(baseline),
+            boxes,
+            draws,
+            missing,
+        }
+    }
+
+    /// The size of the formula. It holds the box of every node, and on each
+    /// line one em of its size, three quarters of it above the baseline.
+    /// Ink may reach beyond it to the left and to the right.
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// How far the baseline of the formula is below its top. It is not
+    /// rounded: whoever draws the formula puts its baseline on a whole pixel,
+    /// up to half a pixel above or below where the box of the formula has it.
+    pub fn baseline(&self) -> Fx {
+        self.baseline
+    }
+
+    /// What to draw, in this order. All glyphs stand on baselines that are
+    /// whole pixels away from the baseline of the formula.
+    pub fn draws(&self) -> &[MathDraw] {
+        &self.draws
+    }
+
+    /// The number of glyphs that stand for characters without one.
+    pub fn missing_glyphs(&self) -> usize {
+        self.missing
+    }
+
+    /// The formula as text, in which two layouts are equal exactly when they
+    /// are the same. Every number is an integer; lengths are in 1/64 pixel.
+    ///
+    /// The first line is `math-boxes 1`, the format and its version, and the
+    /// second line has the size and the baseline. A line follows for each
+    /// node, in reading order from the root: its number, that of its parent,
+    /// its kind, its origin, its script level and style, the left end of its
+    /// baseline, its width and how far its ink reaches above and below the
+    /// baseline. An origin is `-`, `template 7` or `items 0 2 5`, a block
+    /// and a range. The last lines are what is drawn: a glyph by its font
+    /// and its number, with an `!` when it stands for a missing one, a rule
+    /// and the frame of a hole by their corner and size. A glyph and a rule
+    /// end with the word for their color, `text` or `secondary`.
+    pub fn text(&self) -> String {
+        let mut text = String::from("math-boxes 1\n");
+        // Writing to a string does not fail.
+        let _ = self.write(&mut text);
+        text
+    }
+
+    fn write(&self, text: &mut String) -> fmt::Result {
+        let (width, height) = (self.size.width().units(), self.size.height().units());
+        let baseline = self.baseline.units();
+        writeln!(text, "size {width} {height} baseline {baseline}")?;
+        for (index, NodeBox { cell, x, y }) in self.boxes.iter().enumerate() {
+            write!(text, "{index} parent ")?;
+            match cell.parent {
+                Some(parent) => write!(text, "{parent}")?,
+                None => write!(text, "-")?,
+            }
+            write!(text, " kind {} origin ", cell.node.kind().name())?;
+            match cell.node.origin() {
+                Origin::Template(id) => write!(text, "template {}", id.get())?,
+                Origin::Fragment(items) => {
+                    let block = items.block().get();
+                    write!(text, "items {block} {} {}", items.start(), items.end())?;
+                }
+                Origin::Frame => write!(text, "-")?,
+            }
+            let style = match (cell.style.compact, cell.style.cramped) {
+                (false, false) => "display",
+                (false, true) => "display cramped",
+                (true, false) => "compact",
+                (true, true) => "compact cramped",
+            };
+            let (up, down) = cell
+                .shape
+                .reach
+                .map_or((0, 0), |reach| (reach.top, -reach.bottom));
+            writeln!(
+                text,
+                " level {} {style} at {x} {y} width {} ink {up} {down}",
+                cell.style.level, cell.shape.width
+            )?;
+        }
+        for draw in &self.draws {
+            match draw {
+                MathDraw::Glyph {
+                    glyph,
+                    size,
+                    origin,
+                    ink,
+                } => {
+                    let mark = if glyph.missing { "!" } else { "" };
+                    let (x, y) = (origin.x.units(), origin.y.units());
+                    writeln!(
+                        text,
+                        "glyph {}:{}{mark} size {} at {x} {y} {}",
+                        glyph.font,
+                        glyph.id,
+                        size.units(),
+                        ink.word()
+                    )?;
+                }
+                MathDraw::Rule { rect, ink } => {
+                    writeln!(text, "rule {} {}", Corners(*rect), ink.word())?;
+                }
+                MathDraw::Hole { rect } => writeln!(text, "hole {}", Corners(*rect))?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The text of the boxes, since the node of each box would write all nodes
+/// below it.
+impl fmt::Debug for MathBoxes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
+/// A rectangle in the text of the boxes.
+struct Corners(Rect);
+
+impl fmt::Display for Corners {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (origin, size) = (self.0.origin(), self.0.size());
+        write!(
+            f,
+            "at {} {} size {} {}",
+            origin.x.units(),
+            origin.y.units(),
+            size.width().units(),
+            size.height().units()
+        )
+    }
+}
+
+impl NodeBox {
+    /// `area` of the node, measured like the boxes.
+    fn rect(&self, area: Area) -> Rect {
+        Rect::new(
+            point(bound(self.x + area.left), bound(self.y - area.top)),
+            size_of(area.width, area.height),
+        )
+    }
+}
+
+fn point(x: i32, y: i32) -> Point {
+    Point::new(Fx::from_units(x), Fx::from_units(y))
+}
+
+/// The size `width` by `height`, neither of them below 0.
+fn size_of(width: i32, height: i32) -> Size {
+    let side = |length: i32| Fx::from_units(length.max(0));
+    // Neither side is negative, so there is a size.
+    Size::new(side(width), side(height)).unwrap_or(Size::ZERO)
+}
