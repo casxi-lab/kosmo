@@ -657,8 +657,8 @@ fn a_line_that_is_held_back_is_a_syntax_error() -> Checked {
     Ok(())
 }
 
-/// Lines whose only fault is the invalid part. For three of them kalyx reports
-/// another range.
+/// Lines whose first fault is the invalid part. For three of them kalyx
+/// reports another range.
 #[test]
 fn an_invalid_part_is_where_kalyx_reports_the_error() -> Checked {
     let same = [
