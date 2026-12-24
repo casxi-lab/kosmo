@@ -531,8 +531,9 @@ text stack.
   formulas; nothing sets formulas with them yet.
 - Glyphs are not hinted; vertically a glyph has one position, and
   horizontally four steps.
-- parley's hit testing and caret geometry are not offered yet; they come
-  with the controls that use them.
+- parley's hit testing is not offered yet, and of its caret geometry only
+  the horizontal place of a caret in a single line, `caret_x`; the rest comes
+  with the controls that use it.
 - Rounds lay text out and draw it with the shell's font set. A frame that
   a driver hands straight to the shell's presentation, with text laid out
   by a font set of its own, matches the shell's glyph cache only when that
@@ -556,10 +557,10 @@ runtime](runtime.md#requirements) lists them.
 1. The font set has only the three bundled families, whatever the order in
    which they are registered, takes fonts with TrueType and with CFF
    outlines, refuses bytes that are not one such font, a font without
-   advance widths, without characters or without a `name` table, one whose
-   character maps are cut anywhere and the same family twice, its file names
-   are those of the asset manifest, and the bytes that the crate embeds are
-   the three fonts.
+   advance widths, without characters or without a `name` table, one with a
+   character map that the file does not hold whole and the same family twice,
+   its file names are those of the asset manifest, and the bytes that the
+   crate embeds are the three fonts.
    Tests:
    `fonts::tests::`
    `the_font_set_has_only_the_three_bundled_families`,
@@ -614,9 +615,10 @@ runtime](runtime.md#requirements) lists them.
    `lines_lie_one_line_height_apart`,
    `widths_outside_0_to_the_largest_are_refused`.
 5. Each of the 13 strings, on a canvas of its layout box, and the characters
-   of formulas with the stretched ones, on one of 360 by 290 pixels, match
-   their pixel golden byte for byte; a margin of 2 pixels holds every glyph,
-   and a drawing one byte off or of another canvas fails. Tests:
+   of formulas with the stretched ones, on a canvas of a box of 360 by 290
+   pixels, match their pixel golden byte for byte. A margin of 2 pixels around
+   the box holds every glyph, so the canvas of the formulas is 364 by 294
+   pixels, and a drawing one byte off or of another canvas fails. Tests:
    `tests/golden.rs`: the 13 tests
    `ascii_letters_and_punctuation_match_their_golden` to
    `three_sizes_match_their_golden`,
@@ -764,11 +766,11 @@ runtime](runtime.md#requirements) lists them.
 16. The ink of a glyph is the box of the control points of its outline, and
     empty for a glyph without one and at a size that the font set does not
     draw. An outline is cut at a height with integers alone, a curve where it
-    crosses the height, and a contour that has nothing on the side that is
-    kept is left out. The pieces of a stretched bar have the pixels of one
-    rectangle, those of the six stretched characters meet without a seam, and
-    a piece without an outline, or with one that cannot be read to its end,
-    adds nothing. Tests: `tests/math_font.rs`:
+    crosses the height, and what only touches the height from the other side
+    is left out, a part of a contour or all of it. The pieces of a stretched
+    bar have the pixels of one rectangle, those of the six stretched
+    characters meet without a seam, and a piece without an outline, or with
+    one that cannot be read to its end, adds nothing. Tests: `tests/math_font.rs`:
     `the_ink_of_a_glyph_is_the_box_of_its_points`,
     `a_bar_of_several_pieces_has_the_pixels_of_one_rectangle`,
     `the_pieces_of_a_stretched_character_meet_without_a_seam`,
@@ -777,6 +779,7 @@ runtime](runtime.md#requirements) lists them.
     `math::outline::tests::`
     `a_triangle_is_cut_by_a_straight_edge`,
     `the_ends_of_a_tall_edge_lie_at_the_height`,
+    `a_segment_that_ends_at_the_height_leaves_no_empty_part`,
     `a_curve_that_crosses_the_height_twice_is_cut_in_three`,
     `a_cubic_curve_is_cut_at_its_parameter`,
     `a_polynomial_changes_its_sign_where_bisection_finds_it`,

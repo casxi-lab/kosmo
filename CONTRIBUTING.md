@@ -1734,8 +1734,8 @@ build turns them on. kosmo uses no coverage tools, neither
   and `tests/clipboard_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
-- The count of layout visits: the feature of `kosmo-ui` also compiles one
-  count, `Runtime::layout_visits`, of the controls that the [layout
+- The count of layout visits: the feature of `kosmo-ui` also compiles the
+  count `Runtime::layout_visits` of the controls that the [layout
   passes](docs/features/framework/runtime.md#the-count-of-layout-visits) of a
   runtime visit. It is a number of that runtime and no name in the record of
   the process, so it is not in the table of probes below, and its tests in

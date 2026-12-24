@@ -3073,8 +3073,9 @@ pub trait Rasterizer {
   breaking and paragraph layout, through parley_engine, by the Unicode line
   breaking algorithm with the data of icu_segmenter compiled in. fontique
   registers only the bytes of the fonts obtained through `ResourceProvider`.
-  parley also provides hit testing and caret geometry, which `kosmo-text` will
-  offer with the controls that use them.
+  parley also provides hit testing and caret geometry, of which `kosmo-text`
+  offers the horizontal place of a caret in a single line, `FontSet::caret_x`,
+  and will offer the rest with the controls that use it.
 - `FontSet::layout` lays out a paragraph in one of the two interface fonts at a
   size from 1 to 256 pixels per em, at a width of at most $2^{18}$ pixels or
   without one, and gives its lines, each with the bytes of the text that it
@@ -3314,7 +3315,9 @@ and `kosmo-compositor` private copies and framebuffers, while keeping
   to whole pixels it is `(x + 32) >> 6`. From an `f32`, the function first takes
   the floor and then compares the exact fraction with $1/2$, using only
   operations that the [transcendental functions](#transcendental-functions)
-  rules allow.
+  rules allow. A value that is computed exactly with another divisor, such as a
+  point at which an outline is cut, in `i128`, or a reduced font size, is
+  rounded once by the same rule where it is computed.
 - Layout inputs (constraints, content sizes and scroll offsets) have absolute
   values of at most $2^{18}$ pixels, that is $2^{24}$ units, and larger ones
   are rejected at entry, except the size of a [measured

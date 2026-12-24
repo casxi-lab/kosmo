@@ -147,10 +147,10 @@ pub(crate) struct Face {
 
 impl Face {
     /// The glyphs of `font`, or `None` when it has a glyph without an advance
-    /// width, a character map that is cut or no glyph for any character. A
-    /// character that it maps to its glyph 0, or to a glyph that it does not
-    /// have, is not among them. The library that reads the widths finds none
-    /// in a table that ends before their count.
+    /// width, a character map that the file does not hold whole or no glyph
+    /// for any character. A character that it maps to its glyph 0, or to a
+    /// glyph that it does not have, is not among them. The library that reads
+    /// the widths finds none in a table that ends before their count.
     pub(crate) fn read(font: &FontRef<'_>) -> Option<Face> {
         whole_maps(font)?;
         let count = font.maxp().ok()?.num_glyphs();

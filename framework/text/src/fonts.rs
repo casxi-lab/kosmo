@@ -71,9 +71,9 @@ pub enum FontSetError {
     /// outlines: they are not a font file, hold a collection of fonts, have
     /// other outlines, such as those of a `CFF2` table, or bitmaps only,
     /// state 0 units per em, have a glyph without an advance width, as when
-    /// the `hmtx` table is cut, a character map that is cut or no glyph for
-    /// any character, or are not registered as one font by fontique, which
-    /// skips a font without a `name` table.
+    /// the `hmtx` table is cut, a character map that the file does not hold
+    /// whole or no glyph for any character, or are not registered as one font
+    /// by fontique, which skips a font without a `name` table.
     UnsupportedOutlines(FontId),
     /// The font cannot be the math font: it has no `MATH` table that can be
     /// read whole, or no `sxHeight` above 0 in its `OS/2` table. A `MATH`
