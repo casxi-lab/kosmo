@@ -175,10 +175,10 @@ versions, operation and variable, and its outcome is written once.
 - The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries. Accepting a
   submission when it holds 32 evicts the oldest entry first. There is no
   separate bound on its bytes: an entry's input and each of its operands hold
-  at most 4,096 items, its variable at most 4,096 bytes, and the output line of its result at
-  most the larger of 65,536 bytes and the `max_output_bytes` of its job's
-  limits, which is 65,536 by default. How many operands there are is up to
-  whoever submits; those of the terminal come from one typed line.
+  at most 4,096 items, its variable at most 4,096 bytes, and the output line
+  of its result at most the larger of 65,536 bytes and the `max_output_bytes`
+  of its job's limits, which is 65,536 by default. How many operands there are
+  is up to whoever submits; those of the terminal come from one typed line.
 - The job of an evicted entry is not cancelled. It runs to its end and
   counts toward the job layer's live jobs until its terminal state is
   taken; delivering that terminal state counts toward the discard count.
