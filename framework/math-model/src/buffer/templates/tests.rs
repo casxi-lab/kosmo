@@ -205,6 +205,7 @@ fn extending_a_selection_keeps_superscripts_with_their_bases() {
         ("1+)@[2]", EditBuffer::extend_right, "1+)#[2]@"),
         ("1+)[2@]", EditBuffer::extend_right, "1+)#[2]@"),
         ("1+)[2]@", EditBuffer::extend_left, "1+)@[2]#"),
+        ("1+)[2][3]@", EditBuffer::extend_left, "1+)@[2][3]#"),
     ] {
         let mut line = buffer(before);
         extend(&mut line);

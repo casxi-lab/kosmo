@@ -1,6 +1,7 @@
 //! Selecting across the slots of templates, and the way from hole to hole.
 
 use alloc::collections::BTreeSet;
+use alloc::vec::Vec;
 
 use super::{EditBuffer, line_tree, tree_of};
 use crate::structure::{Content, NodeId, Position};
@@ -140,18 +141,28 @@ impl Bases {
     fn of(content: &Content, block: NodeId) -> Bases {
         let items = content.block(block).unwrap_or_default();
         let tree = tree_of(content, block, items);
-        let bases = tree.nodes().filter_map(|node| {
+        let superscripts = tree.nodes().filter_map(|node| {
             let OpKind::Template(kind) = tree.kind(node) else {
                 return None;
             };
             let at = tree.range(node)?.end() - 1;
             let base = tree.range(*tree.children(node).first()?)?;
-            let here = kind.has_base() && base.block() == block;
-            // A surplus bracket can stand between a missing base and the
-            // superscript.
-            here.then(|| (at, if base.is_empty() { at } else { base.start() }))
+            (kind.has_base() && base.block() == block).then_some((at, base))
         });
-        Bases(bases.collect())
+        let mut bases: Vec<(usize, usize)> = Vec::new();
+        for (at, base) in superscripts {
+            let start = match bases.last() {
+                // A surplus bracket can stand between a missing base and the
+                // superscript.
+                _ if base.is_empty() => at,
+                // The base is a superscript, which starts where its own base
+                // does.
+                Some(&(last, start)) if last + 1 == base.end() => start,
+                _ => base.start(),
+            };
+            bases.push((at, start));
+        }
+        Bases(bases)
     }
 
     /// Where the items from `start` to `end` start once every superscript
