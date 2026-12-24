@@ -1,0 +1,220 @@
+use super::*;
+use crate::presentation::{Notation, TooDeep};
+use crate::{EditBuffer, HoleKind, Origin, Start};
+
+/// The node of `kind` without a source.
+fn node(kind: NodeKind) -> Node {
+    match Node::new(kind, Origin::Frame) {
+        Ok(node) => node,
+        Err(TooDeep) => unreachable!("only a few levels"),
+    }
+}
+
+fn name(text: &str) -> Node {
+    node(NodeKind::Identifier(text.into()))
+}
+
+fn text(text: &str) -> Node {
+    node(NodeKind::Text(text.into()))
+}
+
+fn sign(operator: Operator) -> Node {
+    node(NodeKind::Operator(operator))
+}
+
+fn row(nodes: Vec<Node>) -> Node {
+    node(NodeKind::Row(nodes))
+}
+
+/// The rows of `node` in ASCII within 80 columns and 40 rows, and its
+/// baseline.
+fn grid(node: Node) -> (Vec<String>, usize) {
+    let tree = PresentationTree::new(node);
+    let grid = CharacterGrid::draw(&tree, Charset::Ascii, 80, 40).unwrap();
+    assert!(grid.rows().iter().all(|row| row.len() == grid.columns()));
+    (grid.rows().to_vec(), grid.baseline())
+}
+
+/// The only row of `node`.
+fn one_row(node: Node) -> String {
+    let (rows, baseline) = grid(node);
+    assert_eq!((rows.len(), baseline), (1, 0));
+    rows.concat()
+}
+
+fn read(line: &str) -> PresentationTree {
+    let mut buffer = EditBuffer::new();
+    buffer.insert_text(line).unwrap();
+    PresentationTree::of_line(&buffer.snapshot().content(), Start::Input)
+}
+
+#[test]
+fn a_grid_of_exactly_the_size_is_drawn_and_a_larger_one_is_not() {
+    let draw = |line: &str, columns, rows| {
+        let grid = CharacterGrid::draw(&read(line), Charset::Ascii, columns, rows)?;
+        Some((grid.columns(), grid.rows().len()))
+    };
+    // One row that is too long, and lines, roots and scripts that are.
+    assert_eq!(draw("x + 1234", 8, 1), Some((8, 1)));
+    assert_eq!(draw("x + 1234", 7, 1), None);
+    assert_eq!(draw("x", 1, 0), None);
+    assert_eq!(draw("1/234", 5, 3), Some((5, 3)));
+    assert_eq!(draw("1/234", 4, 3), None);
+    assert_eq!(draw("1/234", 5, 2), None);
+    assert_eq!(draw("rootn(x, 12)", 5, 2), Some((5, 2)));
+    assert_eq!(draw("rootn(x, 12)", 4, 2), None);
+    assert_eq!(draw("rootn(x, 12)", 5, 1), None);
+    assert_eq!(draw("x^2", 2, 2), Some((2, 2)));
+    assert_eq!(draw("x^2", 1, 2), None);
+    assert_eq!(draw("x^2", 2, 1), None);
+    let table = "piecewise(x > 0, x, 1)";
+    assert_eq!(draw(table, 14, 2), Some((14, 2)));
+    assert_eq!(draw(table, 13, 2), None);
+    assert_eq!(draw(table, 14, 1), None);
+    // A sum of 2,000 terms.
+    assert_eq!(draw(&vec!["1"; 2_000].join("+"), 80, 40), None);
+}
+
+#[test]
+fn a_character_outside_ascii_is_shown_by_its_code_point() {
+    let shown = text("a\u{e9}\u{202e}\t\\");
+    let expected = "a\\u{e9}\\u{202e}\\u{9}\\";
+    assert_eq!(one_row(shown.clone()), expected);
+    let tree = PresentationTree::new(shown);
+    let unicode = CharacterGrid::draw(&tree, Charset::Unicode, 80, 40).unwrap();
+    assert_eq!(unicode.rows(), [expected]);
+    // The whole code point counts.
+    assert_eq!(CharacterGrid::draw(&tree, Charset::Unicode, 20, 1), None);
+    assert!(CharacterGrid::draw(&tree, Charset::Unicode, 21, 1).is_some());
+    assert_eq!(one_row(node(NodeKind::Badge("\u{e9}".into()))), "[\\u{e9}]");
+}
+
+#[test]
+fn signs_are_parted_from_what_stands_beside_them_only() {
+    let plus = || sign(Operator::infix(Symbol::Plus));
+    let comma = || sign(Operator::infix(Symbol::Comma));
+    let about = sign(Operator::infix(Symbol::AlmostEqual));
+    let x = || name("x");
+    let badge = || node(NodeKind::Badge("old".into()));
+    assert_eq!(one_row(row(vec![x(), plus(), x()])), "x + x");
+    // At the start and at the end of a row nothing stands beside them.
+    assert_eq!(one_row(row(vec![about, x()])), "~ x");
+    assert_eq!(one_row(row(vec![x(), plus()])), "x +");
+    assert_eq!(one_row(row(vec![x(), comma(), x(), comma()])), "x, x,");
+    // One space is enough for two that ask for it.
+    assert_eq!(one_row(row(vec![x(), plus(), badge()])), "x + [old]");
+    assert_eq!(one_row(row(vec![x(), badge()])), "x [old]");
+    assert_eq!(one_row(row(vec![badge(), x()])), "[old]x");
+    // What is not drawn is not there, and a row in a row changes nothing.
+    let nothing = || {
+        vec![
+            text("  "),
+            sign(Operator::infix(Symbol::Application)),
+            row(Vec::new()),
+        ]
+    };
+    let mut nodes = nothing();
+    nodes.extend([x(), row(vec![plus()])]);
+    nodes.extend(nothing());
+    nodes.push(row(vec![x(), comma()]));
+    nodes.push(x());
+    assert_eq!(one_row(row(nodes)), "x + x, x");
+    let marked = node(NodeKind::ErrorMark(plus()));
+    assert_eq!(grid(row(vec![x(), marked, x()])).0, ["x + x", "  ^  "]);
+}
+
+#[test]
+fn what_draws_nothing_has_no_rows() {
+    for nothing in [
+        row(Vec::new()),
+        text(""),
+        text(" "),
+        node(NodeKind::ErrorMark(text(""))),
+    ] {
+        assert_eq!(grid(nothing), (Vec::new(), 0));
+    }
+}
+
+#[test]
+fn a_typed_sign_is_drawn_as_it_is_typed() {
+    let compare = |operator: Operator| row(vec![name("x"), sign(operator), name("y")]);
+    let pi = |notation| node(NodeKind::Identifier(Identifier::new("pi", notation)));
+    for charset in [Charset::Ascii, Charset::Unicode] {
+        let draw = |node: Node| {
+            let grid = CharacterGrid::draw(&PresentationTree::new(node), charset, 80, 40);
+            grid.unwrap().rows().concat()
+        };
+        for (symbol, typed) in [
+            (Symbol::Equal, "x == y"),
+            (Symbol::NotEqual, "x != y"),
+            (Symbol::LessOrEqual, "x <= y"),
+            (Symbol::GreaterOrEqual, "x >= y"),
+        ] {
+            assert_eq!(draw(compare(Operator::infix(symbol).typed())), typed);
+        }
+        assert_eq!(draw(pi(Notation::Typed)), "pi");
+        assert_eq!(
+            draw(pi(Notation::Mathematical)),
+            charset.pick("pi", "\u{3c0}")
+        );
+    }
+}
+
+#[test]
+fn a_bracket_is_as_tall_as_what_it_encloses() {
+    // The part above the baseline and the one below it differ.
+    let power = |levels: usize| {
+        (0..levels).fold(name("x"), |base, _| {
+            let exponent = name("n");
+            node(NodeKind::Superscript { base, exponent })
+        })
+    };
+    let enclosed = |charset: Charset, levels: usize| {
+        let left = sign(Operator::opening(Symbol::LeftBracket));
+        let right = sign(Operator::closing(Symbol::RightBracket));
+        let tree = PresentationTree::new(row(vec![left, power(levels), right, name("y")]));
+        let grid = CharacterGrid::draw(&tree, charset, 80, 40).unwrap();
+        assert_eq!(grid.baseline(), levels);
+        grid.rows().join("\n")
+    };
+    assert_eq!(enclosed(Charset::Ascii, 0), "(x)y");
+    assert_eq!(enclosed(Charset::Ascii, 1), "/ n\\ \n\\x /y");
+    assert_eq!(enclosed(Charset::Ascii, 2), "/  n\\ \n| n | \n\\x  /y");
+    assert_eq!(enclosed(Charset::Unicode, 1), "⎛ n⎞ \n⎝x ⎠y");
+    assert_eq!(enclosed(Charset::Unicode, 2), "⎛  n⎞ \n⎜ n ⎟ \n⎝x  ⎠y");
+
+    // A bracket without a partner, as while a line is typed, does not grow.
+    let alone = sign(Operator::prefix(Symbol::LeftBracket));
+    assert_eq!(grid(row(vec![alone, power(1)])).0, ["  n", "(x "]);
+    // The middle of a brace is the upper one of two rows.
+    let brace = |rows: usize| {
+        let strokes = Charset::Unicode.strokes(Symbol::LeftBrace).unwrap();
+        String::from_iter(strokes.drawn(0, rows - 1).rows.concat())
+    };
+    assert_eq!(
+        [1, 2, 3, 4, 5].map(brace),
+        ["{", "⎧⎩", "⎧⎨⎩", "⎧⎨⎪⎩", "⎧⎪⎨⎪⎩"]
+    );
+}
+
+#[test]
+fn a_degree_stands_beside_the_hook_and_reaches_above_the_root() {
+    let degree = |degree: Node| {
+        let radicand = name("x");
+        grid(node(NodeKind::NthRoot { radicand, degree }))
+    };
+    assert_eq!(degree(name("n")).0, ["n  _", " \\/x"]);
+    let half = node(NodeKind::Fraction {
+        numerator: node(NodeKind::Hole(HoleKind::EmptyLine)),
+        denominator: name("n"),
+    });
+    assert_eq!(
+        degree(half),
+        (
+            [" []    ", "----   ", " n    _", "    \\/x"]
+                .map(String::from)
+                .to_vec(),
+            3
+        )
+    );
+}

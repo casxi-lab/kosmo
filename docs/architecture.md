@@ -1028,6 +1028,80 @@ written, so that what the screen shows can be typed.
   of a superscript or an operand of a connective. `otherwise` is mathematical
   notation like a function name and is not translated.
 
+### Character grid
+
+`CharacterGrid::draw` draws a presentation tree in rows of characters, each of
+which takes one cell of a terminal. It uses no font and nothing of the layout
+engine. There are two character sets: the printable characters of ASCII, and
+the signs of mathematical notation with box-drawing characters. A tree that
+needs more columns or rows than it is given is not drawn. The signs are:
+
+| Sign | Unicode | ASCII | Spaces |
+| --- | --- | --- | --- |
+| `Plus` | `+` | `+` | Both sides |
+| `Minus` | `−` | `-` | Both sides; none before a single operand |
+| `Times` | `⋅` | `*` | None |
+| `Cross` | `×` | `*` | None |
+| `Slash` | `/` | `/` | None |
+| `Caret` | `^` | `^` | None |
+| `Equal` | `=` | `=` | Both sides |
+| `NotEqual` | `≠` | `!=` | Both sides |
+| `Less` | `<` | `<` | Both sides |
+| `LessOrEqual` | `≤` | `<=` | Both sides |
+| `Greater` | `>` | `>` | Both sides |
+| `GreaterOrEqual` | `≥` | `>=` | Both sides |
+| `Binding` | `=` | `=` | Both sides |
+| `And` | `∧` | `and` | Both sides |
+| `Or` | `∨` | `or` | Both sides |
+| `Not` | `¬` | `not` | After the word |
+| `Comma` | `,` | `,` | After |
+| `LeftBracket` | `(` | `(` | None |
+| `RightBracket` | `)` | `)` | None |
+| `LeftBrace` | `{` | `{` | After |
+| `Bar` | `\|` | `\|` | None |
+| `PlusMinus` | `±` | `+/-` | Both sides |
+| `AlmostEqual` | `≈` | `~` | Both sides |
+| `Application` | — | — | Not drawn |
+| `InvisibleTimes` | — | — | Not drawn |
+
+In ASCII a sign is written as it is typed, unless what is drawn is an ASCII
+character already, as the `=` for `==` is. The connectives have no typed sign
+of their own and are words, since `/\` would look like a part of a tall
+bracket. A sign has no space where nothing stands beside it, and there is never
+more than one space between two parts.
+
+| Part | Unicode | ASCII |
+| --- | --- | --- |
+| The constant `pi` | `π` | `pi` |
+| Line of a fraction | `─` | `-` |
+| Root: its hook, the rows above the hook, and the line over the radicand | `√`, `│`, `┌─` | `\/`, `\|` in its second column, `_` |
+| Brackets of two or more rows | `⎛⎜⎝` and `⎞⎟⎠` | `/\|\` and `\\|/` |
+| Brace of two or more rows | `⎧⎨⎩`, with `⎪` in the other rows | `{` in each row |
+| Hole | `□` | `[]` |
+| Ellipsis | `⋯` | `...` |
+| Error mark | `^` in a row below | `^` in a row below |
+| Badge, with a space before it | `[text]` | `[text]` |
+| Any other character outside ASCII | `\u{h}` | `\u{h}` |
+
+- Parts beside each other have their baselines in one row. The baseline of a
+  fraction is its line, that of a table the middle row, the upper one of two,
+  and that of a list of conditions the baseline of the first. Everything else
+  has the baseline of what it holds.
+- The line of a fraction is two characters longer than the longer one of its
+  sides, so the line of a fraction is always longer than those inside it. The
+  sides are centered; an odd space goes to the right.
+- An exponent stands to the right of its base and wholly above it, and a
+  subscript wholly below it. So `x^2` takes two rows.
+- The line over a radicand is as long as the radicand. A degree stands to the
+  left of the hook, its last row above that of the hook.
+- Brackets, bars and the brace are as tall as what they enclose.
+- The cells of a table stand at the left of their columns, with two spaces
+  between columns. When a cell has more than one row, a blank row parts the
+  rows. Conditions one below the other follow the same rule.
+- How many cells a character outside ASCII takes is not known, so a text shows
+  it by its code point. A piece of text from a result is the only place where
+  one can occur.
+
 ### Units and rounding
 
 A length in design units becomes 26.6 in one way only, with $d$ in design

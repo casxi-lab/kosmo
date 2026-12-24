@@ -1,0 +1,146 @@
+1 input 1/2
+3 rows, 3 columns, baseline 1
+ 1 $
+───$
+ 2 $
+
+2 input (x + 1)/(x - 1)
+3 rows, 7 columns, baseline 1
+ x + 1 $
+───────$
+ x − 1 $
+
+3 input 1/(1 + 1/x)
+5 rows, 9 columns, baseline 1
+    1    $
+─────────$
+      1  $
+ 1 + ─── $
+      x  $
+
+4 input a/b - c/d*2
+3 rows, 11 columns, baseline 1
+ a     c   $
+─── − ───⋅2$
+ b     d   $
+
+5 input -(1/2)*x
+3 rows, 8 columns, baseline 1
+ ⎛ 1 ⎞  $
+−⎜───⎟⋅x$
+ ⎝ 2 ⎠  $
+
+6 input x^2
+2 rows, 2 columns, baseline 1
+ 2$
+x $
+
+7 input 2^x^y
+3 rows, 3 columns, baseline 2
+  y$
+ x $
+2  $
+
+8 input (x + y)^2
+2 rows, 8 columns, baseline 1
+       2$
+(x + y) $
+
+9 input (a/b)^(1/2)
+6 rows, 8 columns, baseline 4
+      1 $
+     ───$
+      2 $
+⎛ a ⎞   $
+⎜───⎟   $
+⎝ b ⎠   $
+
+10 input x^(-2)*y^3
+2 rows, 6 columns, baseline 1
+ −2  3$
+x  ⋅y $
+
+11 input sqrt(2)
+2 rows, 2 columns, baseline 1
+┌─$
+√2$
+
+12 input sqrt(x^2 + 1)
+3 rows, 7 columns, baseline 2
+┌──────$
+│ 2    $
+√x  + 1$
+
+13 input rootn(x, 3)
+2 rows, 3 columns, baseline 1
+3┌─$
+ √x$
+
+14 input rootn(x/y, 10)
+4 rows, 6 columns, baseline 2
+  ┌───$
+  │ x $
+10│───$
+  √ y $
+
+15 input sqrt(1 + sqrt(2)/2)
+5 rows, 9 columns, baseline 3
+┌────────$
+│     ┌─ $
+│     √2 $
+│1 + ────$
+√     2  $
+
+16 input abs(x - 1)
+1 rows, 7 columns, baseline 0
+|x − 1|$
+
+17 input abs(x/2)^2
+4 rows, 6 columns, baseline 2
+     2$
+| x | $
+|───| $
+| 2 | $
+
+18 input piecewise(x > 0, x, -x)
+2 rows, 15 columns, baseline 0
+⎧ x   x > 0    $
+⎩ −x  otherwise$
+
+19 input piecewise(and(x >= 0, x != 1), 1/x, 0)
+5 rows, 20 columns, baseline 2
+⎧  1                $
+⎪ ───  x ≥ 0 ∧ x ≠ 1$
+⎨  x                $
+⎪                   $
+⎩ 0    otherwise    $
+
+20 input 2*piecewise(or(x < 0, not(x == 1)), pi, i)^2
+3 rows, 26 columns, baseline 1
+                         2$
+2⋅⎛⎧ π  x < 0 ∨ ¬(x = 1)⎞ $
+  ⎝⎩ i  otherwise       ⎠ $
+
+21 condition and(x != 0, y <= 1, z > pi)
+3 rows, 5 columns, baseline 0
+x ≠ 0$
+y ≤ 1$
+z > π$
+
+22 condition and(x^2 != 2, or(and(a < 1, b < 2), not(is_real(c))))
+4 rows, 29 columns, baseline 1
+ 2                           $
+x  ≠ 2                       $
+                             $
+(a < 1 ∧ b < 2) ∨ ¬is_real(c)$
+
+23 nodes ≈ 1.5 × 10^20 ± 2 + ⋯ [stale]
+2 rows, 26 columns, baseline 1
+        20                $
+≈ 1.5×10   ± 2 + ⋯ [stale]$
+
+24 nodes x_[1] + y_[1]^2 + □ + [a, b; c, d] = z
+3 rows, 22 columns, baseline 1
+      2               $
+x  + y  + □ + a  b = z$
+ 1    1       c  d   ^$

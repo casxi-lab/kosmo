@@ -383,7 +383,11 @@ impl Pen {
         let width = left + subscript.width.max(exponent.width);
         let height = under + subscript.height();
         let baseline = top + base.baseline;
-        let parts = vec![(left, 0, exponent), (0, top, base), (left, under, subscript)];
+        let parts = vec![
+            (left, 0, exponent),
+            (0, top, base),
+            (left, under, subscript),
+        ];
         self.place(width, height, baseline, parts)
     }
 
@@ -401,10 +405,7 @@ impl Pen {
             .map(|row| row.chars().collect::<Vec<char>>());
         let uprights = iter::repeat_n(upright, inside.height().saturating_sub(1));
         let mut sign = Drawn::line(hook.clone());
-        sign.rows = iter::once(corner)
-            .chain(uprights)
-            .chain([hook])
-            .collect();
+        sign.rows = iter::once(corner).chain(uprights).chain([hook]).collect();
         let line = self.line(vec![self.charset.pick('_', '─'); inside.width])?;
         let height = sign.height().max(degree.height() + 1);
         let top = height - sign.height();
@@ -438,7 +439,10 @@ impl Pen {
         let mut widths = vec![0; columns];
         let mut rows = Vec::new();
         for row in nodes.chunks(columns) {
-            let row: Vec<Drawn> = row.iter().map(|cell| self.node(cell)).collect::<Option<_>>()?;
+            let row: Vec<Drawn> = row
+                .iter()
+                .map(|cell| self.node(cell))
+                .collect::<Option<_>>()?;
             for (width, cell) in widths.iter_mut().zip(&row) {
                 *width = cell.width.max(*width);
             }
