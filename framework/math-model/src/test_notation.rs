@@ -35,6 +35,16 @@ pub(crate) fn formulas() -> impl Iterator<Item = &'static str> {
     rows.map(|row| row.split('\t').nth(1).unwrap())
 }
 
+/// The formulas that the actions of the table make. A row whose outcome is a
+/// text or that is rejected makes none.
+pub(crate) fn results() -> impl Iterator<Item = &'static str> {
+    let rows = TABLE.lines().skip(1);
+    rows.filter_map(|row| match row.split('\t').collect::<Vec<_>>()[..] {
+        [.., after, "edit" | "move" | "none"] => Some(after),
+        _ => None,
+    })
+}
+
 /// Writes out `deep(n)` and `mixed(n)` of the table, with the second argument
 /// or the cursor in the innermost place. Every other formula is as it is.
 pub(crate) fn expand(formula: &str) -> String {

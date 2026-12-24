@@ -8,6 +8,8 @@
 //! Cursor and selection movements, focus loss and explicit boundaries close
 //! the active group through [`UndoStack::close_group`]; committing or
 //! submitting the line resets the local stack through [`UndoStack::commit`].
+//! A stack holds at most a number of steps and, when it is given a way to
+//! count its states, at most a number of bytes.
 
 use std::collections::VecDeque;
 
@@ -15,6 +17,10 @@ use kosmo_types::MonoTime;
 
 /// Default maximum number of local undo steps kept by an [`UndoStack`].
 pub const DEFAULT_UNDO_DEPTH: usize = 100;
+
+/// Default limit of the bytes that the states of an [`UndoStack`] count
+/// together, for [`UndoStack::with_byte_limit`]: 4 MiB.
+pub const DEFAULT_UNDO_BYTES: usize = 4 * 1024 * 1024;
 
 /// Default grouping window in nanoseconds (500 ms) on the injected monotonic
 /// clock.
@@ -43,6 +49,8 @@ pub struct UndoEntry<S> {
     after: S,
     kind: EditKind,
     time: MonoTime,
+    /// What the two states count together; 0 without a byte limit.
+    bytes: usize,
 }
 
 impl<S> UndoEntry<S> {
@@ -69,6 +77,23 @@ impl<S> UndoEntry<S> {
     }
 }
 
+/// The most bytes that the states of a stack may count together, and what one
+/// of them counts.
+#[derive(Clone, Debug)]
+struct ByteLimit<S> {
+    most: usize,
+    count: fn(&S) -> usize,
+}
+
+/// Compares the limits only: the same function can have several addresses.
+impl<S> PartialEq for ByteLimit<S> {
+    fn eq(&self, other: &ByteLimit<S>) -> bool {
+        self.most == other.most
+    }
+}
+
+impl<S> Eq for ByteLimit<S> {}
+
 /// The outcome of applying an undo or redo command to an [`UndoStack`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UndoOutcome {
@@ -84,12 +109,16 @@ pub enum UndoOutcome {
 /// The stack stores at most `capacity` entries across its undo and redo
 /// queues combined. Recording a new edit truncates any pending redo tail;
 /// pushing a new unmerged entry when the undo queue is at capacity evicts
-/// the oldest entry first.
+/// the oldest entry first. With a [byte limit](UndoStack::with_byte_limit) an
+/// edit also evicts the oldest entries until the states count no more than
+/// that, whichever of the two limits comes first; the newest entry always
+/// stays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndoStack<S> {
     undo: VecDeque<UndoEntry<S>>,
     redo: Vec<UndoEntry<S>>,
     capacity: usize,
+    byte_limit: Option<ByteLimit<S>>,
     group_window_ns: u64,
     group_open: bool,
 }
@@ -108,6 +137,7 @@ impl<S> UndoStack<S> {
             undo: VecDeque::new(),
             redo: Vec::new(),
             capacity: DEFAULT_UNDO_DEPTH,
+            byte_limit: None,
             group_window_ns: UNDO_GROUP_WINDOW_NS,
             group_open: false,
         }
@@ -123,6 +153,7 @@ impl<S> UndoStack<S> {
             undo: VecDeque::new(),
             redo: Vec::new(),
             capacity,
+            byte_limit: None,
             group_window_ns: UNDO_GROUP_WINDOW_NS,
             group_open: false,
         })
@@ -132,6 +163,26 @@ impl<S> UndoStack<S> {
     pub const fn with_group_window(mut self, window_ns: u64) -> UndoStack<S> {
         self.group_window_ns = window_ns;
         self
+    }
+
+    /// Limits the bytes that the states of all entries count together to
+    /// `most`, where `count` says what one state counts. It is for a new
+    /// stack: entries that are there already count nothing.
+    pub fn with_byte_limit(mut self, most: usize, count: fn(&S) -> usize) -> UndoStack<S> {
+        self.byte_limit = Some(ByteLimit { most, count });
+        self
+    }
+
+    /// The limit of the bytes that the states count together, if there is one.
+    pub fn byte_limit(&self) -> Option<usize> {
+        self.byte_limit.as_ref().map(|limit| limit.most)
+    }
+
+    /// The bytes that the states of the undo and the redo queue count together;
+    /// 0 without a byte limit.
+    pub fn bytes(&self) -> usize {
+        let entries = self.undo.iter().chain(&self.redo);
+        entries.map(|entry| entry.bytes).sum()
     }
 
     /// The maximum number of undo steps retained.
@@ -179,9 +230,12 @@ impl<S> UndoStack<S> {
     /// `group_window_ns`, the edit merges into the top entry (keeping its
     /// original `before` state and updating `after` and `time`). Otherwise a
     /// new entry is pushed, evicting the oldest entry if the stack is already
-    /// at capacity.
+    /// at capacity. Either way the oldest entries go while the states count
+    /// more than the byte limit, except the newest entry.
     pub fn record(&mut self, before: S, after: S, kind: EditKind, time: MonoTime) {
         self.redo.clear();
+        let count = self.byte_limit.as_ref().map(|limit| limit.count);
+        let bytes = |state: &S| count.map_or(0, |count| count(state));
         if self.group_open
             && kind != EditKind::Atomic
             && let Some(last) = self.undo.back_mut()
@@ -191,20 +245,37 @@ impl<S> UndoStack<S> {
                 .checked_sub(last.time.as_nanos())
                 .is_some_and(|dt| dt <= self.group_window_ns)
         {
+            last.bytes = bytes(&last.before) + bytes(&after);
             last.after = after;
             last.time = time;
+            self.evict_beyond_the_byte_limit();
             return;
         }
         if self.undo.len() >= self.capacity {
             let _ = self.undo.pop_front();
         }
         self.undo.push_back(UndoEntry {
+            bytes: bytes(&before) + bytes(&after),
             before,
             after,
             kind,
             time,
         });
         self.group_open = kind != EditKind::Atomic;
+        self.evict_beyond_the_byte_limit();
+    }
+
+    fn evict_beyond_the_byte_limit(&mut self) {
+        let Some(most) = self.byte_limit() else {
+            return;
+        };
+        let mut bytes = self.bytes();
+        while bytes > most
+            && self.undo.len() > 1
+            && let Some(oldest) = self.undo.pop_front()
+        {
+            bytes -= oldest.bytes;
+        }
     }
 
     /// Closes the current grouping window so the next recorded edit starts a
@@ -513,6 +584,59 @@ mod tests {
             over_cap.undo(|_| -> Result<(), ()> { Ok(()) }),
             Ok(UndoOutcome::Empty)
         );
+    }
+
+    #[test]
+    fn byte_limit_keeps_exactly_what_fits_and_evicts_the_oldest_on_overflow() {
+        // A state counts as many bytes as its number says.
+        fn stack(most: usize) -> UndoStack<usize> {
+            UndoStack::new().with_byte_limit(most, |&state| state)
+        }
+        const HALF_MIB: usize = 512 * 1024;
+        assert_eq!(DEFAULT_UNDO_BYTES, 4_194_304);
+
+        // Four steps of 1 MiB are the whole limit.
+        let mut full = stack(DEFAULT_UNDO_BYTES);
+        assert_eq!(full.byte_limit(), Some(DEFAULT_UNDO_BYTES));
+        for _ in 0..4 {
+            full.record(HALF_MIB, HALF_MIB, EditKind::Atomic, ms(1));
+        }
+        assert_eq!((full.undo_len(), full.bytes()), (4, DEFAULT_UNDO_BYTES));
+        // An undone step counts on, and undo and redo evict nothing.
+        full.undo(|_| -> Result<(), ()> { Ok(()) }).unwrap();
+        assert_eq!((full.undo_len(), full.redo_len()), (3, 1));
+        assert_eq!(full.bytes(), DEFAULT_UNDO_BYTES);
+        full.redo(|_| -> Result<(), ()> { Ok(()) }).unwrap();
+        assert_eq!((full.undo_len(), full.bytes()), (4, DEFAULT_UNDO_BYTES));
+
+        // One byte more evicts the oldest step and no other.
+        let mut over = stack(DEFAULT_UNDO_BYTES);
+        for step in 0..3 {
+            over.record(HALF_MIB, HALF_MIB, EditKind::Atomic, ms(step));
+        }
+        over.record(HALF_MIB, HALF_MIB + 1, EditKind::Atomic, ms(3));
+        assert_eq!(over.undo_len(), 3);
+        assert_eq!(over.bytes(), DEFAULT_UNDO_BYTES - 2 * HALF_MIB + 1);
+        assert_eq!(over.undo.front().unwrap().time(), ms(1));
+
+        // The newest step stays, however much it counts.
+        over.record(DEFAULT_UNDO_BYTES, 1, EditKind::Atomic, ms(4));
+        assert_eq!((over.undo_len(), over.redo_len()), (1, 0));
+        assert_eq!(over.bytes(), DEFAULT_UNDO_BYTES + 1);
+
+        // A step that grows by merging counts its first and its last state.
+        let mut merged = stack(10);
+        merged.record(1, 2, EditKind::Atomic, ms(1));
+        merged.record(2, 3, EditKind::InsertChar, ms(2));
+        merged.record(3, 4, EditKind::InsertChar, ms(3));
+        assert_eq!((merged.undo_len(), merged.bytes()), (2, 9));
+        merged.record(4, 6, EditKind::InsertChar, ms(4));
+        assert_eq!((merged.undo_len(), merged.bytes()), (1, 8));
+
+        // Without a limit nothing is counted.
+        let mut unlimited = UndoStack::new();
+        unlimited.record(HALF_MIB, HALF_MIB, EditKind::Atomic, ms(1));
+        assert_eq!((unlimited.byte_limit(), unlimited.bytes()), (None, 0));
     }
 
     #[test]
