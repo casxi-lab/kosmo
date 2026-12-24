@@ -123,6 +123,10 @@ fn signs_are_parted_from_what_stands_beside_them_only() {
     nodes.push(row(vec![x(), comma()]));
     nodes.push(x());
     assert_eq!(one_row(row(nodes)), "x + x, x");
+    let mut nodes = nothing();
+    nodes.push(plus());
+    nodes.extend(nothing());
+    assert_eq!(one_row(row(nodes)), "+");
     let marked = node(NodeKind::ErrorMark(plus()));
     assert_eq!(grid(row(vec![x(), marked, x()])).0, ["x + x", "  ^  "]);
 }
@@ -204,7 +208,7 @@ fn a_bracket_is_as_tall_as_what_it_encloses() {
 
 #[test]
 fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
-    let cases: [(&str, &[&str]); 11] = [
+    let cases: [(&str, &[&str]); 14] = [
         (
             "piecewise(x > 100000, 1, 2) + 1",
             &["{ 1  x > 100000", "{                 + 1", "{ 2  otherwise"],
@@ -270,6 +274,25 @@ fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
                 "        3",
             ],
         ),
+        (
+            "7/piecewise(x > 100000, 1, 2)*rootn(y, 3)",
+            &[
+                "        7            3  _",
+                r"-----------------   * \/y",
+                " { 1  x > 100000",
+                " {",
+                " { 2  otherwise",
+            ],
+        ),
+        (
+            "y^piecewise(x > 100000, 1, 2)*rootn(y, 3)",
+            &[
+                " { 1  x > 100000",
+                " {",
+                " { 2  otherwise     3  _",
+                r"y                  * \/y",
+            ],
+        ),
         // An exponent stands above the root, and what follows beside it.
         (
             "sqrt(piecewise(x > 100000, 1, 2))^2*rootn(y, 3)",
@@ -290,6 +313,17 @@ fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
                 r"                  \/y",
             ],
         ),
+        // Nothing stands to the right of a condition.
+        (
+            "piecewise(x > piecewise(y > 0, 1, 2), 3, 4)",
+            &[
+                "{        { 1  y > 0",
+                "{ 3  x > {",
+                "{        { 2  otherwise",
+                "{",
+                "{ 4  otherwise",
+            ],
+        ),
         // A bracket parts them already.
         (
             "(piecewise(x > 100000, 1, 2))*y^2",
@@ -304,6 +338,8 @@ fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
         let grid = CharacterGrid::draw(&read(line), Charset::Ascii, 80, 40).unwrap();
         let rows: Vec<&str> = grid.rows().iter().map(|row| row.trim_end()).collect();
         assert_eq!(rows, expected, "{line}");
+        let widest = rows.iter().map(|row| row.len()).max();
+        assert_eq!(widest, Some(grid.columns()), "{line}");
     }
 
     // However tall the values and the conditions are, nothing but the brace
@@ -318,6 +354,25 @@ fn what_follows_a_piecewise_value_is_parted_from_its_conditions() {
             }
         }
     }
+}
+
+#[test]
+fn what_follows_a_marked_piecewise_value_or_one_in_a_subscript_is_parted_too() {
+    let piecewise = || {
+        let cells = ["a", "b", "c", "d"].map(name).to_vec();
+        let table = node(NodeKind::Table(Table::new(2, cells).unwrap()));
+        row(vec![sign(Operator::opening(Symbol::LeftBrace)), table])
+    };
+    let followed = |part| grid(row(vec![part, name("x")])).0;
+    assert_eq!(
+        followed(node(NodeKind::ErrorMark(piecewise()))),
+        ["{ a  b    ", "{        x", "{ c  d    ", "^^^^^^    "]
+    );
+    let (base, subscript) = (name("y"), piecewise());
+    assert_eq!(
+        followed(node(NodeKind::Subscript { base, subscript })),
+        ["y         x", " { a  b    ", " {         ", " { c  d    "]
+    );
 }
 
 #[test]
@@ -356,8 +411,13 @@ fn a_fraction_keeps_its_line_beside_other_parts() {
         })
     };
     let minus = || sign(Operator::prefix(Symbol::Minus));
-    // A minus sign would look like a part of the line.
-    for nodes in [vec![minus(), half()], vec![minus(), row(vec![half()])]] {
+    // A minus sign would look like a part of the line, however far inside the
+    // fraction is and also when something that is not drawn is between them.
+    for nodes in [
+        vec![minus(), half()],
+        vec![minus(), row(vec![row(vec![half()])])],
+        vec![minus(), text(""), half()],
+    ] {
         assert_eq!(grid(row(nodes)).0, ["   x ", "- ---", "   y "]);
     }
     assert_eq!(one_row(row(vec![minus(), minus(), name("x")])), "--x");
