@@ -66,7 +66,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 ## The line
 
 - A line is the root block of the editing structure, a sequence of items.
-  What you type gives only characters. The other items are
+  `insert_char` and `insert_text` insert only characters. The other items are
   [templates](two-dimensional-editing.md#the-templates), and both `Item` and
   `TemplateKind` are `#[non_exhaustive]`.
 - The character set has 77 characters: the digits, the ASCII letters, `_`,
@@ -86,9 +86,11 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 ## Editing operations
 
 The table is about a line of characters. In a line with templates the cursor can
-stand in a slot, and the operations work in the block of the cursor;
-[two-dimensional editing](two-dimensional-editing.md#deleting) describes what
-deleting and moving do at a template.
+stand in a slot. Inserting and deleting then work in that slot, and the arrow
+keys go from slot to slot; going to the start or the end, selecting all and
+clearing are still about the whole line.
+[Two-dimensional editing](two-dimensional-editing.md#typing) describes the
+operations at a template.
 
 | Operation | What it does |
 | --- | --- |
