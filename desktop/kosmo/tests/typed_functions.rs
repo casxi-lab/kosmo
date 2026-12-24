@@ -1,11 +1,11 @@
 //! The functions, constants and operations of kalyx 0.2.0 in the terminal:
 //! a session through the built `kosmo`, whose script is
 //! `tests/data/typed-functions-input.txt` and whose standard output is
-//! `tests/data/typed-functions-output.txt`, byte for byte, and the lines for
-//! operands that are not complete.
+//! `tests/data/typed-functions-output.txt`, byte for byte, in two runs, and
+//! the lines for operands that are not complete.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use kosmo::{Ended, job_layer, run};
 use kosmo_sdk::kosmo_jobs::JobClock;
@@ -47,8 +47,8 @@ fn run_on(input: &[u8]) -> Checked<(String, Scratchpad)> {
     Ok((String::from_utf8(output)?, pad))
 }
 
-#[test]
-fn a_session_with_functions_and_operands_writes_the_expected_output() -> Checked {
+/// One run of the built `kosmo` without arguments on the script.
+fn session() -> Checked<Output> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_kosmo"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -59,14 +59,21 @@ fn a_session_with_functions_and_operands_writes_the_expected_output() -> Checked
     let mut stdin = child.stdin.take().ok_or("no standard input")?;
     stdin.write_all(SCRIPT)?;
     drop(stdin);
-    let output = child.wait_with_output()?;
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(EXPECTED)
-    );
-    assert_eq!(output.stdout, EXPECTED);
+    Ok(child.wait_with_output()?)
+}
+
+#[test]
+fn a_session_with_functions_and_operands_writes_the_expected_output_in_two_runs() -> Checked {
+    for _ in 0..2 {
+        let output = session()?;
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(EXPECTED)
+        );
+        assert_eq!(output.stdout, EXPECTED);
+    }
     Ok(())
 }
 

@@ -495,9 +495,9 @@ that always reads 0, so no test sleeps or reads the wall clock.
 11. A second script, `tests/data/typed-functions-input.txt`, with a function,
     a root, a call with two arguments, `:simplify`, `:subs`, `:at`, a call of
     a name that kalyx does not know and the history, gives
-    `tests/data/typed-functions-output.txt` byte for byte in the same way.
-    Test: `tests/typed_functions.rs`:
-    `a_session_with_functions_and_operands_writes_the_expected_output`.
+    `tests/data/typed-functions-output.txt` byte for byte in the same way,
+    also in two runs. Test: `tests/typed_functions.rs`:
+    `a_session_with_functions_and_operands_writes_the_expected_output_in_two_runs`.
 12. The clock of the program never goes back, and its forks read the same
     clock. Test:
     `clock::tests::readings_never_decrease_and_a_fork_reads_the_same_clock`.
