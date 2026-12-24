@@ -16,7 +16,7 @@ use kosmo_math_model::presentation::{
 };
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{HoleKind, Origin, Start};
-use support::formulas::typed_formulas;
+use support::formulas::{FORMULAS, LEVELS, typed_formulas};
 use support::line;
 
 const FROZEN: [(Charset, &str); 2] = [
@@ -201,8 +201,8 @@ fn twenty_four_formulas_are_drawn_as_they_were_written_down() {
 
 #[test]
 fn every_formula_of_three_levels_fills_its_grid() {
-    let formulas = typed_formulas(3);
-    assert_eq!(formulas.len(), 2_906);
+    let formulas = typed_formulas(LEVELS);
+    assert_eq!(formulas.len(), FORMULAS);
     for charset in [Charset::Ascii, Charset::Unicode] {
         // Two formulas that differ by more than needless brackets look
         // different: these have none, and no two of them mean the same.

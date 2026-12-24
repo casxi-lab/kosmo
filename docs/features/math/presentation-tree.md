@@ -135,6 +135,7 @@ with kalyx 0.2.0.
     `cells::tests::a_typed_sign_is_drawn_as_it_is_typed`,
     `cells::tests::signs_are_parted_from_what_stands_beside_them_only`,
     `cells::tests::a_bracket_is_as_tall_as_what_it_encloses`,
+    `cells::tests::what_follows_a_piecewise_value_stands_beside_no_condition`,
     `cells::tests::a_degree_stands_beside_the_hook_and_reaches_above_the_root`.
 12. Every row of a grid has as many characters as the grid has columns, and a
     grid in ASCII has only printable characters of ASCII. A tree that needs more

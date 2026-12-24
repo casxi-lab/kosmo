@@ -199,39 +199,42 @@ fn a_bracket_is_as_tall_as_what_it_encloses() {
 
 #[test]
 fn what_follows_a_piecewise_value_stands_beside_no_condition() {
-    let rows = |line: &str| {
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            "piecewise(x > 100000, 1, 2) + 1",
+            &["{ 1  x > 100000", "{               + 1", "{ 2  otherwise"],
+        ),
+        (
+            "2*piecewise(z > 0, x, y)*x",
+            &["  { x  z > 0", "2*{             *x", "  { y  otherwise"],
+        ),
+        (
+            "(piecewise(x > 0, 1, 2) - y)/2",
+            &[
+                " { 1  x > 0",
+                " {              - y",
+                " { 2  otherwise",
+                "--------------------",
+                "         2",
+            ],
+        ),
+        // The inner table is the last value, with `otherwise` to its right.
+        (
+            "piecewise(x > 0, 1, piecewise(y > 0, 2, 3)) + z",
+            &[
+                "{ 1               x > 0",
+                "{                           + z",
+                "{ { 2  y > 0",
+                "{ {               otherwise",
+                "{ { 3  otherwise",
+            ],
+        ),
+    ];
+    for (line, expected) in cases {
         let grid = CharacterGrid::draw(&read(line), Charset::Ascii, 80, 40).unwrap();
-        let rows = grid.rows().iter().map(|row| row.trim_end());
-        rows.collect::<Vec<_>>().join("\n")
-    };
-    assert_eq!(
-        rows("piecewise(x > 100000, 1, 2) + 1"),
-        "{ 1  x > 100000\n\
-         {                + 1\n\
-         { 2  otherwise"
-    );
-    assert_eq!(
-        rows("2*piecewise(z > 0, x, y)*x"),
-        "  { x  z > 0\n\
-         2*{              *x\n\
-         \x20 { y  otherwise"
-    );
-    assert_eq!(
-        rows("(piecewise(x > 0, 1, 2) - y)/2"),
-        " { 1  x > 0\n \
-          {              - y\n \
-          { 2  otherwise\n\
-          --------------------\n         2"
-    );
-    // The inner table stands in the last value, beside the word `otherwise`.
-    assert_eq!(
-        rows("piecewise(x > 0, 1, piecewise(y > 0, 2, 3)) + z"),
-        "{ 1                 x > 0\n\
-         {                              + z\n\
-         { { 2  y > 0\n\
-         { {                 otherwise\n\
-         { { 3  otherwise"
-    );
+        let rows: Vec<&str> = grid.rows().iter().map(|row| row.trim_end()).collect();
+        assert_eq!(rows, expected, "{line}");
+    }
 
     // However tall the values and the conditions are, nothing but the brace
     // stands in the row of the baseline.

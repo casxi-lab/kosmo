@@ -1078,7 +1078,7 @@ more than one space between two parts.
 | Line of a fraction | `─` | `-` |
 | Root: its hook, the rows above the hook, and the line over the radicand | `√`, `│`, `┌─` | `\/`, `\|` in its second column, `_` |
 | Brackets of two or more rows | `⎛⎜⎝` and `⎞⎟⎠` | `/\|\` and `\\|/` |
-| Brace of two or more rows | `⎧⎨⎩`, with `⎪` in the other rows | `{` in each row |
+| Brace of two or more rows | `⎧` and `⎩`, `⎨` in the row of the baseline and `⎪` in the others | `{` in each row |
 | Hole | `□` | `[]` |
 | Ellipsis | `⋯` | `...` |
 | Error mark | `^` in a row below | `^` in a row below |
@@ -1086,9 +1086,10 @@ more than one space between two parts.
 | Any other character outside ASCII | `\u{h}` | `\u{h}` |
 
 - Parts beside each other have their baselines in one row. The baseline of a
-  fraction is its line, that of a table the middle row, the upper one of two,
-  and that of a list of conditions the baseline of the first. Everything else
-  has the baseline of what it holds.
+  fraction is its line, that of a table the blank row between its two middle
+  rows, or, with an odd number of rows, the baseline of its middle row, and that
+  of a list of conditions the baseline of the first. Everything else has the
+  baseline of what it holds.
 - The line of a fraction is two characters longer than the longer one of its
   sides, so the line of a fraction is always longer than those inside it. The
   sides are centered; an odd space goes to the right.
@@ -1098,8 +1099,10 @@ more than one space between two parts.
   left of the hook, its last row above that of the hook.
 - Brackets, bars and the brace are as tall as what they enclose.
 - The cells of a table stand at the left of their columns, with two spaces
-  between columns. When a cell has more than one row, a blank row parts the
-  rows. Conditions one below the other follow the same rule.
+  between columns and a blank row between rows. So what follows a piecewise value
+  never stands beside one of its conditions, as if it were a part of it. A blank
+  row parts conditions one below the other only when one of them has more than one
+  row.
 - How many cells a character outside ASCII takes is not known, so a text shows
   it by its code point. A piece of text from a result is the only place where
   one can occur.
