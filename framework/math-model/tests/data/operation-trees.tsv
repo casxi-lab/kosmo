@@ -56,6 +56,7 @@ input		incomplete	EmptyLine@0	_
 input	  	incomplete	EmptyLine@2	_
 input	sin(	incomplete	MissingOperand@4 MissingRightBracket@4	sin[_]
 input	sin()	incomplete	MissingOperand@4	sin[_]
+input	f()	incomplete	MissingOperand@2	f[_]
 input	f(	incomplete	MissingOperand@2 MissingRightBracket@2	f[_]
 input	f(,x)	incomplete	MissingOperand@2	f[_ x]
 input	rootn(8)	incomplete	MissingArgument@7	rootn[8 _]
@@ -88,6 +89,7 @@ input	2*(x+	incomplete	MissingOperand@5 MissingRightBracket@5	(* 2 (group (+ x _
 input	+1	incomplete	MissingOperand@0	(+ _ 1)
 input	x > 0	invalid	MisplacedCondition@2..3	(> x 0)
 input	sin(x > 0)	invalid	MisplacedCondition@6..7	sin[(> x 0)]
+input	f(x > 0)	invalid	MisplacedCondition@4..5	f[(> x 0)]
 input	(x >= 0)	invalid	MisplacedCondition@3..5	(group (>= x 0))
 input	not(x > 0)	invalid	MisplacedCondition@0..3	not[(> x 0)]
 input	1+is_real(x)	invalid	MisplacedCondition@2..9	(+ 1 is_real[x])

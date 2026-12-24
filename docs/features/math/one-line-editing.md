@@ -565,7 +565,7 @@ file).
     symbol: the nodes, their children in the order of the arguments, and their
     items, of which each other than a space belongs to exactly one part. Tests:
     `tests/operation_trees.rs`: `every_line_of_the_table_reads_as_it_says`
-    (128 lines written by hand, with a complete one for each function,
+    (130 lines written by hand, with a complete one for each function,
     constant, comparison and start symbol, which
     `the_table_covers_the_grammar` checks),
     `every_item_belongs_to_one_part_of_the_tree` (those lines and 137,561

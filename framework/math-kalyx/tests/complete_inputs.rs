@@ -119,10 +119,14 @@ fn reserved_names_and_calls_are_passed_on_unchanged() -> Checked {
         ("sqrt(4)", Made::Term("2")),
         ("sin (pi)", Made::Term("0")),
         // Functions of several arguments, with a condition and a binding.
+        // kalyx keeps the last three as calls, whose arguments are terms.
         ("rootn(8, 3)", Made::Term("2")),
-        ("piecewise(1 < 2, x, -x)", Made::Term("x")),
-        ("derivative(x^2, x, 1)", Made::Term("2*x")),
-        ("substitute(x+y, x = 1)", Made::Term("1+y")),
+        (
+            "piecewise(1 < 2, x, -x)",
+            Made::Term("piecewise(1<2,x,0-x)"),
+        ),
+        ("derivative(x^2, x, 1)", Made::Term("derivative(x*x,x,1)")),
+        ("substitute(x+y, x = 1)", Made::Term("substitute(y+x,x=1)")),
         // kalyx knows no function of these names, and a reserved name
         // before a bracket is no function either. The span is that of the
         // name, without the bracket.

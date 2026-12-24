@@ -19,7 +19,7 @@ use kosmo_math_model::{
 const TABLE: &str = include_str!("data/operation-trees.tsv");
 
 /// The number of lines in the table.
-const LINES: usize = 128;
+const LINES: usize = 130;
 
 struct Case {
     start: Start,
