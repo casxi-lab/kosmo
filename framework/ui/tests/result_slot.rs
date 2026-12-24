@@ -258,3 +258,28 @@ fn a_refused_submission_keeps_the_latest_and_a_cancellation_gives_no_receipt() {
     assert_eq!(lines[1], "receipt rejected \"too many live jobs\"");
     assert_eq!(lines[2], "cancel answered \"cancel accepted\"");
 }
+
+#[test]
+fn a_replaced_value_keeps_the_versions_and_the_submission_of_the_held_one() {
+    let versions = Versions::default();
+    let mut slot: ResultSlot<String, u64> = ResultSlot::new();
+    let text = |text: &str| text.to_string();
+
+    // An empty slot stays empty.
+    assert!(!slot.replace(&1, text("nothing")));
+    assert_eq!(slot.shown(versions, Some(&1)), Shown::Empty);
+
+    // The held result of submission 1 is replaced and stays current, and
+    // after a newer submission it stays stale.
+    let _ = slot.deliver(tagged("6 digits", 1, versions), versions, Some(&1));
+    assert!(slot.replace(&1, text("12 digits")));
+    let twelve = text("12 digits");
+    assert_eq!(slot.shown(versions, Some(&1)), Shown::Current(&twelve));
+    assert!(slot.replace(&1, text("30 digits")));
+    let thirty = text("30 digits");
+    assert_eq!(slot.shown(versions, Some(&2)), Shown::Stale(&thirty));
+
+    // The result of another submission does not take its place.
+    assert!(!slot.replace(&2, text("another")));
+    assert_eq!(slot.shown(versions, Some(&1)), Shown::Current(&thirty));
+}

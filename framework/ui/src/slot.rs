@@ -113,6 +113,24 @@ impl<T: Clone, S: Clone + PartialEq> ResultSlot<T, S> {
         Delivered { judgement, result }
     }
 
+    /// Puts `value` in the place of the held result when that is the one of
+    /// `submission`, and tells whether it did. The versions of the held
+    /// result stay, so it is shown as current or stale as it was.
+    ///
+    /// The results of one submission can arrive one after another, and can
+    /// be computed further later. With this the slot follows them, also when
+    /// they arrive after an edit, and a result of another submission, or an
+    /// empty slot, stays as it is.
+    pub fn replace(&mut self, submission: &S, value: T) -> bool {
+        match &mut self.held {
+            Some(held) if held.submission == *submission => {
+                held.value = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The display value against the region's `current` versions and its
     /// `latest` accepted submission: empty, the held result as current, or
     /// the held result as stale.
