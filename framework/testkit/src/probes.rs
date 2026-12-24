@@ -14,7 +14,9 @@
 //!
 //! It turns on the `call-probes` of another crate as well only where the
 //! tests of the crate check the probes of both, as those of
-//! `kosmo-backend-display` check the probes of `kosmo-client`. In
+//! `kosmo-backend-display` check the probes of `kosmo-client`, or where the
+//! crate gives counts of the other one, as `kosmo-ui` gives those of
+//! `kosmo-text`. In
 //! `desktop/`, `kosmo-shell` reaches this crate through the facade, so its
 //! feature turns on that of `kosmo-sdk` instead.
 //!

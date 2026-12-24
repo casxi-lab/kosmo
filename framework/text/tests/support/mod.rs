@@ -1,13 +1,15 @@
 //! Support of the integration tests: the font set of the bundled fonts,
 //! the strings whose glyphs the tests pin, the cases of line breaking and
-//! the pixel goldens of the strings.
+//! the pixel goldens of the strings and of the characters of formulas.
 //! Each test file declares it `pub`, so the parts that it does not use are
 //! not reported as unused.
 
 pub mod golden;
 
 use kosmo_render::{Color, DisplayList, FontId, ListBuilder};
-use kosmo_text::{FontGlyph, FontSet, MONO, Paragraph, SANS, TextStyle};
+use kosmo_text::{
+    FontGlyph, FontSet, GlyphPart, GlyphPiece, MATH, MONO, MathFont, Paragraph, SANS, TextStyle,
+};
 use kosmo_types::{Fx, Point};
 
 /// The result of a helper; the error says what went wrong.
@@ -214,6 +216,84 @@ pub fn math_sizes() -> Vec<Fx> {
             [pixels * 64, script(72), script(58)].map(Fx::from_units)
         })
         .collect()
+}
+
+/// The length `d`, in design units of `units` per em, at the size `size`.
+pub fn scaled(d: i32, size: Fx, units: u16) -> Fx {
+    let (d, size, units) = (i64::from(d), i64::from(size.units()), i64::from(units));
+    Fx::from_units((2 * d * size + units).div_euclid(2 * units) as i32)
+}
+
+/// The six characters that stretch: delimiters and the root.
+pub const STRETCHED: &str = "(){}|\u{221a}";
+
+/// The pieces of `character` stretched to `height` design units or a little
+/// more, at the size `size`, with the origins on the left and the bottom of
+/// the ink at `corner`.
+///
+/// Every part that may be repeated is used as often as is needed to reach
+/// the height with the least overlaps; then all of them overlap by one
+/// length, as far as their straight ends allow. Two parts are cut in the
+/// middle of their overlap.
+pub fn stretched(
+    math: &mut MathFont<'_>,
+    character: char,
+    height: i32,
+    size: Fx,
+    corner: Point,
+) -> Checked<Vec<GlyphPiece>> {
+    let units = math.units_per_em(MATH);
+    let parts = math.assembly(math.glyph(character, 0)).to_vec();
+    let least = math.min_connector_overlap();
+    let most = |pair: &[GlyphPart]| {
+        let [below, above] = pair else { return 0 };
+        let straight = below.end.min(above.start);
+        straight.min(below.advance).min(above.advance)
+    };
+    let length = |parts: &[GlyphPart], overlap: i32| {
+        let sum: i32 = parts.iter().map(|part| part.advance).sum();
+        sum - parts.windows(2).map(|p| most(p).min(overlap)).sum::<i32>()
+    };
+    let repeated = |times: usize| -> Vec<GlyphPart> {
+        let times = |part: &GlyphPart| if part.extender { times } else { 1 };
+        let parts = parts.iter();
+        parts
+            .flat_map(|p| std::iter::repeat_n(*p, times(p)))
+            .collect()
+    };
+    let parts = (0..100)
+        .map(repeated)
+        .find(|parts| length(parts, least) >= height)
+        .ok_or_else(|| format!("{character} has no parts of this height"))?;
+    let joints = i32::try_from(parts.len()).map_err(failed)? - 1;
+    let overlap = least.max((length(&parts, 0) - height) / joints.max(1));
+
+    let up = |corner: Fx, height: Fx| corner.checked_sub(height).ok_or("too high");
+    let mut pieces = Vec::new();
+    let (mut y, mut bottom) = (0, corner.y);
+    for (index, part) in parts.iter().enumerate() {
+        let ink = math.ink(part.glyph, size);
+        let (start, extent) = (ink.origin().y, ink.size().height());
+        let below = start.checked_add(extent).ok_or("too low")?;
+        let baseline = up(up(corner.y, scaled(y, size, units))?, below)?;
+        y += part.advance;
+        let top = match parts.get(index..index + 2) {
+            Some(pair) => {
+                y -= most(pair).min(overlap);
+                let middle = y + most(pair).min(overlap) / 2;
+                up(corner.y, scaled(middle, size, units))?
+            }
+            None => baseline.checked_add(start).ok_or("too high")?,
+        };
+        pieces.push(GlyphPiece {
+            glyph: part.glyph,
+            origin: Point::new(corner.x, baseline),
+            top,
+            bottom,
+        });
+        bottom = top;
+    }
+    Ok(pieces)
 }
 
 /// `pixels` whole pixels as an [`Fx`].

@@ -24,6 +24,18 @@ pub const MAX_SIZE: Fx = Fx::from_units(16_384);
 /// a width converts to `f32` exactly.
 pub const MAX_WIDTH: Fx = Fx::from_units(1 << 24);
 
+/// How often a font set shaped text and broke it into lines, by which tests
+/// see what a frame lays out again. It exists only with the feature
+/// `call-probes`, which only the command line turns on.
+#[cfg(feature = "call-probes")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutCounts {
+    /// How often the font set shaped the text of a paragraph.
+    pub shaped: u64,
+    /// How often it broke one into lines.
+    pub broken: u64,
+}
+
 /// The style of a paragraph: an interface font, [`SANS`] or [`MONO`], at a
 /// size from [`MIN_SIZE`] to [`MAX_SIZE`].
 ///
@@ -238,8 +250,25 @@ impl FontSet {
         builder.push_default(StyleProperty::FontFamily(FontFamily::named(family)));
         builder.push_default(StyleProperty::FontSize(exact(style.size)));
         let mut layout: Layout<()> = builder.build(text);
+        #[cfg(feature = "call-probes")]
+        {
+            self.layout_counts.shaped += 1;
+        }
         layout.break_all_lines(max_advance);
+        #[cfg(feature = "call-probes")]
+        {
+            self.layout_counts.broken += 1;
+        }
         Ok(layout)
+    }
+
+    /// How often this font set shaped text and broke it into lines, for
+    /// [`FontSet::layout`] and [`FontSet::caret_x`] together. A call that
+    /// returns an error before it shapes counts nothing, and neither do the
+    /// glyphs of the math font, which are not shaped.
+    #[cfg(feature = "call-probes")]
+    pub fn layout_counts(&self) -> LayoutCounts {
+        self.layout_counts
     }
 
     /// Lays out `text` in `style`, from left to right, breaking lines at

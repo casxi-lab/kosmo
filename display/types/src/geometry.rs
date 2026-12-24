@@ -281,7 +281,9 @@ fn extent(start: Fx, end: Fx) -> Option<Fx> {
 /// Rounds `value` to the nearest whole value, with ties toward positive
 /// infinity: an [`Fx`] to whole pixels, and an `f32` count of 1/64-pixel
 /// units, such as a position from a text library multiplied by 64, to an
-/// [`Fx`]. Every rounding of kosmo's geometry goes through this function.
+/// [`Fx`]. Every rounding of kosmo's geometry goes through this function,
+/// except of a value that is computed exactly with another divisor, which is
+/// rounded by the same rule where it is computed.
 ///
 /// For an [`Fx`] `x` the result is `(x + 32) >> 6`, computed without
 /// overflow. For an `f32` the function takes the floor with `as`
