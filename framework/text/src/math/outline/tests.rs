@@ -74,6 +74,12 @@ fn a_triangle_is_cut_by_a_straight_edge() {
             Close,
         ]
     );
+    // An edge crosses the height half a unit to the right and to the left of
+    // 0; both round toward positive infinity.
+    for (x, rounded) in [(1, 1), (-1, 0)] {
+        let triangle: (Place, &[&[Place]]) = ([0, -64], &[&[[x, 64]], &[[50, 64]]]);
+        assert_eq!(kept(&[triangle], Below, 0)[0], MoveTo(at(rounded, 0)));
+    }
 }
 
 #[test]
@@ -239,8 +245,8 @@ fn a_contour_with_nothing_on_the_side_is_dropped() {
     assert_eq!(kept(&[square], Below, 64), Vec::new());
     assert_eq!(kept(&[square], Above, -1), Vec::new());
     assert_eq!(kept(&[square], Below, 65), Vec::new());
-    // A curve so steep that its control points one step from its start are a
-    // unit away from the height, on the side that is not kept.
+    // A curve so steep that a control point of its first step is a unit away
+    // from the height, on the side that is not kept.
     for (side, y) in [(Below, -20_000), (Above, 20_000)] {
         let steep: (Place, &[&[Place]]) = ([0, 0], &[&[[0, y], [64, y], [64, 0]]]);
         assert_eq!(kept(&[steep], side, 0), Vec::new());
