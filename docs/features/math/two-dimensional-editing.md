@@ -1,0 +1,244 @@
+# Two-dimensional editing
+
+A line of the library `kosmo-math-model` can hold two-dimensional templates
+beside its characters. A template has slots, and each slot is a block of items
+like the line itself, so formulas nest. There are two kinds now, the fraction
+and the superscript; roots, absolute values and piecewise functions come later.
+
+This page covers what the library does with a formula that has templates: how
+it is stored and read, how it is written as a line of characters, and how such
+a line is read back into templates. No key inserts a template yet, so what you
+type stays a line of characters. A line gets a template only as a copy from
+another formula. The controls and the calculator then show and copy it as its
+[linear text](#linear-text).
+
+[One-line editing](one-line-editing.md) describes everything that a line of
+characters has too, and the design rules are in the
+[architecture](../../architecture.md#two-dimensional-templates).
+
+## The templates
+
+Everything that depends on the kind of a template is in one table in the code,
+with a row for each `TemplateKind`:
+
+| Kind | Slots, in the order in which they are kept and visited | Key | Counts as | Alone, the content of a slot goes back to the line |
+| --- | --- | --- | --- | --- |
+| `Fraction` | Numerator, denominator | `/` | A division | Yes |
+| `Superscript` | Exponent | `^` | A power | No |
+
+- A template is one item of its block and one operand. The base of a
+  superscript is no slot: it is the operand before it in the same block, and
+  without one the base is missing.
+- Each slot is read as a value.
+- The key and the last column are for [typing and taking
+  apart](../../architecture.md#typing-in-two-dimensions), which is planned.
+
+## Storing a formula
+
+- `Item::Template` holds the identity and the kind of a template, and each slot
+  is a block with an identity of its own. A new template takes the next
+  identity and its slots those after it, in the order of the arguments.
+- `insert_fragment` copies templates with all that their slots hold. The copies
+  take new identities in reading order. A template with its base is a single
+  operand, so a copy of it gets no brackets.
+- Deleting a template deletes its slots. `restore` brings a template back with
+  the identities that it had, and the counter of identities never goes back.
+- `EditState::new` takes characters only. A state with templates comes from
+  `EditBuffer::state`.
+- `Snapshot::content` gives the items of a line with the slots of its
+  templates, and `Snapshot::content_of` those of a fragment in any block.
+  `Items::slots` leads from a template to its slots. `parse` and `linear_text`
+  take such items.
+
+## Reading a formula
+
+`parse` reads the slots together with the line and gives one [operation
+tree](one-line-editing.md#the-operation-tree) for all of it.
+
+- A template is one node, of the kind `OpKind::Template`. Its children are what
+  its slots hold; a superscript has its base before them. The `origin` of the
+  node is the identity of the template, and its `range` its item, for a
+  superscript from the start of its base.
+- A superscript binds more tightly than `^`, and several on one base group from
+  the left: $x^2$ with another superscript 3 is $(x^2)^3$, while the characters
+  `x^2^3` are $x^{(2^3)}$.
+- Brackets pair only within one block. A right bracket in a denominator does not
+  close a left one in front of the fraction.
+- The holes come from all blocks in reading order. An empty slot is a missing
+  operand at its start, or after its spaces. The invalid part of the line is
+  the first one in reading order, in whichever block it is.
+- `true` or `false` at the start of a slot is an ordinary name, so the condition
+  $\frac{\mathrm{true}}{2} = x$ is complete, although `true/2 == x` is not: there
+  the first token is the whole condition.
+
+`OperationTree::same_operations` compares two trees. It does not compare places
+and brackets. A fraction counts as a division, a superscript as a power, an
+empty slot as a missing operand, and a number as what conversion writes for it,
+so `.5` is `0.5`. Two trees with the same operations can differ in their
+completeness, which has to be compared on its own.
+
+## Linear text
+
+`linear_text` writes a formula with its templates as one line of characters. It
+is the only writer for this, so the formula control, the accessibility tree, the
+history, the copies, the terminal and the text for kalyx never differ in where
+they put a bracket. `Writing` names what the text is for:
+
+| Writing | Holes | Numbers |
+| --- | --- | --- |
+| `Shown`, on the screen and for screen readers | `□` for each | As typed |
+| `Copied`, on the clipboard and in the terminal's history | Nothing | As typed |
+| `Converted`, for kalyx | Nothing; only a complete formula is converted | `.5` as `0.5` and `1.` as `1` |
+
+Every state has a text for the screen and the clipboard, an unfinished and an
+invalid one too, and it shows the holes of an invalid line as well: `1)+` is
+shown as `1)+□`.
+
+Brackets are added in two places, judged on the operation tree from the
+innermost template outwards:
+
+1. Around the content of a slot, when its characters are not a single operand,
+   or when it is an exponent that has an exponent itself.
+2. Around a whole template with its base, when it would read differently beside
+   what stands around it: as the base of a power, as the right operand of `*`,
+   `/` or `^`, under a minus sign, beside characters that would join its first or
+   last ones, and at the start of a condition when it would start with the word
+   `true` or `false`, or with a call that is a condition.
+
+| Formula | Text |
+| --- | --- |
+| $\frac{x+1}{2}$ | `(x+1)/2` |
+| $\frac{(x+1)}{2}$, with typed brackets | `(x+1)/2` |
+| $2 \cdot \frac{1}{3}$ | `2*(1/3)` |
+| $\frac{1}{2}$ with the exponent $x$ | `(1/2)^x` |
+| $\frac{1}{1/2}$, a fraction in the denominator | `1/(1/2)` |
+| $x^{x^2}$ | `x^(x^2)` |
+| $x$ with the exponent $-1$ | `x^(-1)` |
+| $\frac{\mathrm{true}}{2} = x$ as a condition | `(true/2) == x` |
+| A fraction with an empty denominator, shown | `1/□` |
+
+Read from the same start symbol, the text of a complete formula has the
+operations of the formula. Of a line without a template it is the line itself,
+apart from holes and numbers. Three kinds of formulas that are not complete have
+no text that reads back as they are:
+
+- When the brackets in a slot do not pair, its template gets brackets in the
+  first place only.
+- A name directly before a template in brackets reads as a call: `x` and a
+  fraction beside it are written `x(2/3)`. The architecture explains why this
+  [exception](../../architecture.md#taking-a-template-apart) stays.
+- A condition such as $(\mathrm{true}^2)^3 = x$ is invalid, because `true` is the
+  whole condition. In the brackets that the text needs, `true` is an ordinary
+  name, and `(true^2)^3 == x` is complete.
+
+A `LinearText` also says where everything stands. `parts` gives its parts, which
+cover the text without gaps: tokens, spaces, holes, the signs of templates and
+added brackets, each with the items that it stands for. `offset` gives the byte
+of a position of any block, for the cursor. `place` leads back from bytes to
+items: when they lie in different blocks, to the items of the innermost block
+around both, with whole templates. An empty range leads to the position at its
+byte.
+
+## Reading a line into templates
+
+`Snapshot::read_templates` takes a text and a start symbol and gives the formula
+in which each division is a fraction and each power a superscript:
+
+- `1/2+1/3` gives two fractions with a plus sign between them, and `x^2/3` a
+  fraction with a superscript in its numerator.
+- One pair of brackets around the whole content of a slot is dropped, and so are
+  the spaces beside the sign. The base of a power keeps its brackets.
+- The formula has the same operations as the text. A text that is not complete
+  from the start symbol gives no formula. One that is too long, has a character
+  outside the [character set](one-line-editing.md#the-line) or nests too deep is
+  rejected.
+
+No command uses this function yet: the text of a paste or a reused value still
+goes in as characters.
+
+## Limits
+
+- `MAX_ITEMS` counts the items of all blocks, in which a template is one.
+- `MAX_PARSE_DEPTH` counts slots, brackets and minus signs together, across the
+  blocks: each adds a level for what it encloses. So $\frac{1}{2}$ has the depth
+  1, and `(1+` before a fraction with the numerator `-2` the depth 3. Exponents
+  that are written as characters add none.
+- The formula control draws a line with templates as its linear text, on one
+  line. Drawing it in two dimensions is planned.
+
+## Requirements
+
+The tests are in `framework/math-model` unless another place is named: the unit
+tests in the `tests` modules under `src/`, named here with their module, and the
+integration tests in `tests/`. Many of them read
+`tests/data/template-cases.tsv`, a table of what each operation makes of a
+formula at each place, which its
+[README](../../../framework/math-model/tests/data/README.md) describes. No test
+reads its rows for operations that are planned.
+
+1. Each kind has one row with its slots, their reading order, its key, its
+   operation and what goes back, and the columns agree. Tests:
+   `template::tests::every_kind_has_one_row`,
+   `template::tests::the_columns_of_a_row_agree`,
+   `template::tests::the_rows_are_those_of_the_public_table`.
+2. A template and its slots have identities of their own, which are never used
+   again. Copies take new ones in reading order, and restoring brings the old
+   ones back. Tests:
+   `structure::tests::a_template_takes_one_identity_and_one_for_each_slot`,
+   `structure::tests::a_copy_takes_new_identities_in_reading_order`,
+   `structure::tests::pruning_removes_what_the_root_does_not_hold`,
+   `structure::tests::restored_content_keeps_the_counter_above_its_identities`,
+   `buffer::tests::a_fragment_with_templates_is_copied_with_new_identities`,
+   `buffer::tests::deleting_and_restoring_a_template_keeps_its_identities`,
+   `buffer::tests::a_state_with_a_template_comes_only_from_a_buffer`.
+3. A formula with templates has one operation tree, with the nodes, ranges,
+   holes and invalid part that this page states. Tests:
+   `tree::tests::a_template_is_one_node_over_its_item_and_its_base`,
+   `tree::tests::a_superscript_binds_tighter_than_a_power_and_groups_from_the_left`,
+   `tree::tests::the_holes_and_the_first_invalid_part_come_from_every_block`,
+   `tree::tests::a_condition_can_start_with_a_template`,
+   `parse::tests::a_template_is_a_token_and_one_operand`,
+   `parse::tests::a_value_is_needed_in_a_slot_only_beside_something_else`.
+4. Trees are compared by their operations alone. Test:
+   `tree::tests::trees_are_compared_without_places_and_brackets`.
+5. The items of all blocks count towards the item limit, and slots, brackets and
+   minus signs add up to the depth. Tests:
+   `tree::tests::slots_brackets_and_minus_signs_add_up_to_the_depth`,
+   `buffer::tests::the_items_of_every_slot_count_toward_the_limit`,
+   `buffer::tests::slots_nest_up_to_the_depth_limit`.
+6. The linear text of a formula is that of the table of cases, with brackets only
+   where they are needed, and it reads back as the same operations. Tests:
+   `linear_text::tests::the_shown_texts_of_the_table`,
+   `linear_text::tests::the_converted_texts_of_the_table_read_back`,
+   `linear_text::tests::a_template_gets_brackets_where_its_neighbours_would_run_into_it`,
+   `linear_text::tests::a_slot_whose_brackets_do_not_pair_gets_no_brackets_around_its_template`,
+   `linear_text::tests::a_name_before_brackets_and_a_word_in_them_read_differently`,
+   `linear_text::tests::holes_and_brackets_stand_where_what_they_are_about_is_written`,
+   `linear_text::tests::a_line_of_characters_is_its_own_text`;
+   `tests/templates.rs`: `a_part_of_a_formula_is_written_alone`.
+7. The parts of a linear text cover it and every item once, each position has its
+   place, and bytes lead back to items. Tests:
+   `linear_text::tests::the_parts_cover_the_text_and_every_item_once`,
+   `linear_text::tests::every_position_has_its_place_in_the_text`,
+   `linear_text::tests::bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them`,
+   `linear_text::tests::an_empty_range_stands_for_the_position_at_its_byte`.
+8. A complete text is read into templates with the same operations, and a text
+   that is not complete is not. Tests:
+   `linear_text::tests::a_text_is_read_into_templates_as_the_table_says`,
+   `linear_text::tests::the_brackets_and_the_spaces_around_a_slot_are_dropped`,
+   `buffer::tests::text_that_is_not_complete_is_not_read_into_templates`.
+9. Requirements 6 and 8 hold for every formula of a bounded size: the 2,906
+   formulas of `x`, `2`, a minus sign and the five operations that nest up to
+   three deep, of which 2,120 have a template. Each is read into templates,
+   written in all three writings and read back as the same formula. Test:
+   `tests/templates.rs`:
+   `small_formulas_keep_their_operations_in_templates_and_in_linear_text`.
+10. What shows or copies a formula uses its linear text and leaves no template
+    out. Tests: `framework/math-controls/tests/accessibility.rs`:
+    `a_template_is_written_as_the_characters_that_it_stands_for`;
+    `desktop/calc/src/app/clipboard_tests.rs`:
+    `a_line_with_templates_is_copied_as_its_characters`,
+    `a_selection_with_templates_is_copied_as_its_characters`,
+    `a_history_entry_with_templates_is_shown_and_copied_as_its_characters`;
+    `desktop/kosmo/src/output.rs`:
+    `a_line_with_templates_is_written_as_characters`.

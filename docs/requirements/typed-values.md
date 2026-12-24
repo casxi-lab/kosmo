@@ -56,14 +56,15 @@ requirements rest on.
      history entries carry the source version at which they were taken.
    - Size bound: a line holds at most 4,096 items from a character set of 77
      ASCII characters, each of which is one item and one byte; one insertion
-     holds at most 4,096 bytes; the parse depth is at most 64. The first
-     release has no templates, so the block nesting depth is always 1. The
-     [limits of one-line editing](../features/math/one-line-editing.md#limits)
-     list them.
+     holds at most 4,096 bytes; the parse depth is at most 64. A template is
+     one item, and the items of its slots count too; each slot adds one to the
+     parse depth. The limits of
+     [one-line](../features/math/one-line-editing.md#limits) and of
+     [two-dimensional](../features/math/two-dimensional-editing.md#limits)
+     editing list them.
    - Unknown types: the kinds of items and of templates only grow and never
-     change; their enums are `#[non_exhaustive]`. Conversion writes an item
-     that is not a character as U+FFFD, which kalyx rejects; the first
-     release cannot build such an item, so no test covers it. Saved content
+     change; their enums are `#[non_exhaustive]`. Every kind of template has
+     a linear form, so conversion writes each of them. Saved content
      of a kind that kosmo does not know is handled as requirement 7 states.
    - Now: the structure is in memory only and is not serialized. For kalyx, a
      snapshot is converted into linear text, as

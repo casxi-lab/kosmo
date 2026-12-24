@@ -46,14 +46,17 @@ pub fn line(text: &str) -> Checked<EditBuffer> {
     Ok(buffer)
 }
 
-/// The characters of `items`. No template can exist yet; one would show as
-/// U+FFFD, which no line can hold.
+/// The characters of `items`, none of which is a template.
+#[allow(
+    clippy::panic,
+    reason = "a template where a test expects a character fails the test"
+)]
 pub fn text(items: &[Item]) -> String {
     items
         .iter()
         .map(|item| match item {
             Item::Char(c) => *c,
-            _ => char::REPLACEMENT_CHARACTER,
+            other => panic!("{other:?} is no character"),
         })
         .collect()
 }

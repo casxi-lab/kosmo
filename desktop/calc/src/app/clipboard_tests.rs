@@ -24,6 +24,7 @@ use crate::{
     CalcAuxSurfaces, ClipboardOfferSource, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
     main_surface, resources, run_to_idle, step_aux_surfaces,
 };
+use kosmo_sdk::kosmo_math_model::Snapshot;
 
 struct StillClock;
 
@@ -1155,4 +1156,80 @@ fn clipboard_same_round_trailing_keys_abort_stale_cut_and_paste() {
         "abczq"
     );
     h.close_palette();
+}
+
+/// Inserts the line that `text` is with its divisions and powers as
+/// templates.
+fn insert_templates(h: &mut CalcHarness, text: &str) {
+    let line = Snapshot::read_templates(text, Start::Input)
+        .unwrap()
+        .unwrap();
+    let pad = &mut h.shell.app_mut().pad;
+    pad.insert_fragment_at(&line, line.line(), MonoTime::ZERO)
+        .unwrap();
+}
+
+/// The text of the clipboard.
+fn copied(h: &mut CalcHarness) -> String {
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), None);
+    let data = h.platform.get_clipboard(h.main, MIME_TEXT_PLAIN);
+    String::from_utf8(data.unwrap().unwrap().bytes).unwrap()
+}
+
+#[test]
+fn a_line_with_templates_is_copied_as_its_characters() {
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().pad.insert_text("2*").unwrap();
+    insert_templates(&mut h, "(x+1)/3");
+    assert_eq!(h.shell.app().input().value(), "2*((x+1)/3)");
+    assert_eq!(copied(&mut h), "2*((x+1)/3)");
+}
+
+#[test]
+fn a_selection_with_templates_is_copied_as_its_characters() {
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().pad.insert_text("2*").unwrap();
+    insert_templates(&mut h, "(x+1)/3");
+    h.shell.app_mut().pad.extend_left();
+    assert_eq!(copied(&mut h), "(x+1)/3");
+    h.shell.app_mut().pad.extend_left();
+    assert_eq!(copied(&mut h), "*((x+1)/3)");
+}
+
+#[test]
+fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
+    let mut h = CalcHarness::new();
+    insert_templates(&mut h, "(x+1)/3");
+    h.shell
+        .port_mut()
+        .layer_mut()
+        .controllable()
+        .plan(0, Plan::new().gate(Gate::Finished, Release::OnCancel));
+    let time = h.platform.advance_ns(10_000_000);
+    let stamp = h.current_stamp();
+    h.platform.inject(PlatformEvent::Key {
+        surface: h.main,
+        stamp,
+        event: KeyEvent {
+            usage: HidUsage::new(0x07, 0x28),
+            meaning: KeyMeaning::Named(NamedKey::EXECUTE),
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time,
+            synthetic: false,
+        },
+    });
+    h.step_once();
+    h.step_once();
+    let app = h.shell.app();
+    let id = app.scratchpad().latest().expect("job accepted");
+    // The job has no result yet, so its input is copied.
+    let (text, _) = app.history_entry_copy_payload(id).unwrap();
+    assert_eq!(text, "(x+1)/3");
+    let entries = shown_entries(app.scratchpad().history());
+    let [(_, shown)] = entries.as_slice() else {
+        panic!("{entries:?}");
+    };
+    assert!(shown.contains(" (x+1)/3 => "), "{shown}");
 }
