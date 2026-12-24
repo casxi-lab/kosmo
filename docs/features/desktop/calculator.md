@@ -238,8 +238,8 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   entries immutable; Execute does not wait for a running job, so several jobs
   can run at once.
 - Cancel cancels the latest accepted submission, every job of its group, while
-  one has not ended, and does nothing otherwise. The job ends cancelled and
-  shows no result.
+  one has not ended, and does nothing otherwise. A job that is cancelled shows
+  no result.
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
 

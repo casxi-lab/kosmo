@@ -363,7 +363,7 @@ impl fmt::Display for NotAccepted {
             }
             NotAccepted::NotAfterLatest { id, latest } => write!(
                 f,
-                "{id} does not come after the latest accepted submission, {latest}"
+                "{id} is not a new submission; the latest accepted one is {latest}"
             ),
         }
     }

@@ -2673,8 +2673,8 @@ impl<A: App, S> Context<'_, A, S> {
   built on it, `kosmo-math-controls` included, do not depend on them even
   indirectly. In the first release the application's assembly, in
   `kosmo-calc` and never in `kosmo-ui` or a control crate, implements the
-  execution port on the job layer with `submit`, `cancel` and `poll`; it never
-  calls `wait`. The execution port is not part of the platform interface.
+  execution port on the job layer with `submit_group`, `cancel` and `poll`; it
+  never calls `wait`. The execution port is not part of the platform interface.
 - The result slot, provisionally `ResultSlot`, is in `kosmo-ui` and generic
   over the result value and the submission identity. It holds at most one
   result with its three versions and its submission identity. Each region has

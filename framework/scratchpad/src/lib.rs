@@ -96,7 +96,7 @@ mod scratchpad;
 #[cfg(test)]
 mod test_jobs;
 
-pub use group::{GroupId, GroupRequest, Prepared, Role, Submitted};
+pub use group::{GroupId, GroupRequest, Prepared, Submitted};
 pub use history::{
     Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
 };
@@ -110,7 +110,7 @@ pub use scratchpad::Scratchpad;
 /// There is no separate bound on the bytes of the history, because each
 /// entry is bounded already: its input and each of its operands hold at most
 /// 4,096 items, its variable at most [`MAX_VARIABLE_BYTES`] bytes, and the
-/// output line of its result at most the larger of 65,536 bytes and the
+/// output line of each result at most the larger of 65,536 bytes and the
 /// `max_output_bytes` of its job's limits, which is 65,536 by default. How
 /// many operands there are is up to whoever submits.
 pub const MAX_HISTORY_ENTRIES: usize = 32;

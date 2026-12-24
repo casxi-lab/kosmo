@@ -501,12 +501,12 @@ impl<A: App> Out<A> {
         self.time
     }
 
-    /// Submits a job with `request`.
+    /// Submits `request`, of one job or of several together.
     pub fn submit(&mut self, request: RequestOf<A>) {
         self.effects.push(Effect::Submit(request));
     }
 
-    /// Cancels the job of `submission`, the identity of its acceptance.
+    /// Cancels every job of `submission`, the identity of its acceptance.
     pub fn cancel(&mut self, submission: SubmissionOf<A>) {
         self.effects.push(Effect::Cancel(submission));
     }
@@ -656,12 +656,12 @@ impl<A: App, S> Context<'_, A, S> {
         self.messages.push(Message::Own(message));
     }
 
-    /// Submits a job with `request`.
+    /// Submits `request`, of one job or of several together.
     pub fn submit(&mut self, request: RequestOf<A>) {
         self.out.submit(request);
     }
 
-    /// Cancels the job of `submission`.
+    /// Cancels every job of `submission`.
     pub fn cancel(&mut self, submission: SubmissionOf<A>) {
         self.out.cancel(submission);
     }

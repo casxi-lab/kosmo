@@ -42,8 +42,8 @@ impl fmt::Display for GroupId {
 }
 
 /// What a job of a group computes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Role {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
     /// The exact result. Every group has one such job.
     Exact,
     /// An approximation. A pair has one such job beside the exact one.
@@ -165,7 +165,10 @@ impl Prepared {
     /// exact one and the limits [`Limits::APPROXIMATE`].
     ///
     /// Whether the line can be approximated directly, and what the request
-    /// then is, is up to the caller.
+    /// then is, is up to the caller. The text of the request and its operands
+    /// have to be those of the exact job, because its result is read against
+    /// the operation and the lines of the entry: a position in an error is one
+    /// in the submitted line.
     #[must_use]
     pub fn with_approximate(mut self, approximate: Request) -> Prepared {
         let exact = &self.group.exact;
@@ -229,6 +232,8 @@ mod tests {
         assert_eq!(pair[0].versions(), exact.versions());
         assert_eq!(pair[0].time_limit(), Some(7));
         assert_eq!(pair[1], exact);
+        assert_eq!(prepared.group.versions(), exact.versions());
+        assert_ne!(exact.versions(), Versions::default());
         assert_eq!(format!("{:?}", prepared.group), format!("{pair:?}"));
 
         let submitted = prepared.group.submit(&mut jobs.layer)?;

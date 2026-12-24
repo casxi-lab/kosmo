@@ -588,9 +588,9 @@ impl Scratchpad {
     /// it.
     ///
     /// The Scratchpad keeps no current result: whoever shows one writes what
-    /// the entry then shows into its result slot, by a delivery of the slot
-    /// when the judgement is current and by a replacement otherwise, so that
-    /// a slot that holds the entry follows it.
+    /// the entry then shows into its result slot, once the entry has something
+    /// to show, by a delivery of the slot when the judgement is current and by
+    /// a replacement otherwise, so that a slot that holds the entry follows it.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::deliver` of

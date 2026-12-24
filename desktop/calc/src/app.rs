@@ -518,12 +518,12 @@ impl ActiveDialog {
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
 ///   holes. The cursor goes to the first hole of an incomplete line;
-/// - the receipt of a submission hands the job's identity, or the refusal,
-///   to the Scratchpad, which adds an entry for an accepted one;
-/// - Cancel cancels the latest accepted submission while its job has not
+/// - the receipt of a submission hands the identity of its group, or the
+///   refusal, to the Scratchpad, which adds an entry for an accepted one;
+/// - Cancel cancels the latest accepted submission while a job of it has not
 ///   ended, and does nothing otherwise;
 /// - a job report goes to the Scratchpad, which writes the outcome into the
-///   entry of its job, and the result of the outcome goes to the result
+///   entry of its group, and the result of the outcome goes to the result
 ///   slot, judged against the Scratchpad's versions and latest submission,
 ///   so that only a current result replaces the one that the result view
 ///   shows. A job without a result, such as a cancelled one, goes only to

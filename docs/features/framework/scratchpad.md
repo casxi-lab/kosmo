@@ -535,7 +535,10 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `scratchpad::tests::a_pair_that_arrives_after_a_version_changed_goes_into_its_entry_only`.
 17. In no order in which up to three pairs are submitted, end, are cancelled and
     are evicted, with edits between them, does an older submission take the
-    place of a newer one in the result slot; after every event the entries, the
+    place of a newer one in the result slot. After every event the entries, the
     slot, its mark as stale and the discard count are those of a reference
-    model. Test: `tests/group_orders.rs`:
+    model. The test runs every order within the bounds of its four parts, 46,220
+    in all: one pair and two pairs, each with up to one edit and two
+    cancellations, and three pairs with either up to one edit or up to one
+    cancellation. Test: `tests/group_orders.rs`:
     `no_order_of_pairs_lets_an_older_result_cover_a_newer_one`.
