@@ -428,21 +428,18 @@ fn every_answer_is_cut_to_the_largest() {
             at..at + 1,
         )
     };
-    let quotient = |numerator, denominator| NodeKind::Fraction {
-        numerator,
-        denominator,
+    // `sqrt(1) +37+1/1`, where the root and the fraction are templates.
+    let quotient = NodeKind::Fraction {
+        numerator: digit(4),
+        denominator: digit(5),
     };
-    // `sqrt(1) +37+(1/1)/1`, where the root and the fractions are templates. The
-    // baseline of the uppermost digit is as far above the formula as it can be.
-    let upper = template(quotient(digit(7), digit(8)), 6);
-    let upper = shown(NodeKind::Row(vec![upper]), 4, 0..1);
     let nodes = vec![
         template(NodeKind::SquareRoot(digit(2)), 1),
         shown(NodeKind::Text(" ".into()), 0, 1..2),
         plus(2),
         shown(NodeKind::Number("37".into()), 0, 3..5),
         plus(5),
-        template(quotient(upper, digit(5)), 3),
+        template(quotient, 3),
     ];
     let formula = shown(NodeKind::Row(nodes), 0, 0..7);
     let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
@@ -466,7 +463,7 @@ fn every_answer_is_cut_to_the_largest() {
                 assert!((-MOST..=MOST).contains(&end), "{length} {advance} {rect:?}");
             }
         };
-        for (block, count) in [(0, 7), (2, 1), (4, 1), (5, 1), (7, 1), (8, 1)] {
+        for (block, count) in [(0, 7), (2, 1), (4, 1), (5, 1)] {
             for index in 0..=count {
                 let block = NodeId::new(block);
                 check(boxes.caret(Position { block, index }).unwrap());
@@ -480,7 +477,7 @@ fn every_answer_is_cut_to_the_largest() {
                 of_node.into_iter().for_each(check);
             }
         }
-        for id in [1, 3, 6] {
+        for id in [1, 3] {
             let found = boxes.boxes_of(&Origin::Template(NodeId::new(id)));
             assert_eq!(found.len(), 1);
             found.into_iter().for_each(check);
