@@ -923,9 +923,8 @@ crates of the framework, has no external dependency, is marked `deterministic`,
 and computes in 26.6 fixed point. It does not know fonts, and `kosmo-text` does
 not know formulas; `kosmo-math-controls` connects the two.
 
-So far the engine sets the tokens, `Row`, also with brackets and bars that
-grow, `Fraction`, the two roots, the three scripts and `Hole`, and draws every
-other node as a line of its linear text. Planned are tables, the questions
+The engine sets every kind of node; a kind that is added later is drawn as a
+line of its linear text until the engine sets it. Planned are the questions
 about cursor positions, the reuse of an earlier result, and the metrics of the
 bundled math font. The [layout interface](#layout-interface) below shows the
 whole.
@@ -1088,13 +1087,26 @@ side. A missing operator is a bar of the same height and as thick as
 `fractionRuleThickness`, with 1/9 em on each side, and a missing right bracket
 is the bracket itself; both are drawn in the ink `Secondary`.
 
+**Badges, ellipses and error marks.** A badge is upright text in the ink
+`Secondary`, half an em after the item before it, and that space stays in
+scripts. An ellipsis is ⋯ in the same ink, without the number of parts that it
+stands for. An error mark draws everything in it in the ink `Error`, but for
+the frame of a hole, which the control strokes, and a line below it: as wide as
+the box of the mark, as thick as `fractionRuleThickness`, and its own thickness
+below the ink, or below the baseline where no ink goes deeper. The line is not
+in the box of the mark, so a mark moves nothing, but it is in the size of the
+formula.
+
 **Piecewise tables.** The left column holds the values and the right one the
-conditions, both flush left; the last condition reads `otherwise`. The columns
-are 1 em apart and the `{` stands fx(3, $s$, 18) before the table. The distance
-of two baselines is the descent of the upper row plus 1 ex plus the ascent of
-the lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the
-font's `OS/2` table. The table is centered on the axis and has no right
-delimiter. A condition list uses the same distance and no delimiter at all.
+conditions, both flush left; the last condition reads `otherwise`. A column is
+as wide as its widest cell with the lean of its last glyph. The columns are 1
+em apart and the `{` stands fx(3, $s$, 18) before the table. The distance of
+two baselines is the descent of the upper row plus 1 ex plus the ascent of the
+lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the font's
+`OS/2` table; both are those of the ink, and 0 in a row without ink. The table
+is centered on the axis, by a whole number of pixels, and has no right
+delimiter. A condition list is a table with one column and no delimiter at all,
+and its baseline is that of its first row.
 
 ### Scripts, delimiters and roots
 
@@ -1318,14 +1330,14 @@ pub trait MathMetrics {
   that needs more than 65,536 glyphs, and for one that is deeper than 64, as a
   result of kalyx may be. In the depth of a node, each fraction, root and
   script around it counts one, but a script does not count for its base. So
-  does each pair of brackets or bars around it, but for presentation brackets,
-  and each prefix − or ¬ whose operand it belongs to. The operand ends where
-  the editing structure ends it, at the next sign between two operands but a
-  typed `^`, and at a missing operator. A pair of brackets is one operand with
-  all that is in it, and so is a function with its brackets; a left bracket
-  without a partner holds nothing together. The parts of an assembled sign are
-  glyphs too. Such a tree is drawn as one line of the linear text, cut at the
-  width.
+  does each piecewise table and each pair of brackets or bars around it, but for
+  presentation brackets, and each prefix − or ¬ whose operand it belongs to.
+  The operand ends where the editing structure ends it, at the next sign
+  between two operands but a typed `^`, and at a missing operator. A pair of
+  brackets is one operand with all that is in it, and so is a function with its
+  brackets; a left bracket without a partner holds nothing together. The parts
+  of an assembled sign are glyphs too. Such a tree is drawn as one line of the
+  linear text, cut at the width.
 
 ## Completion and cancellation
 

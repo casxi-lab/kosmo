@@ -104,6 +104,11 @@ fn row_edge_spacing() {
     let boxes = set(row(vec![name("x"), infix(Symbol::Comma)]));
     assert_eq!(boxes.size().width(), Fx::from_units(570 + 240));
 
+    // The cell of a table is such a place too.
+    let first = row(vec![infix(Symbol::Equal), number("3"), infix(Symbol::Plus)]);
+    let boxes = set(table(2, vec![first, number("1")]));
+    assert_eq!(lefts(&boxes), [0, 878, 1660, 2260 + 1000]);
+
     // Nor is there any after a left bracket and before a right one.
     let boxes = set(row(vec![
         sign(Operator::prefix(Symbol::LeftBracket)),
@@ -227,6 +232,28 @@ fn math_style() {
     let cramped = fraction(one(), row(vec![one()]));
     assert_eq!(styles(&set(cramped))[2..], ["0 compact cramped"; 2]);
 
+    // The cells of a table and the conditions of a list are compact, and
+    // cramped where the table is.
+    let list = node(NodeKind::ConditionList(vec![one()]));
+    let styles_in = |inside| styles(&set(fraction(one(), row(vec![inside]))));
+    assert_eq!(styles(&set(list.clone())), ["0 display", "0 compact"]);
+    assert_eq!(styles_in(list)[3..], ["0 compact cramped"; 2]);
+    let value = cases(vec![half(), text("a")]);
+    assert_eq!(
+        styles(&set(value)),
+        [
+            "0 display",
+            "0 display",
+            "0 display",
+            "0 compact",
+            "1 compact",
+            "1 compact cramped",
+            "0 compact",
+        ]
+    );
+    // An error mark keeps the style of what it stands in.
+    assert_eq!(styles(&set(mark(half())))[1..3], ["0 display", "0 compact"]);
+
     // The sizes are parts of the root size, not of each other.
     let units = |sizes: MathSizes| [0, 1, 2, 3].map(|level| sizes.at(level).units());
     let scaled = |root| MathSizes::scaled(Fx::from_units(root), &Font::default());
@@ -255,6 +282,12 @@ fn superscript_shift() {
     assert_eq!(rise(power(ends_in_a_name, name("x")), 6), 384);
     let after_a_box = power(row(vec![half(), text(" ")]), name("x"));
     assert_eq!(rise(after_a_box, 6), 1216);
+    // So does a table, whose top is 1140: 1140 - 230 = 910.
+    let value = cases(vec![name("x"), text("a"), number("1"), text("b")]);
+    assert_eq!(rise(power(value.clone(), number("2")), 8), 960);
+    // An error mark changes nothing about that.
+    let marked = power(mark(value), number("2"));
+    assert_eq!(rise(marked, 9), 960);
     // Something with a superscript is a box: its top is 881, and it drops
     // by 230 to 651. A high name alone is none: 720 - 230 is above 384.
     let raised = power(power(name("x"), number("2")), number("3"));

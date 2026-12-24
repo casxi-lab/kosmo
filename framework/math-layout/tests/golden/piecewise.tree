@@ -1,0 +1,35 @@
+math-boxes 1
+size 7673 2304 baseline 1280
+0 parent - kind Row origin items 0 0 19 level 0 display at 0 1280 width 7673 ink 1229 768
+1 parent 0 kind Operator origin - level 0 display at 0 1280 width 492 ink 1207 640
+2 parent 0 kind Table origin - level 0 display at 663 1280 width 7010 ink 1229 768
+3 parent 2 kind Identifier origin items 0 14 15 level 0 compact at 663 768 width 553 ink 512 0
+4 parent 2 kind Row origin items 0 10 13 level 0 compact at 2885 768 width 2339 ink 717 0
+5 parent 4 kind Identifier origin items 0 10 11 level 0 compact at 2885 768 width 553 ink 512 0
+6 parent 4 kind Operator origin items 0 11 12 level 0 compact at 3753 768 width 614 ink 492 -20
+7 parent 4 kind Number origin items 0 12 13 level 0 compact at 4651 768 width 573 ink 717 0
+8 parent 2 kind Row origin items 0 16 18 level 0 compact at 663 2048 width 1167 ink 512 0
+9 parent 8 kind Operator origin items 0 16 17 level 0 compact at 663 2048 width 614 ink 287 -225
+10 parent 8 kind Identifier origin items 0 17 18 level 0 compact at 1277 2048 width 553 ink 512 0
+11 parent 2 kind Text origin - level 0 compact at 2885 2048 width 4788 ink 737 0
+assembly size 1024 text
+piece 0:322 at 0 1920 from 1446 to 1920
+piece 0:323 at 0 1484 from 1317 to 1446
+piece 0:324 at 0 1406 from 676 to 1317
+piece 0:325 at 0 714 from 547 to 676
+piece 0:326 at 0 534 from 73 to 547
+glyph 0:223 size 1024 at 663 768 text
+glyph 0:223 size 1024 at 2885 768 text
+glyph 0:16 size 1024 at 3753 768 text
+glyph 0:50 size 1024 at 4651 768 text
+glyph 0:5 size 1024 at 663 2048 text
+glyph 0:223 size 1024 at 1277 2048 text
+glyph 0:114 size 1024 at 2885 2048 text
+glyph 0:119 size 1024 at 3417 2048 text
+glyph 0:107 size 1024 at 3949 2048 text
+glyph 0:104 size 1024 at 4481 2048 text
+glyph 0:117 size 1024 at 5013 2048 text
+glyph 0:122 size 1024 at 5545 2048 text
+glyph 0:108 size 1024 at 6077 2048 text
+glyph 0:118 size 1024 at 6609 2048 text
+glyph 0:104 size 1024 at 7141 2048 text

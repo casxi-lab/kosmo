@@ -9,7 +9,9 @@
 
 use core::ops::Range;
 
-use kosmo_math_model::presentation::{Identifier, Node, NodeKind, Notation, Operator, Symbol};
+use kosmo_math_model::presentation::{
+    Elided, Ellipsis, Identifier, Node, NodeKind, Notation, Operator, Symbol, Table,
+};
 use kosmo_math_model::{Fragment, HoleKind, NodeId, Origin};
 
 /// A formula of a golden.
@@ -27,7 +29,7 @@ const fn formula(name: &'static str, line: &'static str, tree: fn() -> Node) -> 
 }
 
 /// Every formula, in the order of the goldens.
-pub const FORMULAS: [Formula; 34] = [
+pub const FORMULAS: [Formula; 44] = [
     formula("sum", "a + b - c", sum),
     formula("product", "2*x*y", product),
     formula("scientific", "1.5*10^4", scientific),
@@ -70,6 +72,28 @@ pub const FORMULAS: [Formula; 34] = [
     ),
     formula("nested-roots", "sqrt(1 + sqrt(1 + sqrt(x)))", nested_roots),
     formula("cube-root", "rootn(x + 1, 3)", cube_root),
+    formula("piecewise", "piecewise(x > 0, x, -x)", piecewise),
+    formula("piecewise-holes", "piecewise(□, x^2, □)", piecewise_holes),
+    formula(
+        "piecewise-tall",
+        "piecewise(x > 0, 1/(1 + 1/x), 0)",
+        piecewise_tall,
+    ),
+    formula("one-condition", "x != 0", one_condition),
+    formula(
+        "three-conditions",
+        "and(x > 0, y != 0, x^2 <= 2)",
+        three_conditions,
+    ),
+    formula(
+        "connectives",
+        "and(or(a == 0, b == 0), not(c == 0))",
+        connectives,
+    ),
+    formula("elided-sum", "x + ... (37 terms) + 1", elided_sum),
+    formula("elided-digits", "31415... (90 digits)2653", elided_digits),
+    formula("stale-badge", "1/2[stale]", stale_badge),
+    formula("marked-denominator", "x/(y - 1)", marked_denominator),
 ];
 
 /// The node of `kind` that shows `origin`. The formulas are far from as deep
@@ -138,6 +162,34 @@ pub fn root_of(radicand: Node, degree: Node, origin: Origin) -> Node {
 
 pub fn hole(kind: HoleKind, origin: Origin) -> Node {
     node(NodeKind::Hole(kind), origin)
+}
+
+pub fn ellipsis(count: usize, what: Elided, origin: Origin) -> Node {
+    node(NodeKind::Ellipsis(Ellipsis::new(count, what)), origin)
+}
+
+/// The value `value` where `condition` holds and `other` everywhere else.
+pub fn cases(value: Node, condition: Node, other: Node, origin: Origin) -> Node {
+    let word = node(NodeKind::Text("otherwise".into()), Origin::Frame);
+    let table = match Table::new(2, vec![value, condition, other, word]) {
+        Some(table) => node(NodeKind::Table(table), Origin::Frame),
+        None => unreachable!("four cells fill two rows"),
+    };
+    let brace = Operator::opening(Symbol::LeftBrace);
+    row(
+        vec![node(NodeKind::Operator(brace), Origin::Frame), table],
+        origin,
+    )
+}
+
+/// The relation `symbol` between `left` and `right`, whose items the row has:
+/// the first of the line is `start`.
+fn relation(left: Node, symbol: Symbol, right: Node, origin: Origin) -> Node {
+    let sign = match (left.origin(), right.origin()) {
+        (Origin::Fragment(left), Origin::Fragment(right)) => at(left.end()..right.start()),
+        _ => Origin::Frame,
+    };
+    row(vec![left, infix(symbol, sign), right], origin)
 }
 
 /// `inside` in brackets that are the items `range` of the line. The brackets
@@ -568,4 +620,173 @@ fn cube_root() -> Node {
         number("1", at(8..9)),
     ];
     root_of(row(sum, at(6..9)), number("3", at(10..11)), at(0..12))
+}
+
+/// `piecewise(x>0,x,-x)`.
+fn piecewise() -> Node {
+    let positive = relation(
+        name("x", at(10..11)),
+        Symbol::Greater,
+        number("0", at(12..13)),
+        at(10..13),
+    );
+    let negated = vec![minus_sign(at(16..17)), name("x", at(17..18))];
+    cases(
+        name("x", at(14..15)),
+        positive,
+        row(negated, at(16..18)),
+        at(0..19),
+    )
+}
+
+/// The template 1 in the line, with an empty condition in its slot 2, the
+/// value in its slot 3 and an empty slot 4. The template 5 in the value has
+/// the slot 6.
+fn piecewise_holes() -> Node {
+    let square = power(
+        name("x", within(3, 0..1)),
+        number("2", within(6, 0..1)),
+        Origin::Template(NodeId::new(5)),
+    );
+    let table = cases(
+        row(vec![square], within(3, 0..2)),
+        hole(HoleKind::MissingOperand, within(2, 0..0)),
+        hole(HoleKind::MissingOperand, within(4, 0..0)),
+        Origin::Template(NodeId::new(1)),
+    );
+    row(vec![table], at(0..1))
+}
+
+/// `piecewise(x>0,1/(1+1/x),0)`.
+fn piecewise_tall() -> Node {
+    let positive = relation(
+        name("x", at(10..11)),
+        Symbol::Greater,
+        number("0", at(12..13)),
+        at(10..13),
+    );
+    let inner = fraction(number("1", at(19..20)), name("x", at(21..22)), at(19..22));
+    let below = vec![
+        number("1", at(17..18)),
+        infix(Symbol::Plus, at(18..19)),
+        inner,
+    ];
+    let tall = fraction(number("1", at(14..15)), row(below, at(16..23)), at(14..23));
+    cases(tall, positive, number("0", at(24..25)), at(0..26))
+}
+
+/// `x!=0`. The list has the items that its only condition has.
+fn one_condition() -> Node {
+    let only = relation(
+        name("x", at(0..1)),
+        Symbol::NotEqual,
+        number("0", at(3..4)),
+        Origin::Frame,
+    );
+    node(NodeKind::ConditionList(vec![only]), at(0..4))
+}
+
+/// `and(x>0,y!=0,x^2<=2)`.
+fn three_conditions() -> Node {
+    let positive = relation(
+        name("x", at(4..5)),
+        Symbol::Greater,
+        number("0", at(6..7)),
+        at(4..7),
+    );
+    let other = relation(
+        name("y", at(8..9)),
+        Symbol::NotEqual,
+        number("0", at(11..12)),
+        at(8..12),
+    );
+    let square = power(name("x", at(13..14)), number("2", at(15..16)), at(13..16));
+    let small = relation(
+        square,
+        Symbol::LessOrEqual,
+        number("2", at(18..19)),
+        at(13..19),
+    );
+    let conditions = vec![positive, other, small];
+    node(NodeKind::ConditionList(conditions), at(0..20))
+}
+
+/// `and(or(a==0,b==0),not(c==0))`. The brackets are added and have the items
+/// of what they enclose; ∧ and ∨ have the comma in their place, and ¬ the name
+/// `not`.
+fn connectives() -> Node {
+    let bracket = |operator| node(NodeKind::Operator(operator), Origin::Frame);
+    let added = |inside: Vec<Node>, origin| {
+        let mut nodes = vec![bracket(Operator::opening(Symbol::LeftBracket))];
+        nodes.extend(inside);
+        nodes.push(bracket(Operator::closing(Symbol::RightBracket)));
+        row(nodes, origin)
+    };
+    let zero = |variable, start: usize| {
+        relation(
+            name(variable, at(start..start + 1)),
+            Symbol::Equal,
+            number("0", at(start + 3..start + 4)),
+            at(start..start + 4),
+        )
+    };
+    let either = vec![zero("a", 7), infix(Symbol::Or, at(11..12)), zero("b", 12)];
+    let equal = vec![
+        name("c", at(22..23)),
+        infix(Symbol::Equal, at(23..25)),
+        number("0", at(25..26)),
+    ];
+    let denied = vec![
+        node(
+            NodeKind::Operator(Operator::prefix(Symbol::Not)),
+            at(18..21),
+        ),
+        added(equal, at(22..26)),
+    ];
+    let nodes = vec![
+        added(vec![row(either, Origin::Frame)], at(4..17)),
+        infix(Symbol::And, at(17..18)),
+        row(denied, at(18..27)),
+    ];
+    row(nodes, at(0..28))
+}
+
+/// A sum of 39 terms, of which the first and the last are shown.
+fn elided_sum() -> Node {
+    let nodes = vec![
+        name("x", at(0..1)),
+        infix(Symbol::Plus, at(1..2)),
+        ellipsis(37, Elided::Terms, at(2..150)),
+        infix(Symbol::Plus, at(150..151)),
+        number("1", at(151..152)),
+    ];
+    row(nodes, at(0..152))
+}
+
+/// A number of 99 digits, of which the ends are shown.
+fn elided_digits() -> Node {
+    let nodes = vec![
+        number("31415", at(0..5)),
+        ellipsis(90, Elided::Digits, at(5..95)),
+        number("2653", at(95..99)),
+    ];
+    row(nodes, at(0..99))
+}
+
+/// `1/2` and a note beside it, which is no part of the line.
+fn stale_badge() -> Node {
+    let half = fraction(number("1", at(0..1)), number("2", at(2..3)), at(0..3));
+    let note = node(NodeKind::Badge("stale".into()), Origin::Frame);
+    row(vec![half, note], Origin::Frame)
+}
+
+/// `x/(y-1)` with an error in the denominator.
+fn marked_denominator() -> Node {
+    let difference = vec![
+        name("y", at(3..4)),
+        infix(Symbol::Minus, at(4..5)),
+        number("1", at(5..6)),
+    ];
+    let marked = NodeKind::ErrorMark(row(difference, at(2..7)));
+    fraction(name("x", at(0..1)), node(marked, Origin::Frame), at(0..7))
 }

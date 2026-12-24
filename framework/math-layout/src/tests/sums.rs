@@ -2,7 +2,6 @@
 //! hand.
 
 use kosmo_math_model::HoleKind;
-use kosmo_math_model::presentation::Table;
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
@@ -416,8 +415,7 @@ fn a_pair_of_brackets_is_one_item_with_its_own_box() {
     // A brace and the table after it are one item as well, so the brace does
     // not grow with what stands beside them.
     let brace = sign(Operator::opening(Symbol::LeftBrace));
-    let table = Table::new(1, vec![number("1")]).unwrap();
-    let value = row(vec![brace, node(NodeKind::Table(table))]);
+    let value = row(vec![brace, table(1, vec![number("1")])]);
     let boxes = set(row(vec![half(), infix(Symbol::Plus), value]));
     assert!(assemblies(&boxes).is_empty());
 }
@@ -496,20 +494,6 @@ fn a_script_of_spaces_stands_on_its_own_baseline() {
     let exponent = place(&boxes, 2);
     assert_eq!((exponent.x, exponent.rise), (570, 384));
     assert_eq!((exponent.width, exponent.ink), (0, [0, 0]));
-}
-
-#[test]
-fn a_node_that_is_not_set_yet_is_drawn_as_its_line_of_text() {
-    let mark = node(NodeKind::ErrorMark(half()));
-    let boxes = set(row(vec![number("2"), infix(Symbol::Times), mark]));
-    let line = set(text("1/2"));
-    let glyph_ids = |boxes: &MathBoxes| {
-        let glyphs = glyphs(boxes).into_iter();
-        glyphs.map(|(id, ..)| id).collect::<Vec<u16>>()
-    };
-    assert_eq!(glyph_ids(&boxes)[2..], glyph_ids(&line));
-    // It has one box, and the nodes below it have none.
-    assert_eq!(boxes.text().lines().count(), 2 + 4 + 5);
 }
 
 #[test]

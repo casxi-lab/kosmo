@@ -1,5 +1,6 @@
 //! The limits on a tree, and lengths that are cut.
 
+use kosmo_math_model::presentation::{Elided, Ellipsis};
 use kosmo_math_model::{Fragment, HoleKind, NodeId};
 use kosmo_types::{Point, Rect, Size};
 
@@ -71,7 +72,7 @@ fn nested(levels: usize, inner: Node, wrap: fn(Node) -> Node) -> Node {
 #[test]
 fn a_formula_nests_at_most_64_deep() {
     let one = || number("1");
-    let wraps: [fn(Node) -> Node; 12] = [
+    let wraps: [fn(Node) -> Node; 14] = [
         |node| fraction(node, number("1")),
         |node| fraction(number("1"), node),
         |node| power(number("1"), node),
@@ -85,6 +86,12 @@ fn a_formula_nests_at_most_64_deep() {
         |node| root_of(number("1"), node),
         typed_brackets,
         |node| bars(vec![node]),
+        // A piecewise value counts for its cells, also with marks inside.
+        |node| cases(vec![node, text("a")]),
+        |node| {
+            let brace = sign(Operator::opening(Symbol::LeftBrace));
+            row(vec![mark(brace), mark(table(1, vec![number("1"), node]))])
+        },
     ];
     assert_eq!(MAX_DEPTH, 64);
     for wrap in wraps {
@@ -93,12 +100,16 @@ fn a_formula_nests_at_most_64_deep() {
     }
     // The base of a script is not deeper than the script, nor is a node of a
     // row deeper than the row, also between brackets without a source.
-    let level: [fn(Node) -> Node; 5] = [
+    let level: [fn(Node) -> Node; 8] = [
         |node| power(node, number("1")),
         |node| indexed(node, number("1")),
         |node| both(node, number("1"), number("1")),
         |node| row(vec![node]),
         |node| brackets(vec![node]),
+        // Nor is what kosmo adds a level, nor a table by itself.
+        mark,
+        |inside| node(NodeKind::ConditionList(vec![inside])),
+        |node| table(1, vec![node]),
     ];
     for wrap in level {
         assert_eq!(refusal(nested(200, one(), wrap)), None);
@@ -305,7 +316,11 @@ fn every_coordinate_is_cut_to_the_largest() {
         let missing = node(NodeKind::Hole(HoleKind::MissingOperator));
         let quotient = fraction(sum, fraction(number("12"), missing));
         let inside = brackets(vec![root_of(bars(vec![quotient]), name("n"))]);
-        both(power(inside, name("ab")), name("a"), name("b"))
+        let scripts = both(power(inside, name("ab")), name("a"), name("b"));
+        let dots = node(NodeKind::Ellipsis(Ellipsis::new(1, Elided::Terms)));
+        let marked = mark(row(vec![dots, node(NodeKind::Badge("a".into()))]));
+        let conditions = vec![scripts, marked];
+        cases(vec![node(NodeKind::ConditionList(conditions)), text("a")])
     };
     let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
     for (length, advance) in lengths

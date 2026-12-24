@@ -215,7 +215,8 @@ impl MathBoxes {
 
     /// The size of the formula. It holds the box of every node, the line below
     /// each marked error, and on each line one em of its size, three quarters
-    /// of it above the baseline. Ink may reach beyond it to the left and to the right.
+    /// of it above the baseline. Ink may reach beyond it to the left and to
+    /// the right.
     pub fn size(&self) -> Size {
         self.size
     }

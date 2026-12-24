@@ -8,11 +8,17 @@ mod support;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::thread;
 
+use kosmo_math_layout::{MAX_DEPTH, MathSizes, TooLarge, layout};
 use kosmo_math_model::Origin;
-use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
+use kosmo_math_model::presentation::{
+    MAX_LEVELS, Node, NodeKind, Operator, PresentationTree, Symbol,
+};
+use kosmo_types::Fx;
 use support::Checked;
-use support::formulas::FORMULAS;
+use support::font::Font;
+use support::formulas::{self, FORMULAS};
 use support::golden::{self, matches_golden};
 
 /// The rules that no unit test is named after: two about signs and accents
@@ -191,6 +197,56 @@ fn a_cube_root_of_a_sum_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn a_piecewise_value_matches_its_golden() -> Checked {
+    matches_golden("piecewise")
+}
+
+#[test]
+fn a_piecewise_value_with_empty_slots_matches_its_golden() -> Checked {
+    matches_golden("piecewise-holes")
+}
+
+#[test]
+fn a_piecewise_value_with_a_tall_cell_matches_its_golden() -> Checked {
+    matches_golden("piecewise-tall")
+}
+
+#[test]
+fn a_list_of_one_condition_matches_its_golden() -> Checked {
+    matches_golden("one-condition")
+}
+
+#[test]
+fn a_list_of_three_conditions_matches_its_golden() -> Checked {
+    matches_golden("three-conditions")
+}
+
+#[test]
+fn connectives_and_added_brackets_match_their_golden() -> Checked {
+    matches_golden("connectives")
+}
+
+#[test]
+fn a_sum_with_terms_left_out_matches_its_golden() -> Checked {
+    matches_golden("elided-sum")
+}
+
+#[test]
+fn a_number_with_digits_left_out_matches_its_golden() -> Checked {
+    matches_golden("elided-digits")
+}
+
+#[test]
+fn a_badge_after_a_fraction_matches_its_golden() -> Checked {
+    matches_golden("stale-badge")
+}
+
+#[test]
+fn an_error_mark_in_a_fraction_matches_its_golden() -> Checked {
+    matches_golden("marked-denominator")
+}
+
+#[test]
 #[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
 fn write_goldens() -> Checked {
     golden::write(golden::GOLDENS)
@@ -236,6 +292,53 @@ fn no_two_nodes_of_a_formula_show_the_same_but_a_row_and_its_only_node() {
             }
         }
     }
+}
+
+/// The square of a piecewise value with `inside` as its first value, which
+/// takes the most levels of a tree for one of an editing structure.
+fn squared_piecewise(inside: Node) -> Node {
+    let hidden = Origin::Frame;
+    let bracket = |sign| formulas::node(NodeKind::Operator(sign), hidden);
+    let digit = |digit| formulas::number(digit, hidden);
+    let value = formulas::cases(inside, digit("1"), digit("2"), hidden);
+    let base = vec![
+        bracket(Operator::opening(Symbol::LeftBracket)),
+        value,
+        bracket(Operator::closing(Symbol::RightBracket)),
+    ];
+    formulas::power(formulas::row(base, hidden), digit("3"), hidden)
+}
+
+/// How many boxes the formula has that `wrap` puts `levels` times around a
+/// digit, laid out in a thread with 256 KB of stack, an eighth of what a
+/// thread has by default. `None` when the thread fails.
+fn boxes_in_a_small_thread(
+    levels: usize,
+    wrap: fn(Node) -> Node,
+) -> Option<Result<usize, TooLarge>> {
+    let work = move || {
+        let digit = formulas::number("1", Origin::Frame);
+        let tree = PresentationTree::new((0..levels).fold(digit, |node, _| wrap(node)));
+        let mut font = Font::default();
+        let sizes = MathSizes::scaled(Fx::from_units(1024), &font);
+        let boxes = layout(&tree, sizes, &mut font)?;
+        Ok(boxes.text().matches(" parent ").count())
+    };
+    let small = thread::Builder::new().stack_size(256 * 1024);
+    small.spawn(work).ok()?.join().ok()
+}
+
+#[test]
+fn the_deepest_formula_needs_little_stack() {
+    // Eleven nodes for each piecewise value, and the digit in the innermost.
+    let deepest = boxes_in_a_small_thread(MAX_DEPTH, squared_piecewise);
+    assert_eq!(deepest, Some(Ok(11 * MAX_DEPTH + 1)));
+    let deeper = boxes_in_a_small_thread(MAX_DEPTH + 1, squared_piecewise);
+    assert_eq!(deeper, Some(Err(TooLarge::Depth)));
+    // A tree can have more levels when they count for nothing here.
+    let marked = |inside| formulas::node(NodeKind::ErrorMark(inside), Origin::Frame);
+    let levels = boxes_in_a_small_thread(MAX_LEVELS - 1, marked);
+    assert_eq!(levels, Some(Ok(MAX_LEVELS)));
 }
 
 #[test]
