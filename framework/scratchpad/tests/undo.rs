@@ -410,6 +410,9 @@ fn the_edits_of_the_line_are_undone_before_the_deletions() -> Checked {
     Ok(())
 }
 
+/// Something that the user does with a Scratchpad.
+type NewChange<'a> = &'a mut dyn FnMut(&mut Scratchpad) -> Checked;
+
 #[test]
 fn a_new_change_leaves_nothing_to_redo_on_either_level() -> Checked {
     let mut jobs = Jobs::new()?;
@@ -446,7 +449,7 @@ fn a_new_change_leaves_nothing_to_redo_on_either_level() -> Checked {
     assert_eq!((pad.next_redo(), pad.redo_len()), (redo, 1));
 
     let line = ones(3);
-    let new_changes: [(&str, &mut dyn FnMut(&mut Scratchpad) -> Checked); 4] = [
+    let new_changes: [(&str, NewChange); 4] = [
         ("an edit", &mut |pad| Ok(pad.insert_char('0')?)),
         ("a deletion", &mut |pad| {
             assert!(pad.delete_entry(ids[2]));
