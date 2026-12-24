@@ -1,4 +1,5 @@
-//! Every small formula as a line of text.
+//! Every small formula as a line of text, and as the keys that type it with
+//! fractions and superscripts.
 
 /// How tightly the parts of a row hold together, the loosest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,14 +43,26 @@ impl Typed {
 /// minus sign adds one to its operand and an operation one to the deeper of
 /// its two operands.
 pub fn typed_formulas(levels: usize) -> Vec<Typed> {
+    formulas(levels, false)
+}
+
+/// The same formulas, with the keys that type them in two dimensions as their
+/// lines, where `>` is the right arrow key. Each division becomes a fraction,
+/// which takes in the brackets of its numerator, and each power a superscript.
+/// Both are single operands, and no slot needs brackets.
+pub fn keys_of_formulas(levels: usize) -> Vec<Typed> {
+    formulas(levels, true)
+}
+
+fn formulas(levels: usize, with_templates: bool) -> Vec<Typed> {
     let leaf = |line: &str, means: &str| Typed {
         line: line.to_owned(),
         means: means.to_owned(),
         binds: Binds::One,
     };
-    let mut formulas = vec![leaf("1", "2"), leaf("x", "x")];
+    let mut all = vec![leaf("1", "2"), leaf("x", "x")];
     if levels == 1 {
-        return formulas;
+        return all;
     }
     // Each sign with how it binds and what its operands need. A minus sign
     // binds looser than `^` and tighter than `*`, and `^` groups to the right.
@@ -60,20 +73,35 @@ pub fn typed_formulas(levels: usize) -> Vec<Typed> {
         ("/", Binds::Product, Binds::Product, Binds::Negation),
         ("^", Binds::Power, Binds::One, Binds::Negation),
     ];
-    let operands = typed_formulas(levels - 1);
-    formulas.extend(operands.iter().map(|operand| Typed {
+    let operands = formulas(levels - 1, with_templates);
+    all.extend(operands.iter().map(|operand| Typed {
         line: format!("-{}", operand.beside(Binds::Negation)),
         means: format!("(neg {})", operand.means),
         binds: Binds::Negation,
     }));
     for (sign, binds, left_needs, right_needs) in signs {
-        formulas.extend(operands.iter().flat_map(|left| {
-            operands.iter().map(move |right| Typed {
-                line: left.beside(left_needs) + sign + &right.beside(right_needs),
-                means: format!("({sign} {} {})", left.means, right.means),
-                binds,
+        all.extend(operands.iter().flat_map(|left| {
+            operands.iter().map(move |right| {
+                let (line, binds) = match sign {
+                    "/" if with_templates => {
+                        (format!("({})/{}>", left.line, right.line), Binds::One)
+                    }
+                    "^" if with_templates => {
+                        let base = left.beside(Binds::One);
+                        (format!("{base}^{}>", right.line), Binds::One)
+                    }
+                    _ => (
+                        left.beside(left_needs) + sign + &right.beside(right_needs),
+                        binds,
+                    ),
+                };
+                Typed {
+                    line,
+                    means: format!("({sign} {} {})", left.means, right.means),
+                    binds,
+                }
             })
         }));
     }
-    formulas
+    all
 }

@@ -317,7 +317,8 @@ pub use tokens::{
 };
 pub use tree::{Key, Kind, MAX_DEPTH, MAX_WIDGETS, RebuildError, Tree, View, WidgetId};
 pub use undo::{
-    DEFAULT_UNDO_DEPTH, EditKind, UNDO_GROUP_WINDOW_NS, UndoEntry, UndoOutcome, UndoStack,
+    DEFAULT_UNDO_BYTES, DEFAULT_UNDO_DEPTH, EditKind, UNDO_GROUP_WINDOW_NS, UndoEntry, UndoOutcome,
+    UndoStack,
 };
 
 /// The longest that the event loop waits while jobs that it submitted have
