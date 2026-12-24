@@ -748,7 +748,7 @@ lists them, keeps them in its directory `tests/golden/`: one file for each
 golden, `<name>.px` for a pixel golden, which holds a drawn buffer as the
 [digests rule](docs/architecture.md#determinism-rules) encodes it, or
 `<name>.tree` for a layout tree golden, which holds a layout tree or the boxes
-of a formula as text, and `MANIFEST`, with one line `<digest> <name>` for each
+of a formula as text, and `MANIFEST`, with one line `<digest>  <name>` for each
 golden of either kind: the SHA-256 of the file in 64 lowercase hexadecimal
 digits, two spaces and the name, sorted by name. The goldens of `kosmo-render`
 hold a scene of each kind of command. Those of `kosmo-text` hold the strings
