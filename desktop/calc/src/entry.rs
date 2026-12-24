@@ -4,8 +4,9 @@
 use std::fmt::Write as _;
 
 use kosmo_sdk::kosmo_jobs::{StopReason, TerminalState};
+use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
-use kosmo_sdk::kosmo_math_model::{Place, Start, Writing, linear_text};
+use kosmo_sdk::kosmo_math_model::{Place, Writing, linear_text};
 use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 
 /// The most entries that the history list shows: the newest of the
@@ -47,8 +48,9 @@ pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(GroupId, String)> {
 /// condition and the assumptions of its result, cut to
 /// [`MAX_ENTRY_BYTES`] together, each escaped and separated by line feeds.
 fn text(entry: &Entry) -> String {
-    let input = linear_text(&entry.input().content(), Start::Input, Writing::Shown);
     let operation = entry.operation();
+    let start = input_start(operation);
+    let input = linear_text(&entry.input().content(), start, Writing::Shown);
     let operation = if operation.reads_variable() {
         format!("{} {}", operation.name(), entry.variable())
     } else {

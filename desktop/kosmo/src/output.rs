@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use kosmo_sdk::kosmo_jobs::{Operation, StopReason, TerminalState};
-use kosmo_sdk::kosmo_math_kalyx::NotConverted;
+use kosmo_sdk::kosmo_math_kalyx::{NotConverted, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::presentation::{CharacterGrid, Charset};
 use kosmo_sdk::kosmo_math_model::version::Versions;
@@ -259,18 +259,18 @@ fn typed(entry: &Entry) -> String {
     if entry.operation().reads_variable() {
         typed.push_str(&format!("{} ", entry.variable()));
     }
-    typed.push_str(&characters(entry.input()));
+    typed.push_str(&characters(entry.input(), input_start(entry.operation())));
     for (_, operand) in entry.lines().operands() {
         typed.push(';');
-        typed.push_str(&characters(operand));
+        typed.push_str(&characters(operand, Start::Input));
     }
     typed
 }
 
-/// The characters of a line, with its templates as the characters that they
-/// stand for.
-fn characters(line: &Snapshot) -> String {
-    linear_text(&line.content(), Start::Input, Writing::Copied).into_text()
+/// The characters of a line that is read from `start`, with its templates as
+/// the characters that they stand for.
+fn characters(line: &Snapshot, start: Start) -> String {
+    linear_text(&line.content(), start, Writing::Copied).into_text()
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ cmd.roots_x = Find Roots in x
 cmd.factor_x = Factor in x
 cmd.expand_x = Expand in x
 cmd.show_condition = Show Condition
+cmd.solve_inequality_x = Solve Inequality in x
 cmd.scroll_up = Scroll Up
 cmd.scroll_down = Scroll Down
 cmd.page_up = Page Up
