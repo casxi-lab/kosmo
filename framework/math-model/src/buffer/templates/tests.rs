@@ -184,7 +184,14 @@ fn a_fraction_takes_in_the_operand_before_the_cursor() {
         ("x^(2@", "x^({2|@}"),
         ("f(x, 2 @", "f(x, {2|@}"),
         ("(1+2)*(3@", "(1+2)*({3|@}"),
+        // An argument may miss a comparison or be followed by missing ones.
         ("rootn((x)@", "rootn({x|@}"),
+        ("derivative(x^2@", "derivative({x^2|@}"),
+        ("piecewise(2*x@", "piecewise(2*{x|@}"),
+        ("and(x > 1, y@", "and(x > 1, {y|@}"),
+        ("substitute(x, y@", "substitute(x, {y|@}"),
+        ("substitute(x, y = 2@", "substitute(x, y = {2|@}"),
+        ("f(g(x, 2), (x)@", "f(g(x, 2), {x|@}"),
         // Nothing is an operand here.
         ("x^@", "x^{@|}"),
         ("1- @", "1- {@|}"),

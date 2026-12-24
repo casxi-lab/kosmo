@@ -131,12 +131,14 @@ impl EditBuffer {
     fn operand_before_the_cursor(&self) -> Option<Operand> {
         let before = self.block().get(..self.cursor.index)?;
         let last = before.iter().rposition(|&item| item != Item::Char(' '))?;
-        let before = before.get(..=last)?;
-        let tree = tree_of(self.structure.content(), self.cursor.block, before);
+        // Read alone, an argument misses no comparison and no further argument.
+        let start = last_part(before);
+        let part = before.get(start..=last)?;
+        let tree = tree_of(self.structure.content(), self.cursor.block, part);
         let operand = tree.last_operand()?;
         let range = tree.range(operand)?.range();
         // A character that cannot be read stands behind the operand.
-        if range.end != before.len() {
+        if range.end != part.len() {
             return None;
         }
         let content = match (tree.kind(operand), tree.brackets(operand)) {
@@ -146,8 +148,8 @@ impl EditBuffer {
             _ => range.clone(),
         };
         Some(Operand {
-            covered: range.start..self.cursor.index,
-            content,
+            covered: start + range.start..self.cursor.index,
+            content: start + content.start..start + content.end,
         })
     }
 
@@ -329,6 +331,27 @@ fn is_base(content: &Content, block: NodeId, template: NodeId, selected: &Range<
 /// Whether `items` hold nothing but spaces.
 fn is_blank(items: &[Item]) -> bool {
     items.iter().all(|&item| item == Item::Char(' '))
+}
+
+/// Where the part starts that `items` end in: after the last bracket that is
+/// not closed, or after a comma behind that.
+fn last_part(items: &[Item]) -> usize {
+    let mut starts = vec![0];
+    for (index, item) in items.iter().enumerate() {
+        match *item {
+            Item::Char('(') => starts.push(index + 1),
+            Item::Char(')') if starts.len() > 1 => {
+                starts.pop();
+            }
+            Item::Char(',') => {
+                if let Some(start) = starts.last_mut() {
+                    *start = index + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    starts.last().copied().unwrap_or(0)
 }
 
 /// The first left bracket among `items` that is not closed there.
