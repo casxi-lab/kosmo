@@ -3,15 +3,23 @@
 
 use core::ops::Range;
 
-use kosmo_jobs::{Limits, Operation, SessionId, Submission, Terminal};
+use kosmo_jobs::{
+    Limits, MAX_LIVE_JOBS, Operation, SessionId, Submission, Terminal, TerminalState,
+};
 use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
 use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected, Snapshot, Start};
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
 
+use crate::back::{
+    Back, BackColumn, BackInput, BackState, Cause, NoValue, NotAsked, Running, Wanted,
+};
 use crate::group::{GroupId, GroupRequest, Members, Prepared};
-use crate::history::{Delivery, Destination, Entry, NotAccepted, NotPrepared, Pending};
+use crate::history::{
+    Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
+};
+use crate::open::{CancelTarget, OpenGroups};
 use crate::reuse::{NotReused, Part, read_result};
 use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
 
@@ -37,6 +45,15 @@ pub struct Scratchpad {
     context: ContextVersion,
     settings: SettingsVersion,
     latest: Option<Members>,
+    /// The number of the last job that was accepted, of a group or of a
+    /// back-computation, or 0.
+    last: u64,
+    /// The groups with a job that has not ended, also those whose entry has
+    /// gone.
+    open: OpenGroups,
+    back: Back,
+    /// The jobs that hold a place only until the backend has reported them.
+    unreported: usize,
     history: Vec<Entry>,
     /// The most entries of the history.
     capacity: usize,
@@ -51,6 +68,10 @@ impl Default for Scratchpad {
             context: ContextVersion::default(),
             settings: SettingsVersion::default(),
             latest: None,
+            last: 0,
+            open: OpenGroups::default(),
+            back: Back::default(),
+            unreported: 0,
             history: Vec::new(),
             capacity: MAX_HISTORY_ENTRIES,
             discarded: 0,
@@ -529,16 +550,19 @@ impl Scratchpad {
     /// evicted. The jobs of an evicted entry are not cancelled: their terminal
     /// states, when they are delivered, count toward the discard count.
     /// Accepting also commits and clears the current line's local undo/redo
-    /// stack, leaving submitted history entries immutable; it returns `id`.
+    /// stack, leaving submitted history entries immutable, and it drops the
+    /// back-computations, as
+    /// [`drop_back_computations`](Scratchpad::drop_back_computations) does;
+    /// it returns `id`.
     ///
     /// When the job layer refused the submission, nothing changes (including
     /// the local undo/redo stack), and the refusal comes back as
     /// [`NotAccepted::Refused`]. Nothing changes either for an identity that
-    /// does not come after the last job of the latest one, which another job
-    /// layer or a second answer would give, as
-    /// [`NotAccepted::NotAfterLatest`]: the job layer did accept those jobs,
-    /// and unless they are the jobs of an entry already, the caller cancels
-    /// them or takes their terminal states without delivering them here.
+    /// does not come after the last accepted job, which another job layer or
+    /// a second answer would give, as [`NotAccepted::NotAfterLatest`]: the job
+    /// layer did accept those jobs, and unless they are the jobs of an entry
+    /// already, the caller cancels them or takes their terminal states without
+    /// delivering them here.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::accept` of
@@ -551,22 +575,30 @@ impl Scratchpad {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::accept");
         let id = answer.map_err(NotAccepted::Refused)?;
-        if let Some(latest) = self.latest
-            && !latest.precedes(id)
-        {
-            let latest = latest.id;
-            return Err(NotAccepted::NotAfterLatest { id, latest });
-        }
+        self.is_new(id)?;
         let members = Members {
             id,
             pair: pending.pair,
         };
         self.latest = Some(members);
+        self.last = members.last();
+        self.open.accept(members);
+        self.drop_back_computations();
         self.history.push(Entry::new(members, pending));
         let evicted = self.history.len().saturating_sub(self.capacity);
         self.history.drain(..evicted);
         self.undo.commit();
         Ok(id)
+    }
+
+    /// Refuses an identity that does not come after the last accepted job.
+    fn is_new(&self, id: GroupId) -> Result<(), NotAccepted> {
+        match self.latest() {
+            Some(latest) if id.first().get() <= self.last => {
+                Err(NotAccepted::NotAfterLatest { id, latest })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Delivers the terminal state of a job, which the caller took from its
@@ -587,6 +619,13 @@ impl Scratchpad {
     /// toward the discard count. A column that has an outcome already keeps
     /// it.
     ///
+    /// The result of a back-computation goes into the entry that it was for.
+    /// A value takes the place of the whole column, also after a request to
+    /// cancel it, when the job ended first. Anything else leaves the column as
+    /// it is, and [`back_state`](Scratchpad::back_state) says why there was no
+    /// value. When it ends cancelled without a request of this Scratchpad,
+    /// somebody cancelled the whole session, and the queue is emptied too.
+    ///
     /// The Scratchpad keeps no current result: whoever shows one writes what
     /// the entry then shows into its result slot, by a delivery of the slot
     /// when the judgement is current and by a replacement otherwise, so that
@@ -599,6 +638,13 @@ impl Scratchpad {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::deliver");
         let job = terminal.id();
+        self.back.release();
+        if self.back.is_running(job)
+            && let Some(running) = self.back.finish()
+        {
+            return self.deliver_back(terminal, &running);
+        }
+        self.open.end(job);
         let found = self
             .history
             .iter_mut()
@@ -632,11 +678,308 @@ impl Scratchpad {
             entry,
         }
     }
+
+    /// Delivers the terminal state of the back-computation `running`.
+    fn deliver_back(&mut self, terminal: &Terminal, running: &Running) -> Delivery {
+        let versions = terminal.versions();
+        let outcome = Outcome::read(terminal, running.operation, &running.lines, versions);
+        let Wanted { group, column, .. } = running.wanted;
+        let asked = running.cancel;
+        if asked.is_none() && outcome.state() == TerminalState::Cancelled {
+            self.back.empty();
+        }
+        let entry = find_mut(&mut self.history, group);
+        let found = entry.is_some();
+        match entry {
+            None => self.discarded = self.discarded.saturating_add(1),
+            Some(entry) if outcome.is_value() => {
+                entry.replace(column, outcome);
+                self.back.satisfy(&running.wanted);
+            }
+            Some(entry) => {
+                if asked != Some(Cause::Gone) {
+                    entry.note_no_value(column, NoValue::of(&outcome));
+                }
+                if asked.is_none() {
+                    entry.note_in_vain(column);
+                }
+            }
+        }
+        let id = GroupId::new(terminal.id());
+        Delivery {
+            judgement: judge(versions, &id, self.versions(), self.latest().as_ref()),
+            destination: if found {
+                Destination::Entry
+            } else {
+                Destination::Discarded
+            },
+            entry: found.then_some(group),
+        }
+    }
+
+    /// Asks for `digits` digits of the column `column` of the entry of the
+    /// group `id`, as the user does.
+    ///
+    /// The request goes to the front of the queue, in place of one that
+    /// waits there for the same column. A back-computation that runs for the
+    /// same column is cancelled, and the column keeps its value until the new
+    /// one has another. Nothing is queued while the approximate job of the
+    /// group runs, or the exact one of a group without it, since an
+    /// approximation takes the exact value where it can.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing was queued.
+    pub fn ask(&mut self, id: GroupId, column: BackColumn, digits: u32) -> Result<(), NotAsked> {
+        let entry = self.entry(id).ok_or(NotAsked::NotInHistory(id))?;
+        let first = match entry.approximate() {
+            Column::Absent => entry.exact(),
+            approximate => approximate,
+        };
+        if first.is_pending() {
+            return Err(NotAsked::FirstNotEnded);
+        }
+        self.back.ask(id, column, digits);
+        Ok(())
+    }
+
+    /// Queues an approximation with `digits` digits for the column `column`
+    /// of the entry of the group `id`, as a display mode does that shows this
+    /// column, and tells whether it did.
+    ///
+    /// It does so when the column has no value, no approximation for it runs
+    /// or waits, and none was tried in vain. An approximation was tried in
+    /// vain when it ended without a value, and as soon as the user cancelled
+    /// it; one that was cancelled for another reason was not. Those queued
+    /// here go from the newest entry to the oldest, behind what the user
+    /// asked for. Whether there is an expression to compute is up to the
+    /// caller.
+    pub fn want(&mut self, id: GroupId, column: BackColumn, digits: u32) -> bool {
+        let missing = |entry: &Entry| {
+            let has = entry.column(column);
+            !has.has_value() && !has.is_pending() && !entry.was_in_vain(column)
+        };
+        let wanted = self.entry(id).is_some_and(missing) && !self.back.is_busy_with(id, column);
+        if wanted {
+            self.back.want(id, column, digits);
+        }
+        wanted
+    }
+
+    /// Cancels the back-computation that runs and empties the queue, as
+    /// leaving a display mode does. An accepted submission does so too.
+    pub fn drop_back_computations(&mut self) {
+        self.back.cancel(Cause::Dropped);
+        self.back.empty();
+    }
+
+    /// The back-computation to submit now, a group of one job in the session
+    /// `session`, or `None` when there is none.
+    ///
+    /// At most one runs, from here until its terminal state is delivered.
+    /// `unanswered` is the number of submissions of the caller that the job
+    /// layer has not answered; while there is one, nothing is handed out,
+    /// because its acceptance drops the queue. `input` says what to submit
+    /// for the front of the queue, its entry, column and number of digits. It
+    /// is asked only now, so what it takes is as new as the submission. The
+    /// job has the versions of the entry and the limits
+    /// [`Limits::APPROXIMATE`], whatever became of an earlier one.
+    ///
+    /// Hand the group to the job layer and its answer to
+    /// [`accept_back`](Scratchpad::accept_back).
+    pub fn next_back_computation(
+        &mut self,
+        session: SessionId,
+        unanswered: usize,
+        mut input: impl FnMut(&Entry, BackColumn, u32) -> BackInput,
+    ) -> Option<GroupRequest> {
+        while let Some(wanted) = self.back.next().filter(|_| unanswered == 0) {
+            let entry = find_mut(&mut self.history, wanted.group)?;
+            match input(entry, wanted.column, wanted.digits) {
+                BackInput::Wait => return None,
+                BackInput::Leave(reason) => {
+                    self.back.leave_front();
+                    if let Some(reason) = reason {
+                        entry.note_no_value(wanted.column, NoValue::NoExpression(reason));
+                    }
+                }
+                BackInput::Submit { request, lines } => {
+                    self.back.hand_front(request.operation(), lines);
+                    let job = Submission::new(session, entry.versions(), request);
+                    return Some(GroupRequest::from(job.with_limits(Limits::APPROXIMATE)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Takes the job layer's answer to the back-computation that was handed
+    /// out.
+    ///
+    /// One that was refused because the job layer was full goes back to its
+    /// place in the queue, as if it had never left it, and the queue waits for
+    /// the next terminal state. When none is to come, because no group has a
+    /// job that has not ended, the queue is emptied. One whose cancellation
+    /// was asked for in the meantime is not queued again. A refused one
+    /// comes back as [`NotAccepted::Refused`].
+    ///
+    /// # Errors
+    ///
+    /// Why the back-computation does not run. For an identity that is not
+    /// new, and when none was handed out, nothing changes.
+    pub fn accept_back(
+        &mut self,
+        answer: Result<GroupId, kosmo_jobs::Rejected>,
+    ) -> Result<GroupId, NotAccepted> {
+        if !self.back.is_unanswered() {
+            return Err(NotAccepted::NoneWaiting);
+        }
+        match answer {
+            Ok(id) => {
+                self.is_new(id)?;
+                self.last = id.first().get();
+                self.back.accept(id);
+                Ok(id)
+            }
+            Err(rejected) => {
+                if let Some(running) = self.back.finish() {
+                    match running.cancel {
+                        None => self.back.put_back(running.wanted),
+                        Some(Cause::Gone) => {}
+                        Some(Cause::User | Cause::Dropped) => {
+                            let Wanted { group, column, .. } = running.wanted;
+                            if let Some(entry) = find_mut(&mut self.history, group) {
+                                entry.note_no_value(column, NoValue::Cancelled);
+                            }
+                        }
+                    }
+                }
+                let full = matches!(rejected, kosmo_jobs::Rejected::Full { .. });
+                if full && !self.open.is_empty() {
+                    self.back.hold();
+                } else {
+                    self.back.empty();
+                }
+                Err(NotAccepted::Refused(rejected))
+            }
+        }
+    }
+
+    /// How the latest back-computation of the column `column` of the entry
+    /// of the group `id` stands, or `None` when there was none or it gave a
+    /// value.
+    pub fn back_state(&self, id: GroupId, column: BackColumn) -> Option<BackState> {
+        let entry = self.entry(id)?;
+        let no_value = || entry.no_value(column).cloned().map(BackState::NoValue);
+        self.back.state(id, column).or_else(no_value)
+    }
+
+    /// Withdraws the back-computations of the entry of the group `id`, which
+    /// leaves the history. The queue goes on without them.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deleting an entry will use it"))]
+    pub(crate) fn withdraw(&mut self, id: GroupId) {
+        self.back.withdraw(id);
+    }
+
+    /// Whether a job of a submission has not ended, also one whose
+    /// cancellation was asked for or whose entry has gone. A back-computation
+    /// does not count.
+    pub fn has_running_job(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    /// What a cancellation by the user acts on now, or `None` when there is
+    /// nothing to cancel. [`cancel`](Scratchpad::cancel) acts on the same, so
+    /// a command that is shown as this says also runs.
+    ///
+    /// The latest submission comes first, then the back-computations, then
+    /// the newest of the older submissions. What has a request to cancel
+    /// already does not count, so a second cancellation goes one further.
+    pub fn cancel_target(&self) -> Option<CancelTarget> {
+        let newest = self.open.newest();
+        let latest = newest.filter(|id| Some(*id) == self.latest());
+        let back = self.back.can_cancel();
+        latest
+            .map(CancelTarget::Group)
+            .or(back.then_some(CancelTarget::BackComputations))
+            .or(newest.map(CancelTarget::Group))
+    }
+
+    /// Whether something runs, and all that runs has a request to cancel
+    /// already.
+    pub fn is_cancelling(&self) -> bool {
+        let runs = self.has_running_job() || self.back.running().is_some();
+        runs && self.cancel_target().is_none()
+    }
+
+    /// Cancels what [`cancel_target`](Scratchpad::cancel_target) gives, and
+    /// gives it: every job of a group that has not ended, or the
+    /// back-computation that runs with the whole queue.
+    /// [`take_cancels`](Scratchpad::take_cancels) then has the identity to
+    /// cancel in the job layer.
+    pub fn cancel(&mut self) -> Option<CancelTarget> {
+        let target = self.cancel_target()?;
+        match target {
+            CancelTarget::Group(id) => {
+                self.open.cancel(id);
+                if let Some(entry) = find_mut(&mut self.history, id) {
+                    entry.cancelled();
+                }
+            }
+            CancelTarget::BackComputations => {
+                if let Some(wanted) = self.back.cancel(Cause::User)
+                    && let Some(entry) = find_mut(&mut self.history, wanted.group)
+                {
+                    entry.note_in_vain(wanted.column);
+                }
+                self.back.empty();
+            }
+        }
+        Some(target)
+    }
+
+    /// The groups that the caller cancels in its job layer now, each given
+    /// once: those of [`cancel`](Scratchpad::cancel), and the back-computation
+    /// that something else cancelled. Take them after every call that can
+    /// cancel, which are `cancel`, [`accept`](Scratchpad::accept),
+    /// [`accept_back`](Scratchpad::accept_back), [`ask`](Scratchpad::ask) and
+    /// [`drop_back_computations`](Scratchpad::drop_back_computations).
+    pub fn take_cancels(&mut self) -> Vec<GroupId> {
+        let back = self.back.take_cancel();
+        self.open.take_cancels().chain(back).collect()
+    }
+
+    /// Whether the job layer has room for `jobs` more jobs, so far as the
+    /// Scratchpad knows.
+    ///
+    /// Of the [`MAX_LIVE_JOBS`] places these are taken: one by each job of a
+    /// submission and by a back-computation that has not ended, one by each
+    /// of the `unanswered` jobs that the caller has submitted without an
+    /// answer yet, and those of
+    /// [`set_unreported`](Scratchpad::set_unreported).
+    pub fn has_room(&self, jobs: usize, unanswered: usize) -> bool {
+        let back = usize::from(self.back.running().is_some());
+        let taken = [self.open.jobs(), back, self.unreported, unanswered];
+        let taken = taken.into_iter().fold(0, usize::saturating_add);
+        jobs <= MAX_LIVE_JOBS.saturating_sub(taken)
+    }
+
+    /// Sets the number of jobs that have ended here and still hold a place,
+    /// because the backend has not reported them: jobs that were cancelled
+    /// while they waited to start.
+    pub const fn set_unreported(&mut self, jobs: usize) {
+        self.unreported = jobs;
+    }
 }
 
 /// The entry of the group `id` in `history`.
 fn find(history: &[Entry], id: GroupId) -> Option<&Entry> {
     history.iter().find(|entry| entry.id() == id)
+}
+
+/// The same, to change it.
+fn find_mut(history: &mut [Entry], id: GroupId) -> Option<&mut Entry> {
+    history.iter_mut().find(|entry| entry.id() == id)
 }
 
 #[cfg(test)]

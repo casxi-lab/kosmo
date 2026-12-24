@@ -751,7 +751,7 @@ fn reasons_name_what_was_not_accepted() -> Checked {
             latest: second
         }
         .to_string(),
-        "job 1 does not come after the latest accepted submission, job 2"
+        "job 1 is not a new submission; the latest accepted one is job 2"
     );
     Ok(())
 }

@@ -7,9 +7,10 @@ use core::fmt;
 use kosmo_jobs::{Operation, StopReason, Terminal, TerminalState};
 use kosmo_math_kalyx::{LineNotConverted, NotConverted, RequestLines};
 use kosmo_math_model::Snapshot;
-use kosmo_math_model::display::DisplayItem;
+use kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_math_model::version::{Judgement, Versions};
 
+use crate::back::{BackColumn, NoValue};
 use crate::group::{GroupId, Members, Role};
 
 /// A submission that the job layer has not answered yet: the snapshots of
@@ -73,17 +74,23 @@ impl Pending {
     pub fn variable(&self) -> &str {
         &self.variable
     }
+
+    /// The number of its jobs.
+    pub const fn jobs(&self) -> usize {
+        if self.pair { 2 } else { 1 }
+    }
 }
 
-/// One column of an entry: the result of its exact job or of its
-/// approximate one.
+/// One column of an entry: the exact result, the approximate one, or the
+/// polar form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Column {
-    /// The submission had no job for this column.
+    /// The submission had no job for this column, and no back-computation
+    /// has given it a value.
     Absent,
     /// The terminal state of its job has not been delivered.
     Pending,
-    /// Its job ended.
+    /// Its job ended, or a back-computation gave it this value.
     Ended(Outcome),
 }
 
@@ -100,6 +107,21 @@ impl Column {
     pub const fn is_pending(&self) -> bool {
         matches!(self, Column::Pending)
     }
+
+    /// Whether it holds a value.
+    pub fn has_value(&self) -> bool {
+        self.outcome().is_some_and(Outcome::is_value)
+    }
+}
+
+/// What an entry keeps of the back-computations of a column.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Tries {
+    /// Why the latest one gave no value.
+    no_value: Option<NoValue>,
+    /// Whether an approximation was tried in vain, so none is queued
+    /// automatically.
+    in_vain: bool,
 }
 
 /// One entry of the history: an accepted submission, found by the identity
@@ -108,7 +130,9 @@ impl Column {
 ///
 /// An entry is a snapshot of its own: editing the current line, reusing the
 /// entry and later results change none of its input, operands, versions,
-/// operation and variable, and the outcome of each job is written once.
+/// operation and variable, and the outcome of each job is written once. Only
+/// a back-computation replaces the value of the approximate column, or gives
+/// the polar one its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     members: Members,
@@ -118,6 +142,9 @@ pub struct Entry {
     variable: String,
     exact: Column,
     approximate: Column,
+    polar: Column,
+    approximate_tries: Tries,
+    polar_tries: Tries,
 }
 
 impl Entry {
@@ -135,6 +162,9 @@ impl Entry {
             variable: pending.variable,
             exact: Column::Pending,
             approximate,
+            polar: Column::Absent,
+            approximate_tries: Tries::default(),
+            polar_tries: Tries::default(),
         }
     }
 
@@ -183,6 +213,44 @@ impl Entry {
         &self.approximate
     }
 
+    /// The column of the polar form, which only a back-computation fills.
+    pub const fn polar(&self) -> &Column {
+        &self.polar
+    }
+
+    /// The column that a back-computation of `column` fills.
+    pub const fn column(&self, column: BackColumn) -> &Column {
+        match column {
+            BackColumn::Approximate => &self.approximate,
+            BackColumn::Polar => &self.polar,
+        }
+    }
+
+    /// Why the latest back-computation of `column` that has ended gave no
+    /// value, or `None` when it gave one or there was none.
+    pub const fn no_value(&self, column: BackColumn) -> Option<&NoValue> {
+        self.tries(column).no_value.as_ref()
+    }
+
+    /// Whether an approximation for `column` was tried in vain.
+    pub(crate) const fn was_in_vain(&self, column: BackColumn) -> bool {
+        self.tries(column).in_vain
+    }
+
+    const fn tries(&self, column: BackColumn) -> &Tries {
+        match column {
+            BackColumn::Approximate => &self.approximate_tries,
+            BackColumn::Polar => &self.polar_tries,
+        }
+    }
+
+    const fn tries_mut(&mut self, column: BackColumn) -> &mut Tries {
+        match column {
+            BackColumn::Approximate => &mut self.approximate_tries,
+            BackColumn::Polar => &mut self.polar_tries,
+        }
+    }
+
     /// How its exact job ended, once the terminal state was delivered;
     /// `None` until then.
     pub const fn outcome(&self) -> Option<&Outcome> {
@@ -206,8 +274,36 @@ impl Entry {
             return false;
         }
         let outcome = Outcome::read(terminal, self.operation, &self.lines, self.versions);
+        self.approximate_tries.in_vain |= role == Role::Approximate && !outcome.is_value();
         *column = Column::Ended(outcome);
         true
+    }
+
+    /// Notes that the user cancelled the jobs of its group: an approximate
+    /// one that has not ended counts as tried in vain from now on.
+    pub(crate) fn cancelled(&mut self) {
+        self.approximate_tries.in_vain |= self.approximate.is_pending();
+    }
+
+    /// Writes the value `outcome` of a back-computation in the place of the
+    /// whole column.
+    pub(crate) fn replace(&mut self, column: BackColumn, outcome: Outcome) {
+        *self.tries_mut(column) = Tries::default();
+        *match column {
+            BackColumn::Approximate => &mut self.approximate,
+            BackColumn::Polar => &mut self.polar,
+        } = Column::Ended(outcome);
+    }
+
+    /// Notes why a back-computation of `column` gave no value; the column
+    /// stays as it is.
+    pub(crate) fn note_no_value(&mut self, column: BackColumn, reason: NoValue) {
+        self.tries_mut(column).no_value = Some(reason);
+    }
+
+    /// Notes that `column` was tried in vain.
+    pub(crate) fn note_in_vain(&mut self, column: BackColumn) {
+        self.tries_mut(column).in_vain = true;
     }
 }
 
@@ -226,7 +322,7 @@ impl Outcome {
     /// The outcome of `terminal`. A job of the Scratchpad has one request,
     /// so its terminal record delivers at most one line, which is read
     /// against the operation, the snapshots and the versions of the submission.
-    fn read(
+    pub(crate) fn read(
         terminal: &Terminal,
         operation: Operation,
         lines: &RequestLines,
@@ -267,6 +363,13 @@ impl Outcome {
     pub const fn item(&self) -> Option<&DisplayItem> {
         self.item.as_ref()
     }
+
+    /// Whether the job gave a value.
+    pub fn is_value(&self) -> bool {
+        self.item
+            .as_ref()
+            .is_some_and(|item| matches!(item.content, Content::Value(_) | Content::Answer(_)))
+    }
 }
 
 /// What [`Scratchpad::deliver`](crate::Scratchpad::deliver) did with a
@@ -277,11 +380,14 @@ impl Outcome {
 pub struct Delivery {
     /// The judgement of the result against the Scratchpad's current
     /// versions and latest submission when it was delivered. The results of
-    /// both jobs of a pair are judged as results of their group.
+    /// both jobs of a pair are judged as results of their group. A
+    /// back-computation is never the latest submission, so its result is
+    /// never judged current.
     pub judgement: Judgement,
     /// Where the terminal state went.
     pub destination: Destination,
-    /// The entry of the job, unless the terminal state was discarded.
+    /// The entry of the job, for a back-computation the entry that it was
+    /// for, unless the terminal state was discarded.
     pub entry: Option<GroupId>,
 }
 
@@ -290,11 +396,12 @@ pub struct Delivery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Destination {
     /// Into its column of the entry of its group, which had no outcome
-    /// before.
+    /// before, or into the entry that a back-computation was for: its value
+    /// into the column, or the reason why it gave none beside it.
     Entry,
     /// Toward the discard count: no entry of the history is of its job's
     /// group, because the entry was evicted or the job was never accepted
-    /// here.
+    /// here, or the entry that a back-computation was for has gone.
     Discarded,
     /// Nowhere: its column has an outcome already, which stays.
     AlreadyFinished,
@@ -341,18 +448,21 @@ impl core::error::Error for NotPrepared {}
 pub enum NotAccepted {
     /// The job layer refused the submission.
     Refused(kosmo_jobs::Rejected),
-    /// The identity does not come after the last job of the latest accepted
-    /// submission, so it is not a new group of the same job layer, as a
-    /// second answer for one submission or an answer of another job layer
-    /// gives. The job layer did accept those jobs, and they run on; unless
-    /// they are the jobs of an entry already, the caller cancels them or
-    /// takes their terminal states without delivering them here.
+    /// The identity does not come after the last job that was accepted,
+    /// of the latest submission or of a back-computation after it, so it is
+    /// not a new group of the same job layer, as a second answer for one
+    /// submission or an answer of another job layer gives. The job layer did
+    /// accept those jobs, and they run on; unless they are the jobs of an
+    /// entry already, the caller cancels them or takes their terminal states
+    /// without delivering them here.
     NotAfterLatest {
         /// The identity that was given.
         id: GroupId,
         /// The identity of the latest accepted submission.
         latest: GroupId,
     },
+    /// The answer is for a back-computation, and none waits for one.
+    NoneWaiting,
 }
 
 impl fmt::Display for NotAccepted {
@@ -363,8 +473,9 @@ impl fmt::Display for NotAccepted {
             }
             NotAccepted::NotAfterLatest { id, latest } => write!(
                 f,
-                "{id} does not come after the latest accepted submission, {latest}"
+                "{id} is not a new submission; the latest accepted one is {latest}"
             ),
+            NotAccepted::NoneWaiting => f.write_str("no back-computation waits for an answer"),
         }
     }
 }

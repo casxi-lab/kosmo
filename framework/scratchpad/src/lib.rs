@@ -88,19 +88,23 @@
 
 #![forbid(unsafe_code)]
 
+mod back;
 mod group;
 mod history;
+mod open;
 mod reuse;
 mod scratchpad;
 
 #[cfg(test)]
 mod test_jobs;
 
+pub use back::{BackColumn, BackInput, BackState, NoExpression, NoValue, NotAsked};
 pub use group::{GroupId, GroupRequest, Prepared, Role, Submitted};
 pub use history::{
     Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
 };
 pub use kosmo_ui::UndoOutcome;
+pub use open::CancelTarget;
 pub use reuse::{NotReused, Part};
 pub use scratchpad::Scratchpad;
 
