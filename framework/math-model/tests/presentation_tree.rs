@@ -1,6 +1,8 @@
 //! The presentation tree: its kinds of nodes, their origins and how a tree
 //! is written in one line.
 
+mod support;
+
 use std::path::Path;
 use std::{fs, thread};
 
@@ -12,6 +14,7 @@ use kosmo_math_model::{
     BinaryOp, Completeness, EditBuffer, Fragment, HoleKind, NodeId, OpId, OpKind, OperationTree,
     Origin, RelationOp, Start, parse,
 };
+use support::formulas::{Binds, FORMULAS, LEVELS, Typed, typed_formulas};
 
 /// The node of `kind` without a source.
 fn node(kind: NodeKind) -> Node {
@@ -658,17 +661,6 @@ struct Shown {
     binds: Binds,
 }
 
-/// How tightly the parts of a row hold together, the loosest first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Binds {
-    Sum,
-    Product,
-    Negation,
-    Power,
-    /// One node or one pair.
-    One,
-}
-
 fn shown(tree: Node, means: String) -> Shown {
     let binds = Binds::One;
     Shown { tree, means, binds }
@@ -760,7 +752,7 @@ fn meaning(tree: &OperationTree, node: OpId) -> String {
     let head = match tree.kind(node) {
         OpKind::Group => return meaning(tree, tree.children(node)[0]),
         OpKind::Name => return tree.name(node).unwrap_or("?").to_owned(),
-        // The only number in these formulas.
+        // Each set of formulas has one number, 1 or 2.
         OpKind::Number => return "2".to_owned(),
         OpKind::Call => tree.name(node).unwrap_or("?"),
         OpKind::Negate => "neg",
@@ -777,6 +769,174 @@ fn meaning(tree: &OperationTree, node: OpId) -> String {
     children.fold(format!("({head}"), |text, &child| {
         text + " " + &meaning(tree, child)
     }) + ")"
+}
+
+/// The items of the block 0 that `node` shows, if it names some.
+fn items_shown(node: &Node) -> (usize, usize) {
+    let Origin::Fragment(items) = node.origin() else {
+        unreachable!("{node:?} names no items");
+    };
+    assert_eq!(items.block(), NodeId::new(0));
+    (items.start(), items.end())
+}
+
+/// The nodes inside `node` that name items, in the order of the line: a node
+/// without a source, such as the table of a piecewise value, is looked through.
+fn named_inside(node: &Node) -> Vec<&Node> {
+    let mut named = Vec::new();
+    for child in node.children() {
+        match child.origin() {
+            Origin::Frame => named.extend(named_inside(child)),
+            _ => named.push(child),
+        }
+    }
+    named.sort_by_key(|child| items_shown(child));
+    named
+}
+
+/// The sign in the row `nodes` that says which call the row shows, if it shows
+/// one that is not written with its name.
+fn sign_of_a_call(nodes: &[Node]) -> Option<Symbol> {
+    nodes.iter().find_map(|node| match node.kind() {
+        NodeKind::Operator(sign) => Some(sign.symbol()).filter(|symbol| {
+            matches!(
+                symbol,
+                Symbol::Bar | Symbol::LeftBrace | Symbol::And | Symbol::Or
+            )
+        }),
+        _ => None,
+    })
+}
+
+/// Writes what `node` shows into the places of `line` that its origin names,
+/// from the tree alone: a sign, a name or a number writes itself, and the
+/// places that no node inside names are the `/` of a fraction, the `^` of a
+/// superscript, and the name, the brackets and the commas of a call that is
+/// drawn as a shape. A numerator, a denominator or an exponent, which
+/// `is_grouped`, also writes the brackets around it that are not drawn. On the
+/// way it checks that the origins of the nodes inside lie inside that of the
+/// node, one after the other, and that no other node has the same.
+fn write_back(node: &Node, is_grouped: bool, line: &mut Vec<Option<char>>) {
+    let (start, end) = items_shown(node);
+    // The sign of a connective is at the comma, and that of `not` is the name.
+    let written = match node.kind() {
+        NodeKind::Number(digits) => digits.as_str(),
+        NodeKind::Identifier(name) => name.written(),
+        NodeKind::Operator(sign) => match sign.symbol() {
+            Symbol::And | Symbol::Or => ",",
+            Symbol::Not => "not",
+            symbol => symbol.written(),
+        },
+        NodeKind::Fraction { .. } => "/",
+        NodeKind::Superscript { .. } => "^",
+        NodeKind::SquareRoot(_) => "sqrt()",
+        NodeKind::NthRoot { .. } => "rootn(,)",
+        NodeKind::Row(nodes) => match sign_of_a_call(nodes) {
+            Some(Symbol::Bar) => "abs()",
+            Some(Symbol::LeftBrace) => "piecewise(,,)",
+            Some(Symbol::And) => "and()",
+            Some(Symbol::Or) => "or()",
+            _ => "()",
+        },
+        other => unreachable!("no {} in these formulas", other.name()),
+    };
+    let mut left_over: Vec<usize> = Vec::new();
+    let mut next = start;
+    for child in named_inside(node) {
+        let (from, to) = items_shown(child);
+        assert!(next <= from && from < to && to <= end, "{node:?}");
+        assert_ne!((from, to), (start, end), "{node:?}");
+        left_over.extend(next..from);
+        next = to;
+        let is_grouped = match node.kind() {
+            NodeKind::Fraction { .. } => true,
+            NodeKind::Superscript { exponent, .. } => child.origin() == exponent.origin(),
+            _ => false,
+        };
+        write_back(child, is_grouped, line);
+    }
+    left_over.extend(next..end);
+    // A row that has brackets has them as nodes.
+    if written == "()" && left_over.is_empty() {
+        return;
+    }
+    assert_eq!(left_over.len(), written.chars().count(), "{node:?}");
+    if written == "()" {
+        let first = node.children().next().map(Node::kind);
+        let is_not =
+            matches!(first, Some(NodeKind::Operator(sign)) if sign.symbol() == Symbol::Not);
+        assert!(is_grouped || is_not, "{node:?}");
+        // Those of `not` come after the name, which ¬ has.
+        let left = if is_not { start + 3 } else { start };
+        assert_eq!(left_over, [left, end - 1], "{node:?}");
+    }
+    for (place, c) in left_over.into_iter().zip(written.chars()) {
+        assert_eq!(line[place].replace(c), None, "{node:?}");
+    }
+}
+
+/// The tree of `line`, which is made alike twice, whose origins cover the line
+/// without a gap, an overlap or a repetition, and from which alone the line is
+/// written as it was read.
+fn written_back(line: &str, start: Start) -> PresentationTree {
+    let Ok(buffer) = support::line(line) else {
+        unreachable!("{line} can be typed");
+    };
+    let snapshot = buffer.snapshot();
+    let content = snapshot.content();
+    let tree = PresentationTree::of_line(&content, start);
+    assert_eq!(tree, PresentationTree::of_line(&content, start));
+    assert_eq!(items_shown(tree.root()), (0, line.len()), "{line}");
+    let mut written = vec![None; line.len()];
+    write_back(tree.root(), false, &mut written);
+    let written: Option<String> = written.into_iter().collect();
+    assert_eq!(written.as_deref(), Some(line));
+    tree
+}
+
+#[test]
+fn calls_and_conditions_are_written_back_from_their_origins() {
+    for (start, line) in [
+        (Start::Input, "f(x,y)"),
+        (Start::Input, "sqrt(x+1)"),
+        (Start::Input, "rootn(x,3)"),
+        (Start::Input, "2*abs(x-1)"),
+        (Start::Input, "piecewise(x>0,x,-x)"),
+        (Start::Condition, "and(x>0,y>0)"),
+        (Start::Condition, "and(or(x>0,y>0),not(x==y))"),
+    ] {
+        written_back(line, start);
+    }
+}
+
+/// Whether `node`, or a node inside it, is a mark that the line does not have.
+fn has_an_added_mark(node: &Node) -> bool {
+    node.origin() == Origin::Frame || node.children().any(has_an_added_mark)
+}
+
+/// Every formula of at most three levels is written back, and the text of its
+/// tree means what the line means.
+#[test]
+fn every_formula_of_three_levels_is_written_back_from_its_origins() {
+    let formulas = typed_formulas(LEVELS);
+    assert_eq!(formulas.len(), FORMULAS);
+    for Typed { line, means, .. } in &formulas {
+        let mut buffer = EditBuffer::new();
+        buffer.insert_text(line).unwrap();
+        let snapshot = buffer.snapshot();
+        let content = snapshot.content();
+        let read = parse(&content, Start::Input);
+        assert_eq!(&meaning(&read, read.root()), means, "{line}");
+
+        let tree = written_back(line, Start::Input);
+        // These lines have all the brackets that they need.
+        assert!(!has_an_added_mark(tree.root()), "{line}");
+        let mut again = EditBuffer::new();
+        again.insert_text(&tree.linear_text()).unwrap();
+        let again = parse(&again.snapshot().content(), Start::Input);
+        assert_eq!(again.completeness(), Completeness::Complete, "{line}");
+        assert_eq!(&meaning(&again, again.root()), means, "{line}");
+    }
 }
 
 /// Every formula of two operations, one inside the other or beside it, reads

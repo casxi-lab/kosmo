@@ -962,10 +962,22 @@ reuse of an earlier result, and the metrics of the bundled math font. The
   the nearest enclosing node with a source.
 - In a tree made from an editing structure, the nodes of the `Row` of a block
   cover all its items end to end. A tree made from text has no node for a
-  character that is not drawn, such as the `/` of a fraction or the name
-  `and`; it belongs to the innermost node whose source holds it.
-- Typed spaces are a `Text` node that is not drawn and has no width, and the
-  spacing rules look past it.
+  character that is not drawn, such as a space, the `/` of a fraction or the
+  name `and`; it belongs to the innermost node whose source holds it.
+- In a tree made from an editing structure, typed spaces are a `Text` node that
+  is not drawn and has no width, and the spacing rules look past it.
+- `PresentationTree::of_line` makes the tree of a line of text from its
+  [operation tree](#one-parser). The terms of a sum and their signs stand in
+  one `Row`, and so do the factors of a product; a product in a sum is a `Row`
+  of its own. A pair of brackets is one `Row` that holds what is inside
+  directly, unless that is a piecewise value or another pair. So a long sum or a
+  long product adds no levels, while each `/` and each `^` of a chain adds one.
+  A pair that a fraction or a superscript does not draw leaves its `Row`, also
+  around a single node. The source of the root is the whole line, with the
+  spaces around the formula.
+- `PresentationTree::of_line` makes one `Text` of a line that is not complete,
+  and of one whose tree would have more than 65,536 nodes, as many as the
+  longest display text has bytes, or more than 512 levels.
 - A node that merges several sources takes their smallest common enclosing
   origin. For a result the block is its [display
   block](#display-block-of-a-result). Version annotations and badges have no
@@ -6075,7 +6087,7 @@ A component is a unit with its own role, contract and level.
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
-| Presentation tree (node kinds, origins, linear text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with a bounded exhaustive enumeration of the linear text of small formulas; numbered requirements, and the trees made from formulas and from results, `planned` |
+| Presentation tree (node kinds, origins, linear text, the trees of lines of text) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](#presentation-tree); tests in `framework/math-model/src/presentation/` and `framework/math-model/tests/presentation_tree.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back and whose origins cover the line; numbered requirements, and the trees made from results, `planned` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | `planned` |
