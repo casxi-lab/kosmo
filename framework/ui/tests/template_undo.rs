@@ -1,0 +1,599 @@
+//! Undo of edits in two dimensions, with `kosmo_ui::UndoStack` over the states
+//! of `kosmo_math_model::EditBuffer`: each edit of the structure is one step,
+//! and undoing it brings back the same formula, cursor and selection. Every
+//! edit is made at every position of every formula of a bounded size, and
+//! random edits follow one another.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::thread;
+
+use kosmo_math_model::{
+    EditBuffer, EditState, Item, NodeId, Rejected, Snapshot, Start, TemplateKind,
+};
+use kosmo_types::MonoTime;
+use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
+
+type Checked<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+/// The formulas that are edited: the leaves `x` and `2`, a unary minus and the
+/// five binary operations, nested up to three deep.
+const FORMULAS: usize = 2 + 24 + 5 * 24 * 24;
+
+/// The positions of all blocks of these formulas together.
+const POSITIONS: usize = 28_762;
+
+/// The edits at each position that change the content, those that only move the
+/// cursor or do nothing, and those that are rejected.
+const CHANGED: usize = 589_124;
+const KEPT: usize = 273_736;
+const REJECTED: usize = 0;
+
+/// How many threads share the work of a test.
+const WORKERS: usize = 4;
+
+/// A formula as the keys that type it, with `>` for the right arrow key, and
+/// how tightly it binds: 1 for a sum, 2 for a product, 3 for a minus sign and 4
+/// for a single operand, which every template is.
+#[derive(Clone)]
+struct Formula {
+    keys: String,
+    binds: u8,
+}
+
+impl Formula {
+    /// The keys, in brackets when the formula binds less tightly than `least`.
+    fn beside(&self, least: u8) -> String {
+        if self.binds < least {
+            format!("({})", self.keys)
+        } else {
+            self.keys.clone()
+        }
+    }
+
+    fn joined(&self, sign: char, right: &Formula) -> Formula {
+        let (keys, binds) = match sign {
+            // The fraction takes in the brackets of its numerator.
+            '/' => (format!("({})/{}>", self.keys, right.keys), 4),
+            '^' => (format!("{}^{}>", self.beside(4), right.keys), 4),
+            '*' => (format!("{}*{}", self.beside(2), right.beside(3)), 2),
+            _ => (format!("{}{sign}{}", self.beside(1), right.beside(2)), 1),
+        };
+        Formula { keys, binds }
+    }
+}
+
+/// The keys of the formulas, in which a division is a fraction and a power a
+/// superscript, and other brackets stand only where they are needed.
+fn formulas() -> Vec<String> {
+    let leaves = ["x", "2"].map(|leaf| Formula {
+        keys: leaf.to_owned(),
+        binds: 4,
+    });
+    let mut formulas = leaves.to_vec();
+    for _ in 0..2 {
+        let mut deeper = leaves.to_vec();
+        deeper.extend(formulas.iter().map(|formula| Formula {
+            keys: format!("-{}", formula.beside(3)),
+            binds: 3,
+        }));
+        for sign in ['+', '-', '*', '/', '^'] {
+            for left in &formulas {
+                deeper.extend(formulas.iter().map(|right| left.joined(sign, right)));
+            }
+        }
+        formulas = deeper;
+    }
+    formulas.into_iter().map(|formula| formula.keys).collect()
+}
+
+/// A line in which `keys` were typed.
+fn typed(keys: &str) -> Result<EditBuffer, Rejected> {
+    let mut line = EditBuffer::new();
+    for key in keys.chars() {
+        match key {
+            '>' => line.move_right(),
+            key => line.type_char(key)?,
+        }
+    }
+    Ok(line)
+}
+
+/// What some of the edits insert.
+struct Copies {
+    read: Snapshot,
+    fragment: Snapshot,
+}
+
+impl Copies {
+    fn new() -> Checked<Copies> {
+        let read = Snapshot::read_templates("x+1/2", Start::Input)?;
+        Ok(Copies {
+            read: read.ok_or("the text is no formula")?,
+            fragment: typed("1+x^2")?.snapshot(),
+        })
+    }
+}
+
+/// An edit: what is selected before it, what it does and how it is recorded
+/// when it only types or deletes characters.
+type Edit = (
+    &'static str,
+    fn(&mut EditBuffer),
+    fn(&mut EditBuffer, &Copies) -> Result<(), Rejected>,
+    EditKind,
+);
+
+const fn nothing(_: &mut EditBuffer) {}
+
+const EDITS: [Edit; 21] = {
+    use EditKind::{Atomic, DeleteBackward, DeleteForward, InsertChar};
+    [
+        ("type 1", nothing, |line, _| line.type_char('1'), InsertChar),
+        ("type x", nothing, |line, _| line.type_char('x'), InsertChar),
+        ("type -", nothing, |line, _| line.type_char('-'), InsertChar),
+        ("type (", nothing, |line, _| line.type_char('('), InsertChar),
+        ("type )", nothing, |line, _| line.type_char(')'), InsertChar),
+        ("type ,", nothing, |line, _| line.type_char(','), InsertChar),
+        ("type /", nothing, |line, _| line.type_char('/'), InsertChar),
+        ("type ^", nothing, |line, _| line.type_char('^'), InsertChar),
+        (
+            "insert a fraction",
+            nothing,
+            |line, _| line.insert_template(TemplateKind::Fraction),
+            Atomic,
+        ),
+        (
+            "insert a superscript",
+            nothing,
+            |line, _| line.insert_template(TemplateKind::Superscript),
+            Atomic,
+        ),
+        (
+            "extend to the left and type /",
+            EditBuffer::extend_left,
+            |line, _| line.type_char('/'),
+            InsertChar,
+        ),
+        (
+            "extend to the left and type ^",
+            EditBuffer::extend_left,
+            |line, _| line.type_char('^'),
+            InsertChar,
+        ),
+        (
+            "extend to the right and insert a fraction",
+            EditBuffer::extend_right,
+            |line, _| line.insert_template(TemplateKind::Fraction),
+            Atomic,
+        ),
+        (
+            "extend to the right and insert a superscript",
+            EditBuffer::extend_right,
+            |line, _| line.insert_template(TemplateKind::Superscript),
+            Atomic,
+        ),
+        (
+            "delete backward",
+            nothing,
+            |line, _| line.delete_backward(),
+            DeleteBackward,
+        ),
+        (
+            "delete forward",
+            nothing,
+            |line, _| line.delete_forward(),
+            DeleteForward,
+        ),
+        (
+            "extend to the left and delete",
+            EditBuffer::extend_left,
+            |line, _| line.delete_backward(),
+            DeleteBackward,
+        ),
+        (
+            "insert characters",
+            nothing,
+            |line, _| line.insert_text("2+x"),
+            Atomic,
+        ),
+        (
+            "insert a text that is read into templates",
+            nothing,
+            |line, copies| line.insert_fragment(&copies.read, copies.read.line()),
+            Atomic,
+        ),
+        (
+            "insert a fragment",
+            nothing,
+            |line, copies| line.insert_fragment(&copies.fragment, copies.fragment.line()),
+            Atomic,
+        ),
+        ("clear", nothing, |line, _| line.clear(), Atomic),
+    ]
+};
+
+type Move = (&'static str, fn(&mut EditBuffer));
+
+/// What only moves the cursor or the ends of the selection.
+const MOVES: [Move; 9] = [
+    ("left", EditBuffer::move_left),
+    ("right", EditBuffer::move_right),
+    ("start", EditBuffer::move_to_start),
+    ("end", EditBuffer::move_to_end),
+    ("extend to the left", EditBuffer::extend_left),
+    ("extend to the right", EditBuffer::extend_right),
+    ("select all", EditBuffer::select_all),
+    ("previous hole", |line| {
+        line.move_to_previous_hole();
+    }),
+    ("next hole", |line| {
+        line.move_to_next_hole();
+    }),
+];
+
+/// The line and its undo history, which records an edit as the Scratchpad does.
+struct Editor {
+    line: EditBuffer,
+    undo: UndoStack<EditState>,
+}
+
+impl Editor {
+    fn new(line: EditBuffer) -> Editor {
+        let undo = UndoStack::new().with_byte_limit(DEFAULT_UNDO_BYTES, EditState::bytes);
+        Editor { line, undo }
+    }
+
+    fn edit(
+        &mut self,
+        kind: EditKind,
+        time: MonoTime,
+        edit: impl FnOnce(&mut EditBuffer) -> Result<(), Rejected>,
+    ) -> Result<(), Rejected> {
+        let (before, version) = (self.line.state(), self.line.version());
+        edit(&mut self.line)?;
+        let after = self.line.state();
+        if self.line.version() != version {
+            let kind = if before.only_types_to(&after) {
+                kind
+            } else {
+                EditKind::Atomic
+            };
+            self.undo.record(before, after, kind, time);
+        } else if after != before {
+            self.undo.close_group();
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self) -> Result<UndoOutcome, Rejected> {
+        let line = &mut self.line;
+        self.undo.undo(|state| line.restore(state).map(|_| ()))
+    }
+
+    fn redo(&mut self) -> Result<UndoOutcome, Rejected> {
+        let line = &mut self.line;
+        self.undo.redo(|state| line.restore(state).map(|_| ()))
+    }
+}
+
+/// The templates in all blocks of a formula.
+fn templates(formula: &Snapshot) -> BTreeSet<NodeId> {
+    let mut templates = BTreeSet::new();
+    let mut left = vec![formula.content()];
+    while let Some(block) = left.pop() {
+        for item in block.items() {
+            if let Item::Template(template, _) = *item {
+                templates.insert(template);
+                left.extend(block.slots(template));
+            }
+        }
+    }
+    templates
+}
+
+/// How many edits changed the content, kept it and were rejected.
+type Outcomes = [usize; 3];
+
+/// Makes `edit` at a place and undoes and redoes it.
+fn make(start: &EditBuffer, (name, select, edit, kind): Edit, copies: &Copies) -> Outcomes {
+    let mut editor = Editor::new(start.clone());
+    select(&mut editor.line);
+    let (before, content) = (editor.line.state(), editor.line.snapshot());
+    let version = content.version().get();
+    let made = editor.edit(kind, MonoTime::ZERO, |line| edit(line, copies));
+    let after = editor.line.state();
+    if editor.line.version().get() == version {
+        // The content and its version are the same, and there is no step.
+        assert_eq!(editor.line.snapshot(), content, "{name}: {before:?}");
+        assert_eq!(editor.undo.undo_len(), 0, "{name}: {before:?}");
+        return if made.is_ok() {
+            [0, 1, 0]
+        } else {
+            assert_eq!(after, before, "{name}");
+            [0, 0, 1]
+        };
+    }
+    assert_eq!(made, Ok(()), "{name}: {before:?}");
+    assert_eq!(editor.line.version().get(), version + 1, "{name}");
+    assert_eq!(editor.undo.undo_len(), 1, "{name}: {before:?}");
+    assert_eq!(after.selection(), None, "{name}: {before:?}");
+    if templates(&editor.line.snapshot()) != templates(&content) {
+        // What follows cannot merge with it.
+        assert!(!editor.undo.is_group_open(), "{name}: {before:?}");
+    }
+    // The formula with its identities, the cursor and the selection.
+    assert_eq!(editor.undo(), Ok(UndoOutcome::Applied));
+    assert_eq!(editor.line.state(), before, "{name}");
+    assert_eq!(editor.line.version().get(), version + 2, "{name}");
+    assert_eq!(editor.redo(), Ok(UndoOutcome::Applied));
+    assert_eq!(editor.line.state(), after, "{name}: {before:?}");
+    assert_eq!(editor.line.version().get(), version + 3, "{name}");
+    [1, 0, 0]
+}
+
+/// Makes every edit and every move at every position of `formulas`. Gives the
+/// number of positions and the outcomes.
+fn edit_everywhere(formulas: &[String]) -> Checked<(usize, Outcomes)> {
+    let copies = Copies::new()?;
+    let mut positions = 0;
+    let mut outcomes = [0; 3];
+    for keys in formulas {
+        let mut line = typed(keys)?;
+        let end = line.cursor();
+        line.move_to_start();
+        loop {
+            positions += 1;
+            for edit in EDITS {
+                let made = make(&line, edit, &copies);
+                for (all, one) in outcomes.iter_mut().zip(made) {
+                    *all += one;
+                }
+            }
+            for (name, go) in MOVES {
+                let mut moved = line.clone();
+                go(&mut moved);
+                assert_eq!(moved.snapshot(), line.snapshot(), "{name}: {keys}");
+                outcomes[1] += 1;
+            }
+            if line.cursor() == end {
+                break;
+            }
+            line.move_right();
+        }
+    }
+    Ok((positions, outcomes))
+}
+
+#[test]
+fn every_edit_at_every_position_of_a_small_formula_is_undone() {
+    let formulas = formulas();
+    assert_eq!(formulas.len(), FORMULAS);
+    assert_eq!(formulas.iter().collect::<BTreeSet<_>>().len(), FORMULAS);
+    let mut positions = 0;
+    let mut outcomes = [0; 3];
+    thread::scope(|scope| {
+        let parts = formulas.chunks(FORMULAS.div_ceil(WORKERS));
+        let workers: Vec<_> = parts
+            .map(|part| scope.spawn(|| edit_everywhere(part)))
+            .collect();
+        for worker in workers {
+            let (places, made) = worker.join().unwrap().unwrap();
+            positions += places;
+            for (all, one) in outcomes.iter_mut().zip(made) {
+                *all += one;
+            }
+        }
+    });
+    assert_eq!(positions, POSITIONS);
+    assert_eq!(outcomes, [CHANGED, KEPT, REJECTED]);
+    let groups = POSITIONS * (EDITS.len() + MOVES.len());
+    assert_eq!(outcomes.iter().sum::<usize>(), groups);
+    assert_eq!(groups, 862_860);
+}
+
+const SEED: u64 = 0x6b6f_736d_6f03_0001;
+const SEQUENCES: u64 = 10_000;
+const STEPS: usize = 40;
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % bound as u64) as usize
+    }
+}
+
+/// Checks that the line leads to all that it holds, and that the cursor and
+/// the selection stand in it.
+fn check_line(line: &EditBuffer) {
+    let snapshot = line.snapshot();
+    let mut identities = BTreeSet::new();
+    let mut blocks = BTreeMap::new();
+    let (mut items, mut templates) = (0, 0);
+    let mut left = vec![snapshot.content()];
+    while let Some(block) = left.pop() {
+        assert!(identities.insert(block.block()));
+        blocks.insert(block.block(), block.items().len());
+        items += block.items().len();
+        for item in block.items() {
+            if let Item::Template(template, kind) = *item {
+                assert!(identities.insert(template));
+                templates += 1;
+                let around = left.len();
+                left.extend(block.slots(template));
+                assert_eq!(left.len() - around, kind.slots().len());
+            }
+        }
+    }
+    // The state counts all that its tables hold, so they hold no other item and
+    // no other template.
+    let state = line.state();
+    assert_eq!(state.bytes(), 64 + 16 * items + 64 * templates);
+    let cursor = line.cursor();
+    assert!(cursor.index <= blocks[&cursor.block]);
+    if let Some(selection) = line.selection() {
+        let anchor = selection.anchor();
+        assert_eq!((selection.active(), anchor.block), (cursor, cursor.block));
+        assert!(anchor.index <= blocks[&anchor.block] && anchor != cursor);
+    }
+    // It is within the limits, or a new line would not take it.
+    assert_eq!(EditBuffer::new().restore(&state), Ok(items > 0));
+}
+
+/// Makes random edits, one second after the other, so that no two of them
+/// become one step. `before` and `after` hold what undo and redo have to give.
+fn edit_at_random(seed: u64, formulas: &[String], copies: &Copies) -> Checked<Outcomes> {
+    let mut random = SplitMix64(seed);
+    let mut editor = Editor::new(typed(&formulas[random.below(formulas.len())])?);
+    let mut outcomes = [0; 3];
+    let mut done: Vec<(EditState, EditState)> = Vec::new();
+    let mut undone: Vec<(EditState, EditState)> = Vec::new();
+    for step in 0..STEPS {
+        let (state, version) = (editor.line.state(), editor.line.version());
+        let choice = random.below(EDITS.len() + MOVES.len() + 2);
+        if let Some(&(name, select, edit, kind)) = EDITS.get(choice) {
+            select(&mut editor.line);
+            let before = editor.line.state();
+            let time = MonoTime::from_nanos(step as u64 * 1_000_000_000);
+            let made = editor.edit(kind, time, |line| edit(line, copies));
+            let after = editor.line.state();
+            if editor.line.version() != version {
+                assert_eq!(made, Ok(()), "{name}");
+                outcomes[0] += 1;
+                done.push((before, after));
+                undone.clear();
+            } else if made.is_ok() {
+                outcomes[1] += 1;
+            } else {
+                assert_eq!(after, before, "{name}");
+                outcomes[2] += 1;
+            }
+        } else if let Some((_, go)) = MOVES.get(choice - EDITS.len()) {
+            go(&mut editor.line);
+            assert_eq!(editor.line.version(), version);
+        } else {
+            let undoes = choice == EDITS.len() + MOVES.len();
+            let (from, to) = if undoes {
+                (&mut done, &mut undone)
+            } else {
+                (&mut undone, &mut done)
+            };
+            let outcome = if undoes { editor.undo() } else { editor.redo() };
+            if let Some((before, after)) = from.pop() {
+                assert_eq!(outcome, Ok(UndoOutcome::Applied));
+                let given = if undoes { &before } else { &after };
+                assert_eq!(&editor.line.state(), given);
+                to.push((before, after));
+            } else {
+                assert_eq!(outcome, Ok(UndoOutcome::Empty));
+                assert_eq!(editor.line.state(), state);
+            }
+        }
+        assert_eq!(editor.undo.undo_len(), done.len());
+        assert_eq!(editor.undo.redo_len(), undone.len());
+        let grown = editor.line.version().get() - version.get();
+        assert!(grown <= 1);
+        check_line(&editor.line);
+    }
+    Ok(outcomes)
+}
+
+#[test]
+fn random_edits_leave_no_dangling_identity_and_a_valid_cursor() {
+    let formulas = formulas();
+    let mut outcomes = [0; 3];
+    thread::scope(|scope| {
+        let workers: Vec<_> = (0..WORKERS as u64)
+            .map(|worker| {
+                let formulas = &formulas;
+                scope.spawn(move || -> Checked<Outcomes> {
+                    let copies = Copies::new()?;
+                    let mut outcomes = [0; 3];
+                    for sequence in (worker..SEQUENCES).step_by(WORKERS) {
+                        let seed = SEED.wrapping_add(sequence.wrapping_mul(0x1000_0001));
+                        let made = edit_at_random(seed, formulas, &copies)?;
+                        for (all, one) in outcomes.iter_mut().zip(made) {
+                            *all += one;
+                        }
+                    }
+                    Ok(outcomes)
+                })
+            })
+            .collect();
+        for worker in workers {
+            for (all, one) in outcomes.iter_mut().zip(worker.join().unwrap().unwrap()) {
+                *all += one;
+            }
+        }
+    });
+    // Each outcome came up often enough to be checked.
+    assert!(outcomes[0] > 200_000, "{outcomes:?}");
+    assert!(outcomes[1] > 5_000, "{outcomes:?}");
+    assert!(outcomes[2] > 300, "{outcomes:?}");
+}
+
+/// Types `keys` at intervals of 10 ms, with `<` for Backspace, and gives the
+/// number of undo steps after each.
+fn steps_after(keys: &str) -> Result<Vec<usize>, Rejected> {
+    let mut editor = Editor::new(EditBuffer::new());
+    let mut steps = Vec::new();
+    for (key, turn) in keys.chars().zip(1..) {
+        let time = MonoTime::from_nanos(turn * 10_000_000);
+        match key {
+            '>' => {
+                editor.line.move_right();
+                editor.undo.close_group();
+            }
+            '<' => editor.edit(EditKind::DeleteBackward, time, EditBuffer::delete_backward)?,
+            key => editor.edit(EditKind::InsertChar, time, |line| line.type_char(key))?,
+        }
+        steps.push(editor.undo.undo_len());
+    }
+    Ok(steps)
+}
+
+#[test]
+fn only_characters_beside_each_other_become_one_step() {
+    let steps = |keys| steps_after(keys).unwrap();
+    // Characters in a slot are one step, and the fraction is another.
+    assert_eq!(steps("12/34"), [1, 1, 2, 3, 3]);
+    // Moving the cursor starts a new step.
+    assert_eq!(steps("1/2>+3"), [1, 2, 3, 3, 4, 4]);
+    // So does a bracket that leaves the slot, and what follows it.
+    assert_eq!(steps("(1/2)+"), [1, 1, 2, 3, 4, 5]);
+    // Taking a fraction apart does not merge with the deletions around it: `2`
+    // goes, then the fraction, then `1`.
+    assert_eq!(steps("1/2<<<"), [1, 2, 3, 4, 5, 6]);
+    // Backspace that only goes into the fraction ends the deletion of `xy`.
+    assert_eq!(steps("1/23>xy<<<<<"), [1, 2, 3, 3, 3, 4, 4, 5, 5, 5, 6, 6]);
+}
+
+#[test]
+fn undo_brings_identities_back_and_new_ones_are_never_used_twice() {
+    let template = |line: &EditBuffer| match line.items() {
+        [Item::Template(template, _)] => *template,
+        items => panic!("{items:?} is no fraction"),
+    };
+    let insert = |editor: &mut Editor| {
+        let edit = |line: &mut EditBuffer| line.insert_template(TemplateKind::Fraction);
+        editor.edit(EditKind::Atomic, MonoTime::ZERO, edit).unwrap();
+        template(&editor.line)
+    };
+    let mut editor = Editor::new(EditBuffer::new());
+    let first = insert(&mut editor);
+    let slot = editor.line.cursor().block;
+    editor.undo().unwrap();
+    editor.redo().unwrap();
+    assert_eq!(template(&editor.line), first);
+    assert_eq!(editor.line.cursor().block, slot);
+    editor.undo().unwrap();
+    let second = insert(&mut editor);
+    // The first took one identity and two for its slots.
+    assert_eq!(second.get(), first.get() + 3);
+    assert_eq!(editor.line.cursor().block.get(), slot.get() + 3);
+}

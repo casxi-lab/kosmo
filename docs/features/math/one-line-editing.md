@@ -376,6 +376,11 @@ and anchor lie within them and that the anchor differs from the cursor.
 - `NodeId::ROOT` and the structure's monotonic identity counter are never reset
   or reused.
 
+`EditState::bytes` is what a state counts toward the byte limit of an undo
+history, and `EditState::only_types_to` says whether typing or deleting a
+character did no more than that, so that the edit may share an undo step.
+[Two-dimensional editing](two-dimensional-editing.md#undo) describes both.
+
 Local undo/redo grouping and stack management live in `kosmo_ui::UndoStack`, as
 [framework runtime](../framework/runtime.md#local-undo) describes.
 

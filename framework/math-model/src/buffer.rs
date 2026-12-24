@@ -616,6 +616,28 @@ impl EditState {
         };
         Some(Selection::new(anchor, self.cursor))
     }
+
+    /// The bytes that the state counts as in the limit of an undo history: 64,
+    /// and 16 more for each item in any block and 64 more for each template.
+    ///
+    /// The count follows from the content alone and not from what the state
+    /// takes in memory, so the same edits drop the same steps everywhere.
+    pub fn bytes(&self) -> usize {
+        64 + 16 * self.content.count() + 64 * self.content.count_templates()
+    }
+
+    /// Whether nothing was selected in this state, no template came or went up
+    /// to `after`, and the cursor stayed in its block.
+    ///
+    /// Of the edits that type or delete one character, those for which this
+    /// holds did no more than that, and only they may become one undo step with
+    /// those beside them. Inserting a text and clearing the line are steps of
+    /// their own, although this can hold for them too.
+    pub fn only_types_to(&self, after: &EditState) -> bool {
+        self.anchor.is_none()
+            && self.cursor.block == after.cursor.block
+            && self.content.has_the_templates_of(&after.content)
+    }
 }
 
 /// An immutable copy of a line's content with the source version it had.

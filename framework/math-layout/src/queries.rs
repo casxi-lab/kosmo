@@ -19,6 +19,7 @@ use crate::tree::{Reach, opens_table};
 
 /// A place where a cursor stands, between two items of a block or at an end of
 /// it, or all places inside a token of several items.
+#[derive(Clone, Copy)]
 pub(crate) struct Stop {
     /// The position, or the first of those inside the token.
     at: Position,
@@ -46,7 +47,8 @@ struct Around {
     shape: Option<usize>,
 }
 
-/// Finds the places for a cursor in a formula, in reading order.
+/// Finds the places for a cursor in a formula, in reading order. The ends of a
+/// list that are not those of its conditions come after the list.
 ///
 /// Only the nodes with a source count. What a node covers of a block follows
 /// from its origin or, for a template, from the nodes before it in its row.
@@ -62,7 +64,8 @@ struct Finder<'a> {
     next: Vec<Option<Position>>,
     /// For each line, the last root or table on it.
     shapes: Vec<Option<usize>>,
-    /// For each root and table, the numbers of the places where its slots end.
+    /// For each root and table, the numbers of the places where its slots end,
+    /// and for each list those where its conditions end.
     ends: Vec<Vec<usize>>,
 }
 
@@ -114,7 +117,8 @@ impl Finder<'_> {
 
         let is_hole = matches!(kind, NodeKind::Hole(_));
         let is_token = self.boxes[index].cell.end == index + 1;
-        let entered = holder(self.boxes, index);
+        // A script is entered from behind its base, not from before it.
+        let entered = holder(self.boxes, index).filter(|_| !is_script(kind));
         let covers = match origin {
             // The conditions of a list cover its items, each on its own line.
             _ if is_list(kind) => 0,
@@ -136,7 +140,7 @@ impl Finder<'_> {
             }
         } else if stop.line == line {
             around.after.get_or_insert(index);
-            // Of several nodes the innermost, which is the base of a script.
+            // Of several nodes the innermost, such as the base of a script.
             stop.beside[1] = entered;
         }
         if is_token && covers > 1 {
@@ -176,6 +180,7 @@ impl Finder<'_> {
             _ => None,
         };
         self.boxes[index].items = items;
+        self.end_list(index);
         let covered = items.filter(|items| !items.is_empty());
         if let (Some(end), Some(_)) = (end, covered) {
             let number = self.place(end, line);
@@ -203,10 +208,36 @@ impl Finder<'_> {
             if let Some(number) = number.filter(|number| self.places[*number].0.line == line) {
                 self.places[number].0.beside[1] = Some(parent);
             }
-        } else if ends_with_slot(kind) {
+        } else if ends_with_slot(kind) || is_list(kind) {
             self.ends[parent].extend(number);
         } else if is_line(kind) && !is_shape(around) {
             self.next[parent] = Some(end);
+        }
+    }
+
+    /// If the node `index` is a list, makes a cursor at an end of it that of
+    /// the condition there when the `and(` or the `)` of the list is in between:
+    /// the list has no line of its own.
+    fn end_list(&mut self, index: usize) {
+        let own = &self.boxes[index].cell;
+        let (true, Origin::Fragment(items)) = (is_list(own.node.kind()), own.node.origin()) else {
+            return;
+        };
+        // An error mark around the condition does not say where it starts.
+        let first = (index + 1..own.end).find_map(|node| self.starts[node]);
+        let first = first.and_then(|at| self.known.get(&(at.block, at.index)).copied());
+        let last = self.ends[index].last().copied();
+        for (end, condition) in [(items.start(), first), (items.end(), last)] {
+            let Some(condition) = condition else {
+                continue;
+            };
+            let (stop, around) = self.places[condition];
+            let at = position(items.block(), end);
+            let places = &mut self.places;
+            self.known.entry((at.block, at.index)).or_insert_with(|| {
+                places.push((Stop { at, ..stop }, around));
+                places.len() - 1
+            });
         }
     }
 
@@ -366,8 +397,8 @@ impl MathBoxes {
 
     /// The position whose cursor is closest to `point`. Of two that are as
     /// close, it is the one whose middle is closer in height, and then the
-    /// first in reading order. In a formula without a position it is the start
-    /// of the block 0.
+    /// first in reading order, but that of a condition rather than an end of
+    /// its list. In a formula without a position it is the start of the block 0.
     pub fn hit(&self, point: Point) -> Position {
         let (x, y) = (i64::from(point.x.units()), i64::from(point.y.units()));
         let distance = |stop: &Stop| {

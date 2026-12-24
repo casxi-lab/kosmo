@@ -10,6 +10,8 @@
 
 #[path = "../src/tests/font.rs"]
 mod font;
+#[path = "support/formulas.rs"]
+mod formulas;
 #[path = "support/trees.rs"]
 mod trees;
 
@@ -17,6 +19,7 @@ use std::collections::BTreeMap;
 use std::thread;
 
 use font::Font;
+use formulas::{FORMULAS, Formula};
 use kosmo_math_layout::{MAX_DEPTH, MathBoxes, MathSizes, TooLarge, layout};
 use kosmo_math_model::presentation::{
     Elided, Ellipsis, Node, NodeKind, Operator, PresentationTree, Symbol, Table,
@@ -678,6 +681,142 @@ fn the_cursors_of_a_list_are_those_of_its_conditions() {
     let selected = boxes.selection(all).into_iter().map(edges);
     let rows = [[0, 0, 540, 1000], [0, 1277, 646, 2606]];
     assert_eq!(selected.collect::<Vec<_>>(), rows);
+}
+
+#[test]
+fn a_cursor_at_an_end_of_a_list_is_that_of_the_condition_there() {
+    let caret = |boxes: &MathBoxes, index| boxes.caret(at(NodeId::new(0), index)).map(edges);
+    // `and(x>0,y!=0,x^2<=2)`: the first condition starts at 4 and the last one
+    // ends at 19, and nothing in between is drawn.
+    let is_it = |formula: &&Formula| formula.name == "three-conditions";
+    let three = FORMULAS.iter().find(is_it).unwrap();
+    let boxes = set(&(three.tree)(), Font::default());
+    let start = Some([0, 0, 0, 1000]);
+    let end = Some([2737, 2816, 2737, 3816]);
+    let found = [0, 1, 2, 3, 4].map(|index| caret(&boxes, index));
+    assert_eq!(found, [start, None, None, None, start]);
+    assert_eq!([19, 20].map(|index| caret(&boxes, index)), [end; 2]);
+    assert_eq!(moves(&boxes, (0, 0)), [None, Some((0, 8))]);
+    assert_eq!(moves(&boxes, (0, 20)), [Some((0, 12)), None]);
+    // Of the two positions the one of the condition is the answer.
+    let hit = |x, y| boxes.hit(point(x, y)).index;
+    assert_eq!([hit(0, 500), hit(2737, 3316)], [4, 19]);
+    assert_eq!(moves(&boxes, (0, 8))[0], Some((0, 4)));
+    // `and(1/2,x,sqrt(2))`: up and down enter the fraction, and the cursor at
+    // the end is apart from the one in the root as well.
+    let two = |range| shown(NodeKind::Number("2".into()), range);
+    let half = NodeKind::Fraction {
+        numerator: one(items(0, 4..5)),
+        denominator: two(6..7),
+    };
+    let conditions = vec![
+        shown(half, 4..7),
+        x(items(0, 8..9)),
+        shown(NodeKind::SquareRoot(two(15..16)), 10..17),
+    ];
+    let boxes = set(
+        &shown(NodeKind::ConditionList(conditions), 0..18),
+        Font::default(),
+    );
+    for index in [0, 4] {
+        assert_eq!(caret(&boxes, index), Some([0, 223, 0, 1223]));
+        assert_eq!(moves(&boxes, (0, index)), [Some((0, 5)), Some((0, 6))]);
+    }
+    let found = [16, 17, 18].map(|index| caret(&boxes, index).map(|edges| edges[0]));
+    assert_eq!(found, [1060, 1116, 1116].map(Some));
+    // `and(x^2>1,x=1/2)`: from the start of the list the exponent is not
+    // entered, as from before its base, and from the end the fraction is.
+    let square = NodeKind::Superscript {
+        base: x(items(0, 4..5)),
+        exponent: two(6..7),
+    };
+    let half = NodeKind::Fraction {
+        numerator: one(items(0, 12..13)),
+        denominator: two(14..15),
+    };
+    let sign = |symbol, range| shown(NodeKind::Operator(Operator::infix(symbol)), range);
+    let row = |nodes, range| shown(NodeKind::Row(nodes), range);
+    let above = vec![
+        shown(square, 4..7),
+        sign(Symbol::Greater, 7..8),
+        one(items(0, 8..9)),
+    ];
+    let equal = vec![
+        x(items(0, 10..11)),
+        sign(Symbol::Equal, 11..12),
+        shown(half, 12..15),
+    ];
+    let conditions = vec![row(above, 4..9), row(equal, 10..15)];
+    let boxes = set(
+        &shown(NodeKind::ConditionList(conditions), 0..16),
+        Font::default(),
+    );
+    for index in [0, 4] {
+        assert_eq!(caret(&boxes, index), Some([0, 159, 0, 1159]));
+        assert_eq!(moves(&boxes, (0, index)), [None, Some((0, 10))]);
+    }
+    for index in [15, 16] {
+        assert_eq!(caret(&boxes, index), Some([2372, 1631, 2372, 2631]));
+        assert_eq!(moves(&boxes, (0, index)), [Some((0, 13)), Some((0, 14))]);
+    }
+    // `and(x,1)` with an error mark around each condition.
+    let marked = |node| made(NodeKind::ErrorMark(node), Origin::Frame);
+    let conditions = vec![marked(x(items(0, 4..5))), marked(one(items(0, 6..7)))];
+    let boxes = set(
+        &shown(NodeKind::ConditionList(conditions), 0..8),
+        Font::default(),
+    );
+    let found = [0, 4, 7, 8].map(|index| caret(&boxes, index));
+    let (start, end) = ([0, 0, 0, 1000], [560, 1216, 560, 2216]);
+    assert_eq!(found, [start, start, end, end].map(Some));
+    // `and(x,)` with a hole after the comma: the end is before the hole too.
+    let hole = shown(NodeKind::Hole(HoleKind::MissingOperand), 6..6);
+    let conditions = vec![x(items(0, 4..5)), hole];
+    let boxes = set(
+        &shown(NodeKind::ConditionList(conditions), 0..7),
+        Font::default(),
+    );
+    let found = [0, 6, 7].map(|index| caret(&boxes, index));
+    let before = [0, 1088, 0, 2088];
+    assert_eq!(found, [[0, 0, 0, 1000], before, before].map(Some));
+}
+
+#[test]
+fn a_script_is_not_entered_from_before_its_base() {
+    // The exponent of `x^(2^2)` starts at 2 with its bracket and its base at 3.
+    // Both cursors are the same, and above them is nothing that they enter.
+    let is_it = |formula: &&Formula| formula.name == "twice-raised";
+    let raised = FORMULAS.iter().find(is_it).unwrap();
+    let boxes = set(&(raised.tree)(), Font::default());
+    assert_eq!(lefts(&boxes, 0, 7)[2..5], [570, 570, 976].map(Some));
+    for index in [2, 3] {
+        assert_eq!(moves(&boxes, (0, index)), [None, Some((0, 1))]);
+    }
+    assert_eq!(moves(&boxes, (0, 4)), [Some((0, 5)), Some((0, 7))]);
+}
+
+#[test]
+fn every_block_of_a_golden_has_a_cursor_at_both_ends() {
+    for Formula { name, line, tree } in &FORMULAS {
+        let root = tree();
+        let boxes = set(&root, Font::default());
+        let mut ends = BTreeMap::new();
+        for node in nodes_of(&root) {
+            if let Origin::Fragment(items) = node.origin() {
+                let own = (items.start(), items.end());
+                let (start, end) = ends.entry(items.block()).or_insert(own);
+                *start = own.0.min(*start);
+                *end = own.1.max(*end);
+            }
+        }
+        assert!(!ends.is_empty(), "{name}");
+        for (block, (start, end)) in ends {
+            for index in [start, end] {
+                let caret = boxes.caret(at(block, index));
+                assert!(caret.is_some(), "{name}: {index} of {line}");
+            }
+        }
+    }
 }
 
 fn made(kind: NodeKind, origin: Origin) -> Node {

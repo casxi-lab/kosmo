@@ -1,11 +1,10 @@
 //! Helpers shared by the integration tests, in [`formulas`] every small formula
-//! as a line, and in [`reference`] a second reader of lines.
+//! as a line and as keys, and in [`reference`] a second reader of lines.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
 pub mod formulas;
 pub mod reference;
-pub mod small_formulas;
 
 use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Item, Rejected};
 
