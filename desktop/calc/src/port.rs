@@ -1,6 +1,6 @@
 //! The execution port of the calculator, on the job layer.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -56,8 +56,8 @@ pub struct Jobs<B: JobBackend> {
     layer: JobLayer<B>,
     session: SessionId,
     /// The accepted jobs whose terminal states have not been taken, each
-    /// with its group.
-    open: BTreeMap<JobId, GroupId>,
+    /// after its group.
+    open: BTreeSet<(GroupId, JobId)>,
     /// Optional cross-port session-cancel signal incremented by a transport
     /// cancel handler and drained on the holding thread inside `take_reports`.
     cancel_signal: Option<Arc<AtomicUsize>>,
@@ -74,7 +74,7 @@ impl<B: JobBackend> Jobs<B> {
         Ok(Jobs {
             layer,
             session,
-            open: BTreeMap::new(),
+            open: BTreeSet::new(),
             cancel_signal: None,
         })
     }
@@ -94,7 +94,7 @@ impl<B: JobBackend> Jobs<B> {
         Ok(Jobs {
             layer,
             session,
-            open: BTreeMap::new(),
+            open: BTreeSet::new(),
             cancel_signal: Some(cancel_signal),
         })
     }
@@ -141,7 +141,7 @@ impl<B: JobBackend> JobPort for Jobs<B> {
         let submitted = group.submit(&mut self.layer)?;
         let id = submitted.group;
         self.open
-            .extend(submitted.jobs.into_iter().map(|job| (job, id)));
+            .extend(submitted.jobs.into_iter().map(|job| (id, job)));
         Ok(id)
     }
 
@@ -150,8 +150,8 @@ impl<B: JobBackend> JobPort for Jobs<B> {
     /// accepted to cancel, or else of the last; for a group of one job it is
     /// the answer for the job.
     fn cancel(&mut self, id: &GroupId) -> CancelAnswer {
-        let of_group = self.open.iter().filter(|(_, group)| *group == id);
-        let jobs: Vec<JobId> = of_group.map(|(job, _)| *job).collect();
+        let of_group = self.open.iter().filter(|(group, _)| group == id);
+        let jobs: Vec<JobId> = of_group.map(|(_, job)| *job).collect();
         if jobs.is_empty() {
             return self.layer.cancel(id.first());
         }
@@ -173,7 +173,7 @@ impl<B: JobBackend> JobPort for Jobs<B> {
         }
         for id in self.layer.poll() {
             if let Some(terminal) = self.layer.take(id) {
-                self.open.remove(&id);
+                self.open.retain(|(_, job)| *job != id);
                 out.push(terminal);
             }
         }
