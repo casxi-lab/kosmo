@@ -142,20 +142,20 @@ fn going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves() -> C
     };
     // The cursor is at the only hole already.
     let mut pad = typed("1")?;
-    assert!(pad.move_to_first_hole());
+    assert!(pad.move_to_first_hole(Start::Input));
     assert!(pad.is_undo_group_open());
     assert_eq!(pad.line().cursor().index, 2);
 
     let mut pad = typed("1+*2")?;
     assert!(pad.is_undo_group_open());
-    assert!(pad.move_to_first_hole());
+    assert!(pad.move_to_first_hole(Start::Input));
     assert!(!pad.is_undo_group_open());
     assert_eq!(pad.line().cursor().index, 2);
 
     // Without a hole nothing changes.
     let mut pad = Scratchpad::new();
     pad.insert_char_at('1', MonoTime::ZERO)?;
-    assert!(!pad.move_to_first_hole());
+    assert!(!pad.move_to_first_hole(Start::Input));
     assert!(pad.is_undo_group_open());
     assert_eq!(pad.line().cursor().index, 1);
     Ok(())

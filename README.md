@@ -113,9 +113,10 @@ editing structure of one-line formula input with local undo/redo, its
 conversion into the text that kalyx reads, the job layer that runs that text
 with kalyx, the display model that shows its exact results as lines of text,
 each value with the condition under which it holds, and the Scratchpad's
-history of submissions with per-line undo and reuse of inputs and results. The
-repository holds documentation, the kosmo logo, a commit hook, the repository
-checks, the layout table `layout.toml` and three product workspaces. The
+history of submissions, with reuse of inputs and results and undo of edits and
+deletions. The repository holds documentation, the kosmo logo, a commit hook,
+the repository checks, the layout table `layout.toml` and three product
+workspaces. The
 `display/` workspace has `kosmo-types`, the shared types of the framework and
 the display server: fixed-point geometry, logical time, focus generations and
 epochs, keyboard event records, pixel formats (including premultiplied alpha
@@ -215,7 +216,7 @@ extension v2), deterministic `ReconnectPolicy`/`ReconnectLoop`, and its
 [converts](docs/features/math/formula-conversion.md) the input into the text
 that kalyx reads and runs the jobs with kalyx, `kosmo-scratchpad`, the
 [Scratchpad](docs/features/framework/scratchpad.md), which keeps a history of
-submissions with per-line local undo/redo and reuses their inputs and results,
+submissions, reuses their inputs and results, and undoes edits and deletions,
 the framework core `kosmo-ui`, which holds an application's
 [control tree](docs/features/framework/runtime.md) and runs the rounds of its
 event loop with result slots, local `UndoStack`, unified deterministic

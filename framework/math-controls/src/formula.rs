@@ -149,15 +149,26 @@ enum Mark {
 /// Its accessibility node is a `Role::TextInput` named by its name, whose
 /// value is the linear text of the line with U+25A1 for each hole.
 ///
+/// Which holes a line has depends on what it is read as. [`Formula::new`]
+/// reads it as an expression to be evaluated, and
+/// [`Formula::with_start`] from another start symbol, such as that of the
+/// condition that solving an inequality takes.
+///
 /// ```
 /// use kosmo_math_controls::{Edit, Formula};
-/// use kosmo_math_model::EditBuffer;
+/// use kosmo_math_model::{EditBuffer, Start};
 ///
 /// let mut line = EditBuffer::new();
 /// line.insert_text("1/")?;
 /// let control = Formula::new("Input", &line, |edit: Edit| edit);
 /// assert_eq!(control.name(), "Input");
 /// assert_eq!(control.value(), "1/\u{25a1}");
+///
+/// // As a condition the line also has to compare its value with another.
+/// let mut line = EditBuffer::new();
+/// line.insert_text("x^2")?;
+/// let control = Formula::with_start("Input", &line, Start::Condition, |edit: Edit| edit);
+/// assert_eq!(control.value(), "x^2\u{25a1}");
 /// # Ok::<(), kosmo_math_model::Rejected>(())
 /// ```
 pub struct Formula<M> {
@@ -173,9 +184,21 @@ pub struct Formula<M> {
 
 impl<M> Formula<M> {
     /// The control named `name` over `line`, whose edits `message` turns
-    /// into messages of the application.
+    /// into messages of the application. The holes are those of the line read
+    /// from `Start::Input`.
     pub fn new(name: impl Into<String>, line: &EditBuffer, message: fn(Edit) -> M) -> Formula<M> {
-        let written = linear_text(&line.snapshot().content(), Start::Input, Writing::Shown);
+        Formula::with_start(name, line, Start::Input, message)
+    }
+
+    /// The control as [`Formula::new`] makes it, with the holes that the line
+    /// has when it is read from the start symbol `start`.
+    pub fn with_start(
+        name: impl Into<String>,
+        line: &EditBuffer,
+        start: Start,
+        message: fn(Edit) -> M,
+    ) -> Formula<M> {
+        let written = linear_text(&line.snapshot().content(), start, Writing::Shown);
         let place = written
             .offset(line.cursor())
             .unwrap_or(written.text().len());

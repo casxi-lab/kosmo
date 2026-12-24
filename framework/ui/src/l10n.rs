@@ -158,6 +158,12 @@ pub enum MessageId {
     ReasonLineIncomplete,
     /// Disabled reason: no calculation job is running (`reason.no_job`).
     ReasonNoJob,
+    /// Disabled reason: what runs is being cancelled already
+    /// (`reason.cancelling`).
+    ReasonCancelling,
+    /// Disabled reason: as many jobs run as the job layer takes
+    /// (`reason.no_room`).
+    ReasonNoRoom,
     /// Disabled reason: there is no edit to undo (`reason.nothing_to_undo`).
     ReasonNothingToUndo,
     /// Disabled reason: there is no undone edit to redo (`reason.nothing_to_redo`).
@@ -170,7 +176,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 55] = [
+    pub const ALL: [MessageId; 57] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -222,6 +228,8 @@ impl MessageId {
         MessageId::ReasonLineEmpty,
         MessageId::ReasonLineIncomplete,
         MessageId::ReasonNoJob,
+        MessageId::ReasonCancelling,
+        MessageId::ReasonNoRoom,
         MessageId::ReasonNothingToUndo,
         MessageId::ReasonNothingToRedo,
         MessageId::ShellStop,
@@ -282,6 +290,8 @@ impl MessageId {
             MessageId::ReasonLineEmpty => "reason.line_empty",
             MessageId::ReasonLineIncomplete => "reason.line_incomplete",
             MessageId::ReasonNoJob => "reason.no_job",
+            MessageId::ReasonCancelling => "reason.cancelling",
+            MessageId::ReasonNoRoom => "reason.no_room",
             MessageId::ReasonNothingToUndo => "reason.nothing_to_undo",
             MessageId::ReasonNothingToRedo => "reason.nothing_to_redo",
             MessageId::ShellStop => "shell.stop",
@@ -983,7 +993,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 52] = [
+        let simple_expected: [(MessageId, &str, &str); 54] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1115,6 +1125,16 @@ mod tests {
                 MessageId::ReasonNoJob,
                 "No calculation is running",
                 "Es läuft keine Berechnung",
+            ),
+            (
+                MessageId::ReasonCancelling,
+                "The calculation is being cancelled",
+                "Die Berechnung wird bereits abgebrochen",
+            ),
+            (
+                MessageId::ReasonNoRoom,
+                "Too many calculations at once",
+                "Zu viele Berechnungen gleichzeitig",
             ),
             (
                 MessageId::ReasonNothingToUndo,

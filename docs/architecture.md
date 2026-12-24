@@ -670,10 +670,10 @@ The rules, in which G3 is the third group:
    what the user asks for goes to the front, the last request first. Each
    column of an entry is in the queue at most once: a further request replaces
    the digits and moves it to the front. While the front waits, the ones behind
-   it wait too. One refused with `Full` stays at the front until the next
-   terminal state; when none is to come, because cancelled jobs that the
-   backend has not reported hold every place, the queue is emptied and the
-   entries say that they have no approximation.
+   it wait too. One refused with `Full` goes back to its place in this order,
+   and the queue waits for the next terminal state; when none is to come,
+   because cancelled jobs that the backend has not reported hold every place,
+   the queue is emptied and the entries say that they have no approximation.
 7. **A new submission, or leaving a display mode, cancels the running
    back-computation and empties the queue.** The group is submitted first; only
    when it is accepted are the others cancelled, and a refusal changes nothing.
@@ -683,11 +683,12 @@ The rules, in which G3 is the third group:
    of a group and its answer the front of the queue is held back. Until the
    backend has reported it, a back-computation holds its place, and rule 3
    counts it.
-8. **Asking for more digits of the same entry, deleting or evicting the entry,
-   and a cancellation by the user cancel its back-computation too; editing does
-   not.** New digits wait at the front of the queue for the cancelled one to
-   end, and the old value stays meanwhile. Deleting an entry removes only its
-   own work; the queue goes on.
+8. **Asking for more digits of the same column of an entry, deleting or evicting
+   the entry, and a cancellation by the user cancel its back-computation too;
+   editing does not.** New digits wait at the front of the queue for the
+   cancelled one to end, and the old value stays meanwhile. While the other
+   column of the entry is being computed, they wait without cancelling it.
+   Deleting an entry removes only its own work; the queue goes on.
 9. **Among the groups, the user's cancellation acts on the latest first.** With
    the exact job of G5 and a back-computation of G3 running, the first press
    cancels the jobs of G5, the second the back-computation and the queue. The
@@ -2705,8 +2706,10 @@ impl<A: App, S> Context<'_, A, S> {
   submits, cancels and takes reports, with the request, the submission identity
   and the report as associated types; the calculator's request is a whole group
   and its submission identity a `GroupId`. Taking reports also returns the
-  number of jobs accepted through the port whose terminal state has not been
-  taken yet, which sets the [polling deadline](#job-reports).
+  number of jobs accepted through the port for which another report is to come,
+  which sets the [polling deadline](#job-reports): those whose terminal state
+  has not been taken yet and, for the calculator, those that have ended and
+  still hold a place in the job layer.
 - `kosmo-ui` depends on neither `kosmo-jobs` nor kalyx, so the control crates
   built on it, `kosmo-math-controls` included, do not depend on them even
   indirectly. In the first release the application's assembly, in
@@ -2725,11 +2728,13 @@ impl<A: App, S> Context<'_, A, S> {
   identity and versions.
 - **The slot follows the entry.** As long as the slot holds the result of a
   group, its value is the same as the columns of the history entry of that
-  group. The result of a back-computation goes into the entry that it was asked
-  for. When a column of the entry changes later, by a back-computation or by a
-  result of the group that arrives when it is no longer current, the calculator
-  puts the columns as they are now into the slot with `ResultSlot::replace`; a
-  delivery would not write them.
+  group, also after the user has deleted the entry, since results still go into
+  a deleted entry that can come back. Deleting, clearing and evicting do not
+  change the slot. The result of a back-computation goes into the entry that it
+  was asked for. When a column of the entry changes later, by a back-computation
+  or by a result of the group that arrives when it is no longer current, the
+  calculator puts the columns as they are now into the slot with
+  `ResultSlot::replace`; a delivery would not write them.
 
   ```rust
   // kosmo-ui: puts `value` in the place of the held one, if that is the result of `submission`, and answers whether it did
@@ -2836,8 +2841,7 @@ Timers:
   `poll` never blocks. Submissions happen in the effect pass, so the reports
   that have arrived are always taken before the round's submissions. The
   acceptance receipt of a submission keeps the next wait from blocking, so the
-  next round reads the new number of jobs whose terminal state has not been
-  taken.
+  next round reads the new number of jobs for which another report is to come.
 - While that number is above 0, the deadline of the next wait is at most the
   round's clock reading plus `JOB_POLL_INTERVAL`; when it is 0, only timers and
   deferred keys set the deadline. `JOB_POLL_INTERVAL` is 16 ms, one frame at
@@ -2853,7 +2857,8 @@ Timers:
 - A job cancelled while queued ends `cancelled` as soon as the job layer
   accepts the cancellation, or with its report if it [changes the
   context](#encodings-and-committed-changes-in-reports), and it is counted
-  until its terminal state is taken.
+  until no further report about it is to come. For the calculator, that is when
+  the backend is done with the job and its place is free.
 - The headless backend's wait returns according to the virtual clock, and the
   order in which jobs complete comes from the release plan of a [script
   test](#headless-backend-and-scripts).
@@ -6303,8 +6308,8 @@ A component is a unit with its own role, contract and level.
 
 - Every planned crate and `xtask/` appear in at least one row; crates with
   components of different roles (`kosmo-math-model`, `kosmo-math-kalyx`,
-  `kosmo-proto`, `kosmo-server` and `kosmo-client`, the last three also for the
-  privileged shell extension) appear in several.
+  `kosmo-scratchpad`, `kosmo-proto`, `kosmo-server` and `kosmo-client`, the last
+  three also for the privileged shell extension) appear in several.
 - Evidence is `planned` until the component is delivered; the delivering
   change replaces it with a link to the feature document and the location of
   the tests. A tool without a feature document, such as `xtask/`, links
@@ -6331,7 +6336,8 @@ A component is a unit with its own role, contract and level.
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | [Typesetting formulas](features/math/typesetting.md); tests in `framework/math-layout/src/tests/` and `framework/math-layout/tests/`, with goldens of 48 formulas and bounded exhaustive enumerations of small formulas for the queries and for laying out again; the metrics of the bundled font in `framework/math-controls/src/metrics.rs` |
-| Scratchpad | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
+| Scratchpad (line, versions, reuse, delivery) | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
+| Submission groups, back-computations and undo of the history | `kosmo-scratchpad` | Data-structure core | A1 | [Scratchpad](features/framework/scratchpad.md) and the [rules of the groups](#submission-groups); tests in `framework/scratchpad/src/back/tests.rs`, `framework/scratchpad/tests/history.rs` and `framework/scratchpad/tests/undo.rs`, with bounded exhaustive enumerations against reference models in `framework/scratchpad/tests/group_orders.rs` and `framework/scratchpad/tests/history_undo.rs` |
 | SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose tests of the calculator, its test of call relations among them, use both features, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, frame clock and animation scheduling, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/`, `framework/sdk/tests/client_frame_scheduling.rs`, and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |

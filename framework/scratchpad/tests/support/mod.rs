@@ -1,7 +1,8 @@
 //! Helpers shared by the integration tests: a job layer on the controllable
-//! backend, the output lines of kalyx 0.2.0 that its jobs answer with, the
-//! cases of history and reuse that several test files run, and in [`gates`]
-//! a job layer on the host stub with test gates around it.
+//! backend, a copy of one for the enumerations, the output lines of kalyx 0.2.0
+//! that its jobs answer with, the cases of history and reuse that several test
+//! files run, and in [`gates`] a job layer on the host stub with test gates
+//! around it.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
@@ -10,17 +11,19 @@ pub mod gates;
 
 use std::error::Error;
 
-use kosmo_jobs::controllable::{ControllableBackend, Gate, Plan};
+use kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+use kosmo_jobs::machine::{Command, Machine};
 use kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobId, JobLayer, Limits, Operation, OutcomeKind,
-    Rejected, Request, RequestReport, SessionId, Terminal,
+    EchoedVersions, ErrorClass, JobBackend, JobClock, JobId, JobLayer, Limits, Operation,
+    OutcomeKind, Rejected, Request, RequestReport, SessionId, Terminal,
 };
 use kosmo_math_kalyx::convert;
 use kosmo_math_model::Item;
 use kosmo_math_model::display::Content;
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_scratchpad::{
-    Column, Delivery, Entry, GroupId, GroupRequest, Outcome, Prepared, Scratchpad, Submitted,
+    Column, Delivery, Destination, Entry, GroupId, GroupRequest, Outcome, Prepared, Scratchpad,
+    Submitted,
 };
 use kosmo_ui::{ResultSlot, Tagged};
 
@@ -65,6 +68,86 @@ impl JobClock for Still {
 
     fn fork(&self) -> Box<dyn JobClock> {
         Box::new(Still)
+    }
+}
+
+/// What stands for the job layer in an enumeration: its pure core with the
+/// controllable backend. It can be copied, so orders with a common beginning
+/// share its run.
+#[derive(Clone)]
+pub struct Core {
+    machine: Machine,
+    backend: ControllableBackend,
+    /// The session of the Scratchpad's jobs.
+    pub session: SessionId,
+}
+
+impl Core {
+    /// A core that has received no job.
+    pub fn new() -> Checked<Core> {
+        let mut machine = Machine::new();
+        let session = machine.open_session()?;
+        Ok(Core {
+            machine,
+            backend: ControllableBackend::new(),
+            session,
+        })
+    }
+
+    /// Submits `group`, whose jobs have the values and wait at the gates of
+    /// `answers`, in their order.
+    pub fn submit(
+        &mut self,
+        group: GroupRequest,
+        answers: impl IntoIterator<Item = (String, Gate)>,
+    ) -> Checked<Vec<JobId>> {
+        let versions = group.versions();
+        for (order, (value, gate)) in (self.backend.received()..).zip(answers) {
+            let line = format!("value\t{}\t0\t0\t{value}", versions.source.get());
+            let plan = answer(&line, versions).gate(gate, Release::Manual);
+            self.backend.plan(order, plan);
+        }
+        let jobs = group.into_jobs().into_iter().map(|job| (job, None));
+        let (accepted, commands) = self.machine.submit_group(jobs.collect());
+        self.execute(commands)?;
+        Ok(accepted?)
+    }
+
+    /// Cancels the job `id`.
+    pub fn cancel(&mut self, id: JobId) -> Checked {
+        let (_, commands) = self.machine.cancel(id);
+        self.execute(commands)
+    }
+
+    /// Lets the job `id` end and takes its terminal state.
+    pub fn end(&mut self, id: JobId) -> Checked<Terminal> {
+        // Every job was accepted, so the backend got them in the order of
+        // their identities.
+        let order = usize::try_from(id.get() - 1)?;
+        self.backend.release(order, Gate::Started);
+        self.backend.release(order, Gate::Finished);
+        self.execute(Vec::new())?;
+        Ok(self.machine.take(id).ok_or("not terminal")?)
+    }
+
+    /// The number of live jobs.
+    pub fn live(&self) -> usize {
+        self.machine.live()
+    }
+
+    /// Carries out the commands of the machine, as the job layer does.
+    fn execute(&mut self, commands: Vec<Command>) -> Checked {
+        for command in commands {
+            match command {
+                Command::Hand(request) => self.backend.submit(request),
+                Command::SetCancel(id) => self.backend.cancel(id),
+                other => return Err(format!("an unknown command: {other:?}").into()),
+            }
+        }
+        while let Some(report) = self.backend.try_report() {
+            self.machine.report(report);
+        }
+        Ok(())
     }
 }
 
@@ -176,19 +259,21 @@ pub fn show<T: Clone>(
     slot: &mut ResultSlot<T, GroupId>,
     value: impl FnOnce(&Entry) -> Option<T>,
 ) {
-    let entry = delivery.entry.and_then(|id| pad.entry(id));
+    let entry = delivery.entry.and_then(|id| pad.kept_entry(id));
     let Some((entry, value)) = entry.and_then(|entry| Some((entry, value(entry)?))) else {
         return;
     };
+    if delivery.judgement != Judgement::Current {
+        slot.replace(&entry.id(), value);
+        return;
+    }
     let result = Tagged {
         value,
         versions: entry.versions(),
         submission: entry.id(),
     };
     let delivered = slot.deliver(result, pad.versions(), pad.latest().as_ref());
-    if delivered.judgement != Judgement::Current {
-        slot.replace(&entry.id(), delivered.result.value);
-    }
+    assert_eq!(delivered.judgement, delivery.judgement);
 }
 
 /// The exact and the approximate column of an entry, which a result slot
@@ -209,6 +294,27 @@ pub fn numbers(versions: Versions) -> (u64, u64, u64) {
         versions.context.get(),
         versions.settings.get(),
     )
+}
+
+/// Types a `1` into `pad`, submits the line and delivers as many ones as the
+/// line has items, `count` times. Gives the groups.
+pub fn fill(jobs: &mut Jobs, pad: &mut Scratchpad, count: usize) -> Checked<Vec<GroupId>> {
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        pad.insert_char('1')?;
+        let versions = pad.versions();
+        let ones = "1".repeat(pad.line().items().len());
+        let line = format!("value\t{}\t0\t0\t{ones}", versions.source.get());
+        let id = jobs.submit(pad, Operation::Eval, "", answer(&line, versions))?;
+        assert_eq!(pad.deliver(&jobs.take(id)?).destination, Destination::Entry);
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// The groups of the entries of the history, oldest first.
+pub fn listed(pad: &Scratchpad) -> Vec<GroupId> {
+    pad.history().iter().map(Entry::id).collect()
 }
 
 /// The characters of the current line of `pad`.

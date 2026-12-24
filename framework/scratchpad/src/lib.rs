@@ -38,6 +38,17 @@
 //! evicts the oldest; a terminal state whose entry was evicted counts toward
 //! the discard count. [`Scratchpad::reuse`] inserts a copy of a range of an
 //! entry's input, or of its value read back into a line, at the cursor.
+//! [`Scratchpad::delete_entry`] and [`Scratchpad::clear_history`] delete
+//! entries, and [`Scratchpad::undo`] brings them back once the line has no edit
+//! left to undo.
+//!
+//! An entry can be approximated later too, by a back-computation:
+//! [`Scratchpad::ask`] and [`Scratchpad::want`] queue one, and
+//! [`Scratchpad::next_back_computation`] gives the job to submit, whose answer
+//! goes to [`Scratchpad::accept_back`]. [`Scratchpad::cancel_target`] says what
+//! a cancellation by the user acts on, [`Scratchpad::cancel`] asks for it and
+//! [`Scratchpad::take_cancels`] gives what is to be cancelled in the job
+//! layer. [`Scratchpad::has_room`] says whether another job has a place there.
 //!
 //! The example runs one job on the controllable backend of the job layer,
 //! which answers with the line that kalyx 0.2.0 writes for differentiating
@@ -89,32 +100,43 @@
 
 #![forbid(unsafe_code)]
 
+mod back;
 mod group;
 mod history;
+mod open;
+mod removed;
 mod reuse;
 mod scratchpad;
 
 #[cfg(test)]
 mod test_jobs;
 
+pub use back::{BackColumn, BackInput, BackState, NoExpression, NoValue, NotAsked};
 pub use group::{GroupId, GroupRequest, Prepared, Submitted};
 pub use history::{
     Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
 };
 pub use kosmo_ui::UndoOutcome;
+pub use open::CancelTarget;
+pub use removed::Change;
 pub use reuse::{NotReused, Part};
 pub use scratchpad::Scratchpad;
 
-/// The most entries of the history. Accepting a submission when the
-/// history holds this many evicts the oldest entry first.
+/// The most entries of the history, those that were deleted and can come back
+/// included. Accepting a submission when there are this many evicts the oldest
+/// one, wherever it is.
 ///
-/// There is no separate bound on the bytes of the history, because each
-/// entry is bounded already: its input and each of its operands hold at most
-/// 4,096 items, its variable at most [`MAX_VARIABLE_BYTES`] bytes, and the
-/// output line of each result at most the larger of 65,536 bytes and the
-/// `max_output_bytes` of its job's limits, which is 65,536 by default. How
-/// many operands there are is up to whoever submits.
+/// They also count at most [`MAX_HISTORY_BYTES`] together, whichever comes
+/// first.
 pub const MAX_HISTORY_ENTRIES: usize = 32;
+
+/// The most bytes that the entries of the history count together, those that
+/// were deleted and can come back included: 4 MiB, as much as the undo steps of
+/// a line. The newest entry stays whatever it counts.
+///
+/// [`Entry::bytes`] says what an entry counts. An acceptance and a terminal
+/// state that take the entries beyond the bound evict the oldest ones.
+pub const MAX_HISTORY_BYTES: usize = kosmo_ui::DEFAULT_UNDO_BYTES;
 
 /// The most bytes of the variable of a submission. Preparing a complete
 /// line with a longer variable gives [`NotPrepared::VariableTooLong`].

@@ -29,9 +29,14 @@ pub enum Part {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotReused {
-    /// No entry of the history has the identity: the entry was evicted, or
-    /// the group was never accepted here.
-    NotInHistory(GroupId),
+    /// No submission that was accepted here and is remembered has the
+    /// identity. It is `None` for the latest entry of an empty history.
+    NotFound(Option<GroupId>),
+    /// The entry was evicted from the history, or the identity is an older
+    /// one that never had an entry, such as that of a back-computation.
+    Evicted(GroupId),
+    /// The entry was deleted from the history, and can still come back.
+    Deleted(GroupId),
     /// The entry's exact job has not ended, so it has no result yet.
     NoResultYet,
     /// The entry's exact job ended in this terminal state without an output
@@ -60,7 +65,10 @@ pub enum NotReused {
 impl fmt::Display for NotReused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NotReused::NotInHistory(id) => write!(f, "{id} is not in the history"),
+            NotReused::NotFound(Some(id)) => write!(f, "{id} has no entry in the history"),
+            NotReused::NotFound(None) => f.write_str("the history is empty"),
+            NotReused::Evicted(id) => write!(f, "{id} was evicted from the history"),
+            NotReused::Deleted(id) => write!(f, "{id} was deleted from the history"),
             NotReused::NoResultYet => f.write_str("the entry has no result yet"),
             NotReused::NoLine(_) => f.write_str("the job ended without an output line"),
             NotReused::Error => f.write_str("the result is an error, not a value"),

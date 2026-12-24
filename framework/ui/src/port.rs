@@ -31,8 +31,8 @@ pub trait JobPort {
     fn cancel(&mut self, submission: &Self::Submission) -> Self::CancelAnswer;
 
     /// Appends the reports that have arrived to `out` and returns the
-    /// number of jobs accepted through the port whose terminal state has
-    /// not been taken yet.
+    /// number of jobs accepted through the port for which another report is
+    /// to come, such as those whose terminal state has not been taken yet.
     fn take_reports(&mut self, out: &mut Vec<Self::Report>) -> usize;
 }
 

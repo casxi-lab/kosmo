@@ -1,7 +1,9 @@
-//! Local undo and redo integration in `Scratchpad`: monotonic source
-//! versions, commit boundaries on accepted submissions, stale-result
-//! rejection for jobs submitted before an undo (both early and late
-//! arrival), and strict isolation between separate Scratchpad instances.
+//! Undo and redo in `Scratchpad`: monotonic source versions, commit
+//! boundaries on accepted submissions, stale-result rejection for jobs
+//! submitted before an undo (both early and late arrival), and strict
+//! isolation between separate Scratchpad instances; the edits of the line and
+//! the deletions of entries under one command; and the bounds of the history,
+//! whose evictions reach the deletions that can be undone or redone.
 
 mod support;
 
@@ -9,11 +11,12 @@ use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{Limits, Operation, Rejected as JobRefusal};
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_scratchpad::{
-    Destination, GroupId, NotAccepted, NotPrepared, Part, Scratchpad, UndoOutcome,
+    BackColumn, Change, Destination, Entry, GroupId, NotAccepted, NotPrepared, Part, Scratchpad,
+    UndoOutcome,
 };
 use kosmo_types::MonoTime;
 use kosmo_ui::{ResultSlot, Shown, Tagged};
-use support::{Checked, Jobs, report, text, value_of};
+use support::{Checked, Jobs, answer, fill, listed, ones, report, text, value_of};
 
 fn ms(n: u64) -> MonoTime {
     MonoTime::from_nanos(n * 1_000_000)
@@ -352,5 +355,246 @@ fn scratchpad_moves_and_close_undo_group_break_merging_without_pushing() -> Chec
         pad.insert_char_at('c', ms(30))?;
         assert_eq!(pad.undo_len(), 2);
     }
+    Ok(())
+}
+
+/// What can be undone and redone, with the line and the groups of the history.
+fn state(pad: &Scratchpad) -> (Option<Change>, Option<Change>, String, Vec<GroupId>) {
+    assert_eq!(pad.can_undo(), pad.next_undo().is_some());
+    assert_eq!(pad.can_redo(), pad.next_redo().is_some());
+    (pad.next_undo(), pad.next_redo(), text(pad), listed(pad))
+}
+
+#[test]
+fn the_edits_of_the_line_are_undone_before_the_deletions() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let mut pad = Scratchpad::new();
+    let ids = fill(&mut jobs, &mut pad, 3)?;
+    let whole = pad.history().to_vec();
+    assert_eq!(state(&pad), (None, None, "111".into(), ids.clone()));
+
+    // Two edits, one of them between two deletions.
+    assert!(pad.delete_entry(ids[1]));
+    pad.insert_text("+1")?;
+    assert_eq!(pad.clear_history(), 2);
+    pad.insert_text("+2")?;
+    let deletion = Some(Change::Deletion(ids[1]));
+    let clearing = Some(Change::Clearing(2));
+    let edit = Some(Change::Edit);
+    let rest = vec![ids[0], ids[2]];
+    let steps = [
+        (edit, None, "111+1+2", vec![]),
+        (edit, edit, "111+1", vec![]),
+        (clearing, edit, "111", vec![]),
+        (deletion, clearing, "111", rest),
+        (None, deletion, "111", ids),
+    ];
+    let steps = steps.map(|(undo, redo, line, ids)| (undo, redo, line.to_string(), ids));
+    let versions = |pad: &Scratchpad| pad.versions().source.get();
+    for (step, next) in steps.iter().zip(&steps[1..]) {
+        assert_eq!(&state(&pad), step);
+        let before = versions(&pad);
+        assert_eq!(pad.undo()?, UndoOutcome::Applied);
+        assert_eq!(&state(&pad), next);
+        // Only an edit changes the version.
+        assert_eq!(versions(&pad), before + u64::from(step.0 == edit));
+    }
+    assert_eq!(pad.history(), whole.as_slice());
+    assert_eq!(pad.undo()?, UndoOutcome::Empty);
+    for (step, next) in steps.iter().zip(&steps[1..]).rev() {
+        assert_eq!(&state(&pad), next);
+        assert_eq!(pad.redo()?, UndoOutcome::Applied);
+        assert_eq!(&state(&pad), step);
+    }
+    assert_eq!(pad.redo()?, UndoOutcome::Empty);
+    Ok(())
+}
+
+/// Something that the user does with a Scratchpad.
+type NewChange<'a> = &'a mut dyn FnMut(&mut Scratchpad) -> Checked;
+
+#[test]
+fn a_new_change_leaves_nothing_to_redo_on_either_level() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let mut pad = Scratchpad::new();
+    let ids = fill(&mut jobs, &mut pad, 3)?;
+    // A job that has not ended, a deletion that stays, and one of each level
+    // to redo.
+    let plan = answer(&ones(3), pad.versions()).gate(Gate::Finished, Release::Manual);
+    let open = jobs.submit(&mut pad, Operation::Eval, "", plan)?;
+    assert!(pad.delete_entry(ids[0]));
+    assert!(pad.delete_entry(ids[1]));
+    pad.insert_text("+1")?;
+    pad.undo()?;
+    pad.undo()?;
+    let redo = Some(Change::Deletion(ids[1]));
+    assert_eq!((pad.next_redo(), pad.redo_len()), (redo, 1));
+
+    // Neither the cursor, an entry that is gone already, a request for digits,
+    // a refused submission nor a result is a change.
+    pad.move_left();
+    pad.move_right();
+    assert!(!pad.delete_entry(ids[0]));
+    pad.ask(ids[2], BackColumn::Approximate, 12)?;
+    let limits = Limits::new();
+    let refused = pad.prepare(jobs.session, Operation::Eval, "", limits, None)?;
+    let full = JobRefusal::Full { live: 8 };
+    assert_eq!(
+        pad.accept(refused.pending, Err(full)),
+        Err(NotAccepted::Refused(full))
+    );
+    jobs.release(3);
+    let delivery = pad.deliver(&jobs.take(open)?);
+    assert_eq!(delivery.destination, Destination::Entry);
+    assert_eq!((pad.next_redo(), pad.redo_len()), (redo, 1));
+
+    let line = ones(3);
+    let new_changes: [(&str, NewChange); 4] = [
+        ("an edit", &mut |pad| Ok(pad.insert_char('0')?)),
+        ("a deletion", &mut |pad| {
+            assert!(pad.delete_entry(ids[2]));
+            Ok(())
+        }),
+        ("a clearing", &mut |pad| {
+            assert_eq!(pad.clear_history(), 3);
+            Ok(())
+        }),
+        ("a submission", &mut |pad| {
+            let plan = answer(&line, pad.versions());
+            jobs.submit(pad, Operation::Eval, "", plan)?;
+            Ok(())
+        }),
+    ];
+    for (name, change) in new_changes {
+        let mut pad = pad.clone();
+        change(&mut pad)?;
+        assert_eq!((pad.next_redo(), pad.redo_len()), (None, 0), "{name}");
+        assert_eq!(pad.redo()?, UndoOutcome::Empty, "{name}");
+        // The deletion that was not undone can still be.
+        while pad.next_undo() != Some(Change::Deletion(ids[0])) {
+            assert_eq!(pad.undo()?, UndoOutcome::Applied, "{name}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_undo_brings_back_what_the_bound_has_left() -> Checked {
+    let three = || Scratchpad::new().with_history_capacity(3);
+    let mut jobs = Jobs::new()?;
+    let mut pad = three().ok_or("no capacity")?;
+    let ids = fill(&mut jobs, &mut pad, 3)?;
+    assert_eq!(pad.clear_history(), 3);
+    let next = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(pad.next_undo(), Some(Change::Clearing(2)));
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
+    assert_eq!(listed(&pad), [ids[1], ids[2], next[0]]);
+
+    // A deletion that has nothing left to bring back is gone.
+    let mut jobs = Jobs::new()?;
+    let mut pad = three().ok_or("no capacity")?;
+    let ids = fill(&mut jobs, &mut pad, 3)?;
+    assert!(pad.delete_entry(ids[0]));
+    let next = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(pad.next_undo(), None);
+    assert_eq!(pad.undo()?, UndoOutcome::Empty);
+    assert_eq!(listed(&pad), [ids[1], ids[2], next[0]]);
+    Ok(())
+}
+
+/// A Scratchpad whose history counts at most `bytes` bytes.
+fn bounded(bytes: usize) -> Scratchpad {
+    Scratchpad::new().with_history_byte_limit(bytes)
+}
+
+#[test]
+fn the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays() -> Checked {
+    // The line of `k` ones counts 64 + 16 k, and its output line, which has 13
+    // bytes beside the ones, its line feed among them, 13 + k.
+    let bytes = |k: usize| 77 + 17 * k;
+    let total = bytes(1) + bytes(2) + bytes(3);
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(total);
+    let ids = fill(&mut jobs, &mut pad, 3)?;
+    let counted: Vec<usize> = pad.history().iter().map(Entry::bytes).collect();
+    assert_eq!(counted, [bytes(1), bytes(2), bytes(3)]);
+    assert_eq!(listed(&pad), ids, "exactly at the bound");
+
+    // One byte less, and the last result evicts the oldest entry.
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(total - 1);
+    let ids = fill(&mut jobs, &mut pad, 3)?;
+    assert_eq!(listed(&pad), ids[1..]);
+
+    // A long result makes as many entries go as it takes.
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(total);
+    let ids = fill(&mut jobs, &mut pad, 2)?;
+    pad.insert_char('1')?;
+    let long = format!("value\t3\t0\t0\t{}", "1".repeat(200));
+    let plan = answer(&long, pad.versions());
+    let newest = jobs.submit(&mut pad, Operation::Eval, "", plan)?;
+    assert_eq!(listed(&pad), [ids[0], ids[1], newest]);
+    let _ = pad.deliver(&jobs.take(newest)?);
+    assert_eq!(listed(&pad), [newest]);
+
+    // An accepted submission does so before its result comes, also when the
+    // oldest entry is deleted.
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(total - bytes(3) + 64 + 16 * 3 - 1);
+    let ids = fill(&mut jobs, &mut pad, 2)?;
+    assert!(pad.delete_entry(ids[0]));
+    pad.insert_char('1')?;
+    let plan = answer(&ones(3), pad.versions()).gate(Gate::Finished, Release::Manual);
+    let newest = jobs.submit(&mut pad, Operation::Eval, "", plan)?;
+    assert_eq!(pad.kept_entry(ids[0]), None);
+    assert_eq!(pad.next_undo(), None);
+    assert_eq!(listed(&pad), [ids[1], newest]);
+
+    // The newest entry stays, however little may be kept.
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(1);
+    let ids = fill(&mut jobs, &mut pad, 2)?;
+    assert_eq!(listed(&pad), ids[1..]);
+    Ok(())
+}
+
+#[test]
+fn an_evicted_entry_leaves_the_deletions_that_can_be_redone() -> Checked {
+    // Two entries, and a third whose result takes them beyond the bound.
+    let third = || -> Checked<(Jobs, Scratchpad, Vec<GroupId>)> {
+        let mut jobs = Jobs::new()?;
+        let mut pad = bounded(94 + 111 + 128 - 1);
+        let mut ids = fill(&mut jobs, &mut pad, 2)?;
+        pad.insert_char('1')?;
+        let plan = answer(&ones(3), pad.versions()).gate(Gate::Finished, Release::Manual);
+        ids.push(jobs.submit(&mut pad, Operation::Eval, "", plan)?);
+        Ok((jobs, pad, ids))
+    };
+    let (mut jobs, mut pad, ids) = third()?;
+    assert!(pad.delete_entry(ids[0]));
+    pad.undo()?;
+    assert_eq!(pad.next_redo(), Some(Change::Deletion(ids[0])));
+    jobs.release(2);
+    let delivery = pad.deliver(&jobs.take(ids[2])?);
+    assert_eq!(delivery.destination, Destination::Entry);
+    assert_eq!(pad.next_redo(), None);
+    assert_eq!(pad.redo()?, UndoOutcome::Empty);
+    assert_eq!(listed(&pad), ids[1..]);
+
+    // Of a cleared history the rest can be cleared again.
+    let (mut jobs, mut pad, ids) = third()?;
+    assert!(pad.delete_entry(ids[2]));
+    assert_eq!(pad.clear_history(), 2);
+    pad.undo()?;
+    assert_eq!(pad.next_redo(), Some(Change::Clearing(2)));
+    jobs.release(2);
+    let delivery = pad.deliver(&jobs.take(ids[2])?);
+    assert_eq!(delivery.destination, Destination::Entry);
+    assert_eq!(listed(&pad), ids[1..2]);
+    assert_eq!(pad.next_redo(), Some(Change::Clearing(1)));
+    assert_eq!(pad.redo()?, UndoOutcome::Applied);
+    assert!(pad.history().is_empty());
+    assert_eq!(pad.next_undo(), Some(Change::Clearing(1)));
     Ok(())
 }

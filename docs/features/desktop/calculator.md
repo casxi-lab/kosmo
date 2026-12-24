@@ -6,7 +6,7 @@ window with a line of formula input, a result view and a scrollable history
 grid.
 You type a line, undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
 `Ctrl+Shift+Z`), choose the [operation](#operations), submit it as a job and
-cancel the job while it runs; the result view takes only a result that is
+cancel what still runs; the result view takes only a result that is
 current for the line when it arrives, and the history list shows the newest
 submissions with their outcomes. The calculator holds the line, its versions
 and the history in a [Scratchpad](../framework/scratchpad.md) and runs its
@@ -163,7 +163,7 @@ of `kosmo-calc`:
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
-| The running-job progress indicator (shown only when animated ticks run for an active job) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
+| The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
 | The history scroll viewport | `Role::ScrollView` | `History scroll`, `HISTORY_SCROLL_NAME` | None |
 | The history grid | `Role::Grid` | `History`, `HISTORY_NAME` | None |
 | An entry of the history grid, a list item | `Role::ListItem` | Its text | None |
@@ -206,7 +206,7 @@ map](../framework/runtime.md#commands-and-key-bindings):
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
 | `Up`, `Down`, `PageUp`, `PageDown` | `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history viewport (and navigates menu rows via `MENU_NAV_BINDINGS` while a menu is open) |
 | Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
-| Cancel | `CANCEL_JOB` | Cancels the latest submission while its job runs (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
+| Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else the newest of the older ones that still run (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
 Execute and Cancel are the named keys `NamedKey::EXECUTE` and
 `NamedKey::CANCEL`; the scripts of the tests give them as the keys with the
@@ -236,10 +236,14 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   Each accepted submission adds an entry to the history and commits
   (clears) the input line's local undo/redo stack while leaving history
   entries immutable; Execute does not wait for a running job, so several jobs
-  can run at once.
+  can run at once, up to the 8 places of the job layer. While no place is free,
+  the line is not submitted and stays as it is.
 - Cancel cancels the latest accepted submission, every job of its group, while
-  one has not ended, and does nothing otherwise. A job that is cancelled shows
-  no result.
+  any of them has not ended, and otherwise the newest of the older submissions
+  that still run. A submission that is being cancelled already does not count, so
+  pressing Cancel again goes to the next older one. A job that is cancelled shows
+  no result. Which submission it is and whether there is one [comes from the
+  Scratchpad](../framework/scratchpad.md#cancelling-and-free-places).
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
 
@@ -267,17 +271,19 @@ and `Find Roots in x` of `0`, for which every number is a root, gives
 
 ## Results
 
-A job's terminal state goes to the Scratchpad, which writes its outcome
-into the entry of its group, and its result goes to the result slot, which
-judges it against the line's versions and latest submission. Only a
-current result enters the slot and replaces the one that the result view
-shows, so a result that arrives after the line has changed since its
-submission, or after a later submission, goes only into its own entry. A
-job without a result, such as a cancelled one, goes only into its entry.
-Neither a result nor its delivery changes the line, its cursor or its
-versions. The result view shows a result as the display model writes it,
-with its source and settings versions, and marks the result that it shows
-`, stale` once the line or the settings change after it, as [the result
+A job's terminal state goes to the Scratchpad, which writes its outcome into the
+entry of its group, and its result goes to the result slot, which judges it
+against the line's versions and latest submission. Only a current result enters
+the slot and replaces the one that the result view shows, so a result that
+arrives after the line has changed since its submission, or after a later
+submission, goes only into its own entry. A job without a result, such as a
+cancelled one, goes only into its entry. When the entry was
+[deleted](../framework/scratchpad.md#deleting-and-bringing-back) in the
+meantime, both go on as before: the entry has its result when it comes back.
+Neither a result nor its delivery changes the line, its cursor or its versions.
+The result view shows a result as the display model writes it, with its source
+and settings versions, and marks the result that it shows `, stale` once the
+line or the settings change after it, as [the result
 view](../framework/controls.md#the-result-view) describes.
 
 A value that holds only under a condition shows it on a line of its own, as
@@ -409,7 +415,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | --- | --- | --- |
 | `Evaluate` | The line is empty | `The line is empty` |
 | `Evaluate` | The line has a hole or an invalid part, so it is [not complete](../math/one-line-editing.md#completeness) | `The line is incomplete or invalid` |
+| `Evaluate` | No place in the job layer is free for another job | `Too many calculations at once` |
 | `Cancel` | No job runs | `No calculation is running` |
+| `Cancel` | Every job that runs is being cancelled already | `The calculation is being cancelled` |
 | `Undo` | There is no local edit to undo | `Nothing to undo` |
 | `Redo` | There is no undone edit to redo | `Nothing to redo` |
 | `Clear Line` | The line is empty | `The line is empty` |
@@ -417,9 +425,18 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 - `Copy`, `Cut` and `Paste`, which depend on what they would copy or on the
   clipboard, and `Reuse Input` and `Reuse Result` show no reason when they are
   disabled. No other command is ever disabled.
-- A running job disables no command: the line can be edited, and submitted
-  again, while it runs. Right after a submission there is nothing to undo or to
-  redo, since a submission clears that history.
+- A running job by itself disables no command: the line can be edited, and
+  submitted again, while it runs. Only when every one of the 8 places of the job
+  layer is taken can the line not be evaluated, until a job has ended. A job
+  that was cancelled before it started keeps its place until the job in front of
+  it has ended. `Evaluate` needs as many free places as the submission has jobs.
+  Every operation submits one job now. A pair of an exact and an approximate job
+  needs two places, so with one place left it is disabled for the same reason.
+  The reasons of an empty and of an incomplete line come first.
+- Right after a submission there is nothing to undo or to redo, since a
+  submission commits the edits of the line, and the calculator has no command
+  that deletes an entry. The Scratchpad would [undo a deletion
+  next](../framework/scratchpad.md#one-undo-for-the-line-and-the-history).
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
@@ -556,10 +573,10 @@ records do not depend on the host that runs the check.
   ([scrollable history grid](#scrollable-history-grid)), supporting both
   programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
   `PageUp`, `PageDown`).
-- There is no recall of earlier lines, no reuse of an entry's input or
-  result in the line and no history-level or document-level undo (local
-  one-line input undo works), although the Scratchpad can reuse entries;
-  the history is in memory only and is lost when the calculator ends.
+- There is no recall of earlier lines, no reuse of an entry's input or result in
+  the line, no command that deletes an entry and no document-level undo,
+  although the Scratchpad can reuse and delete entries and undo a deletion; the
+  history is in memory only and is lost when the calculator ends.
 - The result does not scroll. What is taller than the window is cut off at its
   bottom edge: a value of several hundred characters at the standard font
   size, and a shorter one at the largest, can leave no room for its condition
@@ -609,18 +626,23 @@ subprocess startup and shutdown timeouts.
    `a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled`.
 3. The execution port submits on the job layer and takes the terminal
    states that a poll finds without waiting, counting the jobs that have
-   not ended. A group of two jobs is accepted or refused whole, has one
-   identity and is cancelled as one. The answer to a cancellation is that of
-   the first job that was accepted to cancel, or else that the group is being
-   cancelled, as long as one of its jobs is. Tests: the example of `Jobs`;
-   `port::tests::a_group_of_one_job_has_the_receipts_of_the_job`,
+   not ended and those that have ended and still hold a place, whose number
+   it reports when it changes. A group of two jobs is accepted or refused
+   whole, has one identity and is cancelled as one. The answer to a cancellation
+   is that of the first job that was accepted to cancel, or else that the group
+   is being cancelled, as long as one of its jobs is. Tests: the example of
+   `Jobs`; `port::tests::a_group_of_one_job_has_the_receipts_of_the_job`,
    `port::tests::a_pair_has_one_receipt_and_is_cancelled_as_one`,
    `port::tests::a_pair_is_being_cancelled_until_both_jobs_have_ended`,
    `port::tests::a_pair_that_does_not_fit_is_refused_whole`.
 4. Cancel cancels the running job of the latest submission: the job, held
    at a gate before its request, ends cancelled without running it, its
    entry reads `the job was cancelled`, and the result view never shows a
-   result of it. Tests: `app::tests::a_cancelled_job_shows_no_result`;
+   result of it. When the latest submission has ended, Cancel goes to an older
+   one that still runs, and it says that it is cancelling when nothing else is
+   left to cancel. Tests: `app::tests::a_cancelled_job_shows_no_result`,
+   `app::tests::cancel_goes_to_an_older_submission_that_still_runs`,
+   `app::tests::cancel_is_disabled_and_says_why_while_the_job_is_being_cancelled`;
    `tests/resubmitted_line.rs`:
    `a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result`.
 5. A result that arrives after a later submission has ended goes only into
@@ -628,9 +650,11 @@ subprocess startup and shutdown timeouts.
    line, its items, its cursor one place left of its end and its versions,
    is the same after each of the two rounds that deliver a result as before
    it. So does a result that arrives after the line was edited, and the result
-   view stays empty. Tests:
+   view stays empty. The result view follows an entry that was deleted as it
+   follows any other. Tests:
    `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`,
-   `app::tests::a_result_that_arrives_after_an_edit_goes_only_to_its_entry`;
+   `app::tests::a_result_that_arrives_after_an_edit_goes_only_to_its_entry`,
+   `app::tests::the_result_view_follows_an_entry_that_was_deleted`;
    `tests/resubmitted_line.rs`:
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
 6. Two runs of each of the two scripts, each with a new calculator, shell,
@@ -757,6 +781,9 @@ subprocess startup and shutdown timeouts.
     `tests/frame_clock_call_relations.rs`:
     `calculator_running_job_drives_progress_indicator_via_frame_clock_and_returns_idle`;
     in `desktop/kosmo`, `calculator::tests::calculator_display_entrypoint_drives_progress_indicator_and_returns_idle`.
+    The indicator stays until the last job has ended, also when the entry of the
+    job has left the history, and the job can still be cancelled. Test:
+    `app::tests::the_progress_goes_on_after_the_entry_has_left_the_history`.
 19. On `PlatformEvent::SurfaceLost`, `kosmo-ui::run`, `kosmo_calc::run_animated`,
     and `kosmo calc --display <path>` destroy the invalidated surface locally
     with zero wire frames, recreate the main surface on the new epoch, trigger a
@@ -819,9 +846,9 @@ subprocess startup and shutdown timeouts.
     `framework/ui/tests/key_map.rs`,
     `desktop/kosmo/tests/clipboard_vm.rs`, and
     `desktop/kosmo/tests/clipboard_call_relations.rs`.
-23. In seven states of the line and its jobs, a command runs by its key, from
+23. In nine states of the line and its jobs, a command runs by its key, from
     the context menu and from the command palette exactly when they show it
-    enabled, and a running job disables none and changes no list; each reason
+    enabled, and one running job disables none and changes no list; each reason
     of a disabled command shows in both lists, where choosing the command is
     refused; and in the pseudo-locale every name of a command, title of a menu
     and reason comes from the message catalog. Tests: `tests/palette.rs`:
@@ -861,3 +888,12 @@ subprocess startup and shutdown timeouts.
     first hole of an incomplete line, not to the nearest one, and leaves the
     cursor of an invalid line where it is; neither line changes. Test:
     `app::tests::execute_goes_to_the_first_hole_of_an_unfinished_line`.
+27. Nothing is submitted without a place in the job layer for each of its jobs.
+    Of two presses of Execute in one round only the one that has a place submits,
+    so the job layer refuses none; a job that was cancelled before it started
+    keeps its place until the backend is done with it; and a place that comes
+    back enables `Evaluate` again without anything that the user does. Tests:
+    `app::tests::every_operation_submits_as_many_jobs_as_it_needs_places`,
+    `app::tests::evaluate_is_disabled_and_says_why_while_no_place_is_free`,
+    `app::tests::two_presses_of_execute_in_one_round_submit_only_what_has_a_place`,
+    `app::tests::a_cancelled_job_holds_its_place_until_the_backend_is_done_with_it`.
