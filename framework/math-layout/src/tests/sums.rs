@@ -2,6 +2,7 @@
 //! hand.
 
 use kosmo_math_model::HoleKind;
+use kosmo_math_model::presentation::Table;
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
@@ -135,6 +136,9 @@ fn typed_spaces_take_no_room_and_stand_in_the_middle_of_the_gap() {
     let places = [1, 3, 5, 7].map(|index| place(&boxes, index));
     assert_eq!(places.map(|place| place.x), [0, 671, 1493, 2164]);
     assert_eq!(places.map(|place| place.width), [0; 4]);
+    // At the end that is before the lean of the last glyph.
+    let boxes = set(row(vec![name("x"), text(" ")]));
+    assert_eq!(place(&boxes, 2).x, 540);
     // Rows of spaces and empty rows have a place there too.
     let line = row(vec![
         number("2"),
@@ -409,6 +413,13 @@ fn a_pair_of_brackets_is_one_item_with_its_own_box() {
         assemblies(&boxes),
         [(4, [0, 1312, -768]), (4, [2854, 1312, -768])]
     );
+    // A brace and the table after it are one item as well, so the brace does
+    // not grow with what stands beside them.
+    let brace = sign(Operator::opening(Symbol::LeftBrace));
+    let table = Table::new(1, vec![number("1")]).unwrap();
+    let value = row(vec![brace, node(NodeKind::Table(table))]);
+    let boxes = set(row(vec![half(), infix(Symbol::Plus), value]));
+    assert!(assemblies(&boxes).is_empty());
 }
 
 #[test]

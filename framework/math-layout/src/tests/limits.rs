@@ -194,9 +194,22 @@ fn the_operand_of_a_prefix_sign_ends_where_the_model_ends_it() {
     assert_eq!(after(63, two), None);
     let next = vec![pair(vec![number("1")]), infix(Symbol::Plus), half()];
     assert_eq!(after(64, next), None);
-    // Without brackets a row in a row changes nothing.
-    let flat = row(vec![number("1"), infix(Symbol::Plus), half()]);
-    assert_eq!(after(64, vec![flat]), None);
+    // Without brackets a row in a row changes nothing, also where only one
+    // of its ends is a bracket or both are of one side.
+    let flat = || vec![number("1"), infix(Symbol::Plus), half()];
+    let closing = vec![sign(Operator::closing(Symbol::RightBracket))];
+    let opening = vec![sign(Operator::opening(Symbol::LeftBracket))];
+    for ends in [
+        [vec![], vec![]],
+        [closing.clone(), vec![]],
+        [closing.clone(), closing],
+        [opening.clone(), vec![]],
+        [opening.clone(), opening],
+    ] {
+        let [first, last] = ends;
+        let line = row([first, flat(), last].concat());
+        assert_eq!(after(64, vec![line.clone()]), None, "{line:?}");
+    }
 }
 
 #[test]

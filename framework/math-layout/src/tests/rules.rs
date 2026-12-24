@@ -386,6 +386,9 @@ fn script_horizontal_fit() {
     // own baseline, 7 at its size. At the top of the f, 720, they are 90
     // and 7.
     assert_eq!(left(power(name("f"), name("a")), 2), 570 + 27);
+    // Where the base is low, the height of its top decides: a full stop is
+    // 100 high, 284 below the a, which has -40 there, 28 at its size.
+    assert_eq!(left(power(text("."), name("a")), 2), 240 - 28);
     // The y reaches 147 below its baseline, where the f has -80.
     assert_eq!(left(power(name("f"), name("y")), 2), 570 - 80);
     // The kern of the exponent is looked up in its own units: -147 is below

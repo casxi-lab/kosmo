@@ -60,7 +60,8 @@ impl core::error::Error for TooLarge {}
 /// but a script does not count for its base. So does each pair of brackets or
 /// bars around it, but for brackets without a source, and each prefix sign −
 /// or ¬ whose operand it belongs to. The operand ends where the editing
-/// structure ends it, so what that structure may nest is not too deep here.
+/// structure ends it, or before that where a left bracket has no partner, so
+/// what that structure may nest is not too deep here.
 pub fn layout(
     tree: &PresentationTree,
     sizes: MathSizes,
@@ -256,18 +257,40 @@ fn link_rows(cells: &mut [Cell]) {
         let Some(parent) = cells[index].parent else {
             continue;
         };
-        let holds_nodes = cells[index].end > index + 1;
-        cells[index].loose = holds_nodes
-            && is_row(&cells[index])
-            && is_row(&cells[parent])
-            // Only a pair and a piecewise value start with such a sign.
-            && growing(&cells[index + 1]).is_none();
+        let own = &cells[index];
+        let holds_nodes = own.end > index + 1;
+        cells[index].loose =
+            holds_nodes && is_row(own) && is_row(&cells[parent]) && !is_unit(cells, index);
         cells[parent].end = cells[parent].end.max(cells[index].end);
     }
 }
 
 fn is_row(cell: &Cell) -> bool {
     matches!(cell.node.kind(), NodeKind::Row(_))
+}
+
+/// Whether the row `index` is a pair of brackets or bars or a piecewise value,
+/// which are one item of a row around them.
+fn is_unit(cells: &[Cell], index: usize) -> bool {
+    let end = cells[index].end;
+    let next = |from| item_from(cells, from, end);
+    let Some(first) = next(index + 1) else {
+        return false;
+    };
+    let Some(opening) = growing(&cells[first]).filter(|sign| sign.form() == Form::Prefix) else {
+        return false;
+    };
+    let mut last = first;
+    let mut item = next(cells[first].end);
+    let is_table = |index: usize| matches!(cells[index].node.kind(), NodeKind::Table(_));
+    if opening.symbol() == Symbol::LeftBrace && item.is_some_and(is_table) {
+        return true;
+    }
+    while let Some(index) = item {
+        last = index;
+        item = next(cells[index].end);
+    }
+    growing(&cells[last]).is_some_and(|sign| sign.form() == Form::Postfix)
 }
 
 /// The sign of a node that grows with what stands beside it in its row.
