@@ -247,9 +247,9 @@ and never calls a port, and it creates no threads. A round has two steps.
 `Input` holds the round's `time`, a `MonoTime` that every judgement of the
 round uses; the `receipts` of the previous round's effects; the platform
 `events` in the order they were delivered; the job `reports`; and
-`unfinished_jobs`, the number of jobs whose terminal state has not been
-taken, as the execution port last reported it. The event pass queues
-messages in this order:
+`unfinished_jobs`, the number of jobs for which another report is to come, as
+the execution port last returned it. The event pass queues messages in this
+order:
 
 1. the receipts: an acceptance or a rejection becomes a message, and the
    answer to a cancellation goes only into the record;
@@ -449,7 +449,8 @@ full.
 
 `JobPort` is the execution port: `submit`, which answers at once with a
 submission identity or a rejection; `cancel`, whose answer only the record
-keeps; and `take_reports`, which also returns the number of unfinished jobs.
+keeps; and `take_reports`, which also returns the number of unfinished jobs,
+those for which another report is to come, such as the terminal state.
 The request, submission identity, rejection, answer and report are its
 associated types. The framework defines the port and never holds one; the
 application's assembly implements it on its job layer. `Effect::Submit` and
