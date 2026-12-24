@@ -450,7 +450,14 @@ fn boxes_in_two_fonts_are_not_equal() {
     let wider = set_in(&root, with(MathConstant::SpaceAfterScript, 60));
     assert_eq!(set(&root).draws(), wider.draws());
     assert_ne!(set(&root), wider);
-    // Here only the place of the space in the text is.
+    // A typed space as the exponent is not drawn, and is higher here. The bars
+    // are higher still, so the formula is as high as it was.
+    let square = binary(Binary::Power, &Expr::X, &Expr::Spaces(1));
+    let root = line(vec![tall(), plus(), square]);
+    let higher = set_in(&root, with(MathConstant::SuperscriptShiftUp, 700));
+    assert_eq!(set(&root).draws(), higher.draws());
+    assert_ne!(set(&root), higher);
+    // Here only the place of the space in the text is another one.
     let root = formulas::node(NodeKind::Text("a b".into()), Origin::Frame);
     let uneven = Font {
         uneven: true,
