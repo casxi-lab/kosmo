@@ -7,7 +7,7 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 /// The signs of the font, each with its advance width, the bottom and the
 /// top of its ink. The glyph of a sign is its place here, from 1.
-const SIGNS: [(char, [i32; 3]); 29] = [
+const SIGNS: [(char, [i32; 3]); 30] = [
     (' ', [250, 0, 0]),
     ('.', [240, 0, 100]),
     (',', [240, -150, 100]),
@@ -37,6 +37,8 @@ const SIGNS: [(char, [i32; 3]); 29] = [
     ('[', [340, -150, 750]),
     (']', [340, -150, 750]),
     ('|', [200, -300, 800]),
+    // A glyph without an outline.
+    ('☐', [300, 0, 0]),
 ];
 
 /// The first glyphs of the digits, of the letters and of the letters in
@@ -51,7 +53,8 @@ const ITALIC_F: u16 = ITALIC + 5;
 /// How far the glyphs of the next script level are.
 const LEVEL: u16 = 1000;
 
-/// A glyph of the font of the fallback, which has 2048 units in its em.
+/// The glyph of the font of the fallback, which has 2048 units in its em. It
+/// leans and has a kern, though the glyphs of a fallback mostly do not.
 const FALLBACK: MathGlyph = MathGlyph {
     font: 1,
     id: 7,
@@ -142,6 +145,8 @@ fn id_of(c: char) -> Option<u16> {
         'A'..='Z' => from('A', UPRIGHT + 26),
         'π' => Some(UPRIGHT + 52),
         'ℎ' => Some(ITALIC + 7),
+        // The place of the h is empty in every font.
+        '\u{1d455}' => None,
         '\u{1d44e}'..='\u{1d467}' => from('\u{1d44e}', ITALIC),
         '\u{1d434}'..='\u{1d44d}' => from('\u{1d434}', ITALIC + 26),
         '\u{1d70b}' => Some(ITALIC + 52),
@@ -195,12 +200,19 @@ impl MathMetrics for Font {
 
     fn italics_correction(&self, glyph: MathGlyph) -> i32 {
         if glyph == FALLBACK {
-            return 0;
+            return 256;
         }
         values(glyph.id)[3]
     }
 
     fn kern(&self, glyph: MathGlyph, corner: Corner, height: i32) -> i32 {
+        if glyph == FALLBACK {
+            return match corner {
+                Corner::TopRight if height < 1024 => 128,
+                Corner::TopRight => 512,
+                _ => 0,
+            };
+        }
         match (glyph.id % LEVEL, corner) {
             (ITALIC_F, Corner::TopRight) if height < 300 => -80,
             (ITALIC_F, Corner::TopRight) if height < 600 => 20,

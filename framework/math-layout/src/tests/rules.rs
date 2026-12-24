@@ -113,6 +113,10 @@ fn row_edge_spacing() {
         sign(Operator::postfix(Symbol::RightBracket)),
     ]));
     assert_eq!(lefts(&boxes), [0, 340, 1218, 2066, 2666]);
+    // Other signs before an operand are no brackets.
+    let minus = sign(Operator::prefix(Symbol::Minus));
+    let boxes = set(row(vec![minus, infix(Symbol::Plus)]));
+    assert_eq!(lefts(&boxes), [0, 600 + 222]);
     // A right bracket that is missing counts as one.
     let missing = node(NodeKind::Hole(HoleKind::MissingRightBracket));
     let boxes = set(row(vec![name("x"), infix(Symbol::Equal), missing]));
@@ -236,7 +240,21 @@ fn script_horizontal_fit() {
     // its baseline, where the a has -40, 28 at its size.
     let below = row(vec![name("a"), name("y")]);
     assert_eq!(left(power(name("f"), below), 2), 570 - 80 - 28);
-    // A side without a glyph has no kern: neither a fraction as the base,
+    // The base is looked up in its own units too: the f of 700 has 20 at
+    // 256 above its baseline, 14 at its size, and not -80.
+    let deeper = power(number("1"), power(name("f"), name("x")));
+    assert_eq!(left(deeper, 4), 560 + 392 + 21 + 14);
+    // The fallback has 2048 units in its em. It leans 256 and has a kern of
+    // 128 at 384 above the baseline, which are 786 of its units.
+    assert_eq!(left(power(text("é"), number("2")), 2), 500 + 125 + 63);
+    // The first glyph of the exponent meets the last one of the base, also
+    // when there are more of them,
+    assert_eq!(left(power(name("f"), text("\u{1d44e}1")), 2), 570 + 27);
+    let raised = power(name("a"), number("2"));
+    assert_eq!(left(power(name("f"), raised), 2), 570 + 27);
+    let sum = row(vec![name("a"), infix(Symbol::Plus), name("f")]);
+    assert_eq!(left(power(sum, name("a")), 5), 1614 + 570 + 27);
+    // and a side without a glyph has no kern: neither a fraction as the base,
     let half = || fraction(number("1"), number("2"));
     assert_eq!(left(power(half(), name("a")), 4), 800 + 7);
     // nor one as the exponent, whose bottom is 448 - 320 = 128 high.

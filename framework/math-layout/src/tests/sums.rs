@@ -135,7 +135,16 @@ fn typed_spaces_take_no_room_and_stand_in_the_middle_of_the_gap() {
     let places = [1, 3, 5, 7].map(|index| place(&boxes, index));
     assert_eq!(places.map(|place| place.x), [0, 671, 1493, 2164]);
     assert_eq!(places.map(|place| place.width), [0; 4]);
-    // A row of spaces and an empty one are not there either.
+    // Rows of spaces and empty rows have a place there too.
+    let line = row(vec![
+        number("2"),
+        row(vec![]),
+        infix(Symbol::Plus),
+        number("3"),
+        row(vec![]),
+    ]);
+    let boxes = set(line);
+    assert_eq!([2, 5].map(|index| place(&boxes, index).x), [671, 2164]);
     for empty in [row(vec![text(" "), text(" ")]), row(vec![]), text("")] {
         let line = row(vec![number("2"), empty, infix(Symbol::Plus), number("3")]);
         assert_eq!(set(line).draws(), tight.draws());
@@ -274,6 +283,16 @@ fn a_fraction_centers_its_parts_over_a_line_around_the_axis() {
 }
 
 #[test]
+fn the_line_of_a_fraction_is_ink_by_itself() {
+    let boxes = set(fraction(text(" "), text(" ")));
+    assert_eq!(rules_of(&boxes), [[120, 275, 0, 50]]);
+    assert_eq!(place(&boxes, 0).ink, [275, -225]);
+    // A glyph without an outline has none.
+    let boxes = set(row(vec![infix(Symbol::Minus), text("☐")]));
+    assert_eq!(place(&boxes, 0).ink, [280, -220]);
+}
+
+#[test]
 fn a_subscript_stands_below_and_makes_room_for_a_superscript() {
     // max(150, 497 - 340) = 157, at the width of the base without its
     // italic correction.
@@ -282,6 +301,9 @@ fn a_subscript_stands_below_and_makes_room_for_a_superscript() {
     assert_eq!((below.x, below.rise), (540, -192));
     assert_eq!(place(&boxes, 0).width, 540 + 406 + 45);
     assert_eq!(place(&boxes, 0).ink, [500, 192]);
+    // The bottom of a glyph does not count, only that of a box.
+    let boxes = set(indexed(name("y"), number("1")));
+    assert_eq!(place(&boxes, 2).rise, -192);
     // The f has the kern -70 at both heights. The a has 18 at the height of
     // its top, and 4 at the baseline of the f, 274 units above its own.
     let boxes = set(indexed(name("f"), name("a")));

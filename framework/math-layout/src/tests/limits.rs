@@ -36,6 +36,9 @@ fn a_formula_has_at_most_65536_glyphs() {
     assert_eq!(refusal(line(&half[2..])), None);
     assert_eq!(refusal(line(&half[1..])), None);
     assert_eq!(refusal(line(&half)), Some(TooLarge::Glyphs));
+    // The line of a fraction is no glyph.
+    let digits = number(&"1".repeat(65_535));
+    assert_eq!(refusal(fraction(digits, number("2"))), None);
 }
 
 /// `inner` below `levels` levels that `wrap` puts around it.
@@ -86,6 +89,8 @@ fn a_prefix_sign_is_a_level_for_its_operand() {
     assert_eq!(refusal(deep), Some(TooLarge::Depth));
     let mixed = with(signs(64), vec![not(), number("1")]);
     assert_eq!(refusal(mixed), Some(TooLarge::Depth));
+    // The last sign is no deeper than the operand of the one before it.
+    assert_eq!(refusal(row(signs(65))), None);
     // What the operand holds is deeper still, and so is a function with its
     // brackets. The operand of a row in the row is the same.
     let half = || fraction(number("1"), number("2"));
@@ -121,9 +126,11 @@ fn each_limit_says_what_it_is() {
     );
 }
 
-/// A font whose every length is `length`, with ink from there on.
+/// A font whose every length is `length`, with ink from there on, but for
+/// the advance width of its glyphs.
 struct Extreme {
     length: i32,
+    advance: i32,
 }
 
 impl MathMetrics for Extreme {
@@ -145,7 +152,7 @@ impl MathMetrics for Extreme {
     }
 
     fn advance(&self, _glyph: MathGlyph) -> i32 {
-        self.length
+        self.advance
     }
 
     fn italics_correction(&self, _glyph: MathGlyph) -> i32 {
@@ -175,7 +182,11 @@ fn every_coordinate_is_cut_to_the_largest() {
     for length in [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX] {
         for size in [Fx::MIN, Fx::ZERO, Fx::from_units(1024), Fx::MAX] {
             let sizes = MathSizes::new([size; 3]);
-            let boxes = lay_out(formula(), sizes, &mut Extreme { length }).unwrap();
+            let mut font = Extreme {
+                length,
+                advance: length,
+            };
+            let boxes = lay_out(formula(), sizes, &mut font).unwrap();
             let text = boxes.text();
             for word in text.split_whitespace() {
                 let Ok(number) = word.parse::<i64>() else {
@@ -183,12 +194,32 @@ fn every_coordinate_is_cut_to_the_largest() {
                 };
                 assert!((-most..=most).contains(&number), "{length} {size:?} {text}");
             }
+            // Nothing starts to the left of the formula or ends before it
+            // starts.
+            for index in 0..formula().count() {
+                let Place { x, width, .. } = place(&boxes, index);
+                assert!(x >= 0 && width >= 0, "{length} {size:?} {text}");
+            }
         }
     }
     // The sizes are cut as well.
     let sizes = MathSizes::new([Fx::MIN, Fx::ZERO, Fx::MAX]);
     let units = [0, 1, 2].map(|level| sizes.at(level).units());
     assert_eq!(units, [1, 1, 1 << 24]);
+}
+
+#[test]
+fn a_row_holds_an_item_that_ends_after_the_last_one() {
+    // Two glyphs of 640 each that lean back by 6400, and one more.
+    let mut font = Extreme {
+        length: -100,
+        advance: 10,
+    };
+    let sizes = MathSizes::new([Fx::from_units(64); 3]);
+    let line = row(vec![text("ab"), infix(Symbol::Application), name("c")]);
+    let boxes = lay_out(line, sizes, &mut font).unwrap();
+    assert_eq!([1, 3].map(|index| place(&boxes, index).x), [0, 0]);
+    assert_eq!(place(&boxes, 0).width, 1280);
 }
 
 #[test]
