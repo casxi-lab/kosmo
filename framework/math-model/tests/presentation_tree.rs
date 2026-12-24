@@ -838,17 +838,14 @@ fn typed_formulas(levels: usize) -> Vec<Typed> {
     formulas
 }
 
-/// The items that `node` shows, which every node of these trees that has a
-/// source names in the block 0.
-fn items_shown(node: &Node) -> Option<(usize, usize)> {
-    match node.origin() {
-        Origin::Fragment(items) => {
-            assert_eq!(items.block(), NodeId::new(0));
-            Some((items.start(), items.end()))
-        }
-        Origin::Template(_) => unreachable!("a line of text has no template"),
-        Origin::Frame => None,
-    }
+/// The items of the block 0 that `node` shows. Every node of these trees
+/// names some.
+fn items_shown(node: &Node) -> (usize, usize) {
+    let Origin::Fragment(items) = node.origin() else {
+        unreachable!("{node:?} names no items");
+    };
+    assert_eq!(items.block(), NodeId::new(0));
+    (items.start(), items.end())
 }
 
 /// Writes what `node` shows into the places of `line` that its origin names,
@@ -858,7 +855,7 @@ fn items_shown(node: &Node) -> Option<(usize, usize)> {
 /// that the origins of the children lie inside that of the node, one after the
 /// other, and that no other node has the same.
 fn write_back(node: &Node, line: &mut Vec<Option<char>>) {
-    let (start, end) = items_shown(node).unwrap();
+    let (start, end) = items_shown(node);
     let written = match node.kind() {
         NodeKind::Number(digits) => digits.clone(),
         NodeKind::Identifier(name) => name.written().to_owned(),
@@ -871,7 +868,7 @@ fn write_back(node: &Node, line: &mut Vec<Option<char>>) {
     let mut left_over: Vec<usize> = Vec::new();
     let mut next = start;
     for child in node.children() {
-        let (from, to) = items_shown(child).unwrap();
+        let (from, to) = items_shown(child);
         assert!(next <= from && from < to && to <= end, "{node:?}");
         assert_ne!((from, to), (start, end), "{node:?}");
         left_over.extend(next..from);
@@ -910,7 +907,7 @@ fn every_formula_of_three_levels_is_written_back_from_its_origins() {
 
         let tree = PresentationTree::of_line(&content, Start::Input);
         assert_eq!(tree, PresentationTree::of_line(&content, Start::Input));
-        assert_eq!(items_shown(tree.root()), Some((0, line.len())), "{line}");
+        assert_eq!(items_shown(tree.root()), (0, line.len()), "{line}");
         let mut written = vec![None; line.len()];
         write_back(tree.root(), &mut written);
         let written: Option<String> = written.into_iter().collect();
