@@ -27,10 +27,13 @@ architecture.
 
 A submitter opens a session with `JobLayer::open_session` and submits a
 `Submission`: the session, one request or up to four requests in order, each
-an operation (`Eval`, `Expand` or `Diff`) with its variable and its linear
-text, the three versions that the text was converted from, one set of limits,
-of which each request gets its own copy, and an optional time limit in
-nanoseconds. `submit` accepts the job
+an operation (`Eval`, `Expand`, `Diff`, `Simplify`, `Subs` or `At`) with its
+variable, its linear text and the operands beside it, the three versions that
+the text was converted from, one set of limits, of which each request gets its
+own copy, and an optional time limit in nanoseconds. An operand is a role, by
+kalyx's name of it, and a linear text: a substitution has one with the role
+`binding` for each name that it replaces, and the value at a point one with
+the role `point`. `submit` accepts the job
 and returns its identity, or refuses it. `poll` applies the reports that have
 arrived and returns the jobs whose terminal states wait to be taken; `take`
 takes one, and `wait` waits for one job and takes its terminal state. `cancel`
@@ -169,9 +172,9 @@ checks it. Tests inject a fake clock that they set themselves.
 ## Requests with kalyx
 
 The kalyx runner builds a kalyx `Request` for each request of a job: the
-operation by its name, `eval`, `expand` or `diff`, the variable and the
-linear text unchanged, the source, context and settings versions of the job,
-and `Settings::new()`. It runs the request under
+operation by its name, such as `eval` or `subs`, the variable and the
+linear text unchanged, the operands unchanged and in their order, the source,
+context and settings versions of the job, and `Settings::new()`. It runs the request under
 `Context::with_observers(limits, clock, flag)` with the job's limits, a fork
 of its clock and a clone of the job's flag, and with the job's deadline when
 the job has one. It then writes the outcome's output line with `serialize`
@@ -190,7 +193,8 @@ under the same context.
 - The job layer neither parses nor changes a line. The submitter reads the
   value with its condition, the state or the error from it with
   `read_output_line` of `kosmo-math-kalyx`, against the snapshot whose text it
-  submitted.
+  submitted, or with that of `RequestLines` against the snapshots of a request
+  with operands.
 
 ## Versions and echoes
 
@@ -220,10 +224,10 @@ separate field.
 | --- | --- | --- | --- | --- |
 | A value | `value` | `completed` | `cancelled`, no line | No |
 | A state | `state` | `completed` | `cancelled`, no line | No |
-| A fault | `error` or fallback | `failed` | `cancelled`, no line | No |
-| A limit of the request | `error` or fallback | `failed` | `cancelled`, no line | No |
+| A fault | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, no line | No |
+| A limit of the request | `error`, `error-at` for one in an operand, or fallback | `failed` | `cancelled`, no line | No |
 | `Cancelled` | None | Cannot occur: the flag is set only after acceptance | `cancelled` | Yes |
-| `DeadlineExceeded` | Fallback `error` | `resource_exhausted` | `cancelled`, no line | Yes |
+| `DeadlineExceeded` | Fallback `error`, or `error-at` for one in an operand | `resource_exhausted` | `cancelled`, no line | Yes |
 | Its line fails | Fallback for an error, none for a value or state | As the error of the line: a cancellation cannot occur, a passed deadline gives `resource_exhausted`, anything else fails the request and the job goes on | `cancelled`, no line | As its error |
 
 - A stop seen between requests ends the job: a cancellation `cancelled`, a
@@ -261,9 +265,10 @@ computation jobs and the fields of kalyx's `Request`:
 | --- | --- | --- | --- |
 | Job identity of a `JobRequest` (`JobId`, `u64`) | Request or job identity | None | Assigned on acceptance, never reused or wrapping, refused when exhausted; kalyx's `Outcome` carries no identity either |
 | Session of a `JobRequest` (`SessionId`) | None | None | Issued by `open_session`, opaque, never reused; only the job layer has it |
-| Operation of a request (`Operation`: `Eval`, `Expand`, `Diff`, `#[non_exhaustive]`) | None | `operation` | The kalyx runner writes `eval`, `expand` or `diff`; no other name can be submitted |
-| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it |
+| Operation of a request (`Operation`: `Eval`, `Expand`, `Diff`, `Simplify`, `Subs`, `At`, `#[non_exhaustive]`) | None | `operation` | The kalyx runner writes `eval`, `expand`, `diff`, `simplify`, `subs` or `at`; no other name can be submitted |
+| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it if the operation reads it, as `Operation::reads_variable` says: `expand`, `diff` and `at` do |
 | Linear text of a request | None | `input` | What formula conversion produced, passed on unchanged; mapping ranges back stays with the submitter |
+| Operands of a request (`Operand`: a role and a linear text) | None | `operands` | An ordered table, empty for most operations; passed on unchanged and in order. kalyx judges the roles, and counts the texts together with the input against `max_input_bytes`. What each role holds is in [formula conversion](../math/formula-conversion.md#operands-of-a-request) |
 | `versions.source` | Input or context version | `input_version` | The version of the converted snapshot, at least 1; passed on unchanged and checked against the echo |
 | `versions.context` | Input or context version; document or context version | `context_version` | 0 in the first release; passed on unchanged and checked against the echo |
 | `versions.settings` | Input or context version | `settings_version` | Passed on unchanged and checked against the echo |
@@ -319,8 +324,9 @@ request, and joins the worker; `HostStub::live_threads` is 0 afterwards.
   bound.
 - The host stub produces neither forced stops nor exhausted CPU budgets; only
   the controllable backend produces them, in tests. The operations that
-  kosmo submits, `eval`, `expand` and `diff`, never end in a state in kalyx
-  0.2.0, so state lines too come only from the controllable backend.
+  kosmo submits, `eval`, `expand`, `diff`, `simplify`, `subs` and `at`, never
+  end in a state in kalyx 0.2.0, so state lines too come only from the
+  controllable backend.
 - kalyx reads its flag with relaxed ordering, so a cancellation set on the
   job-layer thread is seen at the first charge point after it becomes
   visible on the worker thread. The tests make that order definite with a

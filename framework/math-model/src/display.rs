@@ -141,10 +141,13 @@ pub enum TextPlace {
     /// The text is the input, and this is the place in the submitted
     /// snapshot.
     Input(Place),
-    /// The text is another operand, which is not in the snapshot. These are
-    /// the bytes of its text that the output line gives, or `None` for the
-    /// whole operand.
+    /// The text is another operand, whose line is not known. These are the
+    /// bytes of its text that the output line gives, or `None` for the whole
+    /// operand.
     Operand(Option<Range<usize>>),
+    /// The text is another operand, and this is the place in the snapshot
+    /// from which that operand was converted.
+    OperandLine(Place),
 }
 
 /// A calculation that a request ran inside itself, and the operand of that
@@ -317,7 +320,7 @@ pub enum Unreadable {
     /// A field is not written as the format of output lines requires.
     Malformed,
     /// The span of an error does not lie in the linear text of the
-    /// submitted snapshot.
+    /// submitted snapshot, that of the input or of the operand.
     SpanOutside {
         /// The span, as the line gives it.
         span: Range<usize>,
@@ -491,10 +494,11 @@ impl DisplayItem {
     ///   value of the limit; `W N` is `used N`, `required N` or
     ///   `required at most N`. Then comes the place: ` at items a..b` for
     ///   a fragment, ` at position i` for a position and
-    ///   ` on the whole line`. An error in an operand or in a calculation
+    ///   ` on the whole line`. In the line of an operand ` of operand k`
+    ///   follows, and in a text whose line is not known the place is
+    ///   ` at bytes a..b`. An error in such a text or in a calculation
     ///   inside the request ends with its [`Location`], as in
-    ///   ` (location 0>ineq#0)`; in the text of an operand its place is
-    ///   ` at bytes a..b`. kalyx's message is not shown.
+    ///   ` (location 0>ineq#0)`. kalyx's message is not shown.
     /// - The text of an output line that could not be read says why, in
     ///   English.
     ///
@@ -641,15 +645,26 @@ impl Content {
                 location,
                 place,
             } => {
+                // The operand alone is named with its place.
+                let named =
+                    matches!(place, TextPlace::OperandLine(_)) && location.frames.is_empty();
                 let place = match place {
                     TextPlace::Input(place) => place_of(*place),
                     TextPlace::Operand(Some(span)) => {
                         format!(" at bytes {}..{}", span.start, span.end)
                     }
                     TextPlace::Operand(None) => String::new(),
+                    TextPlace::OperandLine(place) => {
+                        format!("{} of operand {}", place_of(*place), location.operand)
+                    }
+                };
+                let location = if named {
+                    String::new()
+                } else {
+                    format!(" (location {location})")
                 };
                 Cow::Owned(format!(
-                    "{}{}{place} (location {location})",
+                    "{}{}{place}{location}",
                     kind.name(),
                     limit_of(kind)
                 ))
