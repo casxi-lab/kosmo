@@ -97,11 +97,13 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   describes. Fragments come into the line only through reuse (`reuse` /
   `reuse_at`). Cursor and selection moves, `close_undo_group()`, selection
   replacements and atomic edits close the active undo grouping window;
-  `move_to_first_hole` does so only when something moves.
+  `move_to_first_hole` does so only when something moves. So do an edit that
+  adds a template, takes one apart or leaves its slot, and a Backspace or Delete
+  that only moves the cursor into a template.
 - `undo()` and `redo()` step the local undo stack and return
   `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `with_undo_capacity`,
-  `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity` and
-  `is_undo_group_open` inspect and configure the stack.
+  `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity`,
+  `undo_bytes` and `is_undo_group_open` inspect and configure the stack.
 - The Scratchpad never hands out the buffer to be changed or replaced, so
   the source version of the line starts at 0 and only increases — including
   on content-changing `undo()` and `redo()`.
@@ -276,6 +278,14 @@ input line:
   exact text that was submitted earlier — whether that job arrives before or
   after a newer job submitted on the restored line — and goes only into its
   own history entry without changing the current line or undo stack.
+- Only edits that type or delete characters where the cursor stands can share a
+  step. Every edit that does more is a step of its own, whichever key it came
+  from ([undo in two dimensions](../math/two-dimensional-editing.md#undo)).
+- The stack keeps at most 100 steps, or the capacity that you set, and at most
+  4 MiB of states, whichever comes first. `EditState::bytes` says what a state
+  counts: 64 bytes, 16 for each item and 64 more for each template. A step
+  counts the states before and after it. A full line of 4,096 characters so
+  keeps its last 31 steps.
 - An accepted `accept()` commits and clears both the undo and redo queues of
   the current line while leaving submitted history entries immutable. Rejected
   `prepare()` or `accept()` calls keep the local undo/redo stack intact.
@@ -436,3 +446,9 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `accepted_submission_commits_local_undo_while_rejected_submissions_keep_it`,
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
     `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`.
+13. Taking a template apart is an undo step of its own among the deletions
+    around it, and a Backspace that only moves into a template ends the step
+    before it. A full line keeps the 31 steps that fit in 4 MiB, also with
+    another limit of the number of steps. Tests:
+    `scratchpad::tests::taking_a_template_apart_is_a_step_of_its_own`,
+    `scratchpad::tests::a_full_line_keeps_the_steps_that_the_byte_limit_leaves`.

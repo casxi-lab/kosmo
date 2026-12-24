@@ -7,8 +7,8 @@ and the superscript; roots, absolute values and piecewise functions come later.
 
 This page covers what the library does with a formula that has templates: how
 it is stored and read, how it is typed and taken apart, how the cursor and the
-selection move in it, how it is written as a line of characters, and how such a
-line is read back into templates. The
+selection move in it, how edits are undone, how it is written as a line of
+characters, and how such a line is read back into templates. The
 calculator does not type in two dimensions yet: there `/` and `^` insert
 characters, and a line gets a template only as a copy from another formula. The
 controls and the calculator show and copy it as its [linear text](#linear-text).
@@ -166,6 +166,27 @@ is. `extend_left` and `extend_right` move its active end by these rules:
   base, it leaves the superscript as well; from the right the selection can
   shrink to the base alone. A superscript without a base is selected alone.
 - `select_all` selects the line with all that it holds, wherever the cursor is.
+
+## Undo
+
+Undo puts back an `EditState`: the whole formula with the identities of its
+blocks and templates, the cursor and the selection. The source version still
+increases by 1, and a new template takes an identity that none had before, also
+after an undo.
+
+- Every edit that adds a template or takes one apart is one undo step, whichever
+  key it came from. So is one that replaces a selection, and undoing it brings
+  the selection back.
+- Characters typed in a slot within 500 milliseconds of each other are one step,
+  as in the line, and so are characters deleted there. `EditState::only_types_to`
+  tells such an edit from the others: nothing was selected, the templates are
+  the same, and the cursor stays in its block. A `)` that leaves its slot is a
+  step of its own.
+- Moving the cursor ends the step, also when `delete_backward` or
+  `delete_forward` moves it into a template.
+- `EditState::bytes` counts 64 bytes for a state, 16 for each item in any block
+  and 64 more for each template. The [Scratchpad](../framework/scratchpad.md#local-undo-and-isolation)
+  uses it for the byte limit of its undo history.
 
 ## Linear text
 
@@ -366,3 +387,24 @@ formula at each place, which its
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::a_selection_of_the_table_can_be_copied_alone`,
     `buffer::templates::tests::the_first_hole_is_that_of_the_start_symbol`.
+16. An edit that adds a template, takes one apart, leaves a slot or replaces a
+    selection is an undo step of its own, and only characters beside each other
+    in one block share a step. A state counts its items and templates. Tests:
+    `buffer::templates::tests::an_edit_that_only_types_stays_in_its_block_and_keeps_the_templates`,
+    `buffer::templates::tests::a_state_counts_its_items_and_its_templates`;
+    `framework/ui/tests/template_undo.rs`:
+    `only_characters_beside_each_other_become_one_step`.
+17. Undoing an edit brings back the formula, the cursor, the selection and the
+    identities, and redoing it does what it did. This holds for 21 edits at each
+    of the 28,762 positions of requirement 14, of which 589,124 change the
+    formula and make one step each and 14,878 only move the cursor or do nothing;
+    nine moves there change neither the formula nor its version. New templates
+    never take an identity that was used. Tests:
+    `framework/ui/tests/template_undo.rs`:
+    `every_edit_at_every_position_of_a_small_formula_is_undone`,
+    `undo_brings_identities_back_and_new_ones_are_never_used_twice`.
+18. In 10,000 random sequences of 40 edits, moves, undos and redos from a fixed
+    seed, every block and template that the line holds can be reached from its
+    root, the cursor and the selection stand in it, it stays within its limits,
+    and its version only increases. Test: `framework/ui/tests/template_undo.rs`:
+    `random_edits_leave_no_dangling_identity_and_a_valid_cursor`.
