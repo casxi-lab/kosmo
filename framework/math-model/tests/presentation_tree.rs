@@ -439,6 +439,32 @@ fn brackets_are_added_where_the_line_would_read_differently() {
             "f(x, y)",
         ),
         (fraction(call(), bars(vec![name("x")])), "sin(x)/abs(x)"),
+        // A function and its brackets are one operand, a product is not.
+        (
+            power(
+                row(vec![name("f"), added_brackets(vec![name("x")])]),
+                number("2"),
+            ),
+            "f(x)^2",
+        ),
+        (
+            power(
+                row(vec![
+                    name("f"),
+                    infix(Symbol::Application),
+                    typed_brackets(vec![name("x")]),
+                ]),
+                number("2"),
+            ),
+            "f(x)^2",
+        ),
+        (
+            power(
+                row(vec![name("a"), times(), typed_brackets(vec![name("b")])]),
+                number("2"),
+            ),
+            "(a*(b))^2",
+        ),
         (power(typed_brackets(vec![sum()]), number("2")), "(x + 1)^2"),
         (power(row(vec![name("x")]), number("2")), "x^2"),
         (root(sum()), "sqrt(x + 1)"),
@@ -596,6 +622,15 @@ fn conditions_are_written_as_calls_without_the_added_brackets() {
     assert_eq!(
         square(row(vec![name("f"), bars(vec![name("x")])])),
         "(fabs(x))^2"
+    );
+    assert_eq!(
+        square(row(vec![number("2"), typed_brackets(vec![name("x")])])),
+        "(2(x))^2"
+    );
+    // What a comma parts is no operand.
+    assert_eq!(
+        square(row(vec![either.clone(), comma(), name("x")])),
+        "(or(a == 0, b == 0), x)^2"
     );
 
     let list = |nodes| node(NodeKind::ConditionList(nodes)).linear_text();
