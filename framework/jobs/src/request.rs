@@ -612,6 +612,11 @@ mod tests {
                 1_000_000, 65_536, 65_536, 128, 8_192, 262_144, 4_096, 4_096, 32
             ]
         );
+        let approximate = Limits {
+            max_work: 10_000_000,
+            ..limits
+        };
+        assert_eq!(Limits::APPROXIMATE, approximate);
     }
 
     #[test]

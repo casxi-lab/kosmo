@@ -12,7 +12,7 @@ use kosmo_math_model::{
 use kosmo_ui::{ResultSlot, Shown, Tagged};
 
 use super::*;
-use crate::history::Outcome;
+use crate::history::{Column, Outcome};
 use crate::test_jobs::{Checked, Jobs, report, value};
 
 #[test]
@@ -24,6 +24,7 @@ fn a_new_scratchpad_is_empty_at_version_zero() {
     assert!(pad.history().is_empty());
     assert_eq!(pad.discarded(), 0);
     assert_eq!(MAX_HISTORY_ENTRIES, 32);
+    assert_eq!(Scratchpad::new().with_history_capacity(0), None);
 
     let built = Scratchpad::with_versions(ContextVersion::new(2), SettingsVersion::new(3));
     assert_eq!(built.versions().source.get(), 0);
@@ -604,7 +605,12 @@ fn a_second_delivery_of_a_terminal_state_leaves_the_entry_as_it_was() -> Checked
     let delivery = pad.deliver(&terminal);
     assert_eq!(delivery.destination, Destination::AlreadyFinished);
     assert_eq!(delivery.judgement, Judgement::Current);
+    assert_eq!(delivery.entry, Some(id));
     assert_eq!(pad, before);
+    // The group has no approximate job, so nothing of it is pending.
+    let entry = pad.entry(id).ok_or("no entry")?;
+    assert_eq!(entry.approximate(), &Column::Absent);
+    assert!(!entry.is_pending());
     Ok(())
 }
 
