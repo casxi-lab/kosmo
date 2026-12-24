@@ -211,8 +211,10 @@ const EDITS: [Edit; 21] = {
     ]
 };
 
+type Move = (&'static str, fn(&mut EditBuffer));
+
 /// What only moves the cursor or the ends of the selection.
-const MOVES: [(&str, fn(&mut EditBuffer)); 9] = [
+const MOVES: [Move; 9] = [
     ("left", EditBuffer::move_left),
     ("right", EditBuffer::move_right),
     ("start", EditBuffer::move_to_start),
