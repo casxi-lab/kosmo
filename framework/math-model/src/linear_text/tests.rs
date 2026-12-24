@@ -2,30 +2,9 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::Completeness;
-use crate::test_notation::read;
-
-/// The table of the cases of two-dimensional editing.
-const TABLE: &str = include_str!("../../tests/data/template-cases.tsv");
+use crate::test_notation::{read, rows};
 
 const WRITINGS: [Writing; 3] = [Writing::Shown, Writing::Copied, Writing::Converted];
-
-/// The rows of the table whose action is `action` or starts with it and a
-/// space: the case, what stands before, the rest of the action, what comes of
-/// it and the outcome.
-fn rows(action: &str) -> Vec<[&'static str; 5]> {
-    let rows = TABLE.lines().skip(1).map(|row| {
-        let cells: Vec<&str> = row.split('\t').collect();
-        <[&str; 5]>::try_from(cells).unwrap()
-    });
-    rows.filter_map(|[case, before, done, after, outcome]| {
-        let rest = done.strip_prefix(action)?;
-        (rest.is_empty() || rest.starts_with(' ')).then(|| {
-            let rest = rest.strip_prefix(' ').unwrap_or(rest);
-            [case, before, rest, after, outcome]
-        })
-    })
-    .collect()
-}
 
 fn characters(text: &str) -> Vec<Item> {
     text.chars().map(Item::Char).collect()

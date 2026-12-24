@@ -6,11 +6,11 @@ like the line itself, so formulas nest. There are two kinds now, the fraction
 and the superscript; roots, absolute values and piecewise functions come later.
 
 This page covers what the library does with a formula that has templates: how
-it is stored and read, how it is written as a line of characters, and how such
-a line is read back into templates. No key inserts a template yet, so what you
-type stays a line of characters. A line gets a template only as a copy from
-another formula. The controls and the calculator then show and copy it as its
-[linear text](#linear-text).
+it is stored and read, how it is typed and taken apart, how it is written as a
+line of characters, and how such a line is read back into templates. The
+calculator does not type in two dimensions yet: there `/` and `^` insert
+characters, and a line gets a template only as a copy from another formula. The
+controls and the calculator show and copy it as its [linear text](#linear-text).
 
 [One-line editing](one-line-editing.md) describes everything that a line of
 characters has too, and the design rules are in the
@@ -30,8 +30,7 @@ with a row for each `TemplateKind`:
   superscript is no slot: it is the operand before it in the same block, and
   without one the base is missing.
 - Each slot is read as a value.
-- The key and the last column are for [typing and taking
-  apart](../../architecture.md#typing-in-two-dimensions), which is planned.
+- [Typing](#typing) uses the key, and [deleting](#deleting) the last column.
 
 ## Storing a formula
 
@@ -76,6 +75,70 @@ and brackets. A fraction counts as a division, a superscript as a power, an
 empty slot as a missing operand, and a number as what conversion writes for it,
 so `.5` is `0.5`. Two trees with the same operations can differ in their
 completeness, which has to be compared on its own.
+
+## Typing
+
+`EditBuffer::type_char` types a character as a formula is edited in two
+dimensions. `insert_char` stays the way to insert `/` and `^` as characters. The
+cursor can stand in the line or in any slot, and all operations work there.
+`move_left` and `move_right` go through every position in reading order: from a
+place before a template into its first slot, from the end of a slot to the next
+one, and from the last to behind the template.
+
+| Typed | Result |
+| --- | --- |
+| `x+1/` | $x+\frac{1}{□}$ |
+| `(x+1)/` | $\frac{x+1}{□}$, without the brackets |
+| `x^2`, Right, `/` | $\frac{x^2}{□}$ |
+| `/` with nothing before it | $\frac{□}{□}$, with the cursor in the numerator |
+| `^` after `x` | $x^□$ |
+| `/` with `x+1` selected | $\frac{x+1}{□}$ |
+| `^` with `x+1` selected | $(x+1)^□$, with brackets that you can see |
+
+- `/` takes in one operand: a number, a name, a pair of brackets, a call or a
+  template, together with its exponent, but without a minus sign before it. The
+  brackets around the whole operand go, and so do the spaces between it and the
+  cursor. A bracket that is not closed is no part of an operand, so
+  `(1+2/` takes in `2`.
+- `^` adds the superscript where the cursor is. What is selected gets brackets
+  unless it is exactly the base that the superscript would have; spaces at its
+  ends do not count. So `23`, selected in `123`, gives $1(23)^□$.
+- The cursor goes to the first slot without content, behind the spaces in it.
+- `insert_template` inserts a template of any kind. It does the same with a
+  selection, and without one it takes nothing in.
+- An operator never leaves a slot: `1/2+1/3` typed without the arrow keys is
+  $\frac{1}{2+\frac{1}{3}}$. Only `)` and `,` do. At the end of a slot without an
+  open bracket they would be invalid, so they go behind the nearest template
+  around the cursor that has an open bracket to its left: `(1/2)^x` is
+  $(\frac{1}{2})^x$. The search goes on outwards only while each template is the
+  last item of the slot around it. When it finds no place, the character stays
+  in the slot: `1/2)` has the denominator `2)`.
+
+## Deleting
+
+`delete_backward` behind a template moves the cursor to the end of its last slot,
+and `delete_forward` before one to the start of its first. Neither changes the
+formula. At the start and the end of a slot they take the template apart:
+
+| Slots with content | What takes the place of the template |
+| --- | --- |
+| None | Nothing. The base of a superscript stays |
+| One, and it is not an exponent | The content of that slot |
+| Any other | The characters of its [linear text](#linear-text): the exponent of $x^2$ becomes `^2` |
+
+- The rest of the line keeps its meaning. When the line would read as other
+  operations, or would be complete, incomplete or invalid unlike before, what
+  takes the place of the template gets brackets, together with the base of a
+  superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. The one exception is a name
+  directly before the template, which reads as a call with the brackets.
+- Templates in the slots stay as they are and keep their identities.
+- The cursor stays at the same end of the content that it was at, inside the
+  added brackets. From an empty slot it goes before or after what remains, in
+  reading order.
+- When a slot with content has a bracket without a partner, the edit is rejected
+  with `UnpairedBracket` and changes nothing. A bracket in a template inside the
+  slot does not matter.
+- Deleting a selection deletes its templates with all that their slots hold.
 
 ## Linear text
 
@@ -163,6 +226,8 @@ goes in as characters.
   blocks: each adds a level for what it encloses. So $\frac{1}{2}$ has the depth
   1, and `(1+` before a fraction with the numerator `-2` the depth 3. Exponents
   that are written as characters add none.
+- `extend_left` and `extend_right` select within one block and stop at its ends.
+  Selecting out of a slot is planned.
 - The formula control draws a line with templates as its linear text, on one
   line. Drawing it in two dimensions is planned.
 
@@ -242,3 +307,24 @@ reads its rows for operations that are planned.
     `a_history_entry_with_templates_is_shown_and_copied_as_its_characters`;
     `desktop/kosmo/src/output.rs`:
     `a_line_with_templates_is_written_as_characters`.
+11. Typing, inserting and deleting do what the 154 rows of the table for them
+    say. An edit increases the source version by 1, and restoring the state from
+    before it brings back the formula, the cursor and the selection, with the
+    same identities. What only moves the cursor keeps the version, and a
+    rejected edit changes nothing. Tests:
+    `buffer::templates::tests::the_keys_of_the_table`,
+    `buffer::templates::tests::the_insertions_of_the_table`,
+    `buffer::templates::tests::the_deletions_of_the_table`,
+    `buffer::templates::tests::a_rejected_template_says_why`.
+12. `/` takes in one operand, and a selection becomes the base itself or gets
+    brackets. Tests:
+    `buffer::templates::tests::formulas_are_typed_key_by_key`,
+    `buffer::templates::tests::a_fraction_takes_in_the_operand_before_the_cursor`,
+    `buffer::templates::tests::a_selection_is_the_base_itself_or_in_brackets`.
+13. Taking a template apart keeps the operations of the line and the templates
+    inside. Tests:
+    `buffer::templates::tests::what_a_template_leaves_reads_as_before`,
+    `buffer::templates::tests::templates_inside_keep_their_identities`.
+14. The arrow keys pass every position once, in either direction. Tests:
+    `buffer::templates::tests::the_arrow_keys_of_the_table`,
+    `buffer::templates::tests::the_cursor_passes_every_position_once`.

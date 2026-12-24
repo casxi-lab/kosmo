@@ -10,9 +10,9 @@
 //!
 //! An [`EditBuffer`] holds one line as a root block of characters and
 //! two-dimensional templates, such as fractions, whose slots are blocks of
-//! their own. Editing operations insert and delete characters, move the
-//! cursor, select and copy fragments; each checks its limits first and changes
-//! nothing when it is rejected. Holes are not stored: [`parse`] derives them
+//! their own. Editing operations insert and delete characters and templates,
+//! move the cursor, select and copy fragments; each checks its limits first and
+//! changes nothing when it is rejected. Holes are not stored: [`parse`] derives them
 //! from the line with the grammar of kalyx 0.2.0, so incomplete input such as
 //! `1/□` stays representable. It gives the [`OperationTree`] of the line, which
 //! says which operation works on which operands and where each of them stands;
@@ -60,6 +60,7 @@ extern crate alloc;
 mod buffer;
 pub mod display;
 mod linear_text;
+mod navigation;
 mod parse;
 pub mod presentation;
 mod structure;

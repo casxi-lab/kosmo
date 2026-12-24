@@ -210,8 +210,8 @@ fn restoring_an_edit_state_recovers_content_cursor_and_selection_and_advances_ve
     buffer.extend_right();
     buffer.extend_right();
     let captured = buffer.state();
-    assert_eq!(captured.cursor_index(), 2);
-    assert_eq!(captured.anchor_index(), Some(0));
+    assert_eq!(captured.cursor().index, 2);
+    assert_eq!(captured.selection(), line.selection());
 
     let v_before_edit = buffer.version().get();
     buffer.insert_text("y").unwrap();
@@ -365,6 +365,7 @@ fn deleting_and_restoring_a_template_keeps_its_identities() {
     let mut buffer = line("");
     buffer.insert_fragment(&source, source.line()).unwrap();
     let before = buffer.state();
+    buffer.extend_left();
     buffer.delete_backward().unwrap();
     assert!(buffer.items().is_empty());
     assert_eq!(buffer.structure.content().count(), 0);

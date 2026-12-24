@@ -108,6 +108,12 @@ impl TemplateKind {
         self.row().key
     }
 
+    /// The kind that `key` inserts.
+    pub(crate) fn with_key(key: char) -> Option<TemplateKind> {
+        let mut kinds = TemplateKind::ALL.iter().copied();
+        kinds.find(|kind| kind.key() == Some(key))
+    }
+
     /// Whether the content of `slot` goes back to the block around the
     /// template when the template is taken apart and no other slot has
     /// content. Otherwise the template becomes the characters of its linear

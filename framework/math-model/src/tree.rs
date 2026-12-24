@@ -370,9 +370,40 @@ impl OperationTree {
     /// Trees with the same operations can differ in their completeness, which
     /// is not compared: `(x` misses a bracket and `x` nothing.
     pub fn same_operations(&self, other: &OperationTree) -> bool {
+        self.compare(other, None)
+    }
+
+    /// Whether `other` has the same operations and is complete, incomplete or
+    /// invalid in the same way, once the template `given_back`, of which only
+    /// one slot has content, is what this child of it holds.
+    pub(crate) fn reads_as(
+        &self,
+        other: &OperationTree,
+        given_back: Option<(NodeId, usize)>,
+    ) -> bool {
+        // Each slot without content is one hole, which goes with the template.
+        let gone = given_back.map_or(0, |(template, _)| {
+            let node = self.node_of(template);
+            node.map_or(0, |node| self.children(node).len().saturating_sub(1))
+        });
+        self.is_invalid() == other.is_invalid()
+            && self.holes().len() == other.holes().len() + gone
+            && self.compare(other, given_back)
+    }
+
+    /// Whether the trees have the same operations, with the template
+    /// `given_back` of this one replaced by a child of it.
+    fn compare(&self, other: &OperationTree, given_back: Option<(NodeId, usize)>) -> bool {
         let mut pairs = vec![(self.root(), other.root())];
         while let Some((one, two)) = pairs.pop() {
-            let (one, two) = (self.in_brackets(one), other.in_brackets(two));
+            let mut one = self.in_brackets(one);
+            if let Some((template, child)) = given_back
+                && self.template(one) == Some(template)
+                && let Some(&child) = self.children(one).get(child)
+            {
+                one = self.in_brackets(child);
+            }
+            let two = other.in_brackets(two);
             let (children, others) = (self.children(one), other.children(two));
             if self.operation(one) != other.operation(two)
                 || children.len() != others.len()
@@ -394,6 +425,10 @@ impl OperationTree {
             node = inside;
         }
         node
+    }
+
+    fn is_invalid(&self) -> bool {
+        self.reading.invalid.is_some()
     }
 
     /// The kind of `node`, that of its operation for a template.
@@ -523,6 +558,44 @@ impl OperationTree {
         let root = self.root();
         let template = matches!(self.kind(root), OpKind::Template(_));
         (template || self.is_primary(root)) && self.stands_alone(root, &self.strays())
+    }
+
+    /// The operand that the block ends with: a number, a name, a pair of
+    /// brackets, a call or a template, together with its exponent. A bracket
+    /// that is not closed is no part of it, and neither is a minus sign.
+    /// `None` when an operand is missing at the end.
+    pub(crate) fn last_operand(&self) -> Option<OpId> {
+        let mut node = self.root();
+        let mut raised = None;
+        loop {
+            let kind = self.kind(node);
+            if matches!(kind, OpKind::Template(_)) || self.is_primary(node) {
+                return raised.or(Some(node));
+            }
+            match kind {
+                OpKind::Binary(BinaryOp::Power) => raised = raised.or(Some(node)),
+                OpKind::Call | OpKind::Group => raised = None,
+                _ => {}
+            }
+            node = *self.children(node).last()?;
+        }
+    }
+
+    /// Whether the characters of the block need brackets as a slot of a
+    /// template of `kind` that becomes characters itself. The templates in the
+    /// block stay as they are.
+    pub(crate) fn needs_brackets_in(&self, kind: TemplateKind) -> bool {
+        match self.tightness(self.root(), &self.strays()) {
+            Tightness::Empty | Tightness::Single => false,
+            Tightness::Raised => kind.has_base(),
+            Tightness::Loose => !self.is_single_operand(),
+        }
+    }
+
+    /// The node of `template`.
+    pub(crate) fn node_of(&self, template: NodeId) -> Option<OpId> {
+        self.nodes()
+            .find(|&node| self.template(node) == Some(template))
     }
 
     /// Whether a comparison, an equals sign or a comma stands outside the

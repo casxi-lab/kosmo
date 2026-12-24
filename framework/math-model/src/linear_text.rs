@@ -41,6 +41,7 @@ use crate::tree::{Items, Start};
 use crate::{Hole, HoleKind, TokenKind};
 use brackets::Bracketed;
 
+pub(crate) use brackets::brackets_pair;
 pub(crate) use read::with_templates;
 
 /// What stands for a hole in the text that is shown.

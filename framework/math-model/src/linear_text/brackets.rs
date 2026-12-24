@@ -356,7 +356,7 @@ const fn starts_with_bracket(item: Option<&Item>) -> bool {
 }
 
 /// Whether every bracket among `items` has its partner there.
-fn brackets_pair(items: &[Item]) -> bool {
+pub(crate) fn brackets_pair(items: &[Item]) -> bool {
     let mut open = 0_usize;
     for item in items {
         match *item {

@@ -85,6 +85,11 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-model
 
 ## Editing operations
 
+The table is about a line of characters. In a line with templates the cursor can
+stand in a slot, and the operations work in the block of the cursor;
+[two-dimensional editing](two-dimensional-editing.md#deleting) describes what
+deleting and moving do at a template.
+
 | Operation | What it does |
 | --- | --- |
 | `insert_char(c)` | Inserts `c` at the cursor, replacing the selection, and puts the cursor after it |
@@ -347,8 +352,8 @@ same items, identities and versions.
 
 ## Undo state and restoration
 
-`EditState` captures the editable state of one line — its content, cursor index
-and optional selection anchor — without the source version or the structure's
+`EditState` captures the editable state of one line — its content, its cursor
+and an optional selection — without the source version or the structure's
 identity counter. `EditState::new` takes characters and checks that the cursor
 and anchor lie within them and that the anchor differs from the cursor.
 
@@ -452,9 +457,9 @@ file).
    - `insert_fragment`: `insert_fragment_brackets_a_sum_after_times`,
      `insert_fragment_past_the_item_limit_is_rejected`,
      `insert_fragment_at_line_start_brackets_a_sum`.
-4. After every operation the cursor lies in the root between 0 and the number
-   of items, and a selection has its anchor in the root, distinct from the
-   cursor; a selection normalizes to a fragment. Tests:
+4. In a line of characters the cursor lies in the root between 0 and the number
+   of items after every operation, and a selection has its anchor in the root,
+   distinct from the cursor; a selection normalizes to a fragment. Tests:
    `structure::tests::a_selection_normalizes_to_a_fragment`;
    `tests/random_sequences.rs`: `random_edit_sequences_keep_the_invariants`.
 5. A rejected edit changes nothing: not the items, the cursor, the selection
