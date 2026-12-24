@@ -1,8 +1,18 @@
 value (source 9, settings 0): 1
+  _
+\/2
 value (source 17, settings 0): sqrt(2)
 value (source 29, settings 0): 2
+        _
+2*x + \/8
 value (source 41, settings 0): 2*x + sqrt(8)
+ 19
+----
+ 2
 value (source 47, settings 0): 19/2
+ 5
+---
+ 4
 value (source 53, settings 0): 5/4
 error (source 60, settings 0): Syntax at items 0..1
 job 1: sin(pi/2) => value (source 9, settings 0): 1
