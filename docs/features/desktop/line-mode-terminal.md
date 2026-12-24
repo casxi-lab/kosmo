@@ -87,7 +87,7 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
 | `:diff <variable> <expression>` | Differentiates that polynomial with respect to the variable | One line: the result, or an input error |
 | `:roots <variable> <expression>` | Finds the real roots of that polynomial, with their multiplicities | One line: the result, or an input error |
 | `:factor <variable> <expression>` | Factors that polynomial into irreducible factors | One line: the result, or an input error |
-| `:fexpr <expression>` | Reads the expression as a function, such as `log(x)`, and finds the condition under which the result equals it | The result, with a line for its condition, or an input error |
+| `:fexpr <expression>` | Reads the expression as a function, such as `log(x)`, and finds the condition under which the result equals it | The result, with a line for its condition if there is one, or an input error |
 | `:history` | Lists the history, oldest first | The lines of each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
 

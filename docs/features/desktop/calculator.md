@@ -240,8 +240,8 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
 
 The calculator submits the line with one of six operations. The `Operation`
 submenu of the [context menu](#context-menu-submenu-and-modal-dialog) and the
-command palette choose any of them and mark the chosen one, and `Ctrl+D`
-switches between the first two:
+command palette choose any of them and mark the chosen one. `Ctrl+D` switches
+from the first to the second, and from any other back to the first:
 
 | Name in English | In the record and the history | What it does | Example, and its result |
 | --- | --- | --- | --- |

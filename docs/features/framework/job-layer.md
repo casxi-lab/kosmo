@@ -27,9 +27,9 @@ architecture.
 
 A submitter opens a session with `JobLayer::open_session` and submits a
 `Submission`: the session, one request or up to four requests in order, each
-an operation (`Eval`, `Expand` or `Diff`) with its variable and its linear
-text, the three versions that the text was converted from, one set of limits,
-of which each request gets its own copy, and an optional time limit in
+an [operation](#protocol-stub-fields) with its variable and its linear text,
+the three versions that the text was converted from, one set of limits, of
+which each request gets its own copy, and an optional time limit in
 nanoseconds. `submit` accepts the job
 and returns its identity, or refuses it. `poll` applies the reports that have
 arrived and returns the jobs whose terminal states wait to be taken; `take`
