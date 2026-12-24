@@ -1,43 +1,11 @@
 //! The rules of the table in `docs/architecture.md`, each tested by the
-//! function with its name.
+//! function with its name, as `tests/rules.rs` checks.
 
 use kosmo_math_model::HoleKind;
 use kosmo_types::Rect;
 
 use super::*;
 use crate::{Corner, MathConstant, MathGlyph};
-
-/// The rules that have no test here: two about brackets and roots, which
-/// the engine does not set yet, and three about what 0.3 does not draw or
-/// does elsewhere.
-const NOT_HERE: [&str; 5] = [
-    "delimiter_size",
-    "large_operator_axis",
-    "radical_excess",
-    "accent_placement",
-    "line_breaking",
-];
-
-#[test]
-fn each_rule_of_the_table_has_a_test_with_its_name() {
-    let page = include_str!("../../../../docs/architecture.md");
-    let table = page
-        .split_once("| Rule | What kosmo does |\n| --- | --- |\n")
-        .and_then(|(_, rest)| rest.split_once("\n\n"))
-        .map(|(table, _)| table)
-        .unwrap();
-    let rules: Vec<&str> = table
-        .lines()
-        .filter_map(|line| line.split('`').nth(1))
-        .collect();
-    assert_eq!(rules.len(), 14);
-    let source = include_str!("rules.rs");
-    let untested: Vec<&str> = rules
-        .into_iter()
-        .filter(|rule| !source.contains(&format!("#[test]\nfn {rule}() {{")))
-        .collect();
-    assert_eq!(untested, NOT_HERE);
-}
 
 #[test]
 fn operator_spacing() {
