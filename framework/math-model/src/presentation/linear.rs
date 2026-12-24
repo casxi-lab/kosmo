@@ -133,16 +133,7 @@ fn push_subscript<'n>(subscript: &'n Node, out: &mut Vec<Part<'n>>) {
 /// Pushes an operator of a row, with the spaces that part it from what
 /// stands before and after it.
 fn push_operator(operator: Operator, before: bool, after: bool, out: &mut Vec<Part<'_>>) {
-    let spaced = operator.form() == Form::Infix
-        && !matches!(
-            operator.symbol(),
-            Symbol::Times
-                | Symbol::Cross
-                | Symbol::InvisibleTimes
-                | Symbol::Application
-                | Symbol::Slash
-                | Symbol::Caret
-        );
+    let spaced = operator.is_spaced();
     if spaced && before {
         out.push(Part::Text(" "));
     }

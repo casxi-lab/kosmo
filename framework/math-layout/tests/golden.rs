@@ -312,13 +312,20 @@ fn squared_piecewise(inside: Node) -> Node {
 /// Puts something around a formula.
 type Wrap = fn(Node) -> Node;
 
-/// How many boxes the formula has that `wrap` puts `levels` times around a
-/// digit, laid out in a thread with 256 KB of stack, an eighth of what a
-/// thread has by default. `None` when the thread fails.
-fn boxes_in_a_small_thread(levels: usize, wrap: Wrap) -> Option<Result<usize, TooLarge>> {
+/// A digit with `wrap` around it that many `times`.
+fn nested(times: usize, wrap: Wrap) -> Node {
+    let digit = formulas::number("1", Origin::Frame);
+    (0..times).fold(digit, |node, _| wrap(node))
+}
+
+/// How many boxes the formula has that `make` makes, laid out in a thread with
+/// 256 KB of stack, an eighth of what a thread has by default. `None` when the
+/// thread fails.
+fn boxes_in_a_small_thread(
+    make: impl FnOnce() -> Node + Send + 'static,
+) -> Option<Result<usize, TooLarge>> {
     let work = move || {
-        let digit = formulas::number("1", Origin::Frame);
-        let tree = PresentationTree::new((0..levels).fold(digit, |node, _| wrap(node)));
+        let tree = PresentationTree::new(make());
         let mut font = Font::default();
         let sizes = MathSizes::scaled(Fx::from_units(1024), &font);
         let boxes = layout(&tree, sizes, &mut font)?;
@@ -351,14 +358,16 @@ fn the_deepest_formula_needs_little_stack() {
     ];
     for (wrap, levels, nodes) in wraps {
         let times = MAX_DEPTH / levels;
-        let deepest = boxes_in_a_small_thread(times, wrap);
+        let deepest = boxes_in_a_small_thread(move || nested(times, wrap));
         assert_eq!(deepest, Some(Ok(nodes * times + 1)));
-        let deeper = boxes_in_a_small_thread(times + 1, wrap);
+        // One level more is too deep.
+        let around = move || formulas::root(nested(times, wrap), Origin::Frame);
+        let deeper = boxes_in_a_small_thread(around);
         assert_eq!(deeper, Some(Err(TooLarge::Depth)));
     }
     // A tree can have more levels when they count for nothing here.
     let marked = |inside| formulas::node(NodeKind::ErrorMark(inside), Origin::Frame);
-    let levels = boxes_in_a_small_thread(MAX_LEVELS - 1, marked);
+    let levels = boxes_in_a_small_thread(move || nested(MAX_LEVELS - 1, marked));
     assert_eq!(levels, Some(Ok(MAX_LEVELS)));
 }
 

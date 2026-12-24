@@ -189,6 +189,23 @@ impl Content {
         self.templates.get(&template).map_or(&[], Vec::as_slice)
     }
 
+    /// The place of the template that `slot` belongs to, before its item in
+    /// the block around it, with the number of the slot in the order of the
+    /// arguments; `None` for the root.
+    pub(crate) fn around(&self, slot: NodeId) -> Option<(Position, usize)> {
+        let (template, number) = self.templates.iter().find_map(|(&template, slots)| {
+            let number = slots.iter().position(|&other| other == slot)?;
+            Some((template, number))
+        })?;
+        let place = self.blocks.iter().find_map(|(&block, items)| {
+            let index = items
+                .iter()
+                .position(|item| matches!(*item, Item::Template(other, _) if other == template))?;
+            Some(Position { block, index })
+        })?;
+        Some((place, number))
+    }
+
     /// The items of `fragment`, when it lies in this formula.
     pub(crate) fn items_of(&self, fragment: Fragment) -> Option<&[Item]> {
         self.block(fragment.block)?.get(fragment.range())

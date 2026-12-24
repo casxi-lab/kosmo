@@ -3,10 +3,10 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 
-use crate::TokenKind;
 use crate::parse::{is_whole_condition, tokens_of};
 use crate::structure::{Fragment, Item, NodeId};
 use crate::tree::{BinaryOp, Items, OpId, OpKind, OperationTree, Strays, Tightness};
+use crate::{Token, TokenKind};
 
 /// The slots and the templates that are written in brackets.
 pub(super) struct Bracketed {
@@ -232,7 +232,10 @@ impl Bracketed {
                 return End::Closed;
             }
             let tokens = tokens_of(slot.block(), slot.items());
-            let Some(last) = tokens.last() else {
+            // A character that cannot be read does not take the place of a
+            // missing operand.
+            let readable = |token: &&Token| token.kind != TokenKind::Unreadable;
+            let Some(last) = tokens.iter().rfind(readable) else {
                 return End::Open;
             };
             spaced |= slot.items().last() == Some(&Item::Char(' '));
@@ -356,7 +359,7 @@ const fn starts_with_bracket(item: Option<&Item>) -> bool {
 }
 
 /// Whether every bracket among `items` has its partner there.
-fn brackets_pair(items: &[Item]) -> bool {
+pub(crate) fn brackets_pair(items: &[Item]) -> bool {
     let mut open = 0_usize;
     for item in items {
         match *item {

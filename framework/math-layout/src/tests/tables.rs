@@ -108,6 +108,23 @@ fn a_piecewise_value_has_a_brace_as_high_as_its_table_and_no_other_sign() {
 }
 
 #[test]
+fn a_piecewise_value_in_an_exponent_has_all_lengths_in_the_size_there() {
+    // At the size 700 the brace is 322 wide, after the 570 of the x, and 3 of
+    // 1/18 em are 117. The first column is 392 wide with a lean of 21, and the
+    // other one starts 700 after it.
+    let cells = vec![name("x"), text("a"), number("1"), text("b")];
+    let boxes = set(power(name("x"), cases(cells)));
+    let across = [4, 5, 6, 7, 8].map(|index| place(&boxes, index).x);
+    assert_eq!(across, [1009, 1009, 2122, 1009, 2122]);
+    assert_eq!(place(&boxes, 4).width, 413 + 700 + 378);
+    // The b is 504 high, and with the 329 of the x height the rows are 896
+    // apart. The axis is at 175, so the first one is (350 - 350 + 896) / 2
+    // above the baseline of the exponent, which is 576 up.
+    let rises = [5, 6, 7, 8].map(|index| place(&boxes, index).rise);
+    assert_eq!(rises, [1024, 1024, 128, 128]);
+}
+
+#[test]
 fn a_list_of_conditions_starts_on_the_baseline_and_goes_down() {
     for rows in 1..=8 {
         let conditions = (0..rows).map(|_| positive("x")).collect();
@@ -135,11 +152,21 @@ fn a_list_of_conditions_starts_on_the_baseline_and_goes_down() {
     assert_eq!(place(&boxes, 0).ink, [700, 2560 + 384]);
     // The width holds the lean of the last glyph.
     assert_eq!(place(&set(list(vec![name("x")])), 0).width, 570);
-    // A row without ink takes the x height alone, here and in a table.
+    // A row without ink takes the x height alone.
     let boxes = set(list(vec![text(" "), text(" "), number("1")]));
     let rises = [1, 2, 3].map(|index| place(&boxes, index).rise);
     assert_eq!(rises, [0, -512, -512 - 1216]);
     assert_eq!(place(&boxes, 0).ink, [0, 1728]);
+    // Ink that ends above the baseline lets the next row come closer: 470 less
+    // 220 and 700 are 950.
+    let boxes = set(list(vec![dots(), number("1")]));
+    assert_eq!(place(&boxes, 2).rise, -960);
+    // A table is centered with it: (500 - 0 + 1216) / 2 is 858, or 832.
+    let cells = vec![text(" "), text(" "), number("1"), number("2")];
+    let boxes = set(table(2, cells));
+    let rises = [1, 3].map(|index| place(&boxes, index).rise);
+    assert_eq!(rises, [832, -384]);
+    assert_eq!(place(&boxes, 0).ink, [832, 384]);
 }
 
 #[test]
