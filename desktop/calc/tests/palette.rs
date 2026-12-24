@@ -549,7 +549,7 @@ fn select(calc: &mut Calc, rt: &mut Runtime<Calc>, list: List, id: CommandId) ->
 }
 
 #[test]
-fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() {
+fn a_disabled_command_says_why_in_both_lists_and_does_not_run_there_or_by_key() {
     let incomplete = "The line is incomplete or invalid";
     for (case, id, reason) in [
         (Case::Fresh, EVALUATE_SELECTION, "The line is empty"),
@@ -586,6 +586,8 @@ fn a_disabled_command_says_why_in_both_lists_and_does_nothing_there_or_by_key() 
             assert_eq!(refused, (Some(MenuExecError::Disabled(id)), true));
         }
 
+        // The key of Execute goes to the first hole of an incomplete line, where
+        // the cursor stands here already.
         let (mut calc, _jobs, mut rt) = calculator_in(case, id);
         let taken = takes(&mut calc, &mut rt, |calc, rt| press(calc, rt, id));
         assert!(!taken, "{case:?}: {id}");

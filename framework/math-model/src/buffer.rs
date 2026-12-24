@@ -1,5 +1,6 @@
 //! The editing buffer of one line, its operations and its snapshots.
 
+mod selection;
 mod templates;
 
 use std::fmt;
@@ -139,7 +140,7 @@ impl EditBuffer {
     pub fn completeness(&self) -> Completeness {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::completeness");
-        line_tree(self.structure.content()).completeness()
+        line_tree(self.structure.content(), Start::Input).completeness()
     }
 
     /// An immutable copy of the content and the source version, which does
@@ -275,7 +276,7 @@ impl EditBuffer {
         let mut structure = self.structure.clone();
         structure.set_block(self.cursor.block, items.clone());
         let group = parse::needs_grouping(&source)
-            && line_tree(structure.content()).needs_operand_at(self.at(at));
+            && line_tree(structure.content(), Start::Input).needs_operand_at(self.at(at));
         let mut inserted = structure.copy(&snapshot.content, source.items());
         if group {
             inserted.insert(0, Item::Char('('));
@@ -388,24 +389,6 @@ impl EditBuffer {
         self.anchor = None;
     }
 
-    /// Moves the active end of the selection one item to the left; without a
-    /// selection, starts one at the cursor. At the start of the block it
-    /// changes nothing.
-    pub fn extend_left(&mut self) {
-        if let Some(before) = self.cursor.index.checked_sub(1) {
-            self.extend_to(before);
-        }
-    }
-
-    /// Moves the active end of the selection one item to the right; without
-    /// a selection, starts one at the cursor. At the end of the block it
-    /// changes nothing.
-    pub fn extend_right(&mut self) {
-        if self.cursor.index < self.block().len() {
-            self.extend_to(self.cursor.index + 1);
-        }
-    }
-
     /// Selects the whole line: the anchor at its start and the cursor at its
     /// end. An empty line has no selection.
     pub fn select_all(&mut self) {
@@ -470,12 +453,6 @@ impl EditBuffer {
             }
             None => (items, self.cursor.index),
         }
-    }
-
-    fn extend_to(&mut self, index: usize) {
-        let anchor = self.anchor.unwrap_or(self.cursor.index);
-        self.cursor.index = index;
-        self.anchor = (anchor != index).then_some(anchor);
     }
 
     fn replace_selection(&mut self, inserted: &[Item]) -> Result<(), Rejected> {
@@ -553,9 +530,10 @@ fn items_of_text(text: &str) -> Result<Vec<Item>, Rejected> {
     Ok(text.chars().map(Item::Char).collect())
 }
 
-/// The tree of a line.
-fn line_tree(content: &Content) -> OperationTree {
-    tree_of(content, NodeId::ROOT, content.root_items())
+/// The tree of a line that is read from `start`.
+fn line_tree(content: &Content, start: Start) -> OperationTree {
+    let line = Items::of(content, NodeId::ROOT, content.root_items());
+    parse(&line, start)
 }
 
 /// The tree of `items`, which stand in `block`.
@@ -569,7 +547,7 @@ fn check_limits(content: &Content) -> Result<(), Rejected> {
     if content.count() > MAX_ITEMS {
         return Err(Rejected::TooManyItems);
     }
-    if line_tree(content).depth() > MAX_PARSE_DEPTH {
+    if line_tree(content, Start::Input).depth() > MAX_PARSE_DEPTH {
         return Err(Rejected::TooDeep);
     }
     Ok(())

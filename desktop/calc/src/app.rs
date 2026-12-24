@@ -10,7 +10,7 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, JobId, Limits, SessionId, Submission, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
-use kosmo_sdk::kosmo_math_kalyx::{convert, read_back};
+use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_math_model::version::SourceVersion;
 use kosmo_sdk::kosmo_math_model::{Fragment, Items, Position, Start, Writing, linear_text};
@@ -294,7 +294,7 @@ pub struct ClipboardReadRequest {
 ///
 /// [`Calculator::blocked`] is the only place that decides it, for the menus and
 /// the palette, which show the command disabled, and for its key, which then
-/// does nothing.
+/// does not run it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Blocked {
     /// No job runs that could be cancelled.
@@ -517,7 +517,7 @@ impl ActiveDialog {
 /// - Execute prepares the line with the operation, kosmo's default limits and
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
-///   holes;
+///   holes. The cursor goes to the first hole of an incomplete line;
 /// - the receipt of a submission hands the job's identity, or the refusal,
 ///   to the Scratchpad, which adds an entry for an accepted one;
 /// - Cancel cancels the latest accepted submission while its job has not
@@ -529,7 +529,7 @@ impl ActiveDialog {
 ///   shows. A job without a result, such as a cancelled one, goes only to
 ///   its entry. Neither changes the line or its cursor;
 /// - a command that the menus and the command palette show disabled does
-///   nothing, also when its key is pressed.
+///   not run, also when its key is pressed.
 pub struct Calculator<B> {
     pad: Scratchpad,
     slot: ResultSlot<DisplayItem, JobId>,
@@ -2011,6 +2011,12 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(SWITCH_OPERATION, time, out);
             }
             kosmo_ui::Message::Own(Action::Execute) => {
+                // The key shows where an unfinished line goes on; a line that is
+                // wrong stays as it is, because no hole is what is wrong with it.
+                let converted = convert(&self.pad.line().snapshot());
+                if matches!(converted, Err(NotConverted::Incomplete(_))) {
+                    self.pad.move_to_first_hole();
+                }
                 self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
             }
             kosmo_ui::Message::Own(Action::Cancel) => {

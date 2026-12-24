@@ -1821,7 +1821,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
   | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering the first line of a display item, with the value, the state or the error |
   | `kosmo-math-kalyx::convert` | `convert_from` (also via `convert`), converting a line that is complete from its start symbol into linear text for kalyx |
-  | `kosmo-math-kalyx::map_span` | `map_span`, mapping the span of a kalyx error back into the line |
+  | `kosmo-math-kalyx::map_span` | `map_span_from` (also via `map_span` and `RequestLines`), mapping the span of a kalyx error back into the line |
   | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |
   | `kosmo-math-kalyx::read_output_line` | `read_output_line` (also via `RequestLines::read_output_line`), reading an output line of kalyx into a display item |
   | `kosmo-math-kalyx::run` | `<KalyxRunner as JobRunner>::run`, running the requests of a job with kalyx on the worker thread of the host stub |

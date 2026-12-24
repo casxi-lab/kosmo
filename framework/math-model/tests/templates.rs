@@ -7,13 +7,17 @@ mod support;
 use std::collections::BTreeSet;
 
 use kosmo_math_model::{
-    Completeness, Item, OperationTree, Snapshot, Start, TemplateKind, Writing, linear_text, parse,
+    Completeness, EditBuffer, Item, Items, OperationTree, Position, Snapshot, Start, TemplateKind,
+    Writing, linear_text, parse,
 };
 use support::line;
-use support::small_formulas::{FORMULAS, small_formulas};
+use support::small_formulas::{FORMULAS, keys_of_small_formulas, small_formulas};
 
 /// The formulas that have a division or a power, and so a template.
 const WITH_TEMPLATES: usize = 2120;
+
+/// The positions of all blocks of these formulas together.
+const POSITIONS: usize = 28_762;
 
 fn tree(snapshot: &Snapshot) -> OperationTree {
     parse(&snapshot.content(), Start::Input)
@@ -46,6 +50,57 @@ fn small_formulas_keep_their_operations_in_templates_and_in_linear_text() {
         assert_eq!(write(Writing::Copied), converted, "{text}");
     }
     assert_eq!(with_templates, WITH_TEMPLATES);
+}
+
+/// The items of a formula without their identities, each slot in brackets of
+/// its own.
+fn shape(formula: &Items<'_>) -> String {
+    let items = formula.items().iter().map(|item| match *item {
+        Item::Char(c) => c.to_string(),
+        Item::Template(template, _) => {
+            let slots = formula.slots(template).map(|slot| shape(&slot));
+            format!("{{{}}}", slots.collect::<Vec<_>>().join("|"))
+        }
+        ref other => format!("{other:?}"),
+    });
+    items.collect()
+}
+
+#[test]
+fn the_arrow_keys_pass_every_position_of_every_small_formula() {
+    let mut passed = 0;
+    let mut formulas = BTreeSet::new();
+    for keys in keys_of_small_formulas() {
+        let mut line = EditBuffer::new();
+        for key in keys.chars() {
+            match key {
+                '>' => line.move_right(),
+                key => line.type_char(key).unwrap(),
+            }
+        }
+        formulas.insert(shape(&line.snapshot().content()));
+        let end = line.cursor();
+        line.move_to_start();
+        let mut positions: Vec<Position> = vec![line.cursor()];
+        while line.cursor() != end {
+            line.move_right();
+            positions.push(line.cursor());
+        }
+        line.move_right();
+        assert_eq!(line.cursor(), end, "{keys}");
+        for &position in positions.iter().rev() {
+            assert_eq!(line.cursor(), position, "{keys}");
+            line.move_left();
+        }
+        assert_eq!(line.cursor(), positions[0], "{keys}");
+        let unique: BTreeSet<_> = positions
+            .iter()
+            .map(|position| (position.block, position.index))
+            .collect();
+        assert_eq!(unique.len(), positions.len(), "{keys}");
+        passed += positions.len();
+    }
+    assert_eq!((formulas.len(), passed), (FORMULAS, POSITIONS));
 }
 
 #[test]
