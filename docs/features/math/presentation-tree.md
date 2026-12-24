@@ -51,7 +51,8 @@ notation. The line `(x + 1)/2 <= pi`, read as a condition, in both:
 - A grid is drawn whole or not at all: when it needs more columns or rows than
   it is given, there is none. It is never broken into lines.
 - A character outside ASCII in a piece of text is drawn as its code point.
-- No program draws these trees yet.
+- Only the [line-mode terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions)
+  draws these trees so far, those of its results.
 
 ## Requirements
 
@@ -142,6 +143,7 @@ with kalyx 0.2.0.
     `cells::tests::signs_are_parted_from_what_stands_beside_them_only`,
     `cells::tests::a_bracket_is_as_tall_as_what_it_encloses`,
     `cells::tests::what_follows_a_piecewise_value_is_parted_from_its_conditions`,
+    `cells::tests::what_follows_a_marked_piecewise_value_or_one_in_a_subscript_is_parted_too`,
     `cells::tests::a_table_with_an_odd_number_of_rows_has_the_baseline_of_the_middle_one`,
     `cells::tests::conditions_are_parted_by_a_blank_row_when_one_of_them_is_tall`,
     `cells::tests::a_fraction_keeps_its_line_beside_other_parts`,

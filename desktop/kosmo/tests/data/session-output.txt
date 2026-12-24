@@ -1,4 +1,6 @@
 value (source 3, settings 0): 2*x
+   2
+3*x
 value (source 7, settings 0): 3*x^2
 input error: MissingOperand at position 2
 input error: UnknownCommand

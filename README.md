@@ -102,10 +102,12 @@ cross-process end-to-end, crash-recovery, disconnect, and call-relation tests.
 On a host computer, the `kosmo` program also computes one line at a time in a
 terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
 reads expressions and a few commands from standard input and writes exact
-results, such as `2*x` for the derivative of `x^2`, to standard output. The
-calculator and the terminal both find roots, factor, expand and differentiate;
-the terminal also simplifies, replaces names by values and evaluates a quotient
-of polynomials at a number.
+results, such as `2*x` for the derivative of `x^2`, to standard output, with
+fractions, powers and roots in two dimensions above their line. The calculator
+and the terminal both find roots, factor, expand and differentiate; the terminal
+also simplifies, replaces names by values, evaluates a quotient of polynomials
+at a number, narrows the intervals of roots, solves inequalities and answers
+whether an expression is real, positive or nonzero.
 Of the features above, the parts that it builds on work, as libraries: the
 editing structure of one-line formula input with local undo/redo, its
 conversion into the text that kalyx reads, the job layer that runs that text
@@ -185,9 +187,9 @@ The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 snapshot capture and restore for local undo/redo, the [editing of fractions and
 superscripts](docs/features/math/two-dimensional-editing.md) in two dimensions,
 which no program offers yet, and the [presentation
-tree](docs/features/math/presentation-tree.md) from which formulas will be
-typeset, `kosmo-math-layout`, which places the glyphs and lines of
-[formulas](docs/architecture.md#math-typesetting) with fractions, roots,
+tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
+characters and will be typeset, `kosmo-math-layout`, which places the glyphs and
+lines of [formulas](docs/architecture.md#math-typesetting) with fractions, roots,
 scripts and tables and which no program uses yet, `kosmo-jobs`, which runs
 computations as [versioned jobs](docs/features/framework/job-layer.md),
 `kosmo-render`, which holds [display
