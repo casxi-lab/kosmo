@@ -1375,10 +1375,11 @@ exponent, a radicand and a cell each have a line of their own.
   without the italic correction. Inside a number, a name or a sign of several
   items it stands between two glyphs when there is one for each item, and
   otherwise at an equal part of the width.
-- After a root, and after nodes that follow it without being drawn, such as
-  typed spaces, a cursor stands at least $1/18$ em to the right of the one at the
-  end of the radicand. Otherwise the two would be the same line, and nobody could
-  see whether a character goes into the root.
+- After a root, and after what follows it in the row, a cursor stands at least
+  $1/18$ em to the right of the one at the end of the radicand. Otherwise the two
+  would be the same line, and nobody could see whether a character goes into the
+  root. What is drawn after a root is wider than that, but typed spaces take
+  nothing.
 - In a tree that was read from a line of text, a position between two characters
   that are not drawn, such as inside `sqrt(`, has no cursor.
 - **`hit`** answers the cursor with the shortest distance to the point, as a
