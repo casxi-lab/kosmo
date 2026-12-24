@@ -753,6 +753,10 @@ fn reasons_name_what_was_not_accepted() -> Checked {
         "the job layer refused the submission: full: 8 jobs are live"
     );
     assert_eq!(
+        NotAccepted::Refused(Refusal::Exhausted).to_string(),
+        "the job layer refused the submission: too few identities are left"
+    );
+    assert_eq!(
         NotAccepted::NotAfterLatest {
             id: first,
             latest: second
