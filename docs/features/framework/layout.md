@@ -255,6 +255,12 @@ the top of the box, and the `boxes`, a value of the type `Measure::Boxes`.
   overflow, so a side that was cut to the bound is marked too.
 - What the control draws outside its box is clipped, as for every control, so
   the size includes everything that has to be seen.
+- A round moves the drawing of the leaf by at most half a pixel along each axis,
+  so that its baseline and its left edge are on whole pixels, from the middle
+  between two pixels to the right and down. Glyphs always stand on whole pixels,
+  and without the move the lines and shapes around them would not. The drawing is
+  then clipped at the whole pixels around the moved box. The box itself, which
+  hit testing and the layout tree give, stays where it is.
 - A row with `RowAlign::Baseline` aligns the leaf by its baseline.
 
 **When it is measured again.** The value of the content is its identity: there
@@ -823,6 +829,10 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `a_leaf_shorter_than_the_text_moves_down_to_the_baseline_of_the_text`,
     `a_leaf_with_the_deeper_descent_makes_the_row_higher_below_the_baseline`;
     `measure::tests::the_baseline_is_cut_at_both_bounds_and_the_size_is_not`.
+    A leaf is drawn with its baseline and its left edge on whole pixels. Tests:
+    `paint::tests::`
+    `a_measured_leaf_goes_to_the_nearest_whole_pixels_and_from_the_middle_forward`,
+    `a_measured_leaf_left_of_and_above_the_surface_goes_forward_from_the_middle_too`.
 20. The same input gives equal layouts, the contents and boxes of measured
     leaves included. Rounds measure a leaf once when its content or its width
     changed and never when nothing changed, also when equal content is in a

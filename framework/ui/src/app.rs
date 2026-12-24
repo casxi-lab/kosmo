@@ -1065,7 +1065,9 @@ impl<'a, S> DrawContext<'a, S> {
 
     /// Appends `command` to the display list, relative to the control's box:
     /// (0, 0) is the box's top-left corner, and drawing is clipped to the
-    /// box. A [`PopClip`](kosmo_render::Command::PopClip) ends only a group that the control
+    /// box. In a round, the drawing of a measured leaf is moved by at most
+    /// half a pixel, so that its baseline and its left edge are on whole
+    /// pixels, and is clipped at the whole pixels around its box there. A [`PopClip`](kosmo_render::Command::PopClip) ends only a group that the control
     /// started, and the control ends each group that it starts. Its colours
     /// are values of the table of design tokens, which
     /// [`DrawContext::color`] gives, and the size of a glyph run is the
@@ -1096,8 +1098,11 @@ pub(crate) struct Canvas<'a> {
     reduced: bool,
     /// The control.
     id: WidgetId,
-    /// The control's box, in the coordinates of the group around it.
-    rect: Rect,
+    /// What the group of the box is clipped to, in the coordinates of the
+    /// group around it.
+    clip: Rect,
+    /// How far the commands of the group are moved.
+    offset: Point,
     /// Whether the group of the box is started.
     started: bool,
     /// The groups that the control started and has not ended.
@@ -1121,7 +1126,8 @@ impl<'a> Canvas<'a> {
             tokens,
             reduced: false,
             id,
-            rect,
+            clip: rect,
+            offset: rect.origin(),
             started: false,
             depth: 0,
             error: None,
@@ -1134,6 +1140,17 @@ impl<'a> Canvas<'a> {
     /// it.
     pub(crate) fn with_reduced_sizes(self, reduced: bool) -> Canvas<'a> {
         Canvas { reduced, ..self }
+    }
+
+    /// The canvas with a group that clips to `clip` and moves by `offset`
+    /// instead of one for the box, both in the coordinates of the group
+    /// around it.
+    pub(crate) fn with_group(self, (clip, offset): (Rect, Point)) -> Canvas<'a> {
+        Canvas {
+            clip,
+            offset,
+            ..self
+        }
     }
 
     fn push(&mut self, command: kosmo_render::Command) {
@@ -1160,8 +1177,8 @@ impl<'a> Canvas<'a> {
         };
         if !self.started {
             self.list.push(kosmo_render::Command::PushClip {
-                rect: self.rect,
-                offset: self.rect.origin(),
+                rect: self.clip,
+                offset: self.offset,
             })?;
             self.started = true;
         }
