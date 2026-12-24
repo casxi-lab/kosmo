@@ -110,7 +110,8 @@ cursor can stand in the line or in any slot, and all operations work there.
   around the cursor that has an open bracket to its left: `(1/2)^x` is
   $(\frac{1}{2})^x$. The search goes on outwards only while each template is the
   last item of the slot around it. When it finds no place, the character stays
-  in the slot: `1/2)` has the denominator `2)`.
+  in the slot: `1/2)` has the denominator `2)`. With a selection the character
+  replaces it and stays in the slot too.
 
 ## Deleting
 
@@ -127,8 +128,10 @@ formula. At the start and the end of a slot they take the template apart:
 - The rest of the line keeps its meaning. When the line would read as other
   operations, or would be complete, incomplete or invalid unlike before, what
   takes the place of the template gets brackets, together with the base of a
-  superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. The one exception is a name
-  directly before the template, which reads as a call with the brackets.
+  superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. Some lines that are
+  not complete read differently even so, for the reasons that stand under
+  [linear text](#linear-text): with a name directly before the template, for
+  example, the brackets make a call.
 - Templates in the slots stay as they are and keep their identities.
 - The cursor stays at the same end of the content that it was at, inside the
   added brackets. From an empty slot it goes before or after what remains, in

@@ -374,21 +374,15 @@ impl OperationTree {
     }
 
     /// Whether `other` has the same operations and is complete, incomplete or
-    /// invalid in the same way, once the template `given_back`, of which only
-    /// one slot has content, is what this child of it holds.
+    /// invalid like this one, once the template `given_back`, of which only one
+    /// slot has content, is what this child of it holds. Both have the same
+    /// brackets without a partner; every other hole is part of the operations.
     pub(crate) fn reads_as(
         &self,
         other: &OperationTree,
         given_back: Option<(NodeId, usize)>,
     ) -> bool {
-        // Each slot without content is one hole, which goes with the template.
-        let gone = given_back.map_or(0, |(template, _)| {
-            let node = self.template_node(template);
-            node.map_or(0, |node| self.children(node).len().saturating_sub(1))
-        });
-        self.is_invalid() == other.is_invalid()
-            && self.holes().len() == other.holes().len() + gone
-            && self.compare(other, given_back)
+        self.is_invalid() == other.is_invalid() && self.compare(other, given_back)
     }
 
     /// Whether the trees have the same operations, with the template

@@ -7,8 +7,10 @@ use kosmo_types::{Fx, Rect};
 /// the font, except where they are an [`Fx`].
 ///
 /// The engine takes every value as it is given and puts nothing in the
-/// place of one that a font lacks. A glyph without an italic correction or
-/// without kerns has 0 for them. The answers for one glyph stay the same.
+/// place of one that a font lacks, but a negative thickness of a line, space
+/// before a degree or space after a script counts as 0. A glyph without an
+/// italic correction or without kerns has 0 for them. The answers for one
+/// glyph stay the same.
 pub trait MathMetrics {
     /// The design units of the font `font` that make its size. The
     /// constants are in those of the font 0.
@@ -31,6 +33,20 @@ pub trait MathMetrics {
     /// meets it at `height` above its baseline.
     fn kern(&self, glyph: MathGlyph, corner: Corner, height: i32) -> i32;
 
+    /// Puts the glyphs of greater heights for `glyph` in the place of what
+    /// `out` holds, from the lowest, which can be `glyph` itself; none for a
+    /// glyph that does not grow.
+    fn variants(&self, glyph: MathGlyph, out: &mut Vec<Variant>);
+
+    /// Puts the parts of which `glyph` is assembled when no variant is high
+    /// enough in the place of what `out` holds, from the bottom; none for a
+    /// glyph that has none.
+    fn assembly(&self, glyph: MathGlyph, out: &mut Vec<Part>);
+
+    /// The least length by which two parts of an assembly overlap where both
+    /// allow it.
+    fn min_connector_overlap(&self) -> i32;
+
     /// The bounds of the outline of `glyph` at the size `size`, from its
     /// origin on the baseline, with `y` growing down.
     fn ink(&mut self, glyph: MathGlyph, size: Fx) -> Rect;
@@ -46,6 +62,33 @@ pub struct MathGlyph {
     /// Whether no font has the character, so that the glyph stands for a
     /// missing one.
     pub missing: bool,
+}
+
+/// One of the heights of a sign that grows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Variant {
+    /// The glyph.
+    pub glyph: MathGlyph,
+    /// Its height, which a font can give a unit more than the outline has.
+    pub advance: i32,
+}
+
+/// A part of a sign that grows to any height. Each part overlaps the one
+/// below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Part {
+    /// The glyph.
+    pub glyph: MathGlyph,
+    /// The length of the straight piece at its bottom, which the part below
+    /// may overlap.
+    pub start: i32,
+    /// The length of the straight piece at its top, which the part above may
+    /// overlap.
+    pub end: i32,
+    /// Its height.
+    pub advance: i32,
+    /// Whether it may be repeated or left out.
+    pub extender: bool,
 }
 
 /// A corner of a glyph, where a script meets it.
@@ -65,7 +108,7 @@ pub enum Corner {
 macro_rules! constants {
     ($($(#[$doc:meta])+ $constant:ident,)+) => {
         /// The constants of a math font that the engine reads, with their
-        /// names in the table `MATH`. All are lengths but the two
+        /// names in the table `MATH`. All are lengths but the three
         /// percentages.
         ///
         /// The engine reads all of them, so whoever provides metrics matches
@@ -130,4 +173,19 @@ constants! {
     FractionDenominatorGapMin,
     /// The least gap between a denominator and the line in display style.
     FractionDenomDisplayStyleGapMin,
+    /// The gap between a radicand and the line over it in compact style.
+    RadicalVerticalGap,
+    /// The gap between a radicand and the line over it in display style.
+    RadicalDisplayStyleVerticalGap,
+    /// The thickness of the line over a radicand.
+    RadicalRuleThickness,
+    /// The space above the line over a radicand.
+    RadicalExtraAscender,
+    /// The space before the degree of a root.
+    RadicalKernBeforeDegree,
+    /// The space between a degree and the radical sign, mostly below 0.
+    RadicalKernAfterDegree,
+    /// How high the bottom of a degree is above that of the radical sign, in
+    /// percent of the height of the sign.
+    RadicalDegreeBottomRaisePercent,
 }

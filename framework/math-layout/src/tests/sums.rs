@@ -2,6 +2,7 @@
 //! hand.
 
 use kosmo_math_model::HoleKind;
+use kosmo_math_model::presentation::Table;
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
@@ -135,6 +136,9 @@ fn typed_spaces_take_no_room_and_stand_in_the_middle_of_the_gap() {
     let places = [1, 3, 5, 7].map(|index| place(&boxes, index));
     assert_eq!(places.map(|place| place.x), [0, 671, 1493, 2164]);
     assert_eq!(places.map(|place| place.width), [0; 4]);
+    // At the end that is before the lean of the last glyph.
+    let boxes = set(row(vec![name("x"), text(" ")]));
+    assert_eq!(place(&boxes, 2).x, 540);
     // Rows of spaces and empty rows have a place there too.
     let line = row(vec![
         number("2"),
@@ -322,6 +326,7 @@ fn the_lengths_of_a_shift_are_added_before_they_are_converted() {
 fn a_fraction_line_is_not_thinner_than_nothing() {
     let mut font = Font {
         changed: Some((MathConstant::FractionRuleThickness, -100)),
+        ..Font::default()
     };
     let boxes = set_in(fraction(text(" "), text(" ")), &mut font);
     assert_eq!(rules_of(&boxes), [[120, 250, 0, 0]]);
@@ -381,6 +386,145 @@ fn a_subscript_stands_below_and_makes_room_for_a_superscript() {
 }
 
 #[test]
+fn a_pair_of_brackets_is_one_item_with_its_own_box() {
+    let boxes = set(row(vec![
+        name("a"),
+        infix(Symbol::Plus),
+        brackets(vec![name("b")]),
+        infix(Symbol::Equal),
+        name("c"),
+    ]));
+    assert_eq!(lefts(&boxes), [0, 792, 1614, 1954, 2524, 3142, 4020]);
+    let inside = place(&boxes, 3);
+    assert_eq!((inside.x, inside.width), (1614, 1250));
+    assert_eq!(inside.ink, [720, 214]);
+    // Typed spaces stand beside the brackets.
+    let boxes = set(brackets(vec![text(" "), name("a"), text(" ")]));
+    assert_eq!([2, 4].map(|index| place(&boxes, index).x), [340, 895]);
+    assert_eq!(place(&boxes, 0).width, 1250);
+    // A row in the brackets changes nothing.
+    let sum = || vec![name("a"), infix(Symbol::Plus), half()];
+    let nested = set(brackets(vec![row(sum())]));
+    assert_eq!(nested.draws(), set(brackets(sum())).draws());
+    // The highest of the nodes counts, wherever it stands: the a after the
+    // fraction leaves the brackets as high as that needs.
+    let boxes = set(brackets(vec![half(), infix(Symbol::Plus), name("a")]));
+    assert_eq!(
+        assemblies(&boxes),
+        [(4, [0, 1312, -768]), (4, [2854, 1312, -768])]
+    );
+    // A brace and the table after it are one item as well, so the brace does
+    // not grow with what stands beside them.
+    let brace = sign(Operator::opening(Symbol::LeftBrace));
+    let table = Table::new(1, vec![number("1")]).unwrap();
+    let value = row(vec![brace, node(NodeKind::Table(table))]);
+    let boxes = set(row(vec![half(), infix(Symbol::Plus), value]));
+    assert!(assemblies(&boxes).is_empty());
+}
+
+#[test]
+fn a_root_puts_a_line_over_its_radicand_from_the_radical_sign_on() {
+    // The leaning x ends the line: 540 + 30, and 16 into the sign.
+    let boxes = set(root(name("x")));
+    assert_eq!(rules_of(&boxes), [[484, 828, 586, 40]]);
+    assert_eq!(place(&boxes, 0).width, 500 + 570);
+    assert_eq!(place(&boxes, 1).x, 500);
+    // The sign reaches below the x: 828 - 900.
+    assert_eq!(place(&boxes, 0).ink, [828 + 35, 72]);
+    // An assembled sign is as wide as its widest part, and the radicand
+    // reaches down as far as the sign.
+    let boxes = set(root(half()));
+    assert_eq!(assemblies(&boxes), [(5, [0, 1602, -704])]);
+    assert_eq!(rules_of(&boxes)[0], [684, 1602, 816, 40]);
+    assert_eq!(place(&boxes, 1).x, 700);
+    assert_eq!(place(&boxes, 0).ink, [1637, 704]);
+    // A line that is thinner than nothing is one without height, also where
+    // it is added to the gap: 700 + 155 and 22 of the 45 more are less than
+    // the 892 that the sign has.
+    let line = |thickness| {
+        let mut font = Font {
+            changed: Some((MathConstant::RadicalRuleThickness, thickness)),
+            ..Font::default()
+        };
+        rules_of(&set_in(root(number("2")), &mut font))
+    };
+    assert_eq!(
+        [-100, 0].map(line),
+        [[[484, 892, 576, 0]], [[484, 892, 576, 0]]]
+    );
+}
+
+#[test]
+fn a_degree_stands_in_the_corner_of_the_radical_sign() {
+    // It is 330 wide, 280 are before it and 420 are taken back after it, but
+    // no more than its width. The sign ends 56 above the baseline, and 62 of
+    // 100 parts of its 900 are 558: 614.
+    let boxes = set(root_of(number("2"), number("3")));
+    let degree = place(&boxes, 1);
+    assert_eq!((degree.x, degree.rise), (280, 640));
+    assert_eq!(rules_of(&boxes), [[764, 956, 576, 40]]);
+    assert_eq!(place(&boxes, 0).width, 280 + 500 + 560);
+    // The degree is 640 + 396 high, more than the line and 35.
+    assert_eq!(place(&boxes, 0).ink, [1036, 0]);
+    // A wider one moves the sign: 280 + 990 - 420.
+    let boxes = set(root_of(name("x"), number("333")));
+    assert_eq!(place(&boxes, 1).width, 990);
+    assert_eq!(place(&boxes, 2).x, 850 + 500);
+    // One that leans takes its lean as well: 655 and 17.
+    let wide = row(vec![name("n"), name("n")]);
+    let boxes = set(root_of(name("x"), wide));
+    assert_eq!(place(&boxes, 1).width, 655);
+    assert_eq!(place(&boxes, 4).x, 280 + 672 - 420 + 500);
+    // The bottom of its ink counts and not its baseline: the sign of the x
+    // ends 72 below the baseline, and the y reaches 115 below its own, so
+    // 558 - 72 + 115 = 601. A digit takes 486.
+    let rise = |degree| place(&set(root_of(name("x"), degree)), 1).rise;
+    assert_eq!([rise(name("y")), rise(number("2"))], [640, 512]);
+    // One without ink leaves the root as high as its line and 35, also at
+    // 56 + 1080 above the baseline.
+    let raise = MathConstant::RadicalDegreeBottomRaisePercent;
+    let mut font = Font {
+        changed: Some((raise, 120)),
+        ..Font::default()
+    };
+    let boxes = set_in(root_of(number("2"), text(" ")), &mut font);
+    assert_eq!(place(&boxes, 1).rise, 1152);
+    assert_eq!(place(&boxes, 0).ink, [956 + 35, 0]);
+    // 62 of 100 parts are taken to the nearest: 301 of the 485 of this sign,
+    // which ends 20 above the baseline, are one more than five pixels.
+    let sizes = MathSizes::scaled(Fx::from_units(538), &Font::default());
+    let boxes = lay_out(
+        root_of(number("2"), number("3")),
+        sizes,
+        &mut Font::default(),
+    );
+    assert_eq!(place(&boxes.unwrap(), 1).rise, 384);
+    // One that reaches beyond the radicand is still in the box of the root.
+    let mut font = Font {
+        changed: Some((MathConstant::RadicalKernAfterDegree, -600)),
+        ..Font::default()
+    };
+    let boxes = set_in(root_of(text(" "), number("333")), &mut font);
+    assert_eq!(place(&boxes, 2).x, 280 + 990 - 600 + 500);
+    assert_eq!(place(&boxes, 0).width, 280 + 990);
+}
+
+#[test]
+fn a_script_beside_a_root_has_no_kern_of_the_sign() {
+    // The root is a box: 991 - 230 = 761, and the x has no kern.
+    let boxes = set(power(root(number("2")), name("x")));
+    let exponent = place(&boxes, 3);
+    assert_eq!((exponent.x, exponent.rise), (1060, 768));
+    // Its bottom is 384 - 12 high, where the f has 20, and at its top 90.
+    let mut font = Font {
+        kerned: true,
+        ..Font::default()
+    };
+    let boxes = set_in(power(name("f"), root(number("2"))), &mut font);
+    assert_eq!(place(&boxes, 2).x, 570 + 20);
+}
+
+#[test]
 fn a_script_of_spaces_stands_on_its_own_baseline() {
     let boxes = set(power(name("x"), text(" ")));
     assert_eq!(boxes.draws().len(), 1);
@@ -391,16 +535,16 @@ fn a_script_of_spaces_stands_on_its_own_baseline() {
 
 #[test]
 fn a_node_that_is_not_set_yet_is_drawn_as_its_line_of_text() {
-    let root = node(NodeKind::SquareRoot(half()));
-    let boxes = set(row(vec![number("2"), infix(Symbol::Times), root]));
-    let line = set(text("sqrt(1/2)"));
+    let mark = node(NodeKind::ErrorMark(half()));
+    let boxes = set(row(vec![number("2"), infix(Symbol::Times), mark]));
+    let line = set(text("1/2"));
     let glyph_ids = |boxes: &MathBoxes| {
         let glyphs = glyphs(boxes).into_iter();
         glyphs.map(|(id, ..)| id).collect::<Vec<u16>>()
     };
     assert_eq!(glyph_ids(&boxes)[2..], glyph_ids(&line));
     // It has one box, and the nodes below it have none.
-    assert_eq!(boxes.text().lines().count(), 2 + 4 + 11);
+    assert_eq!(boxes.text().lines().count(), 2 + 4 + 5);
 }
 
 #[test]

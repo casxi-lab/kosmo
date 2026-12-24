@@ -8,7 +8,8 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::metrics::MathGlyph;
 use crate::sizes::{MathSizes, bound, fx};
-use crate::tree::{Area, Cell, Part};
+use crate::stretch::PlacedPiece;
+use crate::tree::{Area, Cell, Drawn};
 
 /// Something to draw of a formula, measured from its top left corner with
 /// `y` growing down.
@@ -33,11 +34,34 @@ pub enum MathDraw {
         /// Its color.
         ink: Ink,
     },
+    /// A sign that is assembled from parts, to be filled as one path.
+    Assembly {
+        /// The parts, from the bottom, each cut where the next one starts.
+        pieces: Vec<AssemblyPiece>,
+        /// The size of all glyphs.
+        size: Fx,
+        /// The color.
+        ink: Ink,
+    },
     /// The frame of an empty place.
     Hole {
         /// The outer edge of the frame.
         rect: Rect,
     },
+}
+
+/// A part of a sign in its place. What is drawn of its glyph is between two
+/// heights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AssemblyPiece {
+    /// The glyph.
+    pub glyph: MathGlyph,
+    /// Its origin, which is on its own baseline.
+    pub origin: Point,
+    /// The height above which nothing of it is drawn.
+    pub top: Fx,
+    /// The height below which nothing of it is drawn.
+    pub bottom: Fx,
 }
 
 /// What something is drawn for. Whoever draws it has a color for each.
@@ -88,7 +112,12 @@ struct NodeBox {
 impl MathBoxes {
     /// The nodes `cells` with the shapes and places that they were given,
     /// which draw `parts`.
-    pub(crate) fn placed(cells: Vec<Cell>, parts: &[Part], sizes: MathSizes) -> MathBoxes {
+    pub(crate) fn placed(
+        cells: Vec<Cell>,
+        parts: &[Drawn],
+        pieces: &[PlacedPiece],
+        sizes: MathSizes,
+    ) -> MathBoxes {
         let mut boxes: Vec<NodeBox> = Vec::with_capacity(cells.len());
         // Every line of the formula has room for a cursor of one em, three
         // quarters of it above the baseline, so also a line of a sign alone.
@@ -121,20 +150,31 @@ impl MathBoxes {
             let (from, to) = own.cell.shape.parts;
             for part in &parts[from..to] {
                 draws.push(match *part {
-                    Part::Glyph { glyph, left } => {
+                    Drawn::Glyph { glyph, left, rise } => {
                         missing += usize::from(glyph.missing);
                         MathDraw::Glyph {
                             glyph,
                             size,
-                            origin: point(bound(own.x + left), own.y),
+                            origin: point(bound(own.x + left), bound(own.y - rise)),
                             ink,
                         }
                     }
-                    Part::Rule(area) => MathDraw::Rule {
+                    Drawn::Stack {
+                        pieces: (from, to),
+                        left,
+                    } => MathDraw::Assembly {
+                        pieces: pieces[from..to]
+                            .iter()
+                            .map(|piece| own.piece(piece, left))
+                            .collect(),
+                        size,
+                        ink,
+                    },
+                    Drawn::Rule(area) => MathDraw::Rule {
                         rect: own.rect(area),
                         ink,
                     },
-                    Part::Hole(area) => MathDraw::Hole {
+                    Drawn::Hole(area) => MathDraw::Hole {
                         rect: own.rect(area),
                     },
                 });
@@ -166,8 +206,9 @@ impl MathBoxes {
         self.baseline
     }
 
-    /// What to draw, in this order. All glyphs stand on baselines that are
-    /// whole pixels away from the baseline of the formula.
+    /// What to draw, in this order. All glyphs but the parts of an assembled
+    /// sign stand on baselines that are whole pixels away from the baseline of
+    /// the formula.
     pub fn draws(&self) -> &[MathDraw] {
         &self.draws
     }
@@ -188,8 +229,10 @@ impl MathBoxes {
     /// baseline. An origin is `-`, `template 7` or `items 0 2 5`, a block
     /// and a range. The last lines are what is drawn: a glyph by its font
     /// and its number, with an `!` when it stands for a missing one, a rule
-    /// and the frame of a hole by their corner and size. A glyph and a rule
-    /// end with the word for their color, `text` or `secondary`.
+    /// and the frame of a hole by their corner and size, and an assembled sign
+    /// by its size and a line for each part, with the two heights between
+    /// which it is drawn. A glyph, a rule and an assembled sign end with the
+    /// word for their color, `text` or `secondary`.
     pub fn text(&self) -> String {
         let mut text = String::from("math-boxes 1\n");
         // Writing to a string does not fail.
@@ -254,6 +297,21 @@ impl MathBoxes {
                 MathDraw::Rule { rect, ink } => {
                     writeln!(text, "rule {} {}", Corners(*rect), ink.word())?;
                 }
+                MathDraw::Assembly { pieces, size, ink } => {
+                    writeln!(text, "assembly size {} {}", size.units(), ink.word())?;
+                    for piece in pieces {
+                        writeln!(
+                            text,
+                            "piece {}:{} at {} {} from {} to {}",
+                            piece.glyph.font,
+                            piece.glyph.id,
+                            piece.origin.x.units(),
+                            piece.origin.y.units(),
+                            piece.top.units(),
+                            piece.bottom.units()
+                        )?;
+                    }
+                }
                 MathDraw::Hole { rect } => writeln!(text, "hole {}", Corners(*rect))?,
             }
         }
@@ -293,6 +351,20 @@ impl NodeBox {
             point(bound(self.x + area.left), bound(self.y - area.top)),
             size_of(area.width, area.height),
         )
+    }
+}
+
+impl NodeBox {
+    /// `piece` of a sign of the node, `left` from its left end, measured like
+    /// the boxes.
+    fn piece(&self, piece: &PlacedPiece, left: i32) -> AssemblyPiece {
+        let height = |rise: i32| Fx::from_units(bound(self.y - rise));
+        AssemblyPiece {
+            glyph: piece.glyph,
+            origin: Point::new(Fx::from_units(bound(self.x + left)), height(piece.rise)),
+            top: height(piece.top),
+            bottom: height(piece.bottom),
+        }
     }
 }
 

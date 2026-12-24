@@ -3,12 +3,12 @@
 
 use std::ops::Range;
 
-use super::{Edge, EditBuffer, Rejected, in_character_set};
+use super::{Edge, EditBuffer, Rejected, in_character_set, tree_of};
 use crate::linear_text::brackets_pair;
-use crate::parse::parse;
+use crate::parse::is_blank;
 use crate::structure::{Content, Item, NodeId, Position};
 use crate::template::{LinearForm, TemplateKind};
-use crate::tree::{Items, OpKind, OperationTree, Start};
+use crate::tree::OpKind;
 
 impl EditBuffer {
     /// Types a character at the cursor as a formula is edited in two
@@ -20,9 +20,10 @@ impl EditBuffer {
     /// - with a selection, `/` puts what is selected into the numerator, and
     ///   `^` makes it the base, in brackets when it would not be the base as it
     ///   is;
-    /// - `)` and `,` leave the slot at whose end they are typed, when a bracket
-    ///   to the left of its template, or of one around that, is open and none
-    ///   in the slot is.
+    /// - `)` and `,` leave the slot at whose end they are typed, when no bracket
+    ///   in it is open and one to the left of its template is, or of a template
+    ///   around that, as long as each template on the way out is the last item
+    ///   of the slot around it.
     ///
     /// The cursor goes to the first slot without content.
     ///
@@ -36,11 +37,7 @@ impl EditBuffer {
             return Err(Rejected::Character(c));
         }
         if let Some(kind) = TemplateKind::with_key(c) {
-            let replaced = match self.selected() {
-                None if !kind.has_base() => self.operand_before_the_cursor(),
-                _ => None,
-            };
-            return self.put_template(kind, replaced);
+            return self.put_template(kind, !kind.has_base());
         }
         if matches!(c, ')' | ',')
             && self.anchor.is_none()
@@ -73,27 +70,24 @@ impl EditBuffer {
     pub fn insert_template(&mut self, kind: TemplateKind) -> Result<(), Rejected> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::edit");
-        self.put_template(kind, None)
+        self.put_template(kind, false)
     }
 
-    /// Puts in a template of `kind` for the selection or, without one, for the
-    /// operand that is given, or else at the cursor.
-    fn put_template(
-        &mut self,
-        kind: TemplateKind,
-        operand: Option<Operand>,
-    ) -> Result<(), Rejected> {
+    /// Puts in a template of `kind` for the selection. Without one it goes to
+    /// the cursor, in place of the operand before it if `takes_operand` says so
+    /// and there is one.
+    fn put_template(&mut self, kind: TemplateKind, takes_operand: bool) -> Result<(), Rejected> {
         let at = self.cursor.index;
-        let Operand { covered, content } = match (self.selected(), operand) {
-            (Some((start, end)), _) => Operand {
-                covered: start..end,
-                content: start..end,
-            },
-            (None, Some(operand)) => operand,
-            (None, None) => Operand {
-                covered: at..at,
-                content: at..at,
-            },
+        let whole = |start: usize, end: usize| Operand {
+            covered: start..end,
+            content: start..end,
+        };
+        let Operand { covered, content } = match self.selected() {
+            Some((start, end)) => whole(start, end),
+            None if takes_operand => self
+                .operand_before_the_cursor()
+                .unwrap_or_else(|| whole(at, at)),
+            None => whole(at, at),
         };
         let mut items = self.block().to_vec();
         let mut structure = self.structure.clone();
@@ -131,8 +125,9 @@ impl EditBuffer {
     fn operand_before_the_cursor(&self) -> Option<Operand> {
         let before = self.block().get(..self.cursor.index)?;
         let last = before.iter().rposition(|&item| item != Item::Char(' '))?;
-        // Read alone, an argument misses no comparison and no further argument.
-        let start = last_part(before);
+        // Read without the call around them, arguments that are not finished
+        // miss no comparison and no further argument.
+        let start = after_the_last_open_bracket(before);
         let part = before.get(start..=last)?;
         let tree = tree_of(self.structure.content(), self.cursor.block, part);
         let operand = tree.last_operand()?;
@@ -201,10 +196,7 @@ impl EditBuffer {
             .filter(|(_, items)| !is_blank(items))
             .map(|(slot, _)| slot)
             .collect();
-        if !slots
-            .iter()
-            .all(|items| is_blank(items) || brackets_pair(items))
-        {
+        if !slots.iter().all(|items| brackets_pair(items)) {
             return Err(Rejected::UnpairedBracket);
         }
         let (written, given_back) = match *filled {
@@ -309,11 +301,6 @@ impl Written {
     }
 }
 
-/// The tree of `items`, which stand in `block`.
-fn tree_of(content: &Content, block: NodeId, items: &[Item]) -> OperationTree {
-    parse(&Items::of(content, block, items), Start::Input)
-}
-
 /// Whether the base of the superscript `template`, which stands in `block`, is
 /// what the items `selected` hold, apart from spaces around it.
 fn is_base(content: &Content, block: NodeId, template: NodeId, selected: &Range<usize>) -> bool {
@@ -328,34 +315,19 @@ fn is_base(content: &Content, block: NodeId, template: NodeId, selected: &Range<
     })
 }
 
-/// Whether `items` hold nothing but spaces.
-fn is_blank(items: &[Item]) -> bool {
-    items.iter().all(|&item| item == Item::Char(' '))
-}
-
-/// Where the part starts that `items` end in: after the last bracket that is
-/// not closed, or after a comma behind that.
-fn last_part(items: &[Item]) -> usize {
-    let mut starts = vec![0];
-    for (index, item) in items.iter().enumerate() {
-        match *item {
-            Item::Char('(') => starts.push(index + 1),
-            Item::Char(')') if starts.len() > 1 => {
-                starts.pop();
-            }
-            Item::Char(',') => {
-                if let Some(start) = starts.last_mut() {
-                    *start = index + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    starts.last().copied().unwrap_or(0)
+/// Where the items start that follow the last left bracket that is not closed
+/// among `items`.
+fn after_the_last_open_bracket(items: &[Item]) -> usize {
+    open_brackets(items).last().map_or(0, |&open| open + 1)
 }
 
 /// The first left bracket among `items` that is not closed there.
 fn first_open_bracket(items: &[Item]) -> Option<usize> {
+    open_brackets(items).first().copied()
+}
+
+/// The left brackets among `items` that are not closed there.
+fn open_brackets(items: &[Item]) -> Vec<usize> {
     let mut open = Vec::new();
     for (index, item) in items.iter().enumerate() {
         match *item {
@@ -366,7 +338,7 @@ fn first_open_bracket(items: &[Item]) -> Option<usize> {
             _ => {}
         }
     }
-    open.first().copied()
+    open
 }
 
 #[cfg(test)]

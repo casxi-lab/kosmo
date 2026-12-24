@@ -1,10 +1,11 @@
 //! The limits on a tree, and lengths that are cut.
 
-use kosmo_math_model::HoleKind;
+use kosmo_math_model::presentation::Table;
+use kosmo_math_model::{Fragment, HoleKind, NodeId};
 use kosmo_types::{Point, Rect, Size};
 
 use super::*;
-use crate::{Corner, MAX_DEPTH, MAX_GLYPHS, MAX_NODES, MathConstant, MathGlyph};
+use crate::{Corner, MAX_DEPTH, MAX_GLYPHS, MAX_NODES, MathConstant, MathGlyph, Part, Variant};
 
 fn try_to_set(root: Node) -> Result<MathBoxes, TooLarge> {
     let mut font = Font::default();
@@ -40,6 +41,27 @@ fn a_formula_has_at_most_65536_glyphs() {
     // The line of a fraction is no glyph.
     let digits = number(&"1".repeat(65_535));
     assert_eq!(refusal(fraction(digits, number("2"))), None);
+    // Each part of an assembled sign is one: four for each of the brackets
+    // around a fraction of two digits.
+    let beside = |count| {
+        let half = fraction(number("1"), number("2"));
+        row(vec![text(&"a".repeat(count)), brackets(vec![half])])
+    };
+    assert_eq!(refusal(beside(65_526)), None);
+    assert_eq!(refusal(beside(65_527)), Some(TooLarge::Glyphs));
+}
+
+/// `inside` in brackets that have a source, unlike those that are only added.
+fn typed_brackets(inside: Node) -> Node {
+    let typed = |sign, at| {
+        let items = Fragment::new(NodeId::new(0), at..at + 1).unwrap();
+        Node::new(NodeKind::Operator(sign), Origin::Fragment(items)).unwrap()
+    };
+    row(vec![
+        typed(Operator::opening(Symbol::LeftBracket), 0),
+        inside,
+        typed(Operator::closing(Symbol::RightBracket), 1),
+    ])
 }
 
 /// `inner` below `levels` levels that `wrap` puts around it.
@@ -50,7 +72,7 @@ fn nested(levels: usize, inner: Node, wrap: fn(Node) -> Node) -> Node {
 #[test]
 fn a_formula_nests_at_most_64_deep() {
     let one = || number("1");
-    let wraps: [fn(Node) -> Node; 7] = [
+    let wraps: [fn(Node) -> Node; 12] = [
         |node| fraction(node, number("1")),
         |node| fraction(number("1"), node),
         |node| power(number("1"), node),
@@ -59,6 +81,11 @@ fn a_formula_nests_at_most_64_deep() {
         |node| both(number("1"), number("1"), node),
         // The nodes of a row are as deep as the row.
         |node| fraction(row(vec![number("1"), node]), number("1")),
+        root,
+        |node| root_of(node, number("1")),
+        |node| root_of(number("1"), node),
+        typed_brackets,
+        |node| bars(vec![node]),
     ];
     assert_eq!(MAX_DEPTH, 64);
     for wrap in wraps {
@@ -66,12 +93,13 @@ fn a_formula_nests_at_most_64_deep() {
         assert_eq!(refusal(nested(65, one(), wrap)), Some(TooLarge::Depth));
     }
     // The base of a script is not deeper than the script, nor is a node of a
-    // row deeper than the row.
-    let level: [fn(Node) -> Node; 4] = [
+    // row deeper than the row, also between brackets without a source.
+    let level: [fn(Node) -> Node; 5] = [
         |node| power(node, number("1")),
         |node| indexed(node, number("1")),
         |node| both(node, number("1"), number("1")),
         |node| row(vec![node]),
+        |node| brackets(vec![node]),
     ];
     for wrap in level {
         assert_eq!(refusal(nested(200, one(), wrap)), None);
@@ -108,6 +136,10 @@ fn a_prefix_sign_is_a_level_for_its_operand() {
     let inner = with(signs(1), vec![number("1")]);
     let folded = with(signs(64), vec![inner]);
     assert_eq!(refusal(folded), Some(TooLarge::Depth));
+    // Brackets with a source are a level of their own.
+    let inner = || vec![typed_brackets(number("1"))];
+    assert_eq!(refusal(with(signs(63), inner())), None);
+    assert_eq!(refusal(with(signs(64), inner())), Some(TooLarge::Depth));
     // The next operand starts again, and so does one after a sign that
     // stands between operands. Other signs before an operand do not count.
     let next = vec![number("1"), infix(Symbol::Plus), half()];
@@ -163,9 +195,54 @@ fn the_operand_of_a_prefix_sign_ends_where_the_model_ends_it() {
     assert_eq!(after(63, two), None);
     let next = vec![pair(vec![number("1")]), infix(Symbol::Plus), half()];
     assert_eq!(after(64, next), None);
-    // Without brackets a row in a row changes nothing.
-    let flat = row(vec![number("1"), infix(Symbol::Plus), half()]);
-    assert_eq!(after(64, vec![flat]), None);
+    // Without brackets a row in a row changes nothing, also where only one
+    // of its ends is a bracket or both are of one side.
+    let flat = || vec![number("1"), infix(Symbol::Plus), half()];
+    let closing = vec![sign(Operator::closing(Symbol::RightBracket))];
+    let opening = vec![sign(Operator::opening(Symbol::LeftBracket))];
+    for ends in [
+        [vec![], vec![]],
+        [closing.clone(), vec![]],
+        [closing.clone(), closing],
+        [opening.clone(), vec![]],
+        [opening.clone(), opening],
+    ] {
+        let [first, last] = ends;
+        let line = row([first, flat(), last].concat());
+        assert_eq!(after(64, vec![line.clone()]), None, "{line:?}");
+    }
+    // A brace is one with the table after it, and nothing else is.
+    let table = node(NodeKind::Table(Table::new(1, vec![number("1")]).unwrap()));
+    let brace = sign(Operator::opening(Symbol::LeftBrace));
+    let bracket = sign(Operator::opening(Symbol::LeftBracket));
+    for (first, inside) in [(brace, number("1")), (bracket, table)] {
+        let line = row(vec![first, inside, infix(Symbol::Plus), half()]);
+        assert_eq!(after(64, vec![line.clone()]), None, "{line:?}");
+    }
+}
+
+#[test]
+fn a_bracket_without_a_partner_is_no_level() {
+    let deepest = || nested(64, number("1"), |node| fraction(node, number("1")));
+    // With a source, as one that is typed.
+    let typed = |sign| {
+        let items = Fragment::new(NodeId::new(0), 0..1).unwrap();
+        Node::new(NodeKind::Operator(sign), Origin::Fragment(items)).unwrap()
+    };
+    let open = || typed(Operator::opening(Symbol::LeftBracket));
+    let close = || typed(Operator::closing(Symbol::RightBracket));
+    // One that stays as high as it is, one that grows, one in a row of its
+    // own, and a pair that ends before the fraction.
+    let alone = typed(Operator::prefix(Symbol::LeftBracket));
+    assert_eq!(refusal(row(vec![alone, deepest()])), None);
+    assert_eq!(refusal(row(vec![open(), deepest()])), None);
+    let inner = row(vec![open(), number("1")]);
+    let sum = vec![inner, infix(Symbol::Plus), deepest()];
+    assert_eq!(refusal(row(sum)), None);
+    let sum = vec![open(), number("1"), close(), infix(Symbol::Plus), deepest()];
+    assert_eq!(refusal(row(sum)), None);
+    let pair = row(vec![open(), deepest(), close()]);
+    assert_eq!(refusal(pair), Some(TooLarge::Depth));
 }
 
 #[test]
@@ -182,7 +259,8 @@ fn each_limit_says_what_it_is() {
 }
 
 /// A font whose every length is `length`, with ink from there on, but for
-/// the advance width of its glyphs.
+/// the advance width of its glyphs. Each glyph has a taller one and parts,
+/// which touch and do not overlap.
 struct Extreme {
     length: i32,
     advance: i32,
@@ -218,6 +296,29 @@ impl MathMetrics for Extreme {
         self.length
     }
 
+    fn variants(&self, glyph: MathGlyph, out: &mut Vec<Variant>) {
+        out.clear();
+        out.push(Variant {
+            glyph,
+            advance: self.length,
+        });
+    }
+
+    fn assembly(&self, glyph: MathGlyph, out: &mut Vec<Part>) {
+        out.clear();
+        out.extend([false, true].map(|extender| Part {
+            glyph,
+            start: 0,
+            end: 0,
+            advance: self.length,
+            extender,
+        }));
+    }
+
+    fn min_connector_overlap(&self) -> i32 {
+        self.length
+    }
+
     fn ink(&mut self, _glyph: MathGlyph, _size: Fx) -> Rect {
         let at = Fx::from_units(self.length);
         let size = Size::new(Fx::MAX, Fx::MAX).unwrap();
@@ -233,9 +334,11 @@ fn every_coordinate_is_cut_to_the_largest() {
         let sum = row(vec![inner, text("a b")]);
         let missing = node(NodeKind::Hole(HoleKind::MissingOperator));
         let quotient = fraction(sum, fraction(number("12"), missing));
-        both(power(quotient, name("ab")), name("a"), name("b"))
+        let inside = brackets(vec![root_of(bars(vec![quotient]), name("n"))]);
+        both(power(inside, name("ab")), name("a"), name("b"))
     };
     let lengths = [i32::MIN, -1, 0, 1, 1 << 20, i32::MAX];
+    let mut assembled = 0;
     for (length, advance) in lengths
         .into_iter()
         .flat_map(|length| [(length, length), (length, 1)])
@@ -244,6 +347,7 @@ fn every_coordinate_is_cut_to_the_largest() {
             let sizes = MathSizes::new([size; 3]);
             let mut font = Extreme { length, advance };
             let boxes = lay_out(formula(), sizes, &mut font).unwrap();
+            assembled += assemblies(&boxes).len();
             let text = boxes.text();
             for word in text.split_whitespace() {
                 let Ok(number) = word.parse::<i64>() else {
@@ -262,6 +366,8 @@ fn every_coordinate_is_cut_to_the_largest() {
             }
         }
     }
+    // Signs that are made of parts are among them.
+    assert!(assembled >= 40, "{assembled}");
     // The sizes are cut as well.
     let sizes = MathSizes::new([Fx::MIN, Fx::ZERO, Fx::MAX]);
     let units = |sizes: MathSizes| [0, 1, 2].map(|level| sizes.at(level).units());

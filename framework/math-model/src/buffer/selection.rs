@@ -2,7 +2,7 @@
 
 use alloc::collections::BTreeSet;
 
-use super::{EditBuffer, tree_of};
+use super::{EditBuffer, line_tree};
 use crate::parse::parse;
 use crate::structure::{Content, NodeId, Position};
 use crate::tree::{Items, OpKind, Start};
@@ -172,7 +172,7 @@ impl Bases {
 
 /// The places of the holes of a formula that is read from `start`.
 fn holes(content: &Content, start: Start) -> BTreeSet<(NodeId, usize)> {
-    let tree = tree_of(content, start);
+    let tree = line_tree(content, start);
     tree.holes().iter().map(|hole| key(hole.position)).collect()
 }
 

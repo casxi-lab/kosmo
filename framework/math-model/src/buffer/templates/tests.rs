@@ -4,6 +4,7 @@ use super::*;
 use crate::Snapshot;
 use crate::buffer::LINE_START;
 use crate::test_notation::{expand, formulas, read, rows, write};
+use crate::tree::Start;
 use crate::version::SourceVersion;
 
 /// A buffer with a formula, its cursor and its selection.
@@ -211,6 +212,8 @@ fn formulas_are_typed_key_by_key() {
         ("1/2>+1/3", "{1|2}+{1|3@}"),
         ("(1/2)^x", "({1|2})[x@]"),
         ("(1/)", "({1|})@"),
+        ("(1/(2+3))", "({1|(2+3)})@"),
+        ("(1/(1/2)", "({1|({1|2})@}"),
         ("1/2)", "{1|2)@}"),
         ("f(1/2,3)", "f({1|2},3)@"),
         ("f(g(x^2),1/x)", "f(g(x[2]),{1|x})@"),
@@ -255,10 +258,32 @@ fn a_fraction_takes_in_the_operand_before_the_cursor() {
         ("(x)^2@", "{(x)^2|@}"),
         ("({1|2})[3]@", "{({1|2})[3]|@}"),
         ("( )@", "{ @|}"),
+        ("sin(rootn(x@", "sin(rootn({x|@}"),
+        // A selection goes in as it is, with its spaces.
+        ("# x @", "{ x |@}"),
         ("1.2.3@", "{1.2.3|@}"),
         ("x > 1@", "x > {1|@}"),
     ] {
         let typed = after(before, |line| line.type_char('/'));
+        assert_eq!(typed, expected, "{before}");
+    }
+}
+
+#[test]
+fn a_closing_sign_leaves_the_nearest_slot_that_it_cannot_close() {
+    for (before, expected) in [
+        // The bracket in the slot comes first, then the one around it.
+        ("({1|(2+3@}", "({1|(2+3)@}"),
+        ("({1|(2+3)@}", "({1|(2+3)})@"),
+        // The nearest template with an open bracket before it.
+        ("({1|({1|2@}}", "({1|({1|2})@}"),
+        // The bracket stands before the template, not behind it.
+        ("{1|2@}*(3", "{1|2)@}*(3"),
+        ("({1|2@}*(3", "({1|2})@*(3"),
+        // What is selected goes, and the cursor is not at the end of a slot.
+        ("({1|#2@}", "({1|)@}"),
+    ] {
+        let typed = after(before, |line| line.type_char(')'));
         assert_eq!(typed, expected, "{before}");
     }
 }
@@ -312,9 +337,19 @@ fn what_a_template_leaves_reads_as_before() {
         ("x{(3)|@}", "x((3)@)"),
         ("x {3|@}", "x 3@"),
         ("x {(3)|@}", "x ((3)@)"),
+        // Brackets that are there already are enough.
+        ("{(1+x)|@}", "(1+x)@"),
+        // `true` alone was the condition; in the brackets it is a name.
+        (
+            "piecewise(true[@2]^3 == x, 1, 2)",
+            "piecewise((true^@2)^3 == x, 1, 2)",
+        ),
     ] {
         assert_eq!(backward(before), expected, "{before}");
     }
+    // From the other end the cursor stays inside the added brackets too.
+    let forward = after("{1+x@|2}", EditBuffer::delete_forward);
+    assert_eq!(forward, "(1+x@)/2");
 }
 
 #[test]
@@ -344,7 +379,7 @@ fn templates_inside_keep_their_identities() {
 fn a_rejected_template_says_why() {
     assert_eq!(
         Rejected::UnpairedBracket.to_string(),
-        "a bracket in the template has no partner; add or delete it first"
+        "a bracket in the template has no partner; add the partner or delete the bracket first"
     );
     let line = buffer("@");
     for c in [';', 'π'] {
