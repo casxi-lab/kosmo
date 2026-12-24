@@ -80,7 +80,9 @@ fn blossom(coefficients: impl Iterator<Item = i64>, at: &[i64]) -> i128 {
 /// each is the first one with the new sign.
 ///
 /// Between the changes of its derivative a polynomial only rises or only
-/// falls, so it changes once at most there, and bisection finds where.
+/// falls, so it changes once at most there, and bisection finds where. The
+/// derivative changes between two parameters, so values of another sign for
+/// less than two steps around such a place may be left out.
 fn changes(coefficients: &[i64]) -> Vec<i64> {
     if coefficients.len() < 2 {
         return Vec::new();
@@ -166,30 +168,36 @@ impl Outline {
 
     /// Keeps the part of the outline on the side `side` of `height`,
     /// bounded by a straight edge there.
+    ///
+    /// A part of a segment without a control point beyond the height on that
+    /// side is left out: at most it lies along the edge, which joins its
+    /// neighbors in its place.
     pub(super) fn keep(&mut self, side: Side, height: Fx) {
         let height = i64::from(height.units());
+        let depth = |point: Place| match side {
+            Side::Above => height - point[1],
+            Side::Below => point[1] - height,
+        };
         for contour in &mut self.contours {
             let mut kept: Vec<Segment> = Vec::new();
             for segment in contour.iter() {
-                let depths = segment.points.map(|point| match side {
-                    Side::Above => height - point[1],
-                    Side::Below => point[1] - height,
-                });
-                let depths = &depths[..=segment.degree];
-                let cuts = changes(depths);
+                let depths = segment.points.map(depth);
+                let cuts = changes(&depths[..=segment.degree]);
                 let mut inside = depths[0] >= 0;
                 let mut from = 0;
-                for to in cuts.iter().copied().chain([END]) {
+                for (index, to) in cuts.iter().copied().chain([END]).enumerate() {
                     if inside {
                         let mut part = segment.between(from, to);
                         if from > 0 {
                             part.points[0][1] = height;
                         }
-                        if cuts.contains(&to) {
+                        if index < cuts.len() {
                             part.points[part.degree][1] = height;
                         }
-                        join(&mut kept, part.points[0]);
-                        kept.push(part);
+                        if part.points().iter().any(|point| depth(*point) > 0) {
+                            join(&mut kept, part.points[0]);
+                            kept.push(part);
+                        }
                     }
                     inside = !inside;
                     from = to;
@@ -200,10 +208,6 @@ impl Outline {
             }
             *contour = kept;
         }
-        self.contours.retain(|contour| {
-            let mut points = contour.iter().flat_map(Segment::points);
-            points.any(|point| point[1] != height)
-        });
     }
 
     /// Adds the contours to `path`, which starts with the first of them.

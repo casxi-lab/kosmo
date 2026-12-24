@@ -103,6 +103,57 @@ fn the_ends_of_a_tall_edge_lie_at_the_height() {
             Close,
         ]
     );
+    // One step is more than one unit of longer edges, so the first of these
+    // is cut at its end.
+    let bar: (Place, &[&[Place]]) = ([0, 0], &[&[[0, 70_000]], &[[640, 70_000]], &[[640, 0]]]);
+    assert_eq!(
+        kept(&[bar], Above, 69_999),
+        [
+            MoveTo(at(0, 0)),
+            LineTo(at(0, 69_999)),
+            LineTo(at(640, 69_999)),
+            LineTo(at(640, 0)),
+            LineTo(at(0, 0)),
+            Close,
+        ]
+    );
+    assert_eq!(
+        kept(&[bar], Below, 69_999),
+        [
+            MoveTo(at(0, 69_999)),
+            LineTo(at(0, 70_000)),
+            LineTo(at(640, 70_000)),
+            LineTo(at(640, 69_999)),
+            LineTo(at(0, 69_999)),
+            Close,
+        ]
+    );
+}
+
+#[test]
+fn a_segment_that_ends_at_the_height_leaves_no_empty_part() {
+    // Its corner on the right lies at the height.
+    let triangle: (Place, &[&[Place]]) = ([0, -64], &[&[[64, 0]], &[[0, 64]]]);
+    assert_eq!(
+        kept(&[triangle], Below, 0),
+        [
+            MoveTo(at(64, 0)),
+            LineTo(at(0, 64)),
+            LineTo(at(0, 0)),
+            LineTo(at(64, 0)),
+            Close,
+        ]
+    );
+    assert_eq!(
+        kept(&[triangle], Above, 0),
+        [
+            MoveTo(at(0, -64)),
+            LineTo(at(64, 0)),
+            LineTo(at(0, 0)),
+            LineTo(at(0, -64)),
+            Close,
+        ]
+    );
 }
 
 #[test]
@@ -153,7 +204,7 @@ fn a_cubic_curve_is_cut_at_its_parameter() {
 
 #[test]
 fn a_polynomial_changes_its_sign_where_bisection_finds_it() {
-    let cases: [(&[i64], &[i64]); 11] = [
+    let cases: [(&[i64], &[i64]); 12] = [
         (&[3], &[]),
         (&[5, 5], &[]),
         (&[-1, -1], &[]),
@@ -166,6 +217,8 @@ fn a_polynomial_changes_its_sign_where_bisection_finds_it() {
         // A parabola that touches 0, and one a little lower.
         (&[64, -64, 64], &[]),
         (&[64, -80, 64], &[21_846, 43_691]),
+        // One that is 0 at a single parameter, next to the change of its slope.
+        (&[-1, 1, -1], &[]),
         // 64 (2t - 1) (7t^2 - 7t + 1).
         (&[-64, 128, -128, 64], &[11_317, END / 2 + 1, 54_220]),
     ];
@@ -186,6 +239,12 @@ fn a_contour_with_nothing_on_the_side_is_dropped() {
     assert_eq!(kept(&[square], Below, 64), Vec::new());
     assert_eq!(kept(&[square], Above, -1), Vec::new());
     assert_eq!(kept(&[square], Below, 65), Vec::new());
+    // A curve so steep that its control points one step from its start are a
+    // unit away from the height, on the side that is not kept.
+    for (side, y) in [(Below, -20_000), (Above, 20_000)] {
+        let steep: (Place, &[&[Place]]) = ([0, 0], &[&[[0, y], [64, y], [64, 0]]]);
+        assert_eq!(kept(&[steep], side, 0), Vec::new());
+    }
     // Both contours, each with the edge of its own cut.
     let both = [square, lower].map(|contour| kept(&[contour], Below, 32));
     assert_eq!(kept(&[square, lower], Below, 32), both.concat());
