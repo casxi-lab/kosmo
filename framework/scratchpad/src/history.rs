@@ -141,7 +141,8 @@ impl Entry {
         if self.outcome.is_some() {
             return false;
         }
-        self.outcome = Some(Outcome::read(terminal, &self.lines, self.versions));
+        let outcome = Outcome::read(terminal, self.operation, &self.lines, self.versions);
+        self.outcome = Some(outcome);
         true
     }
 }
@@ -160,8 +161,13 @@ pub struct Outcome {
 impl Outcome {
     /// The outcome of `terminal`. A job of the Scratchpad has one request,
     /// so its terminal record delivers at most one line, which is read
-    /// against the snapshots and the versions of the submission.
-    fn read(terminal: &Terminal, lines: &RequestLines, versions: Versions) -> Outcome {
+    /// against the operation, the snapshots and the versions of the submission.
+    fn read(
+        terminal: &Terminal,
+        operation: Operation,
+        lines: &RequestLines,
+        versions: Versions,
+    ) -> Outcome {
         let record = terminal.record();
         Outcome {
             state: record.state(),
@@ -170,7 +176,7 @@ impl Outcome {
             item: record
                 .lines()
                 .first()
-                .map(|line| lines.read_output_line(line, versions)),
+                .map(|line| lines.read_output_line(operation, line, versions)),
         }
     }
 

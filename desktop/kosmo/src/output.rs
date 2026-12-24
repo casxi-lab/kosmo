@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use kosmo_sdk::kosmo_jobs::{JobId, Operation, StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_kalyx::NotConverted;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
+use kosmo_sdk::kosmo_math_model::presentation::{CharacterGrid, Charset};
 use kosmo_sdk::kosmo_math_model::version::Versions;
 use kosmo_sdk::kosmo_math_model::{
     HoleKind, InvalidKind, Place, Snapshot, Start, Writing, linear_text,
@@ -14,10 +15,49 @@ use kosmo_sdk::kosmo_scratchpad::{Entry, NotPrepared};
 
 use crate::enter::NotEntered;
 
+/// The most columns of a grid, as many as the line of a terminal has at least
+/// by custom. The width that the host's terminal has is not read.
+const MAX_COLUMNS: usize = 80;
+
+/// The most rows of a grid.
+const MAX_ROWS: usize = 40;
+
+/// What the terminal writes for a line that it read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// A formula in two dimensions.
+    Grid(CharacterGrid),
+    /// A line of text.
+    Line(String),
+}
+
+impl Written {
+    /// Writes a grid or a line to `output`.
+    pub(crate) fn write(&self, output: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Written::Grid(grid) => write_grid(output, grid),
+            Written::Line(line) => write_line(output, line),
+        }
+    }
+}
+
+/// Writes the rows of `grid` to `output`, each without the spaces at its end
+/// and with a line feed. A grid holds only the characters of its character
+/// set, whatever its formula is made of, so nothing in it can act on the
+/// host's terminal.
+fn write_grid(output: &mut dyn Write, grid: &CharacterGrid) -> io::Result<()> {
+    for row in grid.rows() {
+        output.write_all(row.trim_end_matches(' ').as_bytes())?;
+        output.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
 /// Writes `line` and a line feed to `output`, with every character outside
 /// 0x20 to 0x7E written as `\u{h}`, `h` its code point in lower-case
 /// hexadecimal, so the bytes written are only 0x20 to 0x7E and the line
-/// feed. Every line that the terminal writes goes through it.
+/// feed. Every line that the terminal writes, except the rows of a grid, goes
+/// through it.
 pub(crate) fn write_line(output: &mut dyn Write, line: &str) -> io::Result<()> {
     output.write_all(escape(line).as_bytes())?;
     output.write_all(b"\n")
@@ -159,6 +199,35 @@ pub(crate) fn outcome(entry: &Entry, freshness: Freshness) -> Vec<String> {
     vec![internal(versions, reason)]
 }
 
+/// What is written for `entry` once its job has ended: the lines of
+/// [`outcome`], and before the line of a value, a condition or assumptions
+/// their formula in the characters of `charset`, if it has more than one row
+/// and fits [`MAX_COLUMNS`] and [`MAX_ROWS`].
+pub(crate) fn result(entry: &Entry, freshness: Freshness, charset: Charset) -> Vec<Written> {
+    let item = entry.outcome().and_then(|outcome| outcome.item());
+    let mut grids = item
+        .map_or_else(Vec::new, |item| grids(item, charset))
+        .into_iter();
+    let mut written = Vec::new();
+    for line in outcome(entry, freshness) {
+        written.extend(grids.next().flatten().map(Written::Grid));
+        written.push(Written::Line(line));
+    }
+    written
+}
+
+/// For each line of `item` the grid that stands before it, if there is one.
+fn grids(item: &DisplayItem, charset: Charset) -> Vec<Option<CharacterGrid>> {
+    // A text with a control character in it has no parts. kalyx writes none,
+    // and the line shows it escaped.
+    let parts = item.parts().unwrap_or_default();
+    let draw = |tree| CharacterGrid::draw(tree, charset, MAX_COLUMNS, MAX_ROWS);
+    parts
+        .iter()
+        .map(|part| draw(part.tree()).filter(|grid| grid.rows().len() > 1))
+        .collect()
+}
+
 fn internal(versions: Versions, reason: &str) -> String {
     format!(
         "internal error (source {}, settings {}): {reason}",
@@ -234,6 +303,19 @@ mod tests {
         );
         assert_eq!(written("x\u{b2} \u{3b1}"), b"x\\u{b2} \\u{3b1}\n");
         assert_eq!(written("\n"), b"\\u{a}\n");
+    }
+
+    #[test]
+    fn a_text_with_a_control_character_is_not_drawn() {
+        let drawn = |text: &str| {
+            let item = DisplayItem {
+                versions: Versions::default(),
+                content: Content::Value(text.to_string()),
+            };
+            grids(&item, Charset::Ascii).iter().flatten().count()
+        };
+        assert_eq!(drawn("x^2"), 1);
+        assert_eq!(drawn("x^2 + \u{9b}"), 0);
     }
 
     #[test]

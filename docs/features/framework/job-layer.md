@@ -32,9 +32,10 @@ the operands beside it, the three versions that the text was converted from,
 one set of limits, of which each request gets its own copy, and an optional
 time limit in nanoseconds. An operand is a role, by kalyx's name of it, and a
 linear text: a substitution has one with the role `binding` for each name that
-it replaces, and the value at a point one with the role `point`. `submit`
-accepts the job and returns its identity, or refuses it. `poll` applies the
-reports that have arrived and returns the jobs whose terminal states wait to be
+it replaces, the value at a point one with the role `point`, a question one with
+the role `property`, and roots in small intervals one with the role `width`.
+`submit` accepts the job and returns its identity, or refuses it. `poll` applies
+the reports that have arrived and returns the jobs whose terminal states wait to be
 taken; `take` takes one, and `wait` waits for one job and takes its terminal
 state. `cancel` and `cancel_session` answer at once whether they were accepted.
 `shutdown`, which dropping the job layer also does, cancels every job that has
@@ -193,7 +194,7 @@ under the same context.
   value with its condition, the state or the error from it with
   `read_output_line` of `kosmo-math-kalyx`, against the snapshot whose text it
   submitted, or with that of `RequestLines` against the snapshots of a request
-  with operands.
+  that has operands or whose input is a condition.
 
 ## Versions and echoes
 
@@ -264,8 +265,8 @@ computation jobs and the fields of kalyx's `Request`:
 | --- | --- | --- | --- |
 | Job identity of a `JobRequest` (`JobId`, `u64`) | Request or job identity | None | Assigned on acceptance, never reused or wrapping, refused when exhausted; kalyx's `Outcome` carries no identity either |
 | Session of a `JobRequest` (`SessionId`) | None | None | Issued by `open_session`, opaque, never reused; only the job layer has it |
-| Operation of a request (`Operation`: `Eval`, `Expand`, `Diff`, `Simplify`, `Subs`, `At`, `Roots`, `Factor`, `Fexpr`, `#[non_exhaustive]`) | None | `operation` | The kalyx runner writes `eval`, `expand`, `diff`, `simplify`, `subs`, `at`, `roots`, `factor` or `fexpr`; no other name can be submitted |
-| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it if the operation reads it, as `Operation::reads_variable` says: `expand`, `diff`, `at`, `roots` and `factor` do |
+| Operation of a request (`Operation`: `Eval`, `Expand`, `Diff`, `Simplify`, `Subs`, `At`, `Roots`, `Factor`, `Fexpr`, `Ask`, `Refine`, `Ineq`, `#[non_exhaustive]`) | None | `operation` | The kalyx runner writes `eval`, `expand`, `diff`, `simplify`, `subs`, `at`, `roots`, `factor`, `fexpr`, `ask`, `refine` or `ineq`; no other name can be submitted |
+| Variable of a request | None | `variable` | Passed on unchanged; kalyx judges it if the operation reads it, as `Operation::reads_variable` says: `expand`, `diff`, `at`, `roots`, `factor`, `refine` and `ineq` do |
 | Linear text of a request | None | `input` | What formula conversion produced, passed on unchanged; mapping ranges back stays with the submitter |
 | Operands of a request (`Operand`: a role and a linear text) | None | `operands` | An ordered table, empty for most operations; passed on unchanged and in order. kalyx judges the roles, and counts the texts together with the input against `max_input_bytes`. What each role holds is in [formula conversion](../math/formula-conversion.md#operands-of-a-request) |
 | `versions.source` | Input or context version | `input_version` | The version of the converted snapshot, at least 1; passed on unchanged and checked against the echo |

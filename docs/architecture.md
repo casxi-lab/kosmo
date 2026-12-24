@@ -1111,8 +1111,8 @@ never more than one space between two parts.
   baseline of what it holds.
 - The line of a fraction is two characters longer than the longer one of its
   sides, so the line of a fraction is always longer than those inside it. The
-  sides are centered; an odd space goes to the right. A minus sign before a
-  fraction has a space after it, or it would look like a part of the line.
+  sides are centered; an odd space goes to the right. A minus sign directly
+  before that line has a space after it, or it would look like a part of it.
 - An exponent stands to the right of its base and wholly above it, and a
   subscript wholly below it. So `x^2` takes two rows.
 - The line over a radicand is as long as the radicand. A degree stands to the
@@ -1123,10 +1123,11 @@ never more than one space between two parts.
   below the other only when one of them has more than one row.
 - Nothing closes a piecewise value at its right side, so what follows could look
   like a part of a condition. A sign after it stands beside the blank row in the
-  middle, and three spaces part it from everything to its right, also when it is
-  under a root, the degree of a root, in a fraction or the value of another one.
-  A fraction or a root with a degree does reach into the rows of the conditions,
-  but not close to them. A right bracket or a bar follows without a space.
+  middle, and three spaces part the value from everything to its right, also when
+  it is under a root, the degree of a root, in a fraction or the value of another
+  one. A fraction or a root with a degree does reach into the rows of the
+  conditions, but not close to them. A right bracket or a bar follows without a
+  space.
 - How many cells a character outside ASCII takes is not known, so a text shows
   it by its code point. A piece of text from a result is the only place where
   one can occur.
@@ -6261,6 +6262,12 @@ in the core libraries.
   when results arrive, and two runs on the same input write byte-identical
   output. The host stub fixes only the order in which jobs complete, not when a
   result arrives relative to the next input line; the wait fixes that.
+- A result in two dimensions stands above its line, which does not change: the
+  [character grid](#character-grid) of each of its parts, when that has more
+  than one row and fits 80 columns and 40 rows. ASCII is the default character
+  set, and only an argument of the program chooses the other one: the width and
+  the character set of the host's terminal are not known, and its environment is
+  not read, so that the same input gives the same output everywhere.
 - It produces no event records and uses neither the shared types crate nor the
   framework runtime. The `kosmo` package has no direct external dependency,
   uses neither `std::os` nor `libc`, and neither reads nor changes terminal
@@ -6305,7 +6312,7 @@ A component is a unit with its own role, contract and level.
 | Component | Crates | Role | Level | Evidence |
 | --- | --- | --- | --- | --- |
 | Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | [Building and checking](../CONTRIBUTING.md#building-and-checking) for the steps of `cargo xtask check`, the table of [`std` on the device](#standard-library-on-the-device) in `xtask/std-paths.toml`, and [dependencies](../CONTRIBUTING.md#dependencies) for their rules and the weekly security advisory job; tests in `xtask/src/` |
-| Line-mode terminal frontend | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
+| Line-mode terminal frontend (lines, and formulas in two dimensions above them) | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
 | Two-dimensional editing (templates, typing, taking apart, selection, linear text) | `kosmo-math-model` | Data-structure core | A1 | [Two-dimensional editing](features/math/two-dimensional-editing.md); tests in `framework/math-model/src/buffer/`, `framework/math-model/src/linear_text/` and `framework/math-model/tests/templates.rs`, and for undo in `framework/ui/tests/template_undo.rs`; the kinds of templates besides the fraction and the superscript, and typing them in the calculator, `planned` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |

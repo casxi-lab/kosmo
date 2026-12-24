@@ -1,4 +1,5 @@
-//! The `kosmo` program: without arguments, the line-mode terminal;
+//! The `kosmo` program: without arguments, the line-mode terminal, and with
+//! `--unicode` the same with the signs of mathematical notation;
 //! `kosmo --version` prints the program name and version and exits with 0;
 //! `kosmo calc` runs the one-line calculator on the headless backend until
 //! it is idle, prints its view model record and exits with 0; any other

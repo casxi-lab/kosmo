@@ -431,9 +431,11 @@ impl Scratchpad {
     /// the submission will get.
     ///
     /// Preparing changes nothing: neither the line nor its source version.
-    /// The line is checked first: an empty, incomplete or invalid line is
-    /// not converted, whatever the variable, and gives its holes or its
-    /// first invalid part instead, as [`NotPrepared::NotConverted`]. Then a
+    /// The line is checked first, read from the start symbol that
+    /// [`input_start`](kosmo_math_kalyx::input_start) gives for the
+    /// operation: an empty, incomplete or invalid line is not converted,
+    /// whatever the variable, and gives its holes or its first invalid part
+    /// instead, as [`NotPrepared::NotConverted`]. Then a
     /// variable longer than [`MAX_VARIABLE_BYTES`] gives
     /// [`NotPrepared::VariableTooLong`], so that the variable of every entry
     /// of the history stays bounded.

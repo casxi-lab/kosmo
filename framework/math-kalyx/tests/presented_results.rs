@@ -158,7 +158,7 @@ fn is_the_same_in_a_field(case: &Computed, typed: &str) -> Checked<bool> {
 }
 
 // The terminal takes no value of these five kinds, so they are given to kalyx
-// here.
+// here. The tests of the terminal type a term and a function value again.
 #[test]
 fn a_line_typed_again_is_the_same_value_with_the_same_text() -> Checked {
     let mut read = Vec::new();

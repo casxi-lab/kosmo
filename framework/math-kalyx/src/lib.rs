@@ -14,10 +14,12 @@
 //!   text, back to the items of the line, to a position between them or to
 //!   the whole line, and [`map_span_from`] does so for a line that is read from
 //!   another start symbol.
-//! - [`RequestLines`] holds the lines of a request that has operands beside
-//!   its input, such as the bindings of a substitution: it converts each of
-//!   them into the request, reads the output line of that request and maps an
-//!   error in any of them back to its line.
+//! - [`RequestLines`] holds the lines of a request: its input, which can be a
+//!   condition, as for an inequality, and the operands beside it, if it has
+//!   any, such as the bindings of a substitution. It converts each of them into
+//!   the request, reads the output line of that request and maps an error in
+//!   any of them back to its line. [`input_start`] says from which start symbol
+//!   the input of an operation is read.
 //! - [`read_back`] reads the display text of a kalyx value back into a
 //!   separate line, from which a copy can be inserted into the line being
 //!   edited, or says why the value cannot be reused; [`read_back_as`] does so
@@ -27,7 +29,7 @@
 //! - [`read_output_line`] reads an output line of kalyx, a value with its
 //!   condition, a state or an error, into the display item of a result, with
 //!   the versions of its request and its error placed in the submitted
-//!   snapshot.
+//!   snapshot, which was converted by [`convert`].
 //! - [`KalyxPreparer`] and [`KalyxRunner`] are the two halves of the kalyx
 //!   runner, which the host stub of the job layer `kosmo-jobs` uses to
 //!   execute the requests of each job with kalyx.
@@ -131,6 +133,6 @@ pub use conversion::{NotConverted, convert, convert_from};
 pub use kosmo_math_model::Place;
 pub use output::read_output_line;
 pub use read_back::{NotReusable, read_back, read_back_as, read_back_in_templates};
-pub use request_lines::{LineNotConverted, OperandRole, OutsideRequest, RequestLines};
+pub use request_lines::{LineNotConverted, OperandRole, OutsideRequest, RequestLines, input_start};
 pub use runner::{JobFlag, KalyxPreparer, KalyxRunner};
 pub use span::{SpanOutside, map_span, map_span_from};

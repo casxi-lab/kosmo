@@ -37,10 +37,17 @@ writes
 
 ```text
 value (source 3, settings 0): 2*x
+   2
+3*x
 value (source 7, settings 0): 3*x^2
 job 1: :diff x x^2 => value (source 3, settings 0): 2*x
 job 2: :diff x x^3 => value (source 7, settings 0): 3*x^2
 ```
+
+A formula with more than one row stands [in two
+dimensions](#formulas-in-two-dimensions) above its line. `kosmo --unicode`
+draws it with the signs of mathematical notation: put `-- --unicode` after the
+command.
 
 `kosmo --version` prints `kosmo` and its version. `kosmo calc` runs the
 [one-line calculator](calculator.md) `kosmo-calc` on the headless backend
@@ -66,8 +73,9 @@ or a fatal error occurs, writing a single diagnostic line to standard error
 (`kosmo: display server disconnected` on disconnect) and exiting with code
 1; see [one-line calculator](calculator.md#running-it).
 
-Any other arguments print `Usage: kosmo [--version | calc [--display <path>]]`
-to standard error. Run the program's tests from the repository root with:
+Any other arguments print
+`Usage: kosmo [--unicode | --version | calc [--display <path>]]` to standard
+error. Run the program's tests from the repository root with:
 
 ```sh
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
@@ -82,32 +90,40 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
 
 | Line | What it does | What it writes |
 | --- | --- | --- |
-| An expression | Evaluates it to an exact value, such as `1/2`, `pi` or `sqrt(2)` | One line: the result, or an input error |
-| `:expand <variable> <expression>` | Expands the expression as a polynomial in the variable | One line: the result, or an input error |
-| `:diff <variable> <expression>` | Differentiates that polynomial with respect to the variable | One line: the result, or an input error |
-| `:roots <variable> <expression>` | Finds the real roots of that polynomial, with their multiplicities | One line: the result, or an input error |
-| `:factor <variable> <expression>` | Factors that polynomial into irreducible factors | One line: the result, or an input error |
-| `:fexpr <expression>` | Reads the expression as a function, such as `log(x)`, and finds the condition under which the result equals it | The result, with a line for its condition if there is one, or an input error |
-| `:simplify <expression>` | Writes the expression in kalyx's simplified form | One line: the result, or an input error |
-| `:subs <expression>; <name> = <value>` | Replaces the name in the expression by the value. More bindings follow, each after its own `;`; all take effect at once | One line: the result, or an input error |
-| `:at <variable> <expression>; <value>` | Gives the value of the expression, a quotient of polynomials, where the variable has that value, a rational number | One line: the result, or an input error |
+| An expression | Evaluates it to an exact value, such as `1/2`, `pi` or `sqrt(2)` | The result, or an input error |
+| `:expand <variable> <expression>` | Expands the expression as a polynomial in the variable | The result, or an input error |
+| `:diff <variable> <expression>` | Differentiates that polynomial with respect to the variable | The result, or an input error |
+| `:roots <variable> <expression>` | Finds the real roots of that polynomial, with their multiplicities | The result, or an input error |
+| `:factor <variable> <expression>` | Factors that polynomial into irreducible factors | The result, or an input error |
+| `:fexpr <expression>` | Reads the expression as a function, such as `log(x)`, and finds the condition under which the result equals it | The result, with its condition if there is one, or an input error |
+| `:simplify <expression>` | Writes the expression in kalyx's simplified form | The result, or an input error |
+| `:subs <expression>; <name> = <value>` | Replaces the name in the expression by the value. More bindings follow, each after its own `;`; all take effect at once | The result, or an input error |
+| `:at <variable> <expression>; <value>` | Gives the value of the expression, a quotient of polynomials, where the variable has that value, a rational number | The result, or an input error |
+| `:ask <expression>; <property>` | Asks whether the expression has the property: `complex`, `real`, `integer`, `positive`, `negative`, `nonnegative`, `nonpositive`, `zero` or `nonzero` | `true`, `false` or `unknown` with its evidence, or an input error |
+| `:refine <variable> <expression>; <width>` | Finds the real roots of the expression, a polynomial in the variable, with their multiplicities. A root that kalyx does not find exactly is given by [an interval](#answers-to-ask-refine-and-ineq) no wider than the width, a rational number greater than 0 | The result, or an input error |
+| `:ineq <variable> <condition>` | Solves the condition, such as `x^2 > 2`, for the variable | The solutions that it finds and [whether they are all](#answers-to-ask-refine-and-ineq), or an input error |
 | `:history` | Lists the history, oldest first | The lines of each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
 
+- A result is one line, with a line for its condition and one for its
+  assumptions if it has them, and above each of them its [formula in two
+  dimensions](#formulas-in-two-dimensions) if that has more than one row.
 - The command word runs to the first space. `:expand`, `:diff`, `:roots`,
-  `:factor` and `:at` take exactly one space, the variable, exactly one space
-  and the expression. `:fexpr`, `:simplify` and `:subs` take no variable:
-  exactly one space and the expression.
+  `:factor`, `:at`, `:refine` and `:ineq` take exactly one space, the variable,
+  exactly one space and the expression. `:fexpr`, `:simplify`, `:subs` and
+  `:ask` take no variable: exactly one space and the expression.
   The variable is a run of bytes from `!` to `~`, 0x21 to 0x7E, which the
   terminal passes to kalyx as it is, and kalyx judges it: `:diff 2 x^2`
   gives the error `Syntax` and `:expand pi x` the error `Unsupported`, both
   on the whole line, because the variable is not part of the expression. The
-  expression is the rest of the line, spaces included, and may be empty.
-- `:subs` takes one operand or more after the expression, and `:at` exactly
-  one. An operand is all the bytes between its `;` and the next one or the end
-  of the line, spaces included. `;` is outside the character set of a line,
-  so it is in no expression; in a line without operands it is a character
-  that the expression cannot hold.
+  expression, for `:ineq` the condition, is the rest of the line, spaces
+  included, and may be empty. In a command with operands it ends before the first
+  `;`.
+- `:subs` takes one operand or more after the expression, and `:at`, `:ask` and
+  `:refine` exactly one. An operand is all the bytes between its `;` and the
+  next one or the end of the line, spaces included. `;` is outside the character
+  set of a line, so it is in no expression; in a line without operands it is a
+  character that the expression cannot hold.
 - `:at` reads its expression as a quotient of polynomials in the variable with
   rational coefficients, and its value as a rational number. `sqrt(4)*x` is
   `2*x`, but a function that stays in the expression, as in `:at x sin(x); 1`,
@@ -116,6 +132,17 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   expression, as in `:at x x+y; 1`, and any variable in the value give
   `UnknownSymbol`. `:subs` takes all of these: `:subs sin(x); x = y` gives
   `sin(y)`.
+- `:ask` reads its property as an expression that is one name; kalyx judges it,
+  so `:ask x; big` gives the error `Syntax` at `big`. The width of `:refine` can
+  be computed, as in `1/2^10`. One that is not greater than 0 gives the error
+  `InvalidInterval`, which kalyx places on the whole expression and not on the
+  width.
+- `:ineq` is the only command that reads a condition: a comparison, several
+  joined with `and`, `or` and `not`, or [another
+  condition](../math/one-line-editing.md#what-can-stand-where), such as
+  `defined(1/x)`. A value such as `x^2` is an input error there. In the other
+  commands a comparison by itself is one; a condition stands there only inside a
+  call that takes it, such as `piecewise`.
 - `:history` and `:quit` take nothing after them, not even a space.
 - A command word that is not in the table writes
   `input error: UnknownCommand`, and a command whose fields do not fit it,
@@ -126,6 +153,57 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   line or submits anything, and the terminal reads the next line.
 - The syntax is the terminal's own for now, and it can change: it has no
   aliases, no `:eval` and no comment lines.
+
+## Answers to `:ask`, `:refine` and `:ineq`
+
+`:ask exp(i); nonzero`, `:refine x x^2-2; 1/4` and
+`:ineq x (x-1)*(x-2) > 0`, each as the first line, write
+
+```text
+query (source 6, settings 0): true; evidence: proved
+roots (source 5, settings 0): root(-2 + x^2, (-3/2, -5/4)); multiplicity: 1; root(-2 + x^2, (5/4, 3/2)); multiplicity: 1
+relation (source 15, settings 0): completeness=complete; solutions=union(Iio(1), Ioi(2)); domain=reals()
+```
+
+The answer to `:ask` is `true` when kalyx has proved the property, with the
+evidence `proved`, and `false` when it has refuted it, with the evidence
+`refuted`. `unknown` with the evidence `unknown` says that kalyx could not decide
+the question, not that the expression lacks the property.
+
+In the answer to `:refine`, `root(p, (a, b))` is the only root of the polynomial
+`p` between `a` and `b`, here `-sqrt(2)` and `sqrt(2)`. A root that kalyx finds
+exactly is written as a number. Not every rational root is one of these:
+`:refine x 9*x^2-9*x+2; 1/4` gives its roots, 1/3 and 2/3, by intervals.
+
+The answer to `:ineq` has up to four parts:
+
+- `completeness` says whether `solutions` holds all solutions. It is `complete`
+  when it does. With `partial` and `unsolved` the solutions are only those that
+  kalyx has proved, and there can be more.
+- `solutions` is a set of real numbers: `Iio(1)` is the numbers below 1 and
+  `Ioi(2)` those above 2, `Iic` and `Ici` are the same with the end itself, and
+  `Ioo`, `Ico`, `Ioc` and `Icc` have two ends, of which `c` marks one that
+  belongs to the interval and `o` one that does not. `union` joins them,
+  `reals()` is all real numbers and `union()` the empty set.
+- `domain` is the numbers for which both sides of the comparisons have a value:
+  for `1/x > 0` all but 0, `union(Iio(0), Ioi(0))`. A part of the condition that
+  is not solved takes nothing away from it, even when it has no value for some
+  of them.
+- `residual`, when the answer is not complete, is the part of the condition that
+  is not solved. The answer does not repeat the rest of the condition, which still
+  counts: of `and(x > 0, sin(x) > 0)` the residual is `sin(x) > 0`, and only the
+  positive numbers among its solutions solve the whole condition.
+
+kalyx solves comparisons of quotients of polynomials in the variable with
+rational coefficients, and `and`, `or` and `not` of them. Of `sin(x) > 0` it
+proves nothing:
+
+```text
+relation (source 10, settings 0): completeness=unsolved; solutions=union(); domain=reals(); residual=sin(x) > 0
+```
+
+The empty set stands here for no solution found, not for no solution: only with
+`completeness=complete` does `solutions=union()` say that there is none.
 
 ## Lines and the current line
 
@@ -160,11 +238,11 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   parts](../math/one-line-editing.md#invalid-parts) of a line. An empty line
   and a line of spaces are expressions with the hole `EmptyLine`, at position 0
   and at the end of the spaces.
-- Each operand of `:subs` and `:at` is entered in the same way into a line of
-  its own, not into the current line, once the expression is entered whole. A
-  binding is read as a name, `=` and a value, and the value of `:at` as an
-  expression. An input error of an operand ends with ` of operand <k>`, where
-  `<k>` counts the operands from 1 and the position counts from the first
+- Each operand is entered in the same way into a line of its own, not into the
+  current line, once the expression is entered whole. A binding is read as a
+  name, `=` and a value, and every other operand as an expression. An input
+  error of an operand ends with ` of operand <k>`, where `<k>` counts the
+  operands from 1 and the position counts from the first
   byte after its `;`: `:subs x; x = ` writes
   `input error: MissingOperand at position 5 of operand 1`. First the
   expression and then the operands, in their order, are entered; only when all
@@ -180,7 +258,7 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   the terminal waits until the job has reached its terminal state before it
   reads the next line. So at most one job is live, and the output of an input
   does not depend on when results arrive.
-- After the line for an expression is written, the current line is cleared
+- After the result of an expression is written, the current line is cleared
   when it is not empty, which is an edit of its own. So source versions
   count up over a session: above, `x^2` is entered at source version 3,
   clearing it makes 4, and `x^3` is entered at 7.
@@ -218,7 +296,9 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   history is the Scratchpad's own: the last 32 submissions, in memory.
 - Every character outside the bytes 0x20 to 0x7E is written as `\u{h}`, with
   `h` its code point in lower-case hexadecimal, so standard output holds only
-  those bytes and line feeds. kalyx writes values, states and kinds in
+  those bytes and line feeds; with `--unicode` the rows of formulas also have
+  the signs of [their character set](../../architecture.md#character-grid), and
+  nothing else has them. kalyx writes values, states and kinds in
   printable ASCII, but the name of a parameter of a resource limit may hold
   any character, such as a C1 control character or one that changes the
   direction of text; escaped, it cannot act on the host's terminal. A name
@@ -226,29 +306,88 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   as it is, so a name that holds the text `\u{9b}` is written the same as one
   that holds the character U+009B.
 
+## Formulas in two dimensions
+
+A value, a condition and assumptions are drawn above their line, which stays as
+it is, when what they show has more than one row: a fraction, a power, a root
+or a function by cases, or several conditions, one below the other. What has one
+row, such as `2*x` or `abs(x)`, is written once, as its line. `sqrt(2)`,
+`:fexpr piecewise(x > 0, x, -x)` and `:fexpr log(x)+log(y)`, each as the first
+line, write
+
+```text
+  _
+\/2
+value (source 7, settings 0): sqrt(2)
+```
+
+```text
+{ x   x > 0
+{
+{ -x  otherwise
+function-value (source 23, settings 0): piecewise(x > 0, x, -x)
+condition (source 23, settings 0): or(x > 0, not(x > 0))
+```
+
+```text
+function-value (source 13, settings 0): log(x) + log(y)
+x != 0
+y != 0
+condition (source 13, settings 0): and(x != 0, y != 0)
+```
+
+and with `kosmo --unicode` the formulas are
+
+```text
+┌─
+√2
+
+⎧ x   x > 0
+⎨
+⎩ −x  otherwise
+
+x ≠ 0
+y ≠ 0
+```
+
+- The [character grid](../../architecture.md#character-grid) says how each part
+  is drawn, and the [presentation tree](../math/presentation-tree.md) what each
+  result shows. A value of a kind that is only shown, such as a list of roots or
+  a factorization, is one row and so has its line alone.
+- A formula is drawn when it needs at most 80 columns and 40 rows, however wide
+  the host's terminal is, which kosmo does not ask. Otherwise there is only the
+  line, which always says everything.
+- Its rows start at the left edge and end without spaces. They have no colours
+  and no control sequences.
+- The default set is ASCII. Only the argument `--unicode` chooses the other one;
+  the environment, such as `LANG`, is not read. The host's terminal has to draw
+  each sign of that set in one cell.
+- `:history` lists the lines alone.
+
 ## Exit codes
 
 | Exit code | When |
 | --- | --- |
 | 0 | The input ended or `:quit` was read, `--version` printed the version, or `calc` (without `--display`) wrote the calculator's record |
 | 1 | Reading the input or writing the output failed, the job layer could not start its worker thread or open a session, the calculator could not run on the headless backend, or `calc --display <path>` failed to connect to or was disconnected by the display server |
-| 2 | Arguments other than none, the single `--version`, `calc`, or `calc --display <path>` |
+| 2 | Arguments other than none, the single `--unicode`, `--version` or `calc`, or `calc --display <path>` |
 
 The job layer is shut down before the program exits, so its worker thread
 has ended. The error of a line never changes the exit code.
 
 ## The library function
 
-The terminal is `kosmo::run(input, output, pad, layer, session, time_limit)`
-in the library of the `kosmo` package. It reads a `BufRead` and writes a
-`Write`, with a `Scratchpad`, a job layer and a session of it that the
-caller holds, and an optional time limit in nanoseconds for every
-submission. It returns `Ended::Done` or `Ended::Failed`, whose `exit_code()`
-is 0 or 1, and shuts the job layer down before it returns, so the caller
-can read the history of the Scratchpad and the worker threads of the host
-stub afterwards. It expects an empty current line and a history whose
-entries all come from that job layer, and after it returns, the Scratchpad
-and the job layer are for reading. `kosmo::job_layer(clock)` builds the job layer of the
+The terminal is
+`kosmo::run(input, output, pad, layer, session, time_limit, charset)` in the
+library of the `kosmo` package. It reads a `BufRead` and writes a `Write`, with
+a `Scratchpad`, a job layer and a session of it that the caller holds, an
+optional time limit in nanoseconds for every submission, and the characters that
+formulas are drawn with. It returns `Ended::Done` or `Ended::Failed`, whose
+`exit_code()` is 0 or 1, and shuts the job layer down before it returns, so the
+caller can read the history of the Scratchpad and the worker threads of the host
+stub afterwards. It expects an empty current line and a history whose entries
+all come from that job layer, and after it returns, the Scratchpad and the job
+layer are for reading. `kosmo::job_layer(clock)` builds the job layer of the
 terminal, the host stub with the kalyx runner, on the clock it is given.
 `kosmo::program(args, input, output, errors)` is what `main` calls with the
 standard streams and the arguments: it builds the monotonic clock of the
@@ -259,6 +398,7 @@ example of the crate documentation, which `cargo test` runs:
 ```rust
 use kosmo::{Ended, job_layer, run};
 use kosmo_sdk::kosmo_jobs::JobClock;
+use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 
 struct Still;
@@ -272,13 +412,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session = layer.open_session()?;
     let mut pad = Scratchpad::new();
     let mut output = Vec::new();
-    let input = b":diff x x^2\n:history\n";
-    let ended = run(&mut &input[..], &mut output, &mut pad, &mut layer, session, None);
+    let input = b":diff x x^3\n:history\n";
+    let charset = Charset::Ascii;
+    let ended = run(&mut &input[..], &mut output, &mut pad, &mut layer, session, None, charset);
     assert_eq!(ended, Ended::Done);
     assert_eq!(
-        output,
-        b"value (source 3, settings 0): 2*x\n\
-          job 1: :diff x x^2 => value (source 3, settings 0): 2*x\n"
+        String::from_utf8(output)?.lines().collect::<Vec<_>>(),
+        [
+            "   2",
+            "3*x",
+            "value (source 3, settings 0): 3*x^2",
+            "job 1: :diff x x^3 => value (source 3, settings 0): 3*x^2",
+        ]
     );
     assert_eq!(pad.history().len(), 1);
     assert_eq!(layer.backend().live_threads(), 0);
@@ -302,8 +447,9 @@ the framework core name types of the rendering and text libraries, the
 platform interface and the shared types, so the facade re-exports those
 crates as well, and no framework crate changes its interface for it. The
 terminal uses only `kosmo_math_model`, `kosmo_jobs`, `kosmo_math_kalyx` and
-`kosmo_scratchpad`: the editing structure and the display model, the job
-layer, formula conversion with the kalyx runner, and the Scratchpad.
+`kosmo_scratchpad`: the editing structure, the display model and the character
+grid, the job layer, formula conversion with the kalyx runner, and the
+Scratchpad.
 
 The facade has no functions, types or constants and no direct external
 dependency of its own. It has two features, off by default, which only the
@@ -365,7 +511,9 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
   result of an older version; the [Scratchpad](../framework/scratchpad.md)
   and the [job layer](../framework/job-layer.md) describe how those are
   handled.
-- It shows results only as linear text; two-dimensional display is planned.
+- A formula that needs more than 80 columns or 40 rows is shown only as its
+  line; it is not broken into several. What is typed is not drawn, only what
+  comes back.
 - A line holds at most 4,096 bytes. The history holds the last 32
   submissions, only in memory, and is lost when the program exits. The
   syntax has no command that reuses an input or a result of the history.
@@ -400,13 +548,13 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `a_failed_flush_stops_the_terminal_with_exit_code_one`,
    `a_failed_read_stops_the_terminal_with_exit_code_one`;
    `tests::the_program_runs_the_terminal_without_arguments`.
-2. Without arguments the program runs the terminal, `kosmo --version` prints
-   the program name and version, `kosmo calc` writes the view model record
-   of the one-line calculator, run on the headless backend until it is
-   idle, with exit code 0, `kosmo calc --display <path>` connects the
-   calculator to the display server at `<path>` and exits with 1 on
-   connection failure or disconnect, and any other arguments print the
-   usage to standard error with exit code 2.
+2. Without arguments, and with the single `--unicode`, the program runs the
+   terminal, `kosmo --version` prints the program name and version, `kosmo calc`
+   writes the view model record of the one-line calculator, run on the headless
+   backend until it is idle, with exit code 0, `kosmo calc --display <path>`
+   connects the calculator to the display server at `<path>` and exits with 1 on
+   connection failure or disconnect, and any other arguments print the usage to
+   standard error with exit code 2.
    Tests: `tests/version.rs`: `prints_the_name_and_version`;
    `tests/calculator.rs`:
    `the_calculator_writes_its_view_model_record_and_exits_with_zero`;
@@ -417,14 +565,14 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `tests/arguments.rs`: `other_arguments_get_the_usage_and_exit_with_two`;
    `tests::no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version`,
    `tests::the_version_goes_to_the_output_and_the_usage_to_the_errors`.
-3. Each form of the syntax does what its row of the table says: an
-   expression is submitted as an evaluation with an empty variable, a command
-   that computes with its operation, its variable if it takes one, only the
-   expression entered into the current line and each operand in a line of its
-   own, `:history` lists the entries with their lines and
-   results and changes neither the current line nor its source version, and
-   `:quit` ends the terminal. The expression of `:at` is a quotient of
-   polynomials in its variable and its value a rational number. Tests:
+3. Each form of the syntax does what its row of the table says: an expression is
+   submitted as an evaluation with an empty variable, a command that computes
+   with its operation, its variable if it takes one, only the expression, or for
+   `:ineq` the condition, entered into the current line and each operand in a
+   line of its own, `:history` lists the entries with their lines and results
+   and changes neither the current line nor its source version, and `:quit` ends
+   the terminal. The expression of `:at` is a quotient of polynomials in its
+   variable and its value a rational number. Tests:
    `tests/terminal.rs`:
    `an_expression_line_is_submitted_as_eval`,
    `expand_submits_its_expression_in_its_variable`,
@@ -435,7 +583,10 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `quit_ends_the_terminal_without_reading_further`;
    `tests/typed_functions.rs`:
    `an_entry_keeps_the_lines_of_its_operands`,
-   `at_takes_a_quotient_of_polynomials_and_a_rational_number`;
+   `at_takes_a_quotient_of_polynomials_and_a_rational_number`,
+   `a_question_is_answered_with_its_evidence`,
+   `a_rational_root_can_be_given_by_an_interval_too`,
+   `an_inequality_says_whether_its_solutions_are_all`;
    `command::tests::each_form_of_the_syntax_gives_its_command`,
    `command::tests::operands_come_after_semicolons_with_their_spaces`,
    `command::tests::every_line_without_a_colon_first_is_an_expression`,
@@ -500,12 +651,15 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `a_job_past_its_deadline_writes_deadline_exceeded`,
    `jobs_that_end_without_a_line_write_an_internal_error_with_their_versions`,
    `a_job_without_a_terminal_state_writes_the_same_internal_error_in_the_history`.
-9. Every line is written with each character outside 0x20 to 0x7E escaped,
-   the name of a parameter with control characters included, and the
-   rendering itself is unchanged. Tests:
+9. Every line but the rows of a formula is written with each character outside
+   0x20 to 0x7E escaped, the name of a parameter with control characters
+   included, and the rendering itself is unchanged. The rows of a formula hold
+   only the characters of [their character
+   set](../../architecture.md#character-grid). Tests:
    `output::tests::printable_ascii_is_written_as_it_is`,
    `output::tests::every_other_character_is_escaped`,
-   `output::tests::a_parameter_name_with_control_characters_is_written_escaped`.
+   `output::tests::a_parameter_name_with_control_characters_is_written_escaped`;
+   `tests/session.rs`: `a_session_writes_no_character_that_acts_on_the_terminal`.
 10. The session script `tests/data/session-input.txt`, with two derivatives,
     an incomplete line, a line outside the syntax and the history, goes
     through a pipe into the built `kosmo`, and its standard output equals
@@ -520,10 +674,38 @@ that always reads 0, so no test sleeps or reads the wall clock.
     `tests/data/typed-functions-output.txt` byte for byte in the same way,
     also in two runs. Test: `tests/typed_functions.rs`:
     `a_session_with_functions_and_operands_writes_the_expected_output_in_two_runs`.
-12. The clock of the program never goes back, and its forks read the same
+12. A value, a condition or assumptions whose formula has more than one row, and
+    at most 80 columns and 40 rows, has it above its line, which is the same as
+    without it, and the history has the lines alone. Tests: `tests/terminal.rs`:
+    `a_formula_with_more_than_one_row_stands_above_its_line`,
+    `a_value_its_condition_and_its_assumptions_stand_each_above_its_own_line`,
+    `a_formula_of_eighty_columns_is_drawn_and_a_wider_one_is_not`,
+    `a_formula_of_forty_rows_is_drawn_and_a_taller_one_is_not`,
+    `a_formula_with_many_levels_is_drawn_while_it_fits`,
+    `history_lists_each_entry_with_its_line_and_result`.
+13. A third script, `tests/data/formulas-input.txt`, with a fraction, a root, a
+    function by cases, a value with its condition, `:ineq`, `:ask`, `:refine`, a
+    state, an error in an operand and the history, gives
+    `tests/data/formulas-output-ascii.txt` and `formulas-output-unicode.txt`
+    byte for byte, each in two runs of the library function; the state comes
+    from a job with ten times the work that kosmo allows. Neither output has a
+    control character, and the lines of the results are the same in both. In
+    the built `kosmo` only `--unicode` chooses the characters, whatever locale
+    the environment names. Tests: `tests/session.rs`:
+    `a_session_draws_its_formulas_as_expected_with_both_character_sets`,
+    `a_session_writes_no_character_that_acts_on_the_terminal`,
+    `only_the_argument_chooses_the_characters_of_the_formulas`.
+14. The text of a term and of a function in a result, typed again, gives the
+    same text. Test: `tests/typed_functions.rs`:
+    `a_value_that_is_typed_again_is_written_in_the_same_way`.
+15. A result that is written goes through the entry that makes its parts and the
+    one that draws them, and a line that is not submitted through neither. Test:
+    `tests/result_call_relations.rs`:
+    `a_result_reaches_its_pieces_and_its_characters`.
+16. The clock of the program never goes back, and its forks read the same
     clock. Test:
     `clock::tests::readings_never_decrease_and_a_fork_reads_the_same_clock`.
-13. The crates of `desktop/` depend on the framework only through
+17. The crates of `desktop/` depend on the framework only through
     `kosmo-sdk`, and the packages that `desktop/` resolves are exactly those
     of its allowlist: the layout and deps steps of `cargo xtask check`. That
     `kosmo-sdk` only re-exports is checked by review (see Limits). The

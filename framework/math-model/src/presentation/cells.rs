@@ -20,6 +20,10 @@ const COLUMN_GAP: usize = 2;
 /// reaches into the rows of the conditions, does not look like a part of one.
 const PIECEWISE_GAP: usize = 3;
 
+/// The line of a fraction while its parts are put together. In ASCII it becomes
+/// `-` only in the finished grid, so that until then it is no minus sign.
+const LINE: char = '─';
+
 /// The characters that a [`CharacterGrid`] is drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Charset {
@@ -95,10 +99,9 @@ impl Strokes {
             rows: (0..=last).map(|row| vec![stroke(row)]).collect(),
             width: 1,
             baseline: above,
-            before: false,
             // Only a table stands after a brace.
             after: self.alone == '{',
-            is_open: false,
+            ..Drawn::nothing()
         }
     }
 }
@@ -120,6 +123,10 @@ impl CharacterGrid {
     /// [`visible_form`] with both sets, since how many cells it takes is not
     /// known. So is a control character, which no tree of a line or of a
     /// result has.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::draw` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     ///
     /// ```
     /// use kosmo_math_model::presentation::{CharacterGrid, Charset, PresentationTree};
@@ -147,14 +154,21 @@ impl CharacterGrid {
         columns: usize,
         rows: usize,
     ) -> Option<CharacterGrid> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::draw");
         let pen = Pen {
             charset,
             columns,
             rows,
         };
         let drawn = pen.tree(tree.root())?;
+        let written = |c| match c {
+            LINE => charset.pick('-', LINE),
+            _ => c,
+        };
+        let row = |row: Vec<char>| row.into_iter().map(written).collect();
         Some(CharacterGrid {
-            rows: drawn.rows.into_iter().map(String::from_iter).collect(),
+            rows: drawn.rows.into_iter().map(row).collect(),
             columns: drawn.width,
             baseline: drawn.baseline,
         })
@@ -220,6 +234,14 @@ impl Drawn {
         self.rows.len()
     }
 
+    /// Whether it ends with a minus sign that would look like a part of the
+    /// line of a fraction with which `next` starts, whatever the line is in.
+    fn runs_into(&self, next: &Drawn) -> bool {
+        let last = self.rows.get(self.baseline).and_then(|row| row.last());
+        let first = next.rows.get(next.baseline).and_then(|row| row.first());
+        matches!(last, Some('-' | '−')) && first == Some(&LINE)
+    }
+
     /// The number of rows under the baseline.
     const fn below(&self) -> usize {
         self.height().saturating_sub(self.baseline + 1)
@@ -258,6 +280,9 @@ impl Pen {
         while let Some(step) = steps.pop() {
             match step {
                 Step::Enter(node) => {
+                    if fewest_rows(node) > self.rows {
+                        return None;
+                    }
                     steps.push(Step::Leave(node));
                     let first = steps.len();
                     if matches!(node.kind(), NodeKind::Row(_)) {
@@ -412,7 +437,11 @@ impl Pen {
                 before = part.before;
             } else if is_open && !is_closing(node) {
                 left += PIECEWISE_GAP;
-            } else if after || part.before || previous.is_some_and(|sign| run_together(sign, node))
+            } else if after
+                || part.before
+                || placed
+                    .last()
+                    .is_some_and(|(.., last)| last.runs_into(&part))
             {
                 left += 1;
             }
@@ -445,7 +474,7 @@ impl Pen {
     fn fraction(&self, over: Drawn, under: Drawn) -> Option<Drawn> {
         let width = over.width.max(under.width) + 2;
         let is_open = over.is_open || under.is_open;
-        let line = self.line(vec![self.charset.pick('-', '─'); width])?;
+        let line = self.line(vec![LINE; width])?;
         let baseline = over.height();
         let height = baseline + 1 + under.height();
         let centered = |part: &Drawn| (width - part.width) / 2;
@@ -530,7 +559,7 @@ impl Pen {
     /// `cells` in rows of `columns` with `blank` rows between two of them, each
     /// cell at the left of its column and on the baseline of its row, and the
     /// top and the baseline of each row. The baseline of the whole is that of
-    /// the first row.
+    /// the first row, and it is open when the last cell of any row is.
     fn stack(
         &self,
         cells: Vec<Drawn>,
@@ -538,6 +567,8 @@ impl Pen {
         blank: usize,
     ) -> Option<(Drawn, Vec<(usize, usize)>)> {
         let gaps = COLUMN_GAP * (columns - 1);
+        let is_last_open = |row: &[Drawn]| row.last().is_some_and(|cell| cell.is_open);
+        let is_open = cells.chunks(columns).any(is_last_open);
         let mut widths = vec![0; columns];
         for row in cells.chunks(columns) {
             for (k, (width, cell)) in widths.iter_mut().zip(row).enumerate() {
@@ -568,7 +599,9 @@ impl Pen {
         // A list can be empty, and a table never is.
         let first = rows.first().map_or(0, |&(_, baseline)| baseline);
         let width = widths.iter().sum::<usize>() + gaps;
-        Some((self.place(width, height, first, placed)?, rows))
+        let mut stack = self.place(width, height, first, placed)?;
+        stack.is_open = is_open;
+        Some((stack, rows))
     }
 
     /// The marked part above a row of `^` as long as it is.
@@ -606,10 +639,19 @@ impl Pen {
             rows,
             width,
             baseline,
-            before: false,
-            after: false,
-            is_open: false,
+            ..Drawn::nothing()
         })
+    }
+}
+
+/// How many rows `node` takes at least, as far as its kind tells it: one for
+/// each condition of a list, and one for each row of a table and for each blank
+/// row between them.
+fn fewest_rows(node: &Node) -> usize {
+    match node.kind() {
+        NodeKind::ConditionList(conditions) => conditions.len(),
+        NodeKind::Table(table) => 2 * table.rows() - 1,
+        _ => 0,
     }
 }
 
@@ -621,21 +663,6 @@ fn is_closing(node: &Node) -> bool {
 /// Whether `node` is the brace before the table of a piecewise value.
 fn is_brace(node: &Node) -> bool {
     matches!(node.kind(), NodeKind::Operator(sign) if sign.is_stretchy() && sign.symbol() == Symbol::LeftBrace)
-}
-
-/// Whether `node` is a minus sign that would look like a part of the line of
-/// the fraction that `next` starts with.
-fn run_together(node: &Node, mut next: &Node) -> bool {
-    if !matches!(node.kind(), NodeKind::Operator(sign) if sign.symbol() == Symbol::Minus) {
-        return false;
-    }
-    while let NodeKind::Row(nodes) = next.kind() {
-        let Some(first) = nodes.first() else {
-            return false;
-        };
-        next = first;
-    }
-    matches!(next.kind(), NodeKind::Fraction { .. })
 }
 
 /// The children, when there are `N` of them.
