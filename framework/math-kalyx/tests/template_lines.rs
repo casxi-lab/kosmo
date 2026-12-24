@@ -1,0 +1,277 @@
+//! Lines with two-dimensional templates: kalyx 0.2.0 reads their linear text,
+//! the spans of its errors lead back into the slots, and the text of a value is
+//! read back with templates.
+
+mod support;
+
+use std::ops::Range;
+
+use kosmo_math_kalyx::{
+    NotConverted, NotReusable, Place, convert, convert_from, map_span, map_span_from, read_back_as,
+    read_back_in_templates,
+};
+use kosmo_math_model::display::ValueKind;
+use kosmo_math_model::{
+    Completeness, EditBuffer, Fragment, Item, Items, NodeId, OperationTree, Rejected, Snapshot,
+    Start, TemplateKind, parse,
+};
+use support::random::SplitMix64;
+use support::{Checked, eval_line, line, span_field};
+
+/// A line that is typed in two dimensions, with `>` for the right arrow key.
+fn typed(keys: &str) -> Checked<Snapshot> {
+    let mut line = EditBuffer::new();
+    for key in keys.chars() {
+        match key {
+            '>' => line.move_right(),
+            key => line.type_char(key)?,
+        }
+    }
+    Ok(line.snapshot())
+}
+
+/// The block that `path` leads to from the line: the index of a template in
+/// its block and the number of a slot, for each level.
+fn block(line: &Snapshot, path: &[(usize, usize)]) -> Checked<NodeId> {
+    let mut items = line.content();
+    for &(index, slot) in path {
+        let Some(&Item::Template(template, _)) = items.items().get(index) else {
+            return Err(format!("no template at {index}").into());
+        };
+        items = items.slots(template).nth(slot).ok_or("no such slot")?;
+    }
+    Ok(items.block())
+}
+
+/// The tree of a text that is read as characters.
+fn tree(text: &str, start: Start) -> Checked<OperationTree> {
+    Ok(parse(&line(text)?.snapshot().content(), start))
+}
+
+#[test]
+fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
+    /// The keys, the text, the span of the error, the block that it leads to
+    /// and the items there.
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Range<usize>,
+        &'a [(usize, usize)],
+        Range<usize>,
+    );
+    let cases: [Case; 7] = [
+        // In a numerator, a denominator and an exponent.
+        ("(1/0)>/2", "(1/0)/2", 1..4, &[(0, 0)], 0..1),
+        ("1/2/0", "1/(2/0)", 3..6, &[(0, 1)], 0..1),
+        ("2^1/0", "2^(1/0)", 3..6, &[(1, 0)], 0..1),
+        // A division by zero in the denominator is about the whole fraction.
+        ("3+(1+1)/x-x", "3+(1+1)/(x-x)", 2..13, &[], 2..3),
+        ("1/1-1>+2", "1/(1-1)+2", 0..7, &[], 0..1),
+        // A power is about its base too, and the error can lie in the base.
+        ("0^-1>+1", "0^(-1)+1", 0..6, &[], 0..2),
+        ("1/0>^2", "(1/0)^2", 1..4, &[], 0..1),
+    ];
+    for (keys, text, span, path, items) in cases {
+        let snapshot = typed(keys)?;
+        assert_eq!(convert(&snapshot)?, text, "{keys}");
+        let error = eval_line(text)?;
+        assert_eq!(span_field(&error)?, Some(span.clone()), "{keys}: {error}");
+        let expected = Fragment::new(block(&snapshot, path)?, items).ok_or("a forward range")?;
+        assert_eq!(
+            map_span(&snapshot, Some(span))?,
+            Place::Fragment(expected),
+            "{keys}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_span_is_one_of_the_text_from_the_same_start_symbol() -> Checked {
+    // As a condition the line has a pair of brackets more.
+    let condition = typed("true/2> == y")?;
+    let text = convert_from(&condition, Start::Condition)?;
+    assert_eq!(text, "(true/2) == y");
+    let root = condition.root();
+    let denominator = block(&condition, &[(0, 1)])?;
+    for (span, block, items) in [
+        (12..13, root, 5..6),
+        (6..7, denominator, 0..1),
+        (0..8, root, 0..1),
+    ] {
+        let place = Fragment::new(block, items).ok_or("a forward range")?;
+        assert_eq!(
+            map_span_from(&condition, Start::Condition, Some(span))?,
+            Place::Fragment(place)
+        );
+    }
+    let outside = map_span(&condition, Some(12..13)).map_err(|outside| outside.len);
+    assert_eq!(outside, Err(11));
+    Ok(())
+}
+
+#[test]
+fn a_value_is_read_back_with_templates() -> Checked {
+    for (kind, text) in [
+        (ValueKind::Term, "1/2"),
+        (ValueKind::Term, "-1/2*x^2 + sin(x/2)"),
+        // kalyx writes `1/pi` this way, and it is read as it is written.
+        (ValueKind::Term, "pi^(-1)"),
+        (ValueKind::Term, "x^(x)^(x)"),
+        (ValueKind::Term, "(x)^((x))"),
+        (ValueKind::RealSet, "union(Iio(1/2), Ioi(2^3))"),
+        (ValueKind::NumberField, "field(x^2 - 2, 1)"),
+    ] {
+        let start = kind.start().ok_or("the kind is read back")?;
+        let snapshot = read_back_in_templates(kind, text)?;
+        let read = parse(&snapshot.content(), start);
+        assert_eq!(read.completeness(), Completeness::Complete, "{text}");
+        assert!(read.same_operations(&tree(text, start)?), "{text}");
+        // What it converts to has the same operations again.
+        let written = convert_from(&snapshot, start)?;
+        assert!(read.same_operations(&tree(&written, start)?), "{written}");
+        // No division and no power is left as a character.
+        let characters = Fragment::new(snapshot.root(), 0..snapshot.items().len());
+        let items = snapshot.items_of(characters.ok_or("a forward range")?);
+        let items = items.ok_or("the whole line")?;
+        assert!(!items.contains(&Item::Char('/')), "{text}");
+        assert!(!items.contains(&Item::Char('^')), "{text}");
+        // The other way of reading a value back stays as it was.
+        let plain = read_back_as(kind, text)?;
+        assert_eq!(convert_from(&plain, start)?, text);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_text_that_is_not_complete_is_not_reusable_with_templates() {
+    let read = |kind, text| read_back_in_templates(kind, text).map(|_| ());
+    let factors = ValueKind::Factorization;
+    assert_eq!(read(factors, "1/2"), Err(NotReusable::Kind(factors)));
+    assert_eq!(
+        read(ValueKind::Term, "1;2"),
+        Err(NotReusable::Rejected(Rejected::Character(';')))
+    );
+    assert!(matches!(
+        read(ValueKind::Term, "1/"),
+        Err(NotReusable::NotComplete(NotConverted::Incomplete(holes))) if holes.len() == 1
+    ));
+    assert!(matches!(
+        read(ValueKind::Term, "1/2)"),
+        Err(NotReusable::NotComplete(NotConverted::Invalid(_)))
+    ));
+    // The start symbol is that of the kind: a fraction is no set.
+    assert!(matches!(
+        read(ValueKind::RealSet, "1/2"),
+        Err(NotReusable::NotComplete(NotConverted::Invalid(_)))
+    ));
+    // 65 fractions, one in the other, nest too deep, whatever is in brackets.
+    let nested = format!("{}1{}", "1/(".repeat(65), ")".repeat(65));
+    assert_eq!(
+        read(ValueKind::Term, &nested),
+        Err(NotReusable::Rejected(Rejected::TooDeep))
+    );
+}
+
+/// Types a random complete value of at most `depth` levels at the cursor, with
+/// divisions and powers both as templates and as characters.
+fn type_value(line: &mut EditBuffer, random: &mut SplitMix64, depth: usize) -> Checked {
+    const OPERATORS: [&str; 7] = ["+", "-", "*", "/", "^", " + ", "*-"];
+    match if depth == 0 { 0 } else { random.below(8) } {
+        0 | 1 => type_operand(line, random, 0)?,
+        2 => {
+            line.insert_char('-')?;
+            type_value(line, random, depth - 1)?;
+        }
+        3 | 4 => {
+            type_value(line, random, depth - 1)?;
+            line.insert_text(OPERATORS[random.below(OPERATORS.len())])?;
+            type_value(line, random, depth - 1)?;
+        }
+        _ => type_operand(line, random, depth)?,
+    }
+    Ok(())
+}
+
+/// Types a random single operand.
+fn type_operand(line: &mut EditBuffer, random: &mut SplitMix64, depth: usize) -> Checked {
+    const LEAVES: [&str; 8] = ["x", "y", "2", "10", ".5", "3.", "pi", "true"];
+    match if depth == 0 { 0 } else { random.below(7) } {
+        0 => line.insert_text(LEAVES[random.below(LEAVES.len())])?,
+        1 => {
+            line.insert_char('(')?;
+            type_value(line, random, depth - 1)?;
+            line.insert_char(')')?;
+        }
+        2 => {
+            line.insert_text("sin(")?;
+            type_value(line, random, depth - 1)?;
+            line.insert_char(')')?;
+        }
+        3 => {
+            line.insert_text("piecewise(")?;
+            type_value(line, random, depth - 1)?;
+            line.insert_text(" >= ")?;
+            type_value(line, random, depth - 1)?;
+            line.insert_text(", 1, ")?;
+            type_value(line, random, depth - 1)?;
+            line.insert_char(')')?;
+        }
+        4 | 5 => {
+            line.insert_template(TemplateKind::Fraction)?;
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+        }
+        _ => {
+            type_operand(line, random, depth - 1)?;
+            line.insert_template(TemplateKind::Superscript)?;
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+        }
+    }
+    Ok(())
+}
+
+/// How many items all blocks of a formula have together.
+fn count(formula: &Items<'_>) -> usize {
+    let slots = formula.items().iter().map(|item| match *item {
+        Item::Template(template, _) => {
+            let slots = formula.slots(template);
+            slots.map(|slot| count(&slot)).sum::<usize>()
+        }
+        _ => 0,
+    });
+    formula.items().len() + slots.sum::<usize>()
+}
+
+#[test]
+fn random_formulas_keep_their_operations_in_the_converted_text() -> Checked {
+    let mut random = SplitMix64::new(0x6b6f_736d_6f5f_3034);
+    let (mut lines, mut with_templates) = (0, 0);
+    while lines < 10_000 {
+        let mut line = EditBuffer::new();
+        type_value(&mut line, &mut random, 4)?;
+        let snapshot = line.snapshot();
+        let read = parse(&snapshot.content(), Start::Input);
+        let text = match convert(&snapshot) {
+            Ok(text) => text,
+            // `true` or `false` at the start of a condition is all of it.
+            Err(NotConverted::Invalid(_)) => continue,
+            Err(other) => return Err(other.into()),
+        };
+        lines += 1;
+        assert!(text.len() <= 7 * count(&snapshot.content()), "{text}");
+        let back = tree(&text, Start::Input)?;
+        assert_eq!(back.completeness(), Completeness::Complete, "{text}");
+        assert!(read.same_operations(&back), "{text}");
+        let again = read_back_in_templates(ValueKind::Term, &text)?;
+        let again = parse(&again.content(), Start::Input);
+        assert!(read.same_operations(&again), "{text}");
+        let is_template = |item: &Item| matches!(item, Item::Template(..));
+        with_templates += usize::from(line.items().iter().any(is_template));
+    }
+    assert!(with_templates > 3_000, "{with_templates}");
+    Ok(())
+}

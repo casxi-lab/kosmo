@@ -89,13 +89,15 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   Scratchpad's content-mutating operations (`insert_char`, `insert_text`,
   `delete_backward`, `delete_forward` and `clear`, plus their `*_at(..., time)`
   variants taking an injected `MonoTime`) and cursor/selection moves
-  (`move_left`, `move_right`, `move_to_start`, `move_to_end`, `extend_left`,
+  (`move_left`, `move_right`, `move_to_start`, `move_to_end`,
+  `move_to_first_hole`, which reads the line as an input, `extend_left`,
   `extend_right` and `select_all`) pass each edit on to it unchanged, with the
   results that
   [one-line editing](../math/one-line-editing.md#editing-operations)
   describes. Fragments come into the line only through reuse (`reuse` /
   `reuse_at`). Cursor and selection moves, `close_undo_group()`, selection
-  replacements and atomic edits close the active undo grouping window.
+  replacements and atomic edits close the active undo grouping window;
+  `move_to_first_hole` does so only when something moves.
 - `undo()` and `redo()` step the local undo stack and return
   `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `with_undo_capacity`,
   `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity` and
@@ -433,4 +435,5 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `job_submitted_before_undo_arriving_late_does_not_replace_current_result`,
     `accepted_submission_commits_local_undo_while_rejected_submissions_keep_it`,
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
-    `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`.
+    `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`;
+    `scratchpad::tests::going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves`.

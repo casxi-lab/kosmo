@@ -97,6 +97,40 @@ pub fn read_back_as(kind: ValueKind, display_text: &str) -> Result<Snapshot, Not
     read_back_from(display_text, start)
 }
 
+/// Reads the display text of a value of the kind `kind` back, as
+/// [`read_back_as`] does, with a fraction for each division and a superscript
+/// for each power.
+///
+/// The line has the same operations as the text. The text is taken as it is
+/// written: kalyx 0.2.0 shows `1/pi` as `pi^(-1)`, which is read as `pi` with
+/// the exponent -1. A line in which slots, brackets and minus signs nest too
+/// deep is not reusable; brackets around a slot, which go, do not count.
+///
+/// ```
+/// use kosmo_math_kalyx::{NotReusable, convert, read_back_in_templates};
+/// use kosmo_math_model::display::ValueKind;
+/// use kosmo_math_model::{Item, TemplateKind};
+///
+/// let half = read_back_in_templates(ValueKind::Term, "1/2")?;
+/// assert!(matches!(
+///     half.items(),
+///     [Item::Template(_, TemplateKind::Fraction)]
+/// ));
+/// assert_eq!(convert(&half).as_deref(), Ok("1/2"));
+/// # Ok::<(), NotReusable>(())
+/// ```
+pub fn read_back_in_templates(
+    kind: ValueKind,
+    display_text: &str,
+) -> Result<Snapshot, NotReusable> {
+    let start = kind.start().ok_or(NotReusable::Kind(kind))?;
+    match Snapshot::read_templates(display_text, start).map_err(NotReusable::Rejected)? {
+        Some(snapshot) => Ok(snapshot),
+        // The text is not complete: this says what is wrong with it.
+        None => read_back_from(display_text, start),
+    }
+}
+
 /// Types `text` into a line of its own, which must be complete from `start`.
 fn read_back_from(text: &str, start: Start) -> Result<Snapshot, NotReusable> {
     let mut buffer = EditBuffer::new();

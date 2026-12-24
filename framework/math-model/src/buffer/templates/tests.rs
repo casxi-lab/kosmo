@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::Snapshot;
-use crate::test_notation::{expand, read, rows, write};
+use crate::buffer::LINE_START;
+use crate::test_notation::{expand, formulas, read, rows, write};
 use crate::tree::Start;
 use crate::version::SourceVersion;
 
@@ -11,7 +12,7 @@ fn buffer(formula: &str) -> EditBuffer {
     let formula = read(&expand(formula));
     EditBuffer {
         structure: formula.structure,
-        cursor: formula.cursor.unwrap(),
+        cursor: formula.cursor.unwrap_or(LINE_START),
         anchor: formula.anchor.map(|anchor| anchor.index),
         version: SourceVersion::default(),
     }
@@ -145,11 +146,115 @@ fn the_arrow_keys_of_the_table() {
         ("right", 5, EditBuffer::move_right),
         ("home", 1, EditBuffer::move_to_start),
         ("end", 1, EditBuffer::move_to_end),
+        ("select all", 1, EditBuffer::select_all),
+        ("extend left", 8, EditBuffer::extend_left),
+        ("extend right", 12, EditBuffer::extend_right),
+        ("next hole", 4, |line| {
+            line.move_to_next_hole();
+        }),
+        ("previous hole", 4, |line| {
+            line.move_to_previous_hole();
+        }),
     ] {
         check_rows(key, count, |line, _| {
             go(line);
             Ok(())
         });
+    }
+}
+
+#[test]
+fn a_selection_of_the_table_can_be_copied_alone() {
+    let actions = ["select all", "extend left", "extend right"];
+    let mut copied = 0;
+    for [case, _, _, after, _] in actions.into_iter().flat_map(rows) {
+        let line = buffer(after);
+        let Some(selection) = line.selection() else {
+            continue;
+        };
+        let mut alone = EditBuffer::new();
+        let copy = alone.insert_fragment(&line.snapshot(), selection.fragment());
+        copy.unwrap();
+        // Both ends stand in one block, so a whole formula is between them.
+        let selected = after.split(['#', '@']).nth(1).unwrap();
+        assert_eq!(written(&alone), format!("{selected}@"), "{case}");
+        copied += 1;
+    }
+    assert_eq!(copied, 17);
+}
+
+#[test]
+fn extending_a_selection_keeps_superscripts_with_their_bases() {
+    type Extend = fn(&mut EditBuffer);
+    for (before, extend, expected) in [
+        // The left end passes a base of several items in one step.
+        ("@12[3]#", EditBuffer::extend_right as Extend, "12[3]@"),
+        ("@(x+1)[2]#", EditBuffer::extend_right, "(x+1)[2]@"),
+        // Each superscript has its own base.
+        ("x[2]@+y[2]#", EditBuffer::extend_left, "@x[2]+y[2]#"),
+        // One beside the selection or in another block has no say.
+        ("12@[3]", EditBuffer::extend_left, "1@2#[3]"),
+        (
+            "1+@2+{x|12[3]}",
+            EditBuffer::extend_right,
+            "1+#2@+{x|12[3]}",
+        ),
+        // Out of a slot the anchor in the slot goes too.
+        ("{1|@23#}", EditBuffer::extend_left, "@{1|23}#"),
+        // A surplus bracket is no base.
+        ("1+)@[2]", EditBuffer::extend_right, "1+)#[2]@"),
+        ("1+)[2@]", EditBuffer::extend_right, "1+)#[2]@"),
+        ("1+)[2]@", EditBuffer::extend_left, "1+)@[2]#"),
+    ] {
+        let mut line = buffer(before);
+        extend(&mut line);
+        assert_eq!(written(&line), expected, "{before}");
+    }
+}
+
+#[test]
+fn the_next_and_the_previous_hole_are_the_nearest_ones() {
+    type Go = fn(&mut EditBuffer) -> bool;
+    let next: Go = EditBuffer::move_to_next_hole;
+    let previous: Go = EditBuffer::move_to_previous_hole;
+    for (before, go, expected) in [
+        ("@{|}", next, Some("{@|}")),
+        ("{|@}", previous, Some("{@|}")),
+        // From the active end of a selection, which ends.
+        ("#+@+", next, Some("++@")),
+        ("+@+#", previous, Some("@++")),
+        // In an invalid line too.
+        ("@+)", next, Some("+@)")),
+        ("+)@", previous, Some("+@)")),
+        // Without such a hole the selection stays, and none is looked for from
+        // the other end.
+        ("#1@+2", next, None),
+        ("@1+", previous, None),
+    ] {
+        let mut line = buffer(before);
+        assert_eq!(go(&mut line), expected.is_some(), "{before}");
+        assert_eq!(written(&line), expected.unwrap_or(before), "{before}");
+    }
+}
+
+#[test]
+fn the_first_hole_is_that_of_the_start_symbol() {
+    for (before, start, expected) in [
+        // The first one and not the nearest, in a line that is invalid too.
+        ("1+{|}+@", Start::Input, Some("1+{@|}+")),
+        ("+{|2}@", Start::Input, Some("@+{|2}")),
+        ("@1)+", Start::Input, Some("1)+@")),
+        // `x+1` is a complete input, but a condition needs a comparison.
+        ("@x+1", Start::Condition, Some("x+1@")),
+        ("@x+1", Start::Input, None),
+        // Without a hole the selection stays.
+        ("#x@+1", Start::Input, None),
+        ("1+#2@", Start::Input, None),
+        ("#1@+", Start::Input, Some("1+@")),
+    ] {
+        let mut line = buffer(before);
+        assert_eq!(line.move_to_first_hole(start), expected.is_some());
+        assert_eq!(written(&line), expected.unwrap_or(before), "{before}");
     }
 }
 
@@ -248,6 +353,8 @@ fn a_selection_is_the_base_itself_or_in_brackets() {
         ("#x)@", "(x))[@]"),
         ("@{1|2}[3]#", "{1|2}[3][@]"),
         ("2#{1|2}@", "2{1|2}[@]"),
+        // Without a selection nothing before the cursor is taken in.
+        ("x^2@", "x^2[@]"),
     ] {
         let typed = after(before, |line| line.type_char('^'));
         assert_eq!(typed, expected, "{before}");
@@ -340,39 +447,36 @@ fn a_rejected_template_says_why() {
 
 #[test]
 fn the_cursor_passes_every_position_once() {
-    for formula in ["@", "@12", "@{1+x|}", "@1+{x[2]|{|3}}[y] ", "@[[x]]"] {
+    let mut read = 0;
+    for formula in formulas().chain(["@", "@12", "@1+{x[2]|{|3}}[y] ", "@[[x]]"]) {
+        read += 1;
         let mut line = buffer(formula);
-        let mut positions = vec![line.cursor()];
-        loop {
+        line.move_to_start();
+        let positions = line.structure.content().positions();
+        for &position in &positions {
+            assert_eq!(line.cursor(), position, "{formula}");
             line.move_right();
-            if positions.last() == Some(&line.cursor()) {
-                break;
-            }
-            positions.push(line.cursor());
         }
-        // Each block has one position more than it has items.
-        let content = line.structure.content();
-        let blocks = line
-            .structure
-            .content()
-            .all_items()
-            .map(|item| match *item {
-                Item::Template(template, _) => content.slots(template).len(),
-                Item::Char(_) => 0,
-            })
-            .sum::<usize>()
-            + 1;
-        assert_eq!(positions.len(), content.count() + blocks, "{formula}");
-        assert_eq!(line.cursor(), content.end(NodeId::ROOT), "{formula}");
+        // At the end the cursor stays.
+        assert_eq!(Some(&line.cursor()), positions.last(), "{formula}");
         for &position in positions.iter().rev() {
             assert_eq!(line.cursor(), position, "{formula}");
             line.move_left();
         }
-        assert_eq!(line.cursor(), positions[0], "{formula}");
+        assert_eq!(Some(&line.cursor()), positions.first(), "{formula}");
+        // Each block has one position more than it has items.
+        let content = line.structure.content();
+        let slots = content.all_items().map(|item| match *item {
+            Item::Template(template, _) => content.slots(template).len(),
+            Item::Char(_) => 0,
+        });
+        let blocks = 1 + slots.sum::<usize>();
+        assert_eq!(positions.len(), content.count() + blocks, "{formula}");
         let unique: BTreeSet<(NodeId, usize)> = positions
             .iter()
             .map(|position| (position.block, position.index))
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
+    assert_eq!(read, 233 + 4);
 }

@@ -6,7 +6,7 @@ use core::ops::Range;
 use kosmo_jobs::{JobId, Limits, Operation, SessionId, Submission, Terminal};
 use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
-use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected, Snapshot};
+use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected, Snapshot, Start};
 use kosmo_types::MonoTime;
 use kosmo_ui::{EditKind, UndoOutcome, UndoStack};
 
@@ -292,6 +292,19 @@ impl Scratchpad {
     pub fn move_to_end(&mut self) {
         self.line.move_to_end();
         self.undo.close_group();
+    }
+
+    /// Moves the cursor to the first hole of the line, as
+    /// [`EditBuffer::move_to_first_hole`] does for an input. That closes the
+    /// active undo group, unless the cursor is there already and nothing is
+    /// selected. The answer is `false` when the line has none.
+    pub fn move_to_first_hole(&mut self) -> bool {
+        let before = (self.line.cursor(), self.line.selection());
+        let found = self.line.move_to_first_hole(Start::Input);
+        if (self.line.cursor(), self.line.selection()) != before {
+            self.undo.close_group();
+        }
+        found
     }
 
     /// Moves the active end of the selection one item to the left, as
