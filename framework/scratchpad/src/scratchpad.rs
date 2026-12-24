@@ -1075,9 +1075,11 @@ impl Scratchpad {
     /// The groups that the caller cancels in its job layer now, each given
     /// once: those of [`cancel`](Scratchpad::cancel), and the back-computation
     /// that something else cancelled. Take them after every call that can
-    /// cancel, which are `cancel`, [`accept`](Scratchpad::accept),
-    /// [`accept_back`](Scratchpad::accept_back), [`ask`](Scratchpad::ask) and
-    /// [`drop_back_computations`](Scratchpad::drop_back_computations).
+    /// cancel: `cancel`, [`accept`](Scratchpad::accept),
+    /// [`accept_back`](Scratchpad::accept_back), [`ask`](Scratchpad::ask),
+    /// [`drop_back_computations`](Scratchpad::drop_back_computations),
+    /// [`delete_entry`](Scratchpad::delete_entry) and
+    /// [`clear_history`](Scratchpad::clear_history).
     pub fn take_cancels(&mut self) -> Vec<GroupId> {
         let back = self.back.take_cancel();
         self.open.take_cancels().chain(back).collect()
