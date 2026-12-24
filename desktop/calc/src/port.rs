@@ -319,7 +319,9 @@ mod tests {
         assert_eq!(jobs.unfinished(), 3);
         assert_eq!(reports[0], JobReport::Unreported(1));
         assert_eq!(jobs.cancel(&first), CancelAnswer::AlreadyRequested);
-        jobs.layer_mut().controllable().release(0, Gate::Between(0));
+        let controllable = jobs.layer_mut().controllable();
+        controllable.release(0, Gate::Between(0));
+        controllable.plan(1, Plan::new());
         assert_eq!(jobs.take_reports(&mut reports), 2);
         assert_eq!(reports[2], JobReport::Unreported(0));
         let ended: Vec<_> = reports
