@@ -1153,7 +1153,7 @@ fn cancel_goes_to_an_older_submission_that_still_runs() {
     calc.submit(2);
     calc.end(1);
     calc.round(Vec::new());
-    assert_eq!(calc.app.record()[4], "entry 2 job 1: eval 1 => pending");
+    assert_eq!(calc.app.record()[5], "entry 2 job 1: eval 1 => pending");
 
     assert!(calc.app.has_running_job());
     assert_eq!(calc.reason(CANCEL_JOB), None);
@@ -1163,7 +1163,7 @@ fn cancel_goes_to_an_older_submission_that_still_runs() {
     controllable.release(0, Gate::Between(0));
     calc.round(Vec::new());
     assert_eq!(
-        calc.app.record()[4],
+        calc.app.record()[5],
         "entry 2 job 1: eval 1 => internal error (source 1, settings 0): the job was cancelled"
     );
     assert!(!calc.app.has_running_job());

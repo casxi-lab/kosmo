@@ -186,18 +186,24 @@ impl<B: JobBackend> JobPort for Jobs<B> {
 
     /// Cancels every job of the group `id` whose terminal state has not been
     /// taken. The answer is that of the first of them that the job layer
-    /// accepted to cancel, or else of the last; for a group of one job it is
-    /// the answer for the job.
+    /// accepted to cancel. When it accepted none, the answer is
+    /// `AlreadyRequested` as long as one of them is still being cancelled. For
+    /// a group of one job it is the answer for the job.
     fn cancel(&mut self, id: &GroupId) -> CancelAnswer {
         let of_group = self.open.iter().filter(|(group, _)| group == id);
         let jobs: Vec<JobId> = of_group.map(|(_, job)| *job).collect();
         if jobs.is_empty() {
             return self.layer.cancel(id.first());
         }
+        let weight = |answer: CancelAnswer| match answer {
+            CancelAnswer::Cancelled | CancelAnswer::Requested => 2,
+            CancelAnswer::AlreadyRequested => 1,
+            _ => 0,
+        };
         let mut answer = CancelAnswer::AlreadyTerminal;
         for job in jobs {
             let next = self.layer.cancel(job);
-            if !matches!(answer, CancelAnswer::Cancelled | CancelAnswer::Requested) {
+            if weight(next) > weight(answer) {
                 answer = next;
             }
         }
@@ -281,6 +287,12 @@ mod tests {
         assert_eq!(terminal.record().state(), TerminalState::Cancelled);
     }
 
+    /// A group of one job of the session of `jobs`.
+    fn one(jobs: &Jobs<ControllableBackend>) -> GroupRequest {
+        let request = Request::new(Operation::Eval, "", "1");
+        Submission::new(jobs.session(), Versions::default(), request).into()
+    }
+
     /// A pair of jobs of the session of `jobs`.
     fn pair(jobs: &Jobs<ControllableBackend>) -> GroupRequest {
         let mut pad = Scratchpad::new();
@@ -289,6 +301,22 @@ mod tests {
         let prepared = pad.prepare(jobs.session(), Operation::Eval, "", limits, None);
         let approximate = Request::new(Operation::Eval, "", "approximate");
         prepared.unwrap().with_approximate(approximate).group
+    }
+
+    #[test]
+    fn a_group_of_one_job_has_the_receipts_of_the_job() {
+        // The first job runs until it is released; the second stays queued.
+        let mut backend = ControllableBackend::new();
+        backend.plan(0, Plan::new().gate(Gate::Between(0), Release::Manual));
+        let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still))).unwrap();
+        let running = jobs.submit(one(&jobs)).unwrap();
+        let queued = jobs.submit(one(&jobs)).unwrap();
+        assert_eq!(jobs.take_reports(&mut Vec::new()), 2);
+        let mut cancel = |id| format!("{:?}", jobs.cancel(id));
+        assert_eq!(cancel(&running), "Requested");
+        assert_eq!(cancel(&running), "AlreadyRequested");
+        assert_eq!(cancel(&queued), "Cancelled");
+        assert_eq!(cancel(&queued), "AlreadyTerminal");
     }
 
     #[test]
@@ -319,7 +347,9 @@ mod tests {
         assert_eq!(jobs.unfinished(), 3);
         assert_eq!(reports[0], JobReport::Unreported(1));
         assert_eq!(jobs.cancel(&first), CancelAnswer::AlreadyRequested);
-        jobs.layer_mut().controllable().release(0, Gate::Between(0));
+        let controllable = jobs.layer_mut().controllable();
+        controllable.release(0, Gate::Between(0));
+        controllable.plan(1, Plan::new());
         assert_eq!(jobs.take_reports(&mut reports), 2);
         assert_eq!(reports[2], JobReport::Unreported(0));
         let ended: Vec<_> = reports
@@ -338,15 +368,36 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_is_being_cancelled_until_both_jobs_have_ended() {
+        // The job `held` runs until it is released and the other one stays
+        // queued, so a cancellation ends the other one only.
+        let accepted = [CancelAnswer::Requested, CancelAnswer::Cancelled];
+        for (held, first) in accepted.into_iter().enumerate() {
+            let mut backend = ControllableBackend::new();
+            backend.plan(held, Plan::new().gate(Gate::Between(0), Release::Manual));
+            let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still))).unwrap();
+            let id = jobs.submit(pair(&jobs)).unwrap();
+            assert_eq!(jobs.take_reports(&mut Vec::new()), 2);
+            assert_eq!(jobs.cancel(&id), first);
+            assert_eq!(jobs.cancel(&id), CancelAnswer::AlreadyRequested);
+        }
+
+        // Both of these are queued.
+        let backend = ControllableBackend::new();
+        let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still))).unwrap();
+        let id = jobs.submit(pair(&jobs)).unwrap();
+        assert_eq!(jobs.cancel(&id), CancelAnswer::Cancelled);
+        assert_eq!(jobs.cancel(&id), CancelAnswer::AlreadyTerminal);
+    }
+
+    #[test]
     fn a_pair_that_does_not_fit_is_refused_whole() {
         let backend = ControllableBackend::new();
         let mut jobs = Jobs::new(JobLayer::new(backend, Box::new(Still))).unwrap();
         for _ in 0..3 {
             jobs.submit(pair(&jobs)).unwrap();
         }
-        let one = Request::new(Operation::Eval, "", "1");
-        let one = Submission::new(jobs.session(), Versions::default(), one);
-        jobs.submit(one.into()).unwrap();
+        jobs.submit(one(&jobs)).unwrap();
         assert_eq!(jobs.submit(pair(&jobs)), Err(Rejected::Full { live: 7 }));
         assert_eq!(jobs.unfinished(), 7);
         assert_eq!(jobs.layer().backend().received(), 7);

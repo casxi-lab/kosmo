@@ -129,6 +129,7 @@ fn the_job_of_an_evicted_entry_runs_on_and_its_result_is_discarded() -> Checked 
     assert!(jobs.layer.backend().cancels().is_empty());
     let delivery = pad.deliver(&terminal);
     assert_eq!(delivery.destination, Destination::Discarded);
+    assert_eq!(delivery.entry, None);
     assert_eq!(delivery.judgement, Judgement::Stale);
     assert_eq!(pad.discarded(), 1);
     assert_eq!(pad.history(), before.as_slice());
@@ -280,6 +281,14 @@ fn a_pair_of_which_one_half_is_cancelled_keeps_the_other() -> Checked {
     assert_eq!(pair.state(), "pending, Cancelled; empty");
     pair.arrive(1)?;
     assert_eq!(pair.state(), "1/2, Cancelled; current");
+
+    // The other way round: the approximation comes, and the exact job is
+    // cancelled.
+    let mut pair = Pair::new(APPROXIMATE, SUM)?;
+    pair.arrive(0)?;
+    pair.jobs.layer.cancel(pair.submitted.jobs[1]);
+    pair.arrive(1)?;
+    assert_eq!(pair.state(), "Cancelled, 0.5; current");
     Ok(())
 }
 

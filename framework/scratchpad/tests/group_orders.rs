@@ -43,8 +43,9 @@ use support::{Checked, Columns, answer, columns, show};
 const CAPACITY: usize = 2;
 
 /// The bounds of one part of the enumeration, and the number of its orders.
-/// An order ends once every submission was made, every job has ended and no
-/// back-computation runs or waits.
+/// An order is complete once every submission was made, every job has ended and
+/// no back-computation runs; an edit or a request that is left can still
+/// follow, which makes one more order.
 #[derive(Clone, Copy, Debug)]
 struct Part {
     /// The number of submissions.
