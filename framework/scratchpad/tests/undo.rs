@@ -532,7 +532,8 @@ fn the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays() -> Checked 
     let ids = fill(&mut jobs, &mut pad, 2)?;
     pad.insert_char('1')?;
     let long = format!("value\t3\t0\t0\t{}", "1".repeat(200));
-    let newest = jobs.submit(&mut pad, Operation::Eval, "", answer(&long, pad.versions()))?;
+    let plan = answer(&long, pad.versions());
+    let newest = jobs.submit(&mut pad, Operation::Eval, "", plan)?;
     assert_eq!(listed(&pad), [ids[0], ids[1], newest]);
     let _ = pad.deliver(&jobs.take(newest)?);
     assert_eq!(listed(&pad), [newest]);
