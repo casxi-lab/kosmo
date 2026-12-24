@@ -1125,10 +1125,11 @@ side. A missing operator is a bar of the same height and as thick as
 is the bracket itself; both are drawn in the ink `Secondary`.
 
 **Badges, ellipses and error marks.** A badge is upright text in the ink
-`Secondary`, half an em after the item before it, and that space stays in
-scripts. An ellipsis is ⋯ in the same ink, without the number of parts that it
-stands for. An error mark draws everything in it in the ink `Error`, but for
-the frame of a hole, which the control strokes, and a line below it: as wide as
+`Secondary`, with half an em of space on its left where an item is before it.
+The space is added to the one on the right of that item and stays in scripts. An
+ellipsis is ⋯ in the same ink, without the number of parts that it stands for.
+An error mark draws everything in it in the ink `Error`, but for the frame of a
+hole, which the control strokes. Below it is a line in the same ink: as wide as
 the box of the mark, as thick as `fractionRuleThickness`, and its own thickness
 below the ink, or below the baseline where no ink goes deeper. The line is not
 in the box of the mark, so a mark moves nothing, but it is in the size of the
@@ -1140,10 +1141,11 @@ as wide as its widest cell with the lean of its last glyph. The columns are 1
 em apart and the `{` stands fx(3, $s$, 18) before the table. The distance of
 two baselines is the descent of the upper row plus 1 ex plus the ascent of the
 lower row, rounded up to a whole pixel, where 1 ex is `sxHeight` of the font's
-`OS/2` table; both are those of the ink, and 0 in a row without ink. The table
-is centered on the axis, by a whole number of pixels, and has no right
-delimiter. A condition list is a table with one column and no delimiter at all,
-and its baseline is that of its first row.
+`OS/2` table; both are those of the ink, and 0 in a row without ink. The ink of
+all rows is centered on the axis, by a whole number of pixels; a row without ink
+counts there as a point on its baseline. There is no right delimiter. A
+condition list is a table with one column and no delimiter at all, and its
+baseline is that of its first row.
 
 ### Scripts, delimiters and roots
 
