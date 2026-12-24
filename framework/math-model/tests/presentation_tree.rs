@@ -1,6 +1,8 @@
 //! The presentation tree: its kinds of nodes, their origins and how a tree
 //! is written in one line.
 
+mod support;
+
 use std::path::Path;
 use std::{fs, thread};
 
@@ -12,6 +14,7 @@ use kosmo_math_model::{
     BinaryOp, Completeness, EditBuffer, Fragment, HoleKind, NodeId, OpId, OpKind, OperationTree,
     Origin, RelationOp, Start, parse,
 };
+use support::formulas::{Binds, Typed, typed_formulas};
 
 /// The node of `kind` without a source.
 fn node(kind: NodeKind) -> Node {
@@ -658,17 +661,6 @@ struct Shown {
     binds: Binds,
 }
 
-/// How tightly the parts of a row hold together, the loosest first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Binds {
-    Sum,
-    Product,
-    Negation,
-    Power,
-    /// One node or one pair.
-    One,
-}
-
 fn shown(tree: Node, means: String) -> Shown {
     let binds = Binds::One;
     Shown { tree, means, binds }
@@ -777,65 +769,6 @@ fn meaning(tree: &OperationTree, node: OpId) -> String {
     children.fold(format!("({head}"), |text, &child| {
         text + " " + &meaning(tree, child)
     }) + ")"
-}
-
-/// A line of text with what it means, as [`meaning`] writes it.
-struct Typed {
-    line: String,
-    means: String,
-    binds: Binds,
-}
-
-impl Typed {
-    /// The line beside something that binds as `least` does, in brackets
-    /// where it would be read differently.
-    fn beside(&self, least: Binds) -> String {
-        if self.binds < least {
-            format!("({})", self.line)
-        } else {
-            self.line.clone()
-        }
-    }
-}
-
-/// The formulas of at most `levels` levels, where 1 and x have one level, a
-/// minus sign adds one to its operand and an operation one to the deeper of
-/// its two operands.
-fn typed_formulas(levels: usize) -> Vec<Typed> {
-    let leaf = |line: &str, means: &str| Typed {
-        line: line.to_owned(),
-        means: means.to_owned(),
-        binds: Binds::One,
-    };
-    let mut formulas = vec![leaf("1", "2"), leaf("x", "x")];
-    if levels == 1 {
-        return formulas;
-    }
-    // Each sign with how it binds and what its operands need. A minus sign
-    // binds looser than `^` and tighter than `*`, and `^` groups to the right.
-    let signs = [
-        ("+", Binds::Sum, Binds::Sum, Binds::Product),
-        ("-", Binds::Sum, Binds::Sum, Binds::Product),
-        ("*", Binds::Product, Binds::Product, Binds::Negation),
-        ("/", Binds::Product, Binds::Product, Binds::Negation),
-        ("^", Binds::Power, Binds::One, Binds::Negation),
-    ];
-    let operands = typed_formulas(levels - 1);
-    formulas.extend(operands.iter().map(|operand| Typed {
-        line: format!("-{}", operand.beside(Binds::Negation)),
-        means: format!("(neg {})", operand.means),
-        binds: Binds::Negation,
-    }));
-    for (sign, binds, left_needs, right_needs) in signs {
-        formulas.extend(operands.iter().flat_map(|left| {
-            operands.iter().map(move |right| Typed {
-                line: left.beside(left_needs) + sign + &right.beside(right_needs),
-                means: format!("({sign} {} {})", left.means, right.means),
-                binds,
-            })
-        }));
-    }
-    formulas
 }
 
 /// The items of the block 0 that `node` shows. Every node of these trees
