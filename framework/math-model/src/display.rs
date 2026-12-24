@@ -494,10 +494,11 @@ impl DisplayItem {
     ///   value of the limit; `W N` is `used N`, `required N` or
     ///   `required at most N`. Then comes the place: ` at items a..b` for
     ///   a fragment, ` at position i` for a position and
-    ///   ` on the whole line`. An error in an operand or in a calculation
+    ///   ` on the whole line`. In the line of an operand ` of operand k`
+    ///   follows, and in a text whose line is not known the place is
+    ///   ` at bytes a..b`. An error in such a text or in a calculation
     ///   inside the request ends with its [`Location`], as in
-    ///   ` (location 0>ineq#0)`; in the text of an operand its place is
-    ///   ` at bytes a..b`. kalyx's message is not shown.
+    ///   ` (location 0>ineq#0)`. kalyx's message is not shown.
     /// - The text of an output line that could not be read says why, in
     ///   English.
     ///

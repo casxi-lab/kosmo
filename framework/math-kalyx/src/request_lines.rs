@@ -198,10 +198,9 @@ impl RequestLines {
     /// single line. An error without a span is about the whole line of the
     /// operand.
     ///
-    /// The span must be one of the text of that operand. An output line can
-    /// also name an operand of a calculation inside the request, whose text is
-    /// in none of these lines: [`RequestLines::read_output_line`] tells the
-    /// two apart.
+    /// The span must be one of the text of that operand. The span of an output
+    /// line can also be one of the text of an operand of a calculation inside
+    /// the request: [`RequestLines::read_output_line`] tells the two apart.
     pub fn map_span(
         &self,
         operand: usize,
@@ -220,28 +219,32 @@ impl RequestLines {
     ///
     /// The place is [`TextPlace::OperandLine`] when the error is in the text
     /// of an operand itself, also when a calculation inside the request read
-    /// that text as its input. The text of any other operand of such a
-    /// calculation is in no line, so the place stays
+    /// that text as its input. Which text any other operand of such a
+    /// calculation has, the output line does not say, so the place stays
     /// [`TextPlace::Operand`]. A line that names an operand which the request
-    /// does not have gives [`Unreadable::Malformed`], and one whose span does
-    /// not lie in the text of its operand [`Unreadable::SpanOutside`].
+    /// does not have, or a span that runs backwards, gives
+    /// [`Unreadable::Malformed`], and one whose span ends past the text of its
+    /// operand [`Unreadable::SpanOutside`].
     pub fn read_output_line(&self, line: &[u8], versions: Versions) -> DisplayItem {
         let mut item = read_output_line(line, versions, &self.input);
         if let Content::ErrorAt {
             location, place, ..
         } = &mut item.content
             && let TextPlace::Operand(span) = place
-            && location.frames.iter().all(|frame| frame.operand == 0)
         {
             let operand = usize::try_from(location.operand).unwrap_or(usize::MAX);
-            match self.map_span(operand, span.take()) {
-                Ok(found) => *place = TextPlace::OperandLine(found),
-                Err(OutsideRequest::Span(SpanOutside { span, len })) => {
-                    item.content = Content::Unreadable(Unreadable::SpanOutside { span, len });
+            match self.line(operand) {
+                None => item.content = Content::Unreadable(Unreadable::Malformed),
+                Some(line) if location.frames.iter().all(|frame| frame.operand == 0) => {
+                    match map_span(line, span.take()) {
+                        Ok(found) => *place = TextPlace::OperandLine(found),
+                        Err(SpanOutside { span, len }) => {
+                            item.content =
+                                Content::Unreadable(Unreadable::SpanOutside { span, len });
+                        }
+                    }
                 }
-                Err(OutsideRequest::Operand { .. }) => {
-                    item.content = Content::Unreadable(Unreadable::Malformed);
-                }
+                Some(_) => {}
             }
         }
         item
