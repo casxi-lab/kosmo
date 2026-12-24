@@ -25,7 +25,8 @@ impl PresentationTree {
     /// `or` and `not` as ∧, ∨ and ¬. Every other operation keeps its sign,
     /// and every other function its name and its brackets. Nothing is
     /// computed or put in another order. The terms of a sum stand in one
-    /// row, and so do the factors of a product.
+    /// row, and so do the factors of a product. The origin of the root is the
+    /// whole line.
     ///
     /// The line is one [`NodeKind::Text`] of all its characters when it is
     /// not complete, and when its tree would have more than [`MAX_NODES`]
@@ -66,17 +67,20 @@ impl PresentationTree {
     /// The characters of `items` as one [`NodeKind::Text`], without a look
     /// at what they mean.
     pub fn of_text(items: &Items<'_>) -> PresentationTree {
-        let all = 0..items.items.len();
-        let kind = NodeKind::Text(characters(items, all.clone()));
-        let origin = Origin::Fragment(Fragment::between(items.block, all.start, all.end));
+        let kind = NodeKind::Text(characters(items, 0..items.items.len()));
         // A node without children is never too deep.
         PresentationTree::new(Node(Arc::new(Parts {
             kind,
-            origin,
+            origin: line_of(items),
             count: 1,
             levels: 1,
         })))
     }
+}
+
+/// All of `items`, which the root of their tree shows.
+fn line_of(items: &Items<'_>) -> Origin {
+    Origin::Fragment(Fragment::between(items.block, 0, items.items.len()))
 }
 
 /// The characters of the items in `range`.
@@ -195,7 +199,13 @@ impl<'a> Transform<'a> {
             }
         }
         let whole = drawn.pop()?;
-        self.one_node(whole)
+        let root = self.one_node(whole)?;
+        // The root also has the spaces before and after the formula.
+        let line = line_of(self.items);
+        if root.origin() == line {
+            return Some(root);
+        }
+        self.node(NodeKind::Row(vec![root]), line)
     }
 
     /// `operation`, made of its operands.
