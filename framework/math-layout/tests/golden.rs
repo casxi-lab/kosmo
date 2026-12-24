@@ -1,15 +1,30 @@
 //! The boxes of each formula match their golden byte for byte. The ignored
-//! tests write the goldens; `cargo xtask golden` runs them.
+//! tests write the goldens; `cargo xtask golden` runs them. The last test
+//! compares the table of rules in `docs/architecture.md` with the unit tests,
+//! which are named after the rules and may not read files themselves.
 
 mod support;
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 use kosmo_math_model::Origin;
 use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
 use support::Checked;
 use support::formulas::FORMULAS;
 use support::golden::{self, matches_golden};
+
+/// The rules that no unit test is named after yet: two about brackets and
+/// roots, which the engine does not set, two about signs and accents that no
+/// formula has, and one about long lines, which it does not break.
+const UNTESTED: [&str; 5] = [
+    "delimiter_size",
+    "large_operator_axis",
+    "radical_excess",
+    "accent_placement",
+    "line_breaking",
+];
 
 #[test]
 fn a_sum_and_a_difference_matches_its_golden() -> Checked {
@@ -178,4 +193,26 @@ fn a_golden_one_unit_off_its_layout_fails() -> Checked {
         Err("longer: line 5 is the end laid out and \"rule\\n\" in the golden".to_string())
     );
     Ok(())
+}
+
+#[test]
+fn each_rule_of_the_page_has_a_unit_test_with_its_name() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/architecture.md");
+    let page = fs::read_to_string(page).unwrap();
+    let table = page
+        .split_once("| Rule | What kosmo does |\n| --- | --- |\n")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .map(|(table, _)| table)
+        .unwrap();
+    let rules: Vec<&str> = table
+        .lines()
+        .filter_map(|line| line.split('`').nth(1))
+        .collect();
+    assert_eq!(rules.len(), 14);
+    let tests = include_str!("../src/tests/rules.rs");
+    let untested: Vec<&str> = rules
+        .into_iter()
+        .filter(|rule| !tests.contains(&format!("#[test]\nfn {rule}() {{")))
+        .collect();
+    assert_eq!(untested, UNTESTED);
 }
