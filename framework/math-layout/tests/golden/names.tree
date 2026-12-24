@@ -1,0 +1,15 @@
+math-boxes 1
+size 4002 1024 baseline 768
+0 parent - kind Row origin items 0 0 7 level 0 display at 0 768 width 4002 ink 717 0
+1 parent 0 kind Row origin items 0 0 4 level 0 display at 0 768 width 1796 ink 512 0
+2 parent 1 kind Identifier origin items 0 0 2 level 0 display at 0 768 width 594 ink 492 0
+3 parent 1 kind Operator origin items 0 2 3 level 0 display at 785 768 width 287 ink 307 -205
+4 parent 1 kind Identifier origin items 0 3 4 level 0 display at 1243 768 width 553 ink 512 0
+5 parent 0 kind Operator origin items 0 4 5 level 0 display at 2055 768 width 614 ink 512 0
+6 parent 0 kind Identifier origin items 0 5 7 level 0 display at 2897 768 width 1105 ink 717 0
+glyph 0:252 size 1024 at 0 768 text
+glyph 0:7 size 1024 at 785 768 text
+glyph 0:217 size 1024 at 1243 768 text
+glyph 0:4 size 1024 at 2055 768 text
+glyph 0:123 size 1024 at 2897 768 text
+glyph 0:51 size 1024 at 3429 768 text

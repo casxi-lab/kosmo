@@ -384,7 +384,7 @@ preserving full v1 client compatibility:
   premultiplied Source-Over blending, transparent private-copy initialization,
   Popup/Dialog/Shell/Overlay stacking, and a shell overlay placed directly below
   the 24 px reserved trusted strip with zero intrusion in
-  `display/server/tests/golden/` (9 server goldens total, 132 repo-wide).
+  `display/server/tests/golden/` (9 server goldens total, 152 repo-wide).
   Hard-disconnecting the shell
   reclaims its singleton slot, shell views, and private copies while keeping
   surviving application sessions open, views re-placed across the full
