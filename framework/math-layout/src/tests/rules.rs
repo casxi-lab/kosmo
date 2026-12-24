@@ -418,6 +418,14 @@ fn radical_excess() {
         glyphs(&lay_out(root(number("2")), sizes, &mut font).unwrap())[0].0
     };
     assert_eq!([1000, 1024].map(first), [31, 340]);
+    // A gap below nothing counts as it is, alone and with the line: 700 - 160
+    // are needed, of the 360 more 180 go up, and the top is at 720.
+    let mut font = Font {
+        changed: Some((gap, -200)),
+        ..Font::default()
+    };
+    let boxes = set_in(root(number("2")), &mut font);
+    assert_eq!(rules_of(&boxes)[0][1], 764);
     // The gap and the line are converted together, and half of an odd number
     // is rounded down.
     let line = |size: i32| {
