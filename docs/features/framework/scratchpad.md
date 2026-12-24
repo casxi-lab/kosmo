@@ -261,8 +261,8 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   its entry.
 - **Tried in vain.** `want` queues nothing for a column for which an
   approximation has ended without a value, or that the user has asked to cancel.
-  One that ended because it was cancelled for another reason does not count, and
-  the user can still `ask`.
+  One that ended because it was cancelled for another reason does not count, but
+  one that had ended before its cancellation does. The user can still `ask`.
 - **A full job layer.** One that was refused with `Full` goes back to its place
   in the queue, and nothing is given before the next terminal state. When no job
   runs that could give one, or the job layer has no identities left, the queue

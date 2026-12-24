@@ -825,8 +825,10 @@ impl Scratchpad {
         let versions = terminal.versions();
         let outcome = Outcome::read(terminal, running.operation, &running.lines, versions);
         let Wanted { group, column, .. } = running.wanted;
-        let asked = running.cancel;
-        if asked.is_none() && outcome.state() == TerminalState::Cancelled {
+        let cancelled = outcome.state() == TerminalState::Cancelled;
+        // A cancellation that came after the end changed nothing.
+        let asked = running.cancel.filter(|_| cancelled);
+        if asked.is_none() && cancelled {
             self.back.empty();
         }
         let entry =
@@ -839,14 +841,11 @@ impl Scratchpad {
                 self.back.satisfy(&running.wanted);
             }
             Some(entry) => {
-                // One that ended by itself before its cancellation was tried
-                // all the same.
-                let ended = outcome.state() != TerminalState::Cancelled;
                 if asked != Some(Cause::Gone) {
                     entry.note_no_value(column, NoValue::of(&outcome));
-                    if asked.is_none() || ended {
-                        entry.note_in_vain(column);
-                    }
+                }
+                if asked.is_none() {
+                    entry.note_in_vain(column);
                 }
             }
         }
