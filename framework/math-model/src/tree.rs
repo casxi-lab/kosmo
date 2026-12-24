@@ -560,10 +560,10 @@ impl OperationTree {
         (template || self.is_primary(root)) && self.stands_alone(root, &self.strays())
     }
 
-    /// The operand that the block ends with: a number, a name, a pair of
-    /// brackets, a call or a template, together with its exponent. A bracket
-    /// that is not closed is no part of it, and neither is a minus sign.
-    /// `None` when an operand is missing at the end.
+    /// The operand that a block without an open bracket ends with: a number, a
+    /// name, a pair of brackets, a call or a template, together with its
+    /// exponent but without a minus sign before it. `None` when an operand is
+    /// missing at the end.
     pub(crate) fn last_operand(&self) -> Option<OpId> {
         let mut node = self.root();
         let mut raised = None;
@@ -572,10 +572,8 @@ impl OperationTree {
             if matches!(kind, OpKind::Template(_)) || self.is_primary(node) {
                 return raised.or(Some(node));
             }
-            match kind {
-                OpKind::Binary(BinaryOp::Power) => raised = raised.or(Some(node)),
-                OpKind::Call | OpKind::Group => raised = None,
-                _ => {}
+            if kind == OpKind::Binary(BinaryOp::Power) {
+                raised = raised.or(Some(node));
             }
             node = *self.children(node).last()?;
         }
