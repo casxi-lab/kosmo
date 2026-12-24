@@ -458,7 +458,8 @@ are in `xtask/src/layout/tests.rs`.
     `a_value_nested_deeper_than_a_line_is_not_reusable`;
     `read_back::tests::text_longer_than_one_insertion_is_not_reusable`,
     `read_back::tests::text_that_the_editing_structure_rejects_is_not_reusable`,
-    `read_back::tests::text_that_is_not_a_complete_line_is_not_reusable`.
+    `read_back::tests::text_that_is_not_a_complete_line_is_not_reusable`,
+    `read_back::tests::the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only`.
 11. No crate other than `kosmo-math-kalyx`, and not `xtask`, declares kalyx.
     Tests: `xtask/src/layout/tests.rs`:
     `rejects_kalyx_in_the_dev_dependencies_of_the_math_model`,

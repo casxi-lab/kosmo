@@ -95,3 +95,24 @@ fn text_that_is_not_a_complete_line_is_not_reusable() {
         )
     );
 }
+
+#[test]
+fn the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only() {
+    // Each of these is a complete line of input, where the name of a set is
+    // that of an unknown function, and no value of the kind.
+    for (kind, text) in [
+        (ValueKind::RealSet, "1/2"),
+        (ValueKind::RealSet, "Icc(0)"),
+        (ValueKind::NumberField, "sin(x)"),
+        (ValueKind::NumberField, "Iio(0)"),
+        (ValueKind::FieldElement, "field_element(x, a)"),
+        (ValueKind::FieldElement, "field(-2 + x^2, 1)"),
+    ] {
+        assert!(read_back(text).is_ok(), "{text}");
+        let reason = read_back_as(kind, text).unwrap_err();
+        assert!(
+            matches!(reason, NotReusable::NotComplete(_)),
+            "{text}: {reason}"
+        );
+    }
+}
