@@ -22,16 +22,17 @@ the architecture.
 
 ## Using it
 
-The library has four functions for formula conversion. `convert` takes a
+The library has five functions for formula conversion. `convert` takes a
 snapshot of a line and gives its linear text, or the reason why there is none.
 `convert_from` does the same for a line that is read from another start symbol,
 such as a condition or a binding. `map_span` takes the same snapshot and the
 span of a kalyx error and gives the place in the line that the error is about.
 `read_back` takes the display text of a value and gives a snapshot of a
-separate line, or the reason why the value cannot be reused. `RequestLines`
-converts the lines of a request that has [operands](#operands-of-a-request)
-beside its input and maps the errors in them. The crate documentation has an
-example, which `cargo test` runs.
+separate line, or the reason why the value cannot be reused, and
+`read_back_as` does so for a value of any kind, from the start symbol of that
+kind. `RequestLines` converts the lines of a request that has
+[operands](#operands-of-a-request) beside its input and maps the errors in
+them. The crate documentation has an example, which `cargo test` runs.
 Run the library's tests from the repository root with:
 
 ```sh
