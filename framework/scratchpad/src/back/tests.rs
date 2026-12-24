@@ -572,7 +572,7 @@ fn clearing_the_history_withdraws_every_back_computation() -> Checked {
     assert_eq!(bench.pad.clear_history(), 2);
     assert_eq!(bench.cancels(), [back]);
     assert_eq!(bench.pad.cancel_target(), None);
-    // A value that came before the cancellation goes into the deleted entry.
+    // Its end reaches the deleted entry and leaves nothing there.
     let delivery = bench.ended(back)?;
     assert_eq!(delivery.entry, Some(newer));
     assert!(bench.hand()?.is_none());
