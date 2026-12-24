@@ -12,6 +12,7 @@ menu "Calculator" profile=Device
     action calc.OpFactor "Factor in x" enabled=true checked=false shortcut=none
     action calc.OpExpand "Expand in x" enabled=true checked=false shortcut=none
     action calc.OpFexpr "Show Condition" enabled=true checked=false shortcut=none
+    action calc.OpIneq "Solve Inequality in x" enabled=true checked=false shortcut=none
   separator
   action kosmo.ScrollUp "Scroll Up" enabled=true checked=none shortcut=Up
   action kosmo.ScrollDown "Scroll Down" enabled=true checked=none shortcut=Down

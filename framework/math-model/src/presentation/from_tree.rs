@@ -35,6 +35,10 @@ impl PresentationTree {
     /// with a template in it is not a line of text and is shown like this
     /// too, each template as U+FFFD.
     ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::of_line` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    ///
     /// ```
     /// use kosmo_math_model::presentation::{NodeKind, PresentationTree};
     /// use kosmo_math_model::{EditBuffer, Start};
@@ -55,6 +59,8 @@ impl PresentationTree {
     /// # Ok::<(), kosmo_math_model::Rejected>(())
     /// ```
     pub fn of_line(items: &Items<'_>, start: Start) -> PresentationTree {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::of_line");
         read(items, start, false)
     }
 

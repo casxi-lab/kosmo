@@ -1,0 +1,22 @@
+# Functions with the conditions that kalyx finds, in the calculator: a quotient,
+# which has none because its value keeps the denominator, a function by cases
+# with one, and a sum with three.
+submits fexpr x^2/(x+1)
+type x^2/(x+1)
+key ctrl+m
+key down 5
+key right
+key down 5
+key enter
+key enter
+checkpoint quotient
+submits fexpr piecewise(x > 0, x, -x)
+key backspace 9
+type piecewise(x > 0, x, -x)
+key enter
+checkpoint cases
+submits fexpr log(x)+log(y)+log(z)
+key backspace 23
+type log(x)+log(y)+log(z)
+key enter
+checkpoint logarithms

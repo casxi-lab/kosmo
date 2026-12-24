@@ -779,7 +779,8 @@ of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
 way on a surface of 160 by 24 pixels, and the drawings, named
 `result-<case>`, of scenes of the result view over a current value, a
-current error and a stale value, on a surface of 440 by 24 pixels, and the
+current error and a stale value, on a surface of 440 by 48 pixels for the
+values and of 440 by 24 for the error, and the
 drawings, named `math-<case>`, of twelve formulas in the read-only formula
 control, in both contrasts and at the four font sizes. Those of
 `kosmo-math-layout` hold the boxes of its formulas, each set at 16 pixels with
@@ -1772,7 +1773,10 @@ build turns them on. kosmo uses no coverage tools, neither
   - pure-core crates, so far those of layers D0 and D1 of `display/`, have
     no probes, since a pure-core crate depends only on pure-core crates; a
     probe in the crate that calls a pure-core entry, named after that
-    entry, counts it;
+    entry, counts it. The layout engine `kosmo-math-layout` in
+    layer F0, whose `same-layer` lists only `kosmo-math-model`, has no
+    probes either, and its entry `layout` counts in the same way where
+    `kosmo-math-controls` calls it;
   - in `desktop/`, `kosmo-shell` in layer S0 records probes at its public
     entries plus its internal output-command dispatch entry through
     `kosmo-sdk`'s `call-probes` re-export of
@@ -1789,7 +1793,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  99 probes are these, each named after its crate and entry:
+  102 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1828,12 +1832,14 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
   | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering the first line of a display item, with the value, the state or the error |
   | `kosmo-math-model::parts` | `DisplayItem::parts`, making a block with its presentation tree for each part of a result |
+  | `kosmo-math-model::of_line` | `PresentationTree::of_line`, making the presentation tree of a line of text from its start symbol |
   | `kosmo-math-model::draw` | `CharacterGrid::draw`, drawing a presentation tree in rows of characters |
   | `kosmo-math-kalyx::convert` | `convert_from` (also via `convert`), converting a line that is complete from its start symbol into linear text for kalyx |
   | `kosmo-math-kalyx::map_span` | `map_span_from` (also via `map_span` and `RequestLines`), mapping the span of a kalyx error back into the line |
   | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |
   | `kosmo-math-kalyx::read_output_line` | `read_output_line` (also via `RequestLines::read_output_line`), reading an output line of kalyx into a display item |
   | `kosmo-math-kalyx::run` | `<KalyxRunner as JobRunner>::run`, running the requests of a job with kalyx on the worker thread of the host stub |
+  | `kosmo-math-layout::layout` | `layout`, setting a presentation tree in two dimensions (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the one-line formula editing control |
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms and `insert_fragment_at` (via internal `record_edit`, which `reuse_at` reaches too), editing the current line with local undo |
@@ -1855,6 +1861,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-render::finish` | `ListBuilder::finish`, which ends a display list |
   | `kosmo-render::render` | `Rasterizer::render` of `VelloRasterizer`, which rasterizes a display list |
   | `kosmo-text::prepare` | `FontSet::prepare`, which fills the glyph cache for a display list |
+  | `kosmo-text::math` | `FontSet::math`, giving the math font of the font set with its fallback |
   | `kosmo-testkit::find` | `query::find`, the query of an accessibility tree by role and name |
   | `kosmo-testkit::run` | `Script::run`, the entry of the script runner |
   | `kosmo-client::call` | `HostClientTransport::call`, the client-side Unix-socket RPC call |

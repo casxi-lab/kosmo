@@ -13,6 +13,7 @@ checkpoint palette_down_1
 key down
 checkpoint palette_down_2
 key down
+key down
 checkpoint palette_selected_undo
 key enter
 type calc-1 +5

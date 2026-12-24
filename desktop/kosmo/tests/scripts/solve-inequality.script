@@ -1,0 +1,22 @@
+# Solving an inequality in the calculator, whose submenu scrolls to its last
+# operation. Without a comparison the line is not complete: Execute moves the
+# cursor to where it is missing and submits nothing.
+type x^2
+key ctrl+m
+key down 5
+key right
+key down 6
+checkpoint choose
+key enter
+key left 3
+submitted 0
+checkpoint incomplete
+key enter
+submitted 0
+checkpoint execute
+submits ineq x (x-1)*(x-2) > 0
+key backspace 3
+type (x-1)*(x-2) > 0
+key enter
+submitted 1
+checkpoint solved

@@ -26,10 +26,10 @@ pub const MAX_SHOWN_ENTRIES: usize = 8;
 ///
 /// The bound is 896 bytes so that the largest frame fits one display
 /// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
-/// that the escape writes with the most glyphs for a byte, the result view
-/// at its bound and a full input line with its holes draw about 62,700 of
-/// the 65,536 items of a display list, as the unit test
-/// `the_largest_frame_fits_one_display_list` checks.
+/// that the escape writes with the most glyphs for a byte, a full input line
+/// with its holes, and the result view at the bounds of a result in two
+/// dimensions draw about 64,700 of the 65,536 items of a display list, as the
+/// unit test `the_largest_frame_fits_one_display_list` checks.
 pub const MAX_ENTRY_BYTES: usize = 896;
 
 /// The entries that the history list shows, newest first, each with the

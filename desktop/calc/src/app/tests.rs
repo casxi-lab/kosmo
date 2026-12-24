@@ -3,10 +3,11 @@ use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, MAX_LIVE_JOBS, OutcomeKind, RequestReport,
     SerializeFailure, StopReason,
 };
+use kosmo_sdk::kosmo_math_controls::MAX_MATH_ITEMS;
 use kosmo_sdk::kosmo_platform::PixelSize;
-use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
+use kosmo_sdk::kosmo_render::{Command as Drawn, MAX_COMMANDS, MAX_ITEMS};
 use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
-use kosmo_sdk::kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
+use kosmo_sdk::kosmo_text::{FontSet, MATH, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
     ModSet, MonoTime, NamedKey,
@@ -113,31 +114,32 @@ fn a_new_calculator_records_an_empty_line_without_a_result() {
 }
 
 /// The job of each operation gets its name and the variable that it reads, and
-/// the record and the history write both.
+/// the record and the history write both. Each has a line that it can read.
 #[test]
 fn each_operation_is_submitted_and_shown_with_its_name_and_its_variable() {
-    let shown = [
-        ("eval", "eval", ""),
-        ("diff x", "diff", "x"),
-        ("roots x", "roots", "x"),
-        ("factor x", "factor", "x"),
-        ("expand x", "expand", "x"),
-        ("fexpr", "fexpr", ""),
+    let shown: [_; Operation::ALL.len()] = [
+        ("eval", "eval", "", "x"),
+        ("diff x", "diff", "x", "x"),
+        ("roots x", "roots", "x", "x"),
+        ("factor x", "factor", "x", "x"),
+        ("expand x", "expand", "x", "x"),
+        ("fexpr", "fexpr", "", "x"),
+        ("ineq x", "ineq", "x", "x>0"),
     ];
     let (mut app, mut jobs) = calculator();
-    for (nth, (operation, (written, name, variable))) in
+    for (nth, (operation, (written, name, variable, line))) in
         Operation::ALL.into_iter().zip(shown).enumerate()
     {
         app.operation = operation;
         assert_eq!(app.record()[0], format!("operation {written}"));
-        let id = submit(&mut app, &mut jobs, "x", value("x"), None);
+        let id = submit(&mut app, &mut jobs, line, value("x"), None);
         let request = jobs.layer().backend().request(nth).unwrap();
         let requests = request.requests();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].operation().name(), name);
         assert_eq!(requests[0].variable(), variable);
         let entry = &app.record()[4];
-        assert_eq!(entry, &format!("entry 1 {id}: {written} x => pending"));
+        assert_eq!(entry, &format!("entry 1 {id}: {written} {line} => pending"));
     }
 }
 
@@ -513,16 +515,17 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
 /// The largest model's frame fits one display list: the history list
 /// shows its most entries, each cut at its bound, the result view its
 /// result at its bound, and the input line holds its most items with a
-/// hole before each and one at its end. Every result is a resource limit
-/// whose parameter name is made of U+07FF, two bytes that are escaped as
-/// seven characters, the most glyphs for a byte that an output line of
-/// kalyx can give, since it holds no ASCII control character. The surface
-/// is the widest within the buffer limits and high enough that every
+/// hole before each and one at its end. Every result in the history is a
+/// resource limit whose parameter name is made of U+07FF, two bytes that are
+/// escaped as seven characters, the most glyphs for a byte that an output
+/// line of kalyx can give, since it holds no ASCII control character. The
+/// result view shows the last one of them as text, and then a condition in
+/// two dimensions that draws nearly the most items that a formula may. The
+/// surface is the widest within the buffer limits and high enough that every
 /// control is visible and drawn; a control draws all of its text, also
 /// beyond the right edge of the surface, where the frame clips it.
 #[test]
 fn the_largest_frame_fits_one_display_list() {
-    let (mut app, mut jobs) = calculator();
     let name: String = std::iter::repeat_n('\u{7ff}', 2_100).collect();
     let rest = format!("ResourceLimit\t-\tParameter({name})\t-\t10\tUsed(11)\t-");
     let limit = (
@@ -531,27 +534,119 @@ fn the_largest_frame_fits_one_display_list() {
         "error",
         rest.as_str(),
     );
-    for _ in 0..MAX_SHOWN_ENTRIES {
-        submit(&mut app, &mut jobs, "x", limit, None);
-        deliver(&mut app, &mut jobs);
-    }
-    app.pad.clear().unwrap();
-    let full = "+".repeat(kosmo_sdk::kosmo_math_model::MAX_ITEMS);
-    app.pad.insert_text(&full).unwrap();
-    let record = app.record();
-    // Each entry is cut and escaped: most of its 896 bytes are U+07FF.
-    for line in &record[4..] {
-        assert!(line.len() > 3 * MAX_ENTRY_BYTES, "{}", line.len());
-    }
-    assert_eq!(record.len(), 4 + MAX_SHOWN_ENTRIES);
-    assert!(record[2].len() > 14_000, "{}", record[2].len());
+    // Each condition is a long number, a sign and a 0. A hundred items are
+    // left for the heads of the lines and for the value.
+    let conditions = 24;
+    let digits = "1".repeat((MAX_MATH_ITEMS - 100) / conditions - 2);
+    let conditions = vec![format!("{digits} != 0"); conditions].join(", ");
+    let formula = format!("function-value\t1\tand({conditions})\t-");
 
-    let (items, commands) = largest_frame(&mut app);
-    assert!(items <= MAX_ITEMS, "{items} items");
-    assert!(commands <= MAX_COMMANDS, "{commands} commands");
-    // Every control was drawn: the glyphs of the texts and the marks of the
-    // holes.
-    assert!(items > 60_000, "{items} items");
+    for (formula, least) in [(None, 60_000), (Some(formula), 64_000)] {
+        let (mut app, mut jobs) = calculator();
+        if let Some(formula) = &formula {
+            submit(&mut app, &mut jobs, "x", answer(formula), None);
+            deliver(&mut app, &mut jobs);
+        }
+        for _ in 0..MAX_SHOWN_ENTRIES {
+            submit(&mut app, &mut jobs, "x", limit, None);
+            if formula.is_some() {
+                // The result comes too late for this line, so only the entry
+                // has it.
+                app.pad.insert_text("x").unwrap();
+            }
+            deliver(&mut app, &mut jobs);
+        }
+        app.pad.clear().unwrap();
+        let full = "+".repeat(kosmo_sdk::kosmo_math_model::MAX_ITEMS);
+        app.pad.insert_text(&full).unwrap();
+        let record = app.record();
+        let results = if formula.is_some() { 2 } else { 1 };
+        assert_eq!(record.len(), 3 + results + MAX_SHOWN_ENTRIES);
+        // Each entry is cut and escaped: most of its 896 bytes are U+07FF.
+        for line in &record[3 + results..] {
+            assert!(line.len() > 3 * MAX_ENTRY_BYTES, "{}", line.len());
+        }
+        if formula.is_some() {
+            assert!(
+                record[2].starts_with("result function-value ("),
+                "{record:?}"
+            );
+        } else {
+            assert!(record[2].len() > 14_000, "{}", record[2].len());
+        }
+
+        let (items, commands) = largest_frame(&mut app);
+        assert!(items <= MAX_ITEMS, "{items} items");
+        assert!(commands <= MAX_COMMANDS, "{commands} commands");
+        // Every control was drawn: the glyphs of the texts, those of the
+        // formula and the marks of the holes.
+        assert!(items > least, "{items} items, not {least}");
+    }
+}
+
+/// The text size and the contrast belong to the drawing alone: the result is
+/// set again from the value that the calculator holds, and no job runs for it.
+#[test]
+fn a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_nothing() {
+    let (mut app, mut jobs) = calculator();
+    submit(&mut app, &mut jobs, "1/3+1/6", value("1/2"), None);
+    deliver(&mut app, &mut jobs);
+    let before = app.record();
+
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
+    let window = PixelSize::new(800, 600).unwrap();
+    let mut runtime = Runtime::new();
+    let mut digits = Vec::new();
+    // Four steps go through all sizes and back to the first one.
+    let steps = [
+        CYCLE_FONT_TIER,
+        CYCLE_FONT_TIER,
+        CYCLE_FONT_TIER,
+        CYCLE_FONT_TIER,
+        TOGGLE_HIGH_CONTRAST,
+    ];
+    for step in std::iter::once(None).chain(steps.map(Some)) {
+        if let Some(id) = step {
+            let command = Command { id, text: None };
+            let effects = runtime.dispatch_command(&mut app, &command, MonoTime::ZERO);
+            execute(&mut jobs, effects.unwrap());
+        }
+        let mut round = runtime.round(&mut app, Input::new(MonoTime::ZERO));
+        execute(&mut jobs, round.take_effects());
+        let tokens = Tokens::for_appearance(app.appearance());
+        let layout = LayoutInput::new(&mut fonts, 0, tokens).surface(SurfaceId::new(1), window);
+        let output = round.finish_with(&app, layout);
+        let [(_, list, _)] = &output.frames[..] else {
+            panic!("{step:?}: {} frames", output.frames.len());
+        };
+        // Only a formula is drawn in the math font, here the 1 and the 2 of the
+        // fraction. As a line of text the result would have no such glyphs.
+        let runs: Vec<_> = list
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                Drawn::Glyphs {
+                    font,
+                    size,
+                    color,
+                    glyphs,
+                } if *font == MATH => Some((*size, *color, glyphs.len())),
+                _ => None,
+            })
+            .collect();
+        let [(size, color, 2)] = runs[..] else {
+            panic!("{step:?}: {runs:?}");
+        };
+        digits.push((size, color));
+    }
+    let larger = |pair: &[(Fx, _)]| pair[0].0 < pair[1].0;
+    assert!(digits[..4].windows(2).all(larger), "{digits:?}");
+    assert_eq!(digits[4], digits[0]);
+    assert_ne!(digits[5].1, digits[4].1);
+
+    // The one job is that of the line, and its result is still the current one.
+    assert_eq!(jobs.layer().backend().received(), 1);
+    assert_eq!(app.record(), before);
 }
 
 #[test]
@@ -995,7 +1090,7 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
 
 /// At the standard font tier 51 pixels are above the first option and 4 below
 /// the last, an option and the gap after it take 26, and a reason 15. On a new
-/// calculator the options 0, 8, 10, 11 and 13 have a reason.
+/// calculator the options 0, 9, 11, 12 and 14 have a reason.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
@@ -1011,8 +1106,8 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (8, 105), (13, 235)]),
-        (with_reasons, [(0, 0), (3, 0), (4, 16), (8, 135), (13, 310)]),
+        (without, [(0, 0), (3, 0), (4, 1), (9, 131), (14, 261)]),
+        (with_reasons, [(0, 0), (3, 0), (4, 16), (9, 161), (14, 336)]),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);
         for (option, px) in offsets {
@@ -1202,10 +1297,78 @@ fn cancel_goes_to_an_older_submission_that_still_runs() {
 fn every_operation_submits_as_many_jobs_as_it_needs_places() {
     for operation in Operation::ALL {
         let (mut calc, _jobs) = calculator();
-        calc.pad.insert_text("x").unwrap();
+        let line = match operation.start() {
+            Start::Condition => "x>0",
+            _ => "x",
+        };
+        calc.pad.insert_text(line).unwrap();
         calc.operation = operation;
         assert!(calc.submission().is_some(), "{operation:?}");
         assert_eq!(calc.unanswered(), JOBS, "{operation:?}");
+    }
+}
+
+/// Solving an inequality reads the line as a condition, so an expression alone
+/// misses its comparison there, and a comparison is wrong everywhere else.
+#[test]
+fn a_line_is_complete_or_not_as_the_chosen_operation_reads_it() {
+    let incomplete = Some("The line is incomplete or invalid");
+    let mut calc = Driven::new();
+    calc.app.operation = Operation::IneqX;
+    calc.app.pad.clear().unwrap();
+    calc.app.pad.insert_text("x^2").unwrap();
+    calc.app.pad.move_left();
+    assert_eq!(calc.reason(EVALUATE_SELECTION).as_deref(), incomplete);
+    // The key goes to the place of the comparison and submits nothing.
+    calc.submit(1);
+    let shown = ["operation ineq x", "input x^2\u{25a1} cursor 3"];
+    assert_eq!(calc.app.record()[..2], shown);
+    assert_eq!(calc.jobs.layer().backend().received(), 0);
+
+    calc.app.pad.insert_text(">2").unwrap();
+    assert_eq!(calc.reason(EVALUATE_SELECTION), None);
+    calc.submit(1);
+    let backend = calc.jobs.layer().backend();
+    assert_eq!(backend.received(), 1);
+    let request = &backend.request(0).unwrap().requests()[0];
+    assert_eq!(
+        (request.operation().name(), request.input()),
+        ("ineq", "x^2>2")
+    );
+
+    // Evaluating finds the same line wrong. It has no hole, so the cursor stays.
+    calc.app.operation = Operation::Eval;
+    calc.app.pad.move_left();
+    assert_eq!(calc.reason(EVALUATE_SELECTION).as_deref(), incomplete);
+    calc.submit(1);
+    let shown = ["operation eval", "input x^2>2 cursor 4"];
+    assert_eq!(calc.app.record()[..2], shown);
+    assert_eq!(calc.jobs.layer().backend().received(), 1);
+}
+
+/// An inequality can be pasted into the line of the operation that solves it,
+/// and into no other. An expression can be pasted into every line.
+#[test]
+fn a_paste_is_read_as_the_operation_reads_its_line_and_else_as_an_expression() {
+    for (operation, text, pasted, line) in [
+        (Operation::IneqX, "x>0", Ok(true), "x>0"),
+        (Operation::IneqX, "x^2", Ok(true), "x^2\u{25a1}"),
+        (
+            Operation::Eval,
+            "x>0",
+            Err(PasteError::ReadBackFailed),
+            "\u{25a1}",
+        ),
+    ] {
+        let (mut app, _jobs) = calculator();
+        app.operation = operation;
+        let target = ClipboardTarget::Formula;
+        let guard = app.capture_clipboard_guard(target).unwrap();
+        let kind = MIME_KOSMO_MATH_V1;
+        let data = ClipboardData::new(kind.to_owned(), text.as_bytes().to_vec());
+        let answer = app.apply_clipboard_paste(target, guard, kind, Ok(Some(data)), MonoTime::ZERO);
+        assert_eq!(answer, pasted, "{operation:?}: {text}");
+        assert_eq!(app.input().value(), line, "{operation:?}: {text}");
     }
 }
 

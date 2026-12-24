@@ -907,7 +907,8 @@ layer and a crate of layers F1 to F3 through one on layer F0, so
 `kosmo-math-model`, `kosmo-jobs`, `kosmo-render`, `kosmo-text` and
 `kosmo-client` list `kosmo-testkit` in their `same-layer` of `layout.toml`;
 `kosmo-platform` and the facade have no probes, and the entries of pure-core
-crates count through probes in the crates that call them. The section with
+crates and of the layout engine for formulas count through probes in the crates
+that call them. The section with
 the table states these rules in full, with the checks of the layout step that
 keep probes out of ordinary builds and the probe pass of `cargo xtask check`
 with its time in CI.

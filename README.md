@@ -104,15 +104,17 @@ terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
 reads expressions and a few commands from standard input and writes exact
 results, such as `2*x` for the derivative of `x^2`, to standard output, with
 fractions, powers and roots in two dimensions above their line. The calculator
-and the terminal both find roots, factor, expand and differentiate; the terminal
-also simplifies, replaces names by values, evaluates a quotient of polynomials
-at a number, narrows the intervals of roots, solves inequalities and answers
-whether an expression is real, positive or nonzero.
+shows its results in two dimensions too, typeset with a math font. The
+calculator and the terminal both find roots, factor, expand, differentiate and
+solve inequalities; the terminal also simplifies, replaces names by values,
+evaluates a quotient of polynomials at a number, narrows the intervals of roots
+and answers whether an expression is real, positive or nonzero.
 Of the features above, the parts that it builds on work, as libraries: the
 editing structure of one-line formula input with local undo/redo, its
 conversion into the text that kalyx reads, the job layer that runs that text
-with kalyx, the display model that shows its exact results as lines of text,
-each value with the condition under which it holds, and the Scratchpad's
+with kalyx, the display model that gives its exact results as lines of text and
+as formulas, each value with the condition under which it holds, and the
+Scratchpad's
 history of submissions, with reuse of inputs and results and undo of edits and
 deletions. The repository holds documentation, the kosmo logo, a commit hook,
 the repository checks, the layout table `layout.toml` and three product
@@ -189,7 +191,7 @@ snapshot capture and restore for local undo/redo, the [editing of fractions and
 superscripts](docs/features/math/two-dimensional-editing.md) in two dimensions,
 which no program offers yet, and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
-characters and will be typeset, `kosmo-math-layout`, which places the glyphs and
+characters and typeset, `kosmo-math-layout`, which places the glyphs and
 lines of [formulas](docs/features/math/typesetting.md) with fractions, roots,
 scripts and tables, `kosmo-jobs`, which runs
 computations as [versioned jobs](docs/features/framework/job-layer.md),
@@ -238,8 +240,9 @@ group boxes, progress indicators, menus, submenus, menu rows, modal
 application and system dialogs, single-line `TextInput`, and `CommandPalette`
 with `PaletteList` and `PaletteOption`, verified with 40 goldens and 8 call
 probes), `kosmo-math-controls`, the math controls (the formula editing control,
-the result view and a read-only control that draws a formula in two dimensions,
-which no program uses yet), the headless backend `kosmo-backend-headless`, which
+the result view, which sets values in two dimensions, and a read-only control
+for one formula, which no program uses yet), the headless backend
+`kosmo-backend-headless`, which
 implements all ten traits of the platform interface without threads or a
 display, the
 [display server backend](docs/features/framework/display-backend.md)

@@ -184,6 +184,9 @@ pub enum Shows {
     Formula,
     /// The result view alone.
     Result,
+    /// The result view alone in a row, which gives it as much width as it
+    /// takes.
+    ResultInRow,
     /// A column of the focused formula editing control and the result view
     /// below it.
     Both,
@@ -316,6 +319,9 @@ impl App for Calc {
         match self.shows {
             Shows::Formula => formula().region(),
             Shows::Result => result().region(),
+            Shows::ResultInRow => View::new(Key::new(0), Part::Stack(Stack::row()))
+                .child(result())
+                .region(),
             Shows::Both => View::new(Key::new(0), Part::Stack(Stack::column()))
                 .child(formula())
                 .child(result())
@@ -483,12 +489,12 @@ impl Ran {
     }
 
     /// The result view: the root of the tree, or the last child of the
-    /// root when the view shows both controls.
+    /// root when the view shows both controls or a row.
     pub fn result(&self) -> Checked<WidgetId> {
         let tree = self.runtime.tree();
         let root = tree.root().ok_or("the tree has no root")?;
         match self.app.shows {
-            Shows::Both => tree
+            Shows::Both | Shows::ResultInRow => tree
                 .children(root)
                 .last()
                 .copied()

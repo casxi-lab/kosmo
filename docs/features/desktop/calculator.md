@@ -7,7 +7,8 @@ grid.
 You type a line, undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
 `Ctrl+Shift+Z`), choose the [operation](#operations), submit it as a job and
 cancel what still runs; the result view takes only a result that is
-current for the line when it arrives, and the history list shows the newest
+current for the line when it arrives, and shows it [in two
+dimensions](#results), and the history list shows the newest
 submissions with their outcomes. The calculator holds the line, its versions
 and the history in a [Scratchpad](../framework/scratchpad.md) and runs its
 jobs on the [job layer](../framework/job-layer.md).
@@ -200,7 +201,7 @@ map](../framework/runtime.md#commands-and-key-bindings):
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
 | `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, focused history row, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
-| `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula (via `read_back`) or `CommandPalette` query `TextInput` |
+| `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as the operation reads the text](#operations), or into the `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Moves focus between the input line and Scratchpad history rows once history entries exist so a focused history row can be copied via `COPY` |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
@@ -231,7 +232,8 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   alone; the port hands in a whole group, all or none, and answers with one
   identity. A line that
   is empty, incomplete or invalid is not submitted; the input line shows its
-  holes. In an incomplete line Execute moves the cursor to the first of them;
+  holes. [What is missing](#operations) depends on the operation. In an
+  incomplete line Execute moves the cursor to the first hole;
   an invalid line stays as it is, because no hole is what is wrong with it.
   Each accepted submission adds an entry to the history and commits
   (clears) the input line's local undo/redo stack while leaving history
@@ -249,7 +251,7 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
 
 ## Operations
 
-The calculator submits the line with one of six operations. The `Operation`
+The calculator submits the line with one of seven operations. The `Operation`
 submenu of the [context menu](#context-menu-submenu-and-modal-dialog) and the
 command palette choose any of them and mark the chosen one. `Ctrl+D` switches
 from the first to the second, and from any other back to the first:
@@ -262,12 +264,34 @@ from the first to the second, and from any other back to the first:
 | `Factor in x` | `factor x` | Factors a polynomial in `x` into irreducible factors | `x^2-1`: `(-1 + x)*(1 + x)` |
 | `Expand in x` | `expand x` | Expands a polynomial in `x` | `(x+1)^2`: `1 + 2*x + x^2` |
 | `Show Condition` | `fexpr` | Reads the line as a function, and shows the condition under which the result equals it, if there is one | `log(x)`: `log(x)`, with the condition `x != 0` |
+| `Solve Inequality in x` | `ineq x` | Solves a comparison, or several joined with `and`, `or` and `not`, for `x` in the real numbers | `(x-1)*(x-2) > 0`: `completeness=complete; solutions=union(Iio(1), Ioi(2)); domain=reals()` |
 
 The variable is always `x`. An irrational root is written as
-`root(p, (a, b))`, the only root of the polynomial `p` between `a` and `b`. A
-line that the operation does not take gives an error, such as `NotPolynomial`,
-and `Find Roots in x` of `0`, for which every number is a root, gives
-`OutsideDomain`.
+`root(p, (a, b))`, the only root of the polynomial `p` between `a` and `b`, and
+a rational one can be written in this way too: the roots 1/3 and 2/3 of
+`9*x^2-9*x+2` are. A line that the operation does not take gives an error, such
+as `NotPolynomial`, and `Find Roots in x` of `0`, for which every number is a
+root, gives `OutsideDomain`.
+
+[Answers to `:ask`, `:refine` and
+`:ineq`](line-mode-terminal.md#answers-to-ask-refine-and-ineq) says how to read
+the solution of an inequality. Only with `completeness=complete` does
+`solutions=union()` say that there is no solution. Otherwise there can be more
+than those that are given, and `residual` is the part that is not solved.
+
+`Solve Inequality in x` reads the line as [a
+condition](../math/one-line-editing.md#what-can-stand-where), and the other
+operations read it as an expression:
+
+- With this operation, `x^2` misses a comparison: the input line shows a hole
+  behind it, and Execute moves the cursor there and submits nothing. `x^2 > 1`
+  is complete here and is no line for the others. Choosing an operation changes
+  what the line misses, and not the line.
+- An entry of the history, and what is copied from it or from the line, is
+  written as its operation reads it, so that the text gives the same line
+  again. A text is pasted as the chosen operation reads it, or else as an
+  expression; one that is neither, such as a comparison while the operation is
+  `Evaluate`, is refused.
 
 ## Results
 
@@ -281,10 +305,27 @@ cancelled one, goes only into its entry. When the entry was
 [deleted](../framework/scratchpad.md#deleting-and-bringing-back) in the
 meantime, both go on as before: the entry has its result when it comes back.
 Neither a result nor its delivery changes the line, its cursor or its versions.
-The result view shows a result as the display model writes it, with its source
-and settings versions, and marks the result that it shows `, stale` once the
-line or the settings change after it, as [the result
+The result view shows a result behind its kind and its source and settings
+versions, and marks the result that it shows `, stale` once the line or the
+settings change after it, as [the result
 view](../framework/controls.md#the-result-view) describes.
+
+A value is shown in two dimensions: `1/2+1/3` gives a fraction, `sqrt(2)` a
+root with its line, a piecewise value a brace with its cases, and several
+conditions stand below each other. It is drawn as kalyx writes it, so a quotient
+with a variable below the line is a product with a negative power: `x^2/(x+1)`
+gives `x^2*(1 + x)^(-1)`, with a raised 2 and a raised -1. A result is shown as
+text, broken into lines where the window ends, in these cases:
+
+- an error or a state, and a value that is no expression, such as a list of
+  roots or the solution of an inequality;
+- a formula that is wider than the window, or nested deeper than 64 levels;
+- a result with more than 4,096 parts, or that would take [too much of a
+  frame](#the-history-list).
+
+The text that a screen reader gets, that a copy takes and that the [view model
+record](#the-view-model-record) has is the same in both forms. The history shows
+its entries as text.
 
 A value that holds only under a condition shows it on a line of its own, as
 [what a result shows](../math/formula-conversion.md#what-a-result-shows)
@@ -318,7 +359,8 @@ job <n>: <operation> <input> => <outcome>
 
 with `<n>` the number of the group, which is that of its first job,
 `<operation>` as the [table of operations](#operations) writes it,
-`<input>` the submitted line and `<outcome>` written as the history of the
+`<input>` the submitted line [as its operation reads it](#operations) and
+`<outcome>` written as the history of the
 line-mode terminal writes it, for the entry's own versions: the first line
 of its result, such as `value (source 3, settings 0): 2*x`, with the lines
 of a condition and of assumptions below it; for a job that ended without
@@ -340,12 +382,14 @@ escapes its result:
   or a character that changes the direction of text never reaches the list
   item.
 
-The two bounds keep the largest frame within one display list, which holds
-at most 65,536 items: eight entries at their bound, made of the characters
-whose escapes give the most glyphs for a byte, the result view at its
-bound of 4,096 bytes and a full input line with its holes draw about
-62,700 items. Without the bounds, enough long entries would pass the limits
-of a display list, and the drawing pass would refuse the frame.
+The two bounds and those of the result view keep the largest frame within one
+display list, which holds at most 65,536 items and 16,384 commands. Eight
+entries at their bound, made of the characters whose escapes give the most
+glyphs for a byte, and a full input line with its holes draw about 48,300 items.
+A result in two dimensions adds at most [16,384 items and 4,096
+commands](../framework/controls.md#the-result-view), which makes about 64,700,
+and one that is text, with at most 4,096 bytes, about 14,400 items. Without the
+bounds, the drawing pass would refuse the frame of enough long entries.
 
 ## Scrollable history grid
 
@@ -368,7 +412,7 @@ grid interactively from the keyboard.
 active-keymap shortcut state from the model as a single source of truth. The
 interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
 `Cancel`, `Undo`, `Redo`, `Clear Line` (enabled with non-empty input), the
-1-level `Operation` submenu with the six [operations](#operations), `Scroll Up`,
+1-level `Operation` submenu with the seven [operations](#operations), `Scroll Up`,
 and `Scroll Down`, the same while a job runs. The production auxiliary surface driver
 (`CalcAuxSurfaces`, `preferred_popup_size`, and `step_aux_surfaces` in
 `desktop/calc/src/run.rs`, wired into `step_animated_round`, `run_animated`,
@@ -469,7 +513,7 @@ from its own state alone, without the platform, the backend or a time:
 - `input <value> cursor <index>`: the value of the input line, with `□`,
   U+25A1, for each hole, and the index of the cursor;
 - `result -` for an empty result view, or `result <text>` for each line of
-  the text that it shows;
+  its text, which is the same when it is drawn in two dimensions;
 - `history <count>` with the number of entries that the list shows, and
   then for each of them, newest first, `entry <k> <text>` with its place in
   the list, from 1, for each line of its text.
@@ -567,8 +611,12 @@ records do not depend on the host that runs the check.
 - Without `--display`, `kosmo calc` reads no input and writes the view
   model record of an empty line; interactive input runs through a display
   server (`--display <path>`) or in script-driven tests.
-- It has the six [operations](#operations) of the table and always takes `x`
-  as their variable, and it shows results only as linear text.
+- It has the seven [operations](#operations) of the table and always takes `x`
+  as their variable.
+- Only the result is shown in two dimensions: the input line and the entries of
+  the history are text. A formula is not broken into lines and not shortened;
+  one that is wider than the window is [shown as text](#results). The parts of a
+  result cannot be selected.
 - The history grid sits inside a flex-bounded vertical scroll viewport
   ([scrollable history grid](#scrollable-history-grid)), supporting both
   programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
@@ -618,7 +666,7 @@ subprocess startup and shutdown timeouts.
 2. `Ctrl+D` reaches the calculator through its binding table and switches
    the operation from evaluating to differentiating with respect to `x`, and
    from any other operation back to evaluating, without changing the line, its
-   cursor or its versions. The menu and the palette choose each of the six
+   cursor or its versions. The menu and the palette choose each of the seven
    operations, and its job gets its name and the variable that it reads. Tests:
    `app::tests::ctrl_d_switches_to_diff_x_and_from_every_other_operation_back_to_eval`,
    `app::tests::each_operation_is_submitted_and_shown_with_its_name_and_its_variable`;
