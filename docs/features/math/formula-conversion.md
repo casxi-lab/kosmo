@@ -148,10 +148,10 @@ of `1+` to the position of the missing operand; the error of `2(x+1)` to its
 
 ## Operands of a request
 
-Some operations need more than one formula: a substitution has its bindings,
-the value at a point has the point, a question has its property, and roots in
-small intervals have the width of the intervals. Each of them is a line of its own, with
-its own snapshot, and `RequestLines` holds these lines in order: the input,
+Some operations need more than one formula: a substitution has its bindings, the
+value at a point has the point, a question has its property, and roots in small
+intervals have the width of the intervals. Each of them is a line of its own,
+with its own snapshot, and `RequestLines` holds these lines in order: the input,
 operand 0, and then the operands from 1 on, each with its role. It has three
 uses:
 
@@ -537,13 +537,13 @@ are in `xtask/src/layout/tests.rs`.
     `a_line_that_is_held_back_is_a_syntax_error`,
     `an_invalid_part_is_where_kalyx_reports_the_error`.
 14. The input of a request is converted from the start symbol of its operation
-    and each operand from that of its role, and the first that is not complete is named by its operand.
-    kalyx gets the operands unchanged and in their order, computes with them,
-    takes every binding that kosmo submits as one, apart from that of a
-    reserved name, which it reports as an invalid binding at the name, and
-    reads the variable of an operation that kosmo says reads it, and of no
-    other. A request without operands has the text of `convert_from` and an empty
-    table. Tests:
+    and each operand from that of its role, and the first that is not complete
+    is named by its operand. kalyx gets the operands unchanged and in their
+    order, computes with them, takes every binding that kosmo submits as one,
+    apart from that of a reserved name, which it reports as an invalid binding
+    at the name, and reads the variable of an operation that kosmo says reads
+    it, and of no other. A request without operands has the text of
+    `convert_from` and an empty table. Tests:
     `request_lines::tests::the_input_is_read_from_the_start_symbol_of_its_operation`,
     `request_lines::tests::a_property_and_a_width_are_operands_that_are_read_as_values`,
     `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`,

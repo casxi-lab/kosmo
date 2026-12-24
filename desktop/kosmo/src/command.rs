@@ -112,9 +112,9 @@ impl Fields {
 /// After the expression, `:subs` takes one binding or more, `:at` one value,
 /// `:ask` the name of one property and `:refine` one width, each after a `;`,
 /// which is outside the character set too. An operand is all the bytes up to
-/// the next `;` or the end of the line, spaces included. In every other line a `;` is a character of the
-/// expression, which the current line rejects. `:history` and `:quit` take
-/// nothing, not even a space.
+/// the next `;` or the end of the line, spaces included. In every other line a
+/// `;` is a character of the expression, which the current line rejects.
+/// `:history` and `:quit` take nothing, not even a space.
 pub(crate) fn parse(line: &[u8]) -> Command<'_> {
     let Some(command) = line.strip_prefix(b":") else {
         return Command::Submit {

@@ -128,8 +128,8 @@ fn reply(args: &[OsString]) -> Reply {
 /// the input ended or `:quit` was read and 1 when reading or writing
 /// failed. The single argument `--unicode` changes only the characters that
 /// formulas are drawn with; the environment is not read. With the single
-/// argument `--version` it writes the program name
-/// and version to `output`, with the exit code 0, or 1 when that fails.
+/// argument `--version` it writes the program name and version to `output`,
+/// with the exit code 0, or 1 when that fails.
 /// With the single argument `calc` it runs the one-line calculator
 /// `kosmo-calc` on the headless backend until it is idle and writes its view
 /// model record to `output`, one line feed after each line, with the exit

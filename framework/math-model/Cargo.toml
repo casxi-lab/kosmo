@@ -10,8 +10,9 @@ publish = false
 [features]
 # The call probes of the edits and the restoring of a line, of its
 # completeness, of the judgement of a result, of the rendering of a display
-# item, of its parts and of the character grid, for tests of call relations. Off by default; only the
-# command line turns it on, as `--features kosmo-math-model/call-probes`.
+# item, of its parts and of the character grid, for tests of call relations.
+# Off by default; only the command line turns it on, as
+# `--features kosmo-math-model/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 
 [dependencies]

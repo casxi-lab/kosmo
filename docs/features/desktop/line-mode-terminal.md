@@ -182,11 +182,11 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
   parts](../math/one-line-editing.md#invalid-parts) of a line. An empty line
   and a line of spaces are expressions with the hole `EmptyLine`, at position 0
   and at the end of the spaces.
-- Each operand is entered in the same way into a line of
-  its own, not into the current line, once the expression is entered whole. A
-  binding is read as a name, `=` and a value, and every other operand as an
-  expression. An input error of an operand ends with ` of operand <k>`, where
-  `<k>` counts the operands from 1 and the position counts from the first
+- Each operand is entered in the same way into a line of its own, not into the
+  current line, once the expression is entered whole. A binding is read as a
+  name, `=` and a value, and every other operand as an expression. An input
+  error of an operand ends with ` of operand <k>`, where `<k>` counts the
+  operands from 1 and the position counts from the first
   byte after its `;`: `:subs x; x = ` writes
   `input error: MissingOperand at position 5 of operand 1`. First the
   expression and then the operands, in their order, are entered; only when all
@@ -326,12 +326,12 @@ The terminal is
 library of the `kosmo` package. It reads a `BufRead` and writes a `Write`, with
 a `Scratchpad`, a job layer and a session of it that the caller holds, an
 optional time limit in nanoseconds for every submission, and the characters that
-formulas are drawn with. It returns `Ended::Done` or `Ended::Failed`, whose `exit_code()`
-is 0 or 1, and shuts the job layer down before it returns, so the caller
-can read the history of the Scratchpad and the worker threads of the host
-stub afterwards. It expects an empty current line and a history whose
-entries all come from that job layer, and after it returns, the Scratchpad
-and the job layer are for reading. `kosmo::job_layer(clock)` builds the job layer of the
+formulas are drawn with. It returns `Ended::Done` or `Ended::Failed`, whose
+`exit_code()` is 0 or 1, and shuts the job layer down before it returns, so the
+caller can read the history of the Scratchpad and the worker threads of the host
+stub afterwards. It expects an empty current line and a history whose entries
+all come from that job layer, and after it returns, the Scratchpad and the job
+layer are for reading. `kosmo::job_layer(clock)` builds the job layer of the
 terminal, the host stub with the kalyx runner, on the clock it is given.
 `kosmo::program(args, input, output, errors)` is what `main` calls with the
 standard streams and the arguments: it builds the monotonic clock of the
@@ -392,7 +392,8 @@ platform interface and the shared types, so the facade re-exports those
 crates as well, and no framework crate changes its interface for it. The
 terminal uses only `kosmo_math_model`, `kosmo_jobs`, `kosmo_math_kalyx` and
 `kosmo_scratchpad`: the editing structure, the display model and the character
-grid, the job layer, formula conversion with the kalyx runner, and the Scratchpad.
+grid, the job layer, formula conversion with the kalyx runner, and the
+Scratchpad.
 
 The facade has no functions, types or constants and no direct external
 dependency of its own. It has two features, off by default, which only the
@@ -492,12 +493,12 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `a_failed_read_stops_the_terminal_with_exit_code_one`;
    `tests::the_program_runs_the_terminal_without_arguments`.
 2. Without arguments, and with the single `--unicode`, the program runs the
-   terminal, `kosmo --version` prints the program name and version, `kosmo calc` writes the view model record
-   of the one-line calculator, run on the headless backend until it is
-   idle, with exit code 0, `kosmo calc --display <path>` connects the
-   calculator to the display server at `<path>` and exits with 1 on
-   connection failure or disconnect, and any other arguments print the
-   usage to standard error with exit code 2.
+   terminal, `kosmo --version` prints the program name and version, `kosmo calc`
+   writes the view model record of the one-line calculator, run on the headless
+   backend until it is idle, with exit code 0, `kosmo calc --display <path>`
+   connects the calculator to the display server at `<path>` and exits with 1 on
+   connection failure or disconnect, and any other arguments print the usage to
+   standard error with exit code 2.
    Tests: `tests/version.rs`: `prints_the_name_and_version`;
    `tests/calculator.rs`:
    `the_calculator_writes_its_view_model_record_and_exits_with_zero`;
@@ -508,14 +509,14 @@ that always reads 0, so no test sleeps or reads the wall clock.
    `tests/arguments.rs`: `other_arguments_get_the_usage_and_exit_with_two`;
    `tests::no_arguments_run_the_terminal_and_only_the_single_version_flag_prints_the_version`,
    `tests::the_version_goes_to_the_output_and_the_usage_to_the_errors`.
-3. Each form of the syntax does what its row of the table says: an
-   expression is submitted as an evaluation with an empty variable, a command
-   that computes with its operation, its variable if it takes one, only the
-   expression, or for `:ineq` the condition, entered into the current line and
-   each operand in a line of its own, `:history` lists the entries with their lines and
-   results and changes neither the current line nor its source version, and
-   `:quit` ends the terminal. The expression of `:at` is a quotient of
-   polynomials in its variable and its value a rational number. Tests:
+3. Each form of the syntax does what its row of the table says: an expression is
+   submitted as an evaluation with an empty variable, a command that computes
+   with its operation, its variable if it takes one, only the expression, or for
+   `:ineq` the condition, entered into the current line and each operand in a
+   line of its own, `:history` lists the entries with their lines and results
+   and changes neither the current line nor its source version, and `:quit` ends
+   the terminal. The expression of `:at` is a quotient of polynomials in its
+   variable and its value a rational number. Tests:
    `tests/terminal.rs`:
    `an_expression_line_is_submitted_as_eval`,
    `expand_submits_its_expression_in_its_variable`,
