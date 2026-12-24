@@ -1,0 +1,26 @@
+math-boxes 1
+size 3512 3405 baseline 1472
+0 parent - kind Fraction origin items 0 0 15 level 0 display at 0 1472 width 3512 ink 1421 1792
+1 parent 0 kind Number origin items 0 0 1 level 0 compact at 1469 768 width 573 ink 717 0
+2 parent 0 kind Row origin items 0 2 15 level 0 compact cramped at 123 2368 width 3266 ink 957 896
+3 parent 2 kind Number origin items 0 3 4 level 0 compact cramped at 123 2368 width 573 ink 717 0
+4 parent 2 kind Operator origin items 0 4 5 level 0 compact cramped at 924 2368 width 614 ink 512 0
+5 parent 2 kind Fraction origin items 0 5 14 level 0 compact cramped at 1766 2368 width 1623 ink 957 896
+6 parent 5 kind Number origin items 0 5 6 level 1 compact cramped at 2369 1920 width 416 ink 509 0
+7 parent 5 kind Row origin items 0 7 14 level 1 compact cramped at 1889 2944 width 1377 ink 725 320
+8 parent 7 kind Number origin items 0 8 9 level 1 compact cramped at 1889 2944 width 416 ink 509 0
+9 parent 7 kind Operator origin items 0 9 10 level 1 compact cramped at 2305 2944 width 445 ink 366 0
+10 parent 7 kind Fraction origin items 0 10 13 level 1 compact cramped at 2750 2944 width 516 ink 725 320
+11 parent 10 kind Number origin items 0 10 11 level 2 compact cramped at 2839 2624 width 338 ink 405 0
+12 parent 10 kind Identifier origin items 0 12 13 level 2 compact cramped at 2836 3264 width 327 ink 293 0
+rule at 123 1190 size 3266 52 text
+glyph 0:51 size 1024 at 1469 768 text
+glyph 0:51 size 1024 at 123 2368 text
+glyph 0:4 size 1024 at 924 2368 text
+rule at 1889 2086 size 1377 52 text
+glyph 0:1051 size 717 at 2369 1920 text
+glyph 0:1051 size 717 at 1889 2944 text
+glyph 0:1004 size 717 at 2305 2944 text
+rule at 2836 2747 size 344 36 text
+glyph 0:2051 size 563 at 2839 2624 text
+glyph 0:2223 size 563 at 2836 3264 text

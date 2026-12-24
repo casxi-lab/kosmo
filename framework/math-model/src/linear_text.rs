@@ -17,11 +17,12 @@
 //!   of a condition when its first characters are the word `true` or `false`
 //!   or a call that is a condition, which would be the whole condition.
 //!
-//! Three formulas have no text that reads back as they are. None of them is
-//! complete:
+//! A complete formula reads back from its text as it is. Some formulas that
+//! are not complete have no text that does, among them:
 //!
-//! - one with a slot whose brackets do not pair, whose template gets brackets
-//!   in the first place only;
+//! - one with brackets that do not pair in a slot, whose template gets brackets
+//!   in the first place only, or in the line itself, where brackets around a
+//!   template can pair with a surplus one;
 //! - one with a name directly before a template that is written in brackets:
 //!   the two read as a call;
 //! - a condition that starts with `true`, `false` or a call that is a

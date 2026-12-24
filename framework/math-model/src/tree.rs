@@ -383,7 +383,7 @@ impl OperationTree {
     ) -> bool {
         // Each slot without content is one hole, which goes with the template.
         let gone = given_back.map_or(0, |(template, _)| {
-            let node = self.node_of(template);
+            let node = self.template_node(template);
             node.map_or(0, |node| self.children(node).len().saturating_sub(1))
         });
         self.is_invalid() == other.is_invalid()
@@ -592,8 +592,8 @@ impl OperationTree {
         }
     }
 
-    /// The node of `template`.
-    pub(crate) fn node_of(&self, template: NodeId) -> Option<OpId> {
+    /// The node that is `template`.
+    pub(crate) fn template_node(&self, template: NodeId) -> Option<OpId> {
         self.nodes()
             .find(|&node| self.template(node) == Some(template))
     }

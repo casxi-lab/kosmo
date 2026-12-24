@@ -1,0 +1,13 @@
+math-boxes 1
+size 2568 2496 baseline 1472
+0 parent - kind Row origin items 0 0 2 level 0 display at 0 1472 width 2568 ink 1280 768
+1 parent 0 kind Hole origin items 0 0 0 level 0 display at 0 1472 width 626 ink 576 0
+2 parent 0 kind Operator origin items 0 0 1 level 0 display at 854 1472 width 614 ink 512 0
+3 parent 0 kind Fraction origin items 0 1 2 level 0 display at 1696 1472 width 872 ink 1280 768
+4 parent 3 kind Hole origin items 0 1 1 level 0 compact at 1819 768 width 626 ink 576 0
+5 parent 3 kind Hole origin items 0 2 2 level 0 compact cramped at 1819 2240 width 626 ink 576 0
+hole at 57 896 size 512 576
+glyph 0:4 size 1024 at 854 1472 text
+rule at 1819 1190 size 626 52 text
+hole at 1876 192 size 512 576
+hole at 1876 1664 size 512 576

@@ -736,6 +736,110 @@ fn reaches(entry: &str, path: &str) -> String {
     )
 }
 
+/// The problems of the valid layout with the layout engine, as in this
+/// repository, after `change`.
+fn layout_engine_after(change: impl FnOnce(&mut Files)) -> Vec<String> {
+    let engine: Spec = (
+        "kosmo-math-layout",
+        "framework",
+        "F0",
+        "same-layer = [\"kosmo-math-model\"]\ndeterministic = true\n",
+        &["kosmo-math-model", "kosmo-types"],
+    );
+    let crates: Vec<Spec> = CRATES.iter().copied().chain([engine]).collect();
+    let mut files = valid_of(&crates);
+    declare(
+        &mut files,
+        "framework",
+        "kosmo-jobs = { path = \"jobs\", version = \"=0.1.0-dev.1\" }",
+    );
+    change(&mut files);
+    check(&tree(&files), &ALL)
+}
+
+/// The same after `more` is appended to the manifest of the engine.
+fn layout_engine_with(more: &str) -> Vec<String> {
+    layout_engine_after(|files| append(files, "framework/math-layout/Cargo.toml", more))
+}
+
+#[test]
+fn the_layout_engine_may_depend_on_the_math_model_and_the_shared_types() {
+    assert_eq!(layout_engine_with(""), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_a_higher_layer_in_the_dependencies_of_the_layout_engine() {
+    let found = layout_engine_with("kosmo-ui.workspace = true\n");
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-ui: a crate of layer F0 may not depend on kosmo-ui of the higher layer F1"
+        ]
+    );
+}
+
+#[test]
+fn rejects_kalyx_in_the_dependencies_of_the_layout_engine() {
+    let found = layout_engine_with("kalyx.workspace = true\n");
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kalyx: declares the package kalyx, which only the kalyx adapter kosmo-math-kalyx may declare",
+            "framework/math-layout/Cargo.toml: [dependencies] kalyx: the layout engine kosmo-math-layout may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: kosmo-math-layout -> kalyx",
+        ]
+    );
+}
+
+#[test]
+fn rejects_the_job_layer_in_the_dependencies_of_the_layout_engine() {
+    // The job layer is in the same layer. Listing it in `same-layer` would
+    // remove the first of the problems, but not the second.
+    let found = layout_engine_with("kosmo-jobs.workspace = true\n");
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-jobs: kosmo-jobs is in the same layer F0 and is not listed in same-layer of kosmo-math-layout",
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-jobs: the layout engine kosmo-math-layout may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: kosmo-math-layout -> kosmo-jobs",
+        ]
+    );
+}
+
+#[test]
+fn rejects_kalyx_reached_by_the_layout_engine_through_the_math_model() {
+    let found = layout_engine_after(|files| {
+        append(
+            files,
+            "framework/math-model/Cargo.toml",
+            "\n[dependencies]\nkalyx.workspace = true\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "framework/math-layout/Cargo.toml: [dependencies] kosmo-math-model: the layout engine kosmo-math-layout may not depend on kosmo-jobs, kosmo-math-kalyx or the package kalyx, directly or through other crates: kosmo-math-layout -> kosmo-math-model -> kalyx",
+            "framework/math-model/Cargo.toml: [dependencies] kalyx: declares the package kalyx, which only the kalyx adapter kosmo-math-kalyx may declare",
+        ]
+    );
+}
+
+#[test]
+fn the_layout_engine_is_marked_as_on_the_deterministic_path() {
+    let found = layout_engine_after(|files| {
+        edit(
+            files,
+            TABLE,
+            "same-layer = [\"kosmo-math-model\"]\ndeterministic = true\n",
+            "same-layer = [\"kosmo-math-model\"]\n",
+        );
+    });
+    assert_eq!(
+        found,
+        [
+            "layout.toml: crates.kosmo-math-layout: must set deterministic = true; the architecture puts it on the deterministic path"
+        ]
+    );
+}
+
 /// The problem of an entry of the basic controls that names a math crate.
 fn names_a_math_crate(entry: &str) -> String {
     format!(

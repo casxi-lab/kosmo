@@ -11,6 +11,7 @@ members = [
     "jobs",
     "math-controls",
     "math-kalyx",
+    "math-layout",
     "math-model",
     "platform",
     "render",
@@ -38,6 +39,7 @@ kosmo-controls = { path = "controls", version = "=0.3.0-dev.1" }
 kosmo-jobs = { path = "jobs", version = "=0.3.0-dev.1" }
 kosmo-math-controls = { path = "math-controls", version = "=0.3.0-dev.1" }
 kosmo-math-kalyx = { path = "math-kalyx", version = "=0.3.0-dev.1" }
+kosmo-math-layout = { path = "math-layout", version = "=0.3.0-dev.1" }
 kosmo-math-model = { path = "math-model", version = "=0.3.0-dev.1" }
 kosmo-platform = { path = "platform", version = "=0.3.0-dev.1" }
 kosmo-proto = { path = "../display/proto", version = "=0.3.0-dev.1" }

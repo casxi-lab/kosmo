@@ -227,7 +227,7 @@ impl EditBuffer {
         let as_it_is = tree_of(content, place.block, &items);
         if !filled.is_empty() && !before.reads_as(&as_it_is, given_back) {
             // The brackets hold the base of a superscript too.
-            let node = before.node_of(template);
+            let node = before.template_node(template);
             let start = node
                 .and_then(|node| before.range(node))
                 .map_or(place.index, |range| range.start());
@@ -318,7 +318,7 @@ fn is_base(content: &Content, block: NodeId, template: NodeId, selected: &Range<
     let items = content.block(block).unwrap_or_default();
     let tree = tree_of(content, block, items);
     let base = tree
-        .node_of(template)
+        .template_node(template)
         .and_then(|node| tree.range(*tree.children(node).first()?));
     let spaces = |range: Range<usize>| items.get(range).is_some_and(is_blank);
     base.is_some_and(|base| {

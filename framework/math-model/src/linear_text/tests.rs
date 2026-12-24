@@ -111,6 +111,8 @@ fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
         ("x[]!1", "(x^)!1"),
         ("{1|}!3", "(1/)!3"),
         ("{1|x^!}=2", "1/(x^!)=2"),
+        ("{1|x^! }3", "(1/x^! )3"),
+        ("{1|! }x", "1/(! )x"),
         ("{1|x}!(2)", "1/x!(2)"),
         (
             "piecewise({true|2}*3 == x, 1, 2)",
