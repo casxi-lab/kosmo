@@ -280,8 +280,10 @@ impl MathBoxes {
         self.lists.work
     }
 
-    /// The formula as text, in which two layouts are equal exactly when they
-    /// are the same. Every number is an integer; lengths are in 1/64 pixel.
+    /// The formula as text. Every number is an integer; lengths are in 1/64
+    /// pixel. Equal layouts have the same text, but not all with the same text
+    /// are equal: it does not say, for instance, where the characters of a node
+    /// start.
     ///
     /// The first line is `math-boxes 1`, the format and its version, and the
     /// second line has the size and the baseline. A line follows for each
@@ -399,9 +401,11 @@ impl PartialEq for MathBoxes {
     fn eq(&self, other: &MathBoxes) -> bool {
         let root = |boxes: &MathBoxes| boxes.boxes.first().map(|own| own.cell.node.clone());
         let places = self.boxes.iter().map(|own| self.place_of(own));
-        // The other parts of the boxes, such as the size of the formula and
-        // the places for a cursor, follow from these.
+        // The other parts of the boxes, such as the baseline and the places for
+        // a cursor, follow from these. The size does not: how far the last
+        // glyph leans is only in the width of the formula.
         self.sizes == other.sizes
+            && self.size == other.size
             && root(self) == root(other)
             && places.eq(other.boxes.iter().map(|own| other.place_of(own)))
             && self.draws == other.draws

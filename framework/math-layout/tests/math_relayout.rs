@@ -313,6 +313,12 @@ fn a_row_in_a_row_does_not_change_what_is_compared() {
     let last = ["ln", "xy"].map(|name| part(Expr::Token(name)));
     let after = row([vec![sum(Symbol::Minus)], last.to_vec()].concat());
     check(&before, &after, 5);
+    // The numerator is a row in a row in a row, and each of them stays: only the
+    // new leaf, the fraction and the row around it are laid out.
+    let plus = |left: &Expr, right: &Expr| binary(Binary::Plus, left, right);
+    let sum = plus(&plus(&plus(&Expr::One, &Expr::X), &Expr::X), &Expr::One);
+    let over = |below: &Expr| part(binary(Binary::Divide, &sum, below));
+    check(&over(&Expr::One), &over(&Expr::X), 3);
 }
 
 #[test]
@@ -342,6 +348,9 @@ fn a_mark_around_nodes_leaves_them_as_they_are() {
     let x = write(&Expr::X).root;
     check(&x, &mark(mark(x.clone())), 2);
     check(&mark(mark(x.clone())), &x, 0);
+    // The same around a row: the marks and the row.
+    let sum = line(vec![Expr::One, plus(), Expr::X]);
+    check(&sum, &mark(mark(sum.clone())), 3);
 }
 
 #[test]
@@ -381,6 +390,58 @@ fn an_earlier_layout_of_another_formula_does_no_harm() {
             set_after(tree, previous);
         }
     }
+    // After itself nothing of a formula is laid out.
+    #[cfg(feature = "call-probes")]
+    for (tree, previous) in trees.iter().zip(&boxes) {
+        let work = set_after(tree, previous).work();
+        assert_eq!(work.laid_out, 0, "{}", tree.linear_text());
+    }
+    // The last fraction begins like the one of the earlier formula, but goes on
+    // where that formula has no more nodes.
+    let over = |below: &Expr| binary(Binary::Divide, &Expr::One, below);
+    let before = line(vec![Expr::One, plus(), over(&half())]);
+    let longer = over(&binary(Binary::Plus, &half(), &Expr::One));
+    let after = line(vec![Expr::X, plus(), Expr::One, plus(), longer]);
+    check(&before, &after, 13);
+}
+
+#[cfg(feature = "call-probes")]
+#[test]
+fn a_node_is_compared_three_times_at_most() {
+    let visited = |before: &Node, after: &Node| set_after(after, &set(before)).work().visited;
+    let with = |kind| formulas::node(kind, Origin::Frame);
+    // Each of the four nodes gets a place. The 1 is compared once to find out
+    // how far the rows are the same, and once as the partner of the other 1.
+    let [one, x] = [Expr::One, Expr::X].map(|part| write(&part).root);
+    let sum = line(vec![Expr::One, plus(), Expr::X]);
+    assert_eq!(visited(&one, &sum), 4 + 2);
+    // The row, and twice all that was there: a fraction, a sign and a root.
+    let root = || Expr::Root(Box::new(half()));
+    let before = line(vec![half(), plus(), root()]);
+    let after = line(vec![half(), plus(), Expr::X, plus(), root()]);
+    assert_eq!(visited(&before, &after), 12 + 1 + 2 * 9);
+    // In rows with as many nodes each is compared once. The mark and the row in
+    // it are compared with none, since the old row has none in this place.
+    let end = with(NodeKind::Row(vec![write(&plus()).root, x.clone()]));
+    let marked = vec![one, with(NodeKind::ErrorMark(end))];
+    assert_eq!(visited(&sum, &with(NodeKind::Row(marked))), 6 + 4);
+    // These two have the same nodes in reading order, but in each pair of
+    // brackets the one has an item more than the other.
+    let list = |nodes| with(NodeKind::ConditionList(nodes));
+    let around = |nodes: Vec<Node>| {
+        let first = with(NodeKind::Operator(Operator::opening(Symbol::LeftBracket)));
+        let last = with(NodeKind::Operator(Operator::closing(Symbol::RightBracket)));
+        with(NodeKind::Row([vec![first], nodes, vec![last]].concat()))
+    };
+    let x = || x.clone();
+    let (before, after) = (0..10).fold((x(), x()), |(before, after), _| {
+        let before = around(vec![before, list(vec![x(), x()])]);
+        (before, around(vec![after, list(vec![x()]), x()]))
+    });
+    let (before, after) = (list(vec![before]), list(vec![after]));
+    assert_eq!(before.count(), after.count());
+    let (visited, nodes) = (visited(&before, &after), after.count());
+    assert!(visited <= 4 * nodes, "{visited} for {nodes} nodes");
 }
 
 #[test]
@@ -466,6 +527,20 @@ fn boxes_in_two_fonts_are_not_equal() {
     let uneven = set_in(&root, uneven);
     assert_eq!(set(&root).draws(), uneven.draws());
     assert_ne!(set(&root), uneven);
+    // Of these letters the first one does not lean, so only the formula is less
+    // wide, and the second one is higher, but not as high as a cursor.
+    let root = write(&Expr::X).root;
+    let with_x = |values| Font {
+        italic_x: Some(values),
+        ..Font::default()
+    };
+    assert_eq!(set(&root), set_in(&root, with_x([540, 0, 500, 30])));
+    for (values, width) in [([540, 0, 500, 0], 540), ([540, 0, 510, 30], 570)] {
+        let boxes = set_in(&root, with_x(values));
+        assert_eq!(set(&root).draws(), boxes.draws());
+        assert_eq!(boxes.size().width().units(), width);
+        assert_ne!(set(&root), boxes);
+    }
 }
 
 #[test]

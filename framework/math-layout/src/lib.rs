@@ -22,7 +22,7 @@
 //! that [`Node::linear_text`] writes.
 //!
 //! After a change of the formula, [`layout`] takes the boxes from before the
-//! change as well and lays out only what is new.
+//! change as well and lays out only what it does not find there in its place.
 //!
 //! ```
 //! use kosmo_math_layout::{

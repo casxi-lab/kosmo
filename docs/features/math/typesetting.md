@@ -36,8 +36,9 @@ of the bundled font Fira Math are `planned`.
 - `size` and `baseline` say how much room the formula takes. The program puts
   the baseline on a whole pixel; then the baselines of all parts are on whole
   pixels too.
-- `draws` lists the glyphs, rectangles and frames in the order in which they are
-  drawn, each with an `Ink`, for which the program has a color.
+- `draws` lists the glyphs, the lines, the signs assembled from parts and the
+  frames of empty places in the order in which they are drawn. Each but the
+  frames has an `Ink`, for which the program has a color.
 - `caret`, `hit`, `vertical`, `selection`, `boxes_of` and `origin_at` answer the
   questions of an editor, in the positions and origins of the source. [Cursors,
   selections and points](../../architecture.md#cursors-selections-and-points)
@@ -64,8 +65,9 @@ Whoever edits a formula lays it out after every key. `layout` then takes the
 `MathBoxes` from before the change as `previous` and computes only what is new
 and what is around it: after a change of a digit deep in a formula that is the
 digit, its row and each fraction, root or pair of brackets around it. The rest
-keeps its shape and only moves. The result is the same with and without
-`previous`.
+keeps its shape and only moves. What gets into another slot, or into or out of a
+pair of brackets, is not looked for and is laid out again with all in it. The
+result is the same with and without `previous`.
 
 - Two parts are the same when they have the same nodes. Their origins do not
   matter, so a character at the start of a line, which gives all others a new
@@ -90,8 +92,9 @@ and the questions for a glyph.
   program shows the formula as a line of text.
 - No length is larger than $2^{18}$ pixels. What would be is cut there, so
   metrics without sense do no harm.
-- A formula is never broken into lines, and big signs such as ∑ and accents have
-  no rules yet, since no formula of kosmo has them.
+- A formula is not broken into lines, and large operators such as ∑ and accents
+  are not drawn yet. The [table of the rules](../../architecture.md#rules) says
+  how they will be.
 - Letters are set as they are typed. There are no ligatures, and a character
   that the font lacks is drawn as the glyph for missing ones, which
   `missing_glyphs` counts.
@@ -123,6 +126,8 @@ to add up.
    `the_deepest_formulas_need_little_stack_again`.
 6. A layout after an earlier one is the same as one without it, and no more nodes
    are laid out than the slot of the change has and one for each node around it.
+   This does not count what comes with a row: the signs in it that grow, and the
+   rows and error marks in it that give way to their nodes.
    Tests: `tests/math_relayout.rs`, after each of the 10,606 changes of one leaf
    of the 2,906 formulas, after nodes are put in and taken out, and after each of
    the 48 formulas for each other one.

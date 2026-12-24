@@ -1918,10 +1918,10 @@ build turns them on. kosmo uses no coverage tools, neither
   crates that depend on them, in `framework/` `kosmo-testkit`,
   `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-ui`,
   `kosmo-controls`, `kosmo-math-model`, `kosmo-math-kalyx`,
-  `kosmo-math-controls`, `kosmo-scratchpad`, `kosmo-jobs`,
-  `kosmo-backend-display`, and the crates that depend on them, and in
-  `desktop/` these framework crates together with both backends with their
-  test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
+  `kosmo-math-layout`, `kosmo-math-controls`, `kosmo-scratchpad`,
+  `kosmo-jobs`, `kosmo-backend-display`, and the crates that depend on them,
+  and in `desktop/` these framework crates together with both backends with
+  their test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
   runs the tests again that it covers, so its time adds to the check;
   the receipt records it as `<workspace>_call-probes_ms` in both steps.
 - A new test that depends on call probes in `display/` or `framework/` is an

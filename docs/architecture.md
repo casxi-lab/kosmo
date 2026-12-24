@@ -1536,10 +1536,12 @@ way up or down lead to the position in the condition.
 
 After a change most of a formula is as it was. `layout` compares the new tree
 with the one of `previous` and computes no shape a second time that it finds
-there. This follows from the rules above: the shape of a node, which is its width
-and its ink, where its parts are in it and what they draw, depends on the node,
-on the nodes below it, on its style and on the sizes. Only a sign that grows
-depends on what is beside it.
+there. This follows from the rules above: the shape of a node, which is its
+width and its ink, where its parts are in it and what they draw, depends on the
+node, on the nodes below it, on its style and on the sizes. Two kinds of nodes
+in a row depend also on what is beside them: a sign that grows, and a row or an
+error mark that gives way to its nodes, since these can begin or end with a
+typed space.
 
 - Two nodes are the same when they are of the same kind and content, in the same
   style, and have the same nodes below them. Origins are not compared, but the
@@ -1552,14 +1554,17 @@ depends on what is beside it.
 - A row in a slot is compared by its nodes also with a single node that stood in
   the slot, and an error mark around a slot by what it is around. So the first
   sign after a large fraction, or an error in it, does not cost the fraction.
-- Signs that grow and the lines of error marks belong to their row. They get
-  their shape anew when anything in the row is new.
+- The two kinds that depend on what is beside them belong to their row, and so
+  do the lines of the marks. They get their shape anew when anything in the row
+  is new.
 - With other sizes nothing is the same. The font is not part of the boxes, so
   after a change of the font the caller gives no earlier result.
 
-After a change of one leaf this computes the leaf and what is around it. The
-comparison looks at each node of the new tree once, and more than that only where
-the number of nodes in a row has changed.
+After a change of one leaf this computes the leaf, the nodes around it and, in
+the rows around it, the signs that grow and the rows and marks that give way.
+The counts of `MathBoxes::work` leave out these signs, rows and marks, since
+they come with their row. The comparison looks at each node of the new tree
+once, and up to three times where the number of nodes in a row has changed.
 
 ## Completion and cancellation
 

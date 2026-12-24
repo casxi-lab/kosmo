@@ -254,12 +254,13 @@ impl Pairs<'_> {
         self.new[index].end - index == self.old[other].cell.end - other
     }
 
-    /// Whether the two have the same nodes in the same order below them.
+    /// Whether the two and all nodes below them are the same. Each has to have
+    /// as many nodes below it as the other, so rows in them have as many nodes
+    /// too, and nothing in them is compared like this once more.
     fn are_same(&mut self, index: usize, other: usize) -> bool {
-        self.are_as_large(index, other)
-            && (index..self.new[index].end)
-                .zip(other..)
-                .all(|(own, other)| self.are_alike(own, other))
+        (index..self.new[index].end)
+            .zip(other..)
+            .all(|(own, other)| self.are_as_large(own, other) && self.are_alike(own, other))
     }
 
     /// The new nodes that are the same as their partners with all nodes below

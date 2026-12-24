@@ -131,6 +131,8 @@ pub struct Font {
     pub overlapping: bool,
     /// Whether the upright a is wider by as much as the space is narrower.
     pub uneven: bool,
+    /// Other values of the x in math italic, in the order of [`values`].
+    pub italic_x: Option<[i32; 4]>,
     /// Whether the left bracket is of the font of the fallback, where it leans
     /// and has a kern, which no golden needs either.
     pub foreign: bool,
@@ -260,6 +262,16 @@ fn scaled(length: i32, size: Fx, units: i64) -> i32 {
     ((2 * length + units).div_euclid(2 * units)) as i32
 }
 
+impl Font {
+    /// The [`values`] of the glyph `id` in this font.
+    fn values(&self, id: u16) -> [i32; 4] {
+        match self.italic_x {
+            Some(own) if id == ITALIC_X => own,
+            _ => values(id),
+        }
+    }
+}
+
 impl MathMetrics for Font {
     fn units_per_em(&self, font: u8) -> u16 {
         if font == 0 { 1000 } else { 2048 }
@@ -301,7 +313,7 @@ impl MathMetrics for Font {
             UPRIGHT if self.uneven => 10,
             _ => 0,
         };
-        values(glyph.id)[0] + wider
+        self.values(glyph.id)[0] + wider
     }
 
     fn italics_correction(&self, glyph: MathGlyph) -> i32 {
@@ -311,7 +323,7 @@ impl MathMetrics for Font {
         if glyph.font == 1 {
             return 512;
         }
-        values(glyph.id)[3]
+        self.values(glyph.id)[3]
     }
 
     fn kern(&self, glyph: MathGlyph, corner: Corner, height: i32) -> i32 {
@@ -383,7 +395,10 @@ impl MathMetrics for Font {
         let (units, [advance, bottom, top, _]) = if glyph == FALLBACK {
             (2048, [1024, 0, 1536, 0])
         } else {
-            (i64::from(self.units_per_em(glyph.font)), values(glyph.id))
+            (
+                i64::from(self.units_per_em(glyph.font)),
+                self.values(glyph.id),
+            )
         };
         // The ink of every glyph starts 40 units after its origin and ends
         // 40 units before the next one.
