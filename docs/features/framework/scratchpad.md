@@ -218,8 +218,8 @@ the entry's input; `Part::Result` takes it from the entry's value, whose
 display text is read back into a line of its own when it is reused, as
 [reading back](../math/formula-conversion.md#reading-back) describes. Any
 range of either line can be reused, not only one that forms an operand. The
-copy gets brackets when it is not a single operand and an operand is missing
-where it goes, as fragment insertion does.
+copy gets brackets where [fragment
+insertion](../math/one-line-editing.md#editing-operations) gives them.
 
 | Entry | Reused | Line before | Line after | Linear text |
 | --- | --- | --- | --- | --- |
@@ -293,8 +293,7 @@ history and of reuse, and finds them unchanged.
 - Only a value can be reused as a result, and only when its display text
   fits one insertion of 4,096 bytes and its brackets and unary minus signs
   nest at most 64 deep. Such a value of kalyx 0.2.0 reads back as the same
-  term: its text holds a comma, which a line cannot hold, only when the input
-  held one. A later kalyx version is checked again when kosmo moves to it, as
+  term. A later kalyx version is checked again when kosmo moves to it, as
   [formula conversion](../math/formula-conversion.md#limits) describes.
 - The history keeps the last 32 submissions and evicts older ones without
   asking. It is lost when the Scratchpad is dropped.
@@ -359,8 +358,9 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    `the_job_of_an_evicted_entry_runs_on_and_its_result_is_discarded`;
    `scratchpad::tests::a_terminal_state_without_an_entry_counts_toward_the_discard_count`.
 7. Reuse inserts a copy of any range of an entry's input or of its value
-   read back, with brackets where an operand is missing and the copy is not
-   one, and the line converts to the linear text of the table in
+   read back, with brackets where [fragment
+   insertion](../math/one-line-editing.md#editing-operations) gives them,
+   and the line converts to the linear text of the table in
    [Reuse](#reuse). A copy replaces the selection; an empty range changes
    nothing without a selection and deletes the selection with one. Tests:
    `tests/reuse.rs`: `a_whole_input_is_reused_in_an_empty_line`,

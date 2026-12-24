@@ -31,7 +31,7 @@ use kosmo_ui::{
 /// Edit::DeleteBackward.apply(&mut line)?;
 /// assert_eq!(line.items().len(), 1);
 /// assert_eq!(line.cursor().index, 0);
-/// assert!(Edit::InsertChar(',').apply(&mut line).is_err());
+/// assert!(Edit::InsertChar(';').apply(&mut line).is_err());
 /// # Ok::<(), kosmo_math_model::Rejected>(())
 /// ```
 #[non_exhaustive]
@@ -98,8 +98,9 @@ const NO_CHARACTER: char = '\u{fffd}';
 enum Mark {
     /// A character of the line, drawn as its glyph in `ColorToken::Text`.
     Char,
-    /// A missing operand, an empty line or an item without a character,
-    /// drawn as the outline of a rectangle in `ColorToken::TextSecondary`.
+    /// A missing operand, argument or comparison, an empty line or an item
+    /// without a character, drawn as the outline of a rectangle in
+    /// `ColorToken::TextSecondary`.
     Box,
     /// A missing operator, drawn as a thin vertical line in
     /// `ColorToken::TextSecondary`.
@@ -143,9 +144,9 @@ struct Cell {
 /// front of the item before which the hole lies, and one for the end of
 /// the line; every cell is one character of Fira Mono, whose characters
 /// all have one advance. A character draws as its glyph in
-/// `ColorToken::Text`. A missing operand and an empty line draw as the
-/// outline of a rectangle, a missing operator as a thin vertical line and
-/// a missing right bracket as the glyph of `)`, all three in
+/// `ColorToken::Text`. A missing operand, argument or comparison and an
+/// empty line draw as the outline of a rectangle, a missing operator as a
+/// thin vertical line and a missing right bracket as the glyph of `)`, all in
 /// `ColorToken::TextSecondary`. An item without a character, which the
 /// first release cannot build, draws as a missing operand does. The
 /// cursor is a filled rectangle in `ColorToken::Accent`, as wide as
@@ -264,8 +265,8 @@ fn hole_mark(hole: &Hole) -> (Mark, char) {
     match hole.kind {
         HoleKind::MissingOperator => (Mark::Bar, PLACE),
         HoleKind::MissingRightBracket => (Mark::Bracket, ')'),
-        // A missing operand, an empty line, and a kind that a later
-        // release adds.
+        // An empty line, a missing operand, argument or comparison, and a
+        // kind that a later release adds.
         _ => (Mark::Box, PLACE),
     }
 }

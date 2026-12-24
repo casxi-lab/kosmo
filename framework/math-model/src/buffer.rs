@@ -2,16 +2,21 @@
 
 use std::fmt;
 
-use crate::parse::{self, Analysis};
+use crate::parse::{self, parse};
 use crate::structure::{Fragment, Item, NodeId, Position, Selection, Structure, copy_item};
+use crate::tree::{Items, OperationTree, Start};
 use crate::version::SourceVersion;
 use crate::{Completeness, MAX_INSERT_BYTES, MAX_ITEMS, MAX_PARSE_DEPTH, Token};
 
 /// Whether a character may be typed into a line: an ASCII letter or digit,
-/// `_`, `.`, `+`, `-`, `*`, `/`, `^`, `(`, `)` or a space.
+/// `_`, `.`, `,`, `+`, `-`, `*`, `/`, `^`, `=`, `<`, `>`, `!`, `(`, `)` or a
+/// space.
 pub(crate) const fn in_character_set(c: char) -> bool {
     c.is_ascii_alphanumeric()
-        || matches!(c, '_' | '.' | '+' | '-' | '*' | '/' | '^' | '(' | ')' | ' ')
+        || matches!(
+            c,
+            '_' | '.' | ',' | '+' | '-' | '*' | '/' | '^' | '=' | '<' | '>' | '!' | '(' | ')' | ' '
+        )
 }
 
 /// Why an edit was rejected. A rejected edit changes nothing: not the
@@ -123,7 +128,7 @@ impl EditBuffer {
     pub fn completeness(&self) -> Completeness {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::completeness");
-        self.analysis_of(self.items()).completeness
+        self.tree_of(self.items()).completeness()
     }
 
     /// An immutable copy of the content and the source version, which does
@@ -174,7 +179,7 @@ impl EditBuffer {
         }
         let changed = state.items.as_slice() != self.items();
         if changed {
-            if self.analysis_of(&state.items).depth > MAX_PARSE_DEPTH {
+            if self.tree_of(&state.items).depth() > MAX_PARSE_DEPTH {
                 return Err(Rejected::TooDeep);
             }
             let next = self.version.next().ok_or(Rejected::VersionExhausted)?;
@@ -228,15 +233,19 @@ impl EditBuffer {
     /// Inserts a copy of a fragment of a snapshot at the cursor, replacing
     /// the selection if there is one, and puts the cursor after it.
     ///
-    /// When the fragment is not a single operand (a number, a name, a call
-    /// or a bracketed expression) and an operand is missing where it goes,
-    /// the copy is put in brackets, so that it stays one operand: the line
-    /// `x+1` inserted after `2*` gives `2*(x+1)`. A fragment whose brackets
-    /// do not pair is put in brackets too, but the added brackets can then
-    /// pair with brackets of the copy or of the line, so the copy need not
-    /// stay one operand: `x)*2` inserted after `(3-` gives `(3-(x)*2)`,
-    /// which is complete but groups differently from typing the same
-    /// characters, `(3-x)*2`.
+    /// When the fragment is not a single operand (a number, a name, a call or
+    /// a bracketed expression) and a value is missing where it goes, the copy
+    /// is put in brackets, so that it stays one operand: the line `x+1`
+    /// inserted after `2*` gives `2*(x+1)`. Where a whole line, condition,
+    /// binding or name is missing, or an argument that the call has no comma
+    /// for yet, the copy is inserted as it is. A fragment with a comparison,
+    /// an equals sign or a comma outside its brackets is inserted as it is
+    /// everywhere, since brackets hold one value: `x > 0` inserted after `2*`
+    /// gives `2*x > 0`. A fragment whose brackets do not pair is put in
+    /// brackets too, but the added brackets can then pair with brackets of the
+    /// copy or of the line, so the copy need not stay one operand: `x)*2`
+    /// inserted after `(3-` gives `(3-(x)*2)`, which is complete but groups
+    /// differently from typing the same characters, `(3-x)*2`.
     ///
     /// The fragment must come from `snapshot`, such as its
     /// [`line`](Snapshot::line) or the range of an error about it: only a
@@ -260,7 +269,9 @@ impl EditBuffer {
         }
         let mut inserted: Vec<Item> = source.iter().map(copy_item).collect();
         let (items, at) = self.without_selection();
-        if parse::needs_grouping(&inserted) && self.analysis_of(&items).needs_operand_at(at) {
+        if parse::needs_grouping(self.root(), &inserted)
+            && self.tree_of(&items).needs_operand_at(at)
+        {
             inserted.insert(0, Item::Char('('));
             inserted.push(Item::Char(')'));
         }
@@ -387,8 +398,10 @@ impl EditBuffer {
         }
     }
 
-    fn analysis_of(&self, items: &[Item]) -> Analysis {
-        parse::analyse(self.root(), items)
+    /// The tree of `items` as the content of the line.
+    fn tree_of(&self, items: &[Item]) -> OperationTree {
+        let block = self.root();
+        parse(&Items { block, items }, Start::Input)
     }
 
     /// The selected item range, if any.
@@ -447,7 +460,7 @@ impl EditBuffer {
             if items.len() > MAX_ITEMS {
                 return Err(Rejected::TooManyItems);
             }
-            if self.analysis_of(&items).depth > MAX_PARSE_DEPTH {
+            if self.tree_of(&items).depth() > MAX_PARSE_DEPTH {
                 return Err(Rejected::TooDeep);
             }
             self.version = self.version.next().ok_or(Rejected::VersionExhausted)?;
@@ -533,6 +546,14 @@ impl Snapshot {
         self.structure.root_items()
     }
 
+    /// The items of the line as [`parse`](crate::parse()) reads them.
+    pub fn content(&self) -> Items<'_> {
+        Items {
+            block: self.root(),
+            items: self.items(),
+        }
+    }
+
     /// The source version when the snapshot was taken.
     pub fn version(&self) -> SourceVersion {
         self.version
@@ -546,7 +567,7 @@ impl Snapshot {
     pub fn completeness(&self) -> Completeness {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::completeness");
-        parse::analyse(self.root(), self.items()).completeness
+        parse(&self.content(), Start::Input).completeness()
     }
 
     /// The tokens of the line in reading order, as the parser reads them

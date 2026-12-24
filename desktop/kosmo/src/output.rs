@@ -76,6 +76,8 @@ fn hole_name(kind: HoleKind) -> &'static str {
         HoleKind::EmptyLine => "EmptyLine",
         HoleKind::MissingOperand => "MissingOperand",
         HoleKind::MissingOperator => "MissingOperator",
+        HoleKind::MissingRelation => "MissingRelation",
+        HoleKind::MissingArgument => "MissingArgument",
         HoleKind::MissingRightBracket => "MissingRightBracket",
         _ => "Hole",
     }
@@ -85,6 +87,13 @@ fn invalid_name(kind: InvalidKind) -> &'static str {
     match kind {
         InvalidKind::MalformedNumber => "MalformedNumber",
         InvalidKind::SurplusRightBracket => "SurplusRightBracket",
+        InvalidKind::SurplusComma => "SurplusComma",
+        InvalidKind::MisplacedCondition => "MisplacedCondition",
+        InvalidKind::MisplacedEquals => "MisplacedEquals",
+        InvalidKind::NotAName => "NotAName",
+        InvalidKind::RepeatedName => "RepeatedName",
+        InvalidKind::UnreadableCharacter => "UnreadableCharacter",
+        InvalidKind::UnexpectedToken => "UnexpectedToken",
         _ => "Invalid",
     }
 }
@@ -232,10 +241,23 @@ mod tests {
     fn holes_and_invalid_parts_are_written_by_their_kind() {
         assert_eq!(hole_name(HoleKind::EmptyLine), "EmptyLine");
         assert_eq!(hole_name(HoleKind::MissingOperator), "MissingOperator");
+        assert_eq!(hole_name(HoleKind::MissingRelation), "MissingRelation");
+        assert_eq!(hole_name(HoleKind::MissingArgument), "MissingArgument");
         assert_eq!(
             invalid_name(InvalidKind::MalformedNumber),
             "MalformedNumber"
         );
+        for (kind, name) in [
+            (InvalidKind::SurplusComma, "SurplusComma"),
+            (InvalidKind::MisplacedCondition, "MisplacedCondition"),
+            (InvalidKind::MisplacedEquals, "MisplacedEquals"),
+            (InvalidKind::NotAName, "NotAName"),
+            (InvalidKind::RepeatedName, "RepeatedName"),
+            (InvalidKind::UnreadableCharacter, "UnreadableCharacter"),
+            (InvalidKind::UnexpectedToken, "UnexpectedToken"),
+        ] {
+            assert_eq!(invalid_name(kind), name);
+        }
         assert_eq!(
             not_prepared(&NotPrepared::VariableTooLong { bytes: 4097 }),
             "input error: VariableTooLong"

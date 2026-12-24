@@ -1,0 +1,139 @@
+start	line	state	place	tree
+input	sin(x)	complete	-	sin[x]
+input	cos(2*x)	complete	-	cos[(* 2 x)]
+input	tan(-x)	complete	-	tan[(- x)]
+input	asin(1/2)	complete	-	asin[(/ 1 2)]
+input	acos( x )	complete	-	acos[x]
+input	atan (x)	complete	-	atan[x]
+input	exp(x^2)	complete	-	exp[(^ x 2)]
+input	log(x)+1	complete	-	(+ log[x] 1)
+input	sqrt(2)	complete	-	sqrt[2]
+input	abs(x-1)	complete	-	abs[(- x 1)]
+input	rootn(8, 3)	complete	-	rootn[8 3]
+input	sin(cos(x))	complete	-	sin[cos[x]]
+input	piecewise(x > 0, x, -x)	complete	-	piecewise[(> x 0) x (- x)]
+input	piecewise(true, 1, 2)	complete	-	piecewise[true 1 2]
+input	derivative(sin(x), x, 1)	complete	-	derivative[sin[x] x 1]
+input	substitute(x+y, x = 1, y = 2)	complete	-	substitute[(+ x y) (= x 1) (= y 2)]
+input	root(x^2-2, 1)	complete	-	root[(- (^ x 2) 2) 1]
+input	croot(x^2+1, 0)	complete	-	croot[(+ (^ x 2) 1) 0]
+input	f(x, y, z)	complete	-	f[x y z]
+input	pi(x)	complete	-	pi[x]
+input	pi	complete	-	pi
+input	i	complete	-	i
+input	2*pi*i	complete	-	(* (* 2 pi) i)
+input	sin(pi/2)	complete	-	sin[(/ pi 2)]
+input	undefined	complete	-	undefined
+input	true+1	complete	-	(+ true 1)
+condition	x == 1	complete	-	(== x 1)
+condition	x != 1	complete	-	(!= x 1)
+condition	x < 1	complete	-	(< x 1)
+condition	x <= 1	complete	-	(<= x 1)
+condition	x > 1	complete	-	(> x 1)
+condition	x>=1	complete	-	(>= x 1)
+condition	(x-1)*(x-2) > 0	complete	-	(> (* (group (- x 1)) (group (- x 2))) 0)
+condition	and(x > 0, or(y == 1, not(is_real(z))))	complete	-	and[(> x 0) or[(== y 1) not[is_real[z]]]]
+condition	not(defined(1/x))	complete	-	not[defined[(/ 1 x)]]
+condition	is_even(x)	complete	-	is_even[x]
+condition	and(true, x > 0, false)	complete	-	and[true (> x 0) false]
+input	piecewise(and(x > 0, x < 1), 1, piecewise(x == 1, 2, 3))	complete	-	piecewise[and[(> x 0) (< x 1)] 1 piecewise[(== x 1) 2 3]]
+input	1+2*3-4	complete	-	(- (+ 1 (* 2 3)) 4)
+input	-x^2	complete	-	(- (^ x 2))
+input	-x*y	complete	-	(* (- x) y)
+input	2^3^2	complete	-	(^ 2 (^ 3 2))
+input	2^-x^2*y	complete	-	(* (^ 2 (- (^ x 2))) y)
+input	(1+x)*2	complete	-	(* (group (+ 1 x)) 2)
+input	1--x	complete	-	(- 1 (- x))
+input	.5+1.	complete	-	(+ .5 1.)
+binding	x = 2	complete	-	(= x 2)
+binding	y=-x^2	complete	-	(= y (- (^ x 2)))
+set	reals()	complete	-	reals[]
+set	Icc(-1, 2)	complete	-	Icc[(- 1) 2]
+set	union(Iio(0), Ioc(1, 2))	complete	-	union[Iio[0] Ioc[1 2]]
+field	field(x^2-2, 1)	complete	-	field[(- (^ x 2) 2) 1]
+element	field_element(field(x^2-2, 1), 1+a)	complete	-	field_element[field[(- (^ x 2) 2) 1] (+ 1 a)]
+input		incomplete	EmptyLine@0	_
+input	  	incomplete	EmptyLine@2	_
+input	sin(	incomplete	MissingOperand@4 MissingRightBracket@4	sin[_]
+input	sin()	incomplete	MissingOperand@4	sin[_]
+input	f()	incomplete	MissingOperand@2	f[_]
+input	f(	incomplete	MissingOperand@2 MissingRightBracket@2	f[_]
+input	f(,x)	incomplete	MissingOperand@2	f[_ x]
+input	rootn(8)	incomplete	MissingArgument@7	rootn[8 _]
+input	rootn(8, )	incomplete	MissingOperand@9	rootn[8 _]
+input	rootn(, 3)	incomplete	MissingOperand@6	rootn[_ 3]
+input	rootn(8	incomplete	MissingArgument@7 MissingRightBracket@7	rootn[8 _]
+input	piecewise(x > 0, 1)	incomplete	MissingArgument@18	piecewise[(> x 0) 1 _]
+input	piecewise(x, 1, 2)	incomplete	MissingRelation@11	piecewise[(_ x _) 1 2]
+input	piecewise(x > , 1, 2)	incomplete	MissingOperand@14	piecewise[(> x _) 1 2]
+input	derivative(x^2)	incomplete	MissingArgument@14 MissingArgument@14	derivative[(^ x 2) _ _]
+input	derivative(x)	incomplete	MissingArgument@12 MissingArgument@12	derivative[x _ _]
+input	substitute(x)	incomplete	MissingArgument@12	substitute[x _]
+input	substitute(x, y)	incomplete	MissingRelation@15	substitute[x (= y _)]
+input	substitute(x, y =)	incomplete	MissingOperand@17	substitute[x (= y _)]
+input	substitute(x, = 1)	incomplete	MissingOperand@14	substitute[x (= _ 1)]
+input	substitute(x, x = 1, x	incomplete	MissingRelation@22 MissingRightBracket@22	substitute[x (= x 1) (= x _)]
+condition	x >	incomplete	MissingOperand@3	(> x _)
+condition	> 1	incomplete	MissingOperand@0	(> _ 1)
+condition	x	incomplete	MissingRelation@1	(_ x _)
+condition	sin(x)	incomplete	MissingRelation@6	(_ sin[x] _)
+condition	f(x)+1	incomplete	MissingRelation@6	(_ (+ f[x] 1) _)
+condition	and(x > 0)	incomplete	MissingArgument@9	and[(> x 0) _]
+condition	not(	incomplete	MissingOperand@4 MissingRightBracket@4	not[_]
+binding	x	incomplete	MissingRelation@1	(= x _)
+set	Icc(0)	incomplete	MissingArgument@5	Icc[0 _]
+field	field(x^2-2)	incomplete	MissingArgument@11	field[(- (^ x 2) 2) _]
+element	field_element(field(x^2-2, 1))	incomplete	MissingArgument@29	field_element[field[(- (^ x 2) 2) 1] _]
+input	2x	incomplete	MissingOperator@1	(_ 2 x)
+input	2(x+1)	incomplete	MissingOperator@1	(_ 2 (group (+ x 1)))
+input	1+2 x^3	incomplete	MissingOperator@4	(+ 1 (_ 2 (^ x 3)))
+input	2*(x+	incomplete	MissingOperand@5 MissingRightBracket@5	(* 2 (group (+ x _)))
+input	+1	incomplete	MissingOperand@0	(+ _ 1)
+input	x > 0	invalid	MisplacedCondition@2..3	(> x 0)
+input	sin(x > 0)	invalid	MisplacedCondition@6..7	sin[(> x 0)]
+input	f(x > 0)	invalid	MisplacedCondition@4..5	f[(> x 0)]
+input	(x >= 0)	invalid	MisplacedCondition@3..5	(group (>= x 0))
+input	not(x > 0)	invalid	MisplacedCondition@0..3	not[(> x 0)]
+input	1+is_real(x)	invalid	MisplacedCondition@2..9	(+ 1 is_real[x])
+input	1 + not(x > 0)	invalid	MisplacedCondition@4..7	(+ 1 not[(> x 0)])
+input	piecewise(x > 0, x > 1, 2)	invalid	MisplacedCondition@19..20	piecewise[(> x 0) (> x 1) 2]
+input	1 < x < 2	invalid	MisplacedCondition@2..3	(< (< 1 x) 2)
+condition	1 < x < 2	invalid	MisplacedCondition@6..7	(< (< 1 x) 2)
+condition	(x > 0)	invalid	MisplacedCondition@3..4	(_ (group (> x 0)) _)
+condition	true == x	invalid	MisplacedCondition@5..7	(== true x)
+condition	true + 1	invalid	MisplacedCondition@5..6	(+ true 1)
+condition	true = 1	invalid	MisplacedCondition@5..6	(_ true 1) ?5..6
+binding	x == 1	invalid	MisplacedCondition@2..4	(== x 1)
+input	sin(x, y)	invalid	SurplusComma@5..6	sin[x y]
+input	rootn(8, 3, 1)	invalid	SurplusComma@10..11	rootn[8 3 1]
+input	piecewise(x > 0, 1, 2, 3)	invalid	SurplusComma@21..22	piecewise[(> x 0) 1 2 3]
+condition	not(x > 0, y)	invalid	SurplusComma@9..10	not[(> x 0) y]
+input	1, 2	invalid	SurplusComma@1..2	(_ 1 2) ?1..2
+input	(x, -y)	invalid	SurplusComma@2..3	(group (_ x (- y))) ?2..3
+input	(1,2)	invalid	SurplusComma@2..3	(group (_ 1 2)) ?2..3
+input	x = 2	invalid	MisplacedEquals@2..3	(_ x 2) ?2..3
+input	f(x = 1)	invalid	MisplacedEquals@4..5	f[(_ x 1)] ?4..5
+condition	x = 2	invalid	MisplacedEquals@2..3	(_ (_ x 2) _) ?2..3
+binding	x = 1 = 2	invalid	MisplacedEquals@6..7	(= x (_ 1 2)) ?6..7
+binding	x = 1, 2	invalid	SurplusComma@5..6	(= x (_ 1 2)) ?5..6
+input	derivative(x, 2, 1)	invalid	NotAName@14..15	derivative[x 2 1]
+input	derivative(x, x+1, 1)	invalid	NotAName@15..16	derivative[x (+ x 1) 1]
+input	derivative(x, f(x), 1)	invalid	NotAName@15..16	derivative[x f[x] 1]
+input	substitute(x, x+1 = 2)	invalid	NotAName@15..16	substitute[x (_ (+ x 1) 2)] ?18..19
+binding	2 = 1	invalid	NotAName@0..1	(_ 2 1) ?2..3
+input	substitute(x, x = 1, x = 2)	invalid	RepeatedName@21..22	substitute[x (= x 1) (= x 2)]
+input	substitute(x, y, y = 2)	incomplete	MissingRelation@15	substitute[x (= y _) (= y 2)]
+input	1.2.3+x	invalid	MalformedNumber@0..5	(+ ? x)
+input	1)*2	invalid	SurplusRightBracket@1..2	(* 1 2) ?1..2
+input	)(	invalid	SurplusRightBracket@0..1	(_ _ (group _)) ?0..1
+input	x!	invalid	UnreadableCharacter@1..2	x ?1..2
+input	!x	invalid	UnreadableCharacter@0..1	x ?0..1
+condition	x ! = 1	invalid	UnreadableCharacter@2..3	(_ (_ x 1) _) ?2..3 ?4..5
+condition	true !	invalid	UnreadableCharacter@5..6	true ?5..6
+input	derivative(x, !y, 1)	invalid	UnreadableCharacter@14..15	derivative[x y 1] ?14..15
+condition	x < = 1	invalid	MisplacedEquals@4..5	(_ (< x _) 1) ?4..5
+set	1	invalid	UnexpectedToken@0..1	1
+set	x	invalid	UnexpectedToken@0..1	x
+set	union(reals())	invalid	UnexpectedToken@6..11	union[reals[_]]
+field	sin(x)	invalid	UnexpectedToken@0..3	sin[x]
+element	field_element(x, a)	invalid	UnexpectedToken@14..15	field_element[x a]

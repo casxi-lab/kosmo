@@ -262,7 +262,7 @@ of the glyphs that the layout pass gives:
 | Cell | Drawing |
 | --- | --- |
 | A character | Its glyph in `ColorToken::Text` |
-| A missing operand, the empty line | The outline of a rectangle, one pixel wide, in `ColorToken::TextSecondary`: one pixel in from each side of the cell, from 9/16 of the font size above the baseline down to it |
+| A missing operand, argument or comparison, the empty line | The outline of a rectangle, one pixel wide, in `ColorToken::TextSecondary`: one pixel in from each side of the cell, from 9/16 of the font size above the baseline down to it |
 | A missing operator | A vertical line one pixel wide at the centre of the cell, as high as that rectangle, in `ColorToken::TextSecondary` |
 | A missing right bracket | The glyph of `)` in `ColorToken::TextSecondary` |
 | The end of the line | Nothing |
@@ -271,8 +271,8 @@ of the glyphs that the layout pass gives:
 - The cell of a hole or of the end of the line holds a placeholder
   character, U+25A1 or the `)` of a missing right bracket, for its place
   in the line, which the control lays out in Fira Mono; the control draws
-  its own mark there, a shape for a missing operand, the empty line or a
-  missing operator, and never the glyph of U+25A1.
+  its own mark there, the glyph of `)` or one of the two shapes, and never
+  the glyph of U+25A1.
 - The cursor is a filled rectangle in `ColorToken::Accent`, as wide as
   `Space::Xs` and as high as the line, centred on the left edge of the
   first cell at its place, so in front of the holes there, and kept inside
@@ -382,8 +382,8 @@ describes the files and the commands that write and verify them.
   or to delete forwards, the selection of a line is not drawn and the
   cursor does not blink. An invalid line has no holes to draw.
 - The control always lays its line out in Fira Mono, whose cells have one
-  advance, and draws a missing operand, the empty line and a missing
-  operator as shapes and a missing right bracket as a grey `)`, never the
+  advance, and draws a missing operand, argument, comparison or operator and
+  the empty line as shapes and a missing right bracket as a grey `)`, never the
   glyph of U+25A1; the sizes of the shapes are fixed in pixels and in parts
   of the font size, and the width of the cursor is that of `Space::Xs` in
   `TOKENS`, not in the table of a round.

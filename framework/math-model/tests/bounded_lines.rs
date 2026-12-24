@@ -2,18 +2,28 @@
 //! numbers, a name, binary operators, unary minus, brackets and spaces. Its
 //! completeness agrees with a recursive-descent reading of the grammar
 //! written here, apart from the library, and filling each hole of an
-//! incomplete line with what the hole misses completes the line.
+//! incomplete line with what the hole misses completes the line. Lines with
+//! commas, comparisons, equals signs and calls agree with a second reader,
+//! which was written from the public page alone, in their holes and in their
+//! first invalid part too.
 
 mod support;
 
-use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Rejected};
+use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Rejected, Start, parse};
+use support::reference::{Reading, read};
 use support::{line, text};
 
 /// The characters of the lines.
 const ALPHABET: [char; 10] = ['1', 'x', '.', '+', '-', '*', '^', '(', ')', ' '];
 
+/// The characters of the lines with commas and equals signs.
+const ARGUMENTS: [char; 10] = ['x', '2', '+', '-', '/', '^', '(', ')', ',', '='];
+
 /// The longest line; there are 111,111 lines up to this length.
 const MAX_LENGTH: usize = 5;
+
+/// The most parts of a line that is read in every place.
+const MAX_PARTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token {
@@ -186,15 +196,16 @@ fn class_of(completeness: &Completeness) -> Class {
     }
 }
 
-/// Every line over the alphabet with up to `MAX_LENGTH` characters.
-fn every_line() -> Vec<Vec<char>> {
+/// Every line over `alphabet` with up to `MAX_LENGTH` characters, the empty
+/// one first.
+fn every_line(alphabet: &[char]) -> Vec<Vec<char>> {
     let mut lines = vec![Vec::new()];
     let mut previous = vec![Vec::new()];
     for _ in 0..MAX_LENGTH {
         let longer: Vec<Vec<char>> = previous
             .iter()
             .flat_map(|line: &Vec<char>| {
-                ALPHABET.iter().map(move |&c| {
+                alphabet.iter().map(move |&c| {
                     let mut longer = line.clone();
                     longer.push(c);
                     longer
@@ -233,7 +244,7 @@ fn fill_holes(buffer: &EditBuffer) -> Result<Option<EditBuffer>, Rejected> {
 
 #[test]
 fn every_short_line_is_classified_as_the_grammar_reads_it() -> Result<(), Rejected> {
-    let lines = every_line();
+    let lines = every_line(&ALPHABET);
     assert_eq!(lines.len(), 111_111);
     for chars in &lines {
         let written: String = chars.iter().collect();
@@ -251,7 +262,7 @@ fn every_short_line_is_classified_as_the_grammar_reads_it() -> Result<(), Reject
 #[test]
 fn filling_every_hole_completes_the_line() -> Result<(), Rejected> {
     let mut incomplete = 0;
-    for chars in every_line() {
+    for chars in every_line(&ALPHABET) {
         let written: String = chars.iter().collect();
         let buffer = line(&written)?;
         let Some(filled) = fill_holes(&buffer)? else {
@@ -266,5 +277,110 @@ fn filling_every_hole_completes_the_line() -> Result<(), Rejected> {
         );
     }
     assert!(incomplete > 10_000, "{incomplete}");
+    Ok(())
+}
+
+/// How the library reads `line` from `start`, as the second reader says it.
+fn reading(line: &EditBuffer, start: Start) -> Reading {
+    match parse(&line.snapshot().content(), start).completeness() {
+        Completeness::Complete => Reading::Complete,
+        Completeness::Incomplete(holes) => {
+            let holes = holes.iter().map(|hole| (hole.kind, hole.position.index));
+            Reading::Incomplete(holes.collect())
+        }
+        Completeness::Invalid(part) => Reading::Invalid(part.kind, part.fragment.range()),
+    }
+}
+
+#[test]
+fn every_short_line_with_commas_and_equals_signs_reads_as_the_rules_say() -> Result<(), Rejected> {
+    let lines = every_line(&ARGUMENTS);
+    // Without the empty line, which the alphabet above has.
+    let lines = lines.get(1..).unwrap_or_default();
+    assert_eq!(lines.len(), 111_110);
+    // Every line with an equals sign is no input, so bindings are read too.
+    let mut complete = [0, 0];
+    for chars in lines {
+        let written: String = chars.iter().collect();
+        let buffer = line(&written)?;
+        for (start, complete) in [Start::Input, Start::Binding]
+            .into_iter()
+            .zip(&mut complete)
+        {
+            let expected = read(&written, start);
+            assert_eq!(reading(&buffer, start), expected, "{written:?} {start:?}");
+            *complete += usize::from(expected == Reading::Complete);
+        }
+    }
+    assert_eq!(complete, [645, 57]);
+    Ok(())
+}
+
+/// Parts of lines: names with and without a meaning, the heads of calls,
+/// signs, and characters that need a neighbour.
+const PARTS: [&str; 22] = [
+    "x",
+    "true",
+    "2",
+    ".",
+    "+",
+    "-",
+    "^",
+    "(",
+    ")",
+    ",",
+    "=",
+    "<",
+    "!",
+    " ",
+    "not(",
+    "f(",
+    "rootn(",
+    "substitute(",
+    "reals(",
+    "union(",
+    "Icc(",
+    "field(",
+];
+
+/// The start symbols, and calls in which a place asks for something else.
+const PLACES: [(Start, &str, &str); 12] = [
+    (Start::Input, "", ""),
+    (Start::Condition, "", ""),
+    (Start::Binding, "", ""),
+    (Start::RealSet, "", ""),
+    (Start::NumberField, "", ""),
+    (Start::FieldElement, "", ""),
+    (Start::Input, "piecewise(", ", 1, 2)"),
+    (Start::Input, "derivative(x, ", ", 1)"),
+    (Start::Input, "substitute(x, x = 1, ", ")"),
+    (Start::Condition, "and(x > 0, ", ")"),
+    (Start::RealSet, "union(Ici(1), ", ")"),
+    (Start::FieldElement, "field_element(", ", x)"),
+];
+
+#[test]
+fn every_short_sequence_of_parts_reads_as_the_rules_say_in_every_place() -> Result<(), Rejected> {
+    let mut sequences = vec![String::new()];
+    let mut previous = sequences.clone();
+    for _ in 0..MAX_PARTS {
+        previous = previous
+            .iter()
+            .flat_map(|sequence| PARTS.map(|part| format!("{sequence}{part}")))
+            .collect();
+        sequences.extend_from_slice(&previous);
+    }
+    assert_eq!(sequences.len(), 11_155);
+    let mut complete = 0;
+    for (start, before, after) in PLACES {
+        for sequence in &sequences {
+            let written = format!("{before}{sequence}{after}");
+            let expected = read(&written, start);
+            let found = reading(&line(&written)?, start);
+            assert_eq!(found, expected, "{written:?} {start:?}");
+            complete += usize::from(expected == Reading::Complete);
+        }
+    }
+    assert_eq!(complete, 286);
     Ok(())
 }

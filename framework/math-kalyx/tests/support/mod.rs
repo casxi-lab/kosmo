@@ -1,10 +1,12 @@
 //! Helpers shared by the integration tests: building lines, reading text
 //! with kalyx 0.2.0 as its command-line program does, the answer vectors
-//! of kalyx 0.2.0, and in [`jobs`] running jobs with the kalyx runner.
+//! of kalyx 0.2.0, in [`jobs`] running jobs with the kalyx runner, and in
+//! [`random`] random numbers from a seed.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
 pub mod jobs;
+pub mod random;
 
 use std::error::Error;
 use std::ops::Range;

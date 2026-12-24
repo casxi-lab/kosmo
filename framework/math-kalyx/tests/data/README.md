@@ -76,7 +76,7 @@ row and these tab-separated columns:
 | `random/`, 300 | The first lines of the generator of complete lines in `tests/random_lines.rs`, from its first seed |
 | `limits/`, 13 | Nine values within kalyx's default limits, most of them near one by the count of kalyx 0.1.0 or of 0.2.0, which charges some of the same work differently, and four inputs above the default `max_integer_bits` |
 | `names/`, 20 | Calls of functions and uses of constants that kalyx 0.1.0 rejects and a later version may know, a reserved name as the variable, and names such as `sin` and `true` as ordinary symbols |
-| `signs/`, 5 | Comparison signs and a comma, which kosmo does not type and kalyx 0.1.0 does not read |
+| `signs/`, 5 | Comparison signs and a comma, which kosmo did not type when the corpus was frozen and kalyx 0.1.0 does not read |
 
 A text of `complete/` or `random/` without a symbol is evaluated. One with
 symbols is expanded and differentiated in its first symbol, a random line

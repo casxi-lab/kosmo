@@ -24,9 +24,9 @@ use kosmo_jobs::{
     ErrorClass, Limits, Operation, OutcomeKind, Request, SerializeFailure, SessionId, Submission,
 };
 use kosmo_math_kalyx::{NotReusable, convert, read_back, read_output_line};
-use kosmo_math_model::Rejected;
 use kosmo_math_model::display::Content;
 use kosmo_math_model::version::Versions;
+use kosmo_math_model::{Completeness, EditBuffer, Invalid, Rejected};
 use kosmo_testkit::digest::sha256_hex;
 use support::jobs::KalyxJobs;
 use support::{Checked, context, line, wide};
@@ -40,7 +40,7 @@ const CORPUS_SHA256: &str = "117d0f9b7fe16e60d49d2e5c62c85c975e3315039c100ad240d
 /// The rows of the corpus: those of the answer vectors, of the complete
 /// inputs, of the error spans, of the random lines, of the inputs near
 /// kalyx's default limits, of the names of functions and constants and of the
-/// signs that kosmo does not type.
+/// signs that kosmo did not type when the corpus was frozen.
 const ROWS: [(&str, usize); 7] = [
     ("r02/", 58),
     ("complete/", 69),
@@ -59,6 +59,34 @@ const LOST: [(&str, &str); 1] = [(
     "limits/07",
     "error\t0\t0\t0\tResourceLimit\t0..35\tField(max_integer_bits)\t-\t4096\tRequired(4203)\tresource limit exceeded: max_integer_bits",
 )];
+
+/// What typing the text of a row gives, for each row that did not give a
+/// complete line while a line could hold neither comparisons nor `=` nor
+/// commas. Every other row gave a complete one.
+const NOT_COMPLETE: [(&str, &str); 12] = [
+    ("r02/balanced_sum_2048", "rejected TooManyItems after 4096"),
+    ("r02/depth_limit_1", "rejected TooDeep after 64"),
+    ("r02/invalid_syntax_1", "invalid MalformedNumber@0..5"),
+    ("span/12", "incomplete MissingOperand@2"),
+    ("span/13", "incomplete MissingOperator@1"),
+    ("span/14", "invalid SurplusRightBracket@1..2"),
+    ("names/13", "incomplete MissingOperand@4"),
+    ("signs/01", "rejected Character('<') after 1"),
+    ("signs/02", "rejected Character('=') after 1"),
+    ("signs/03", "rejected Character('!') after 1"),
+    ("signs/04", "rejected Character('<') after 1"),
+    ("signs/05", "rejected Character(',') after 1"),
+];
+
+/// The rows of which that changed when these signs came, with what typing
+/// their text gives now.
+const RETYPED: [(&str, &str); 5] = [
+    ("signs/01", "invalid MisplacedCondition@1..3"),
+    ("signs/02", "invalid MisplacedCondition@1..3"),
+    ("signs/03", "invalid MisplacedCondition@1..3"),
+    ("signs/04", "invalid MisplacedCondition@1..2"),
+    ("signs/05", "invalid SurplusComma@1..2"),
+];
 
 /// The columns of a corpus. The last one is the output line as kalyx writes
 /// it, whose own fields are separated by tabs too, without its line feed.
@@ -316,6 +344,30 @@ fn check_line(row: &Row) -> Checked {
     Ok(())
 }
 
+/// What typing `text` one character after the other gives: the state of the
+/// line with its holes or its invalid part, or the first rejection and how
+/// many characters came before it.
+fn typed(text: &str) -> String {
+    let mut buffer = EditBuffer::new();
+    for (before, c) in text.chars().enumerate() {
+        if let Err(rejected) = buffer.insert_char(c) {
+            return format!("rejected {rejected:?} after {before}");
+        }
+    }
+    match buffer.completeness() {
+        Completeness::Complete => "complete".to_string(),
+        Completeness::Incomplete(holes) => {
+            let holes = holes
+                .iter()
+                .map(|hole| format!(" {:?}@{}", hole.kind, hole.position.index));
+            format!("incomplete{}", holes.collect::<String>())
+        }
+        Completeness::Invalid(Invalid { kind, fragment }) => {
+            format!("invalid {kind:?}@{}..{}", fragment.start(), fragment.end())
+        }
+    }
+}
+
 /// The job layer on which the rows run, with its session.
 struct Replay {
     jobs: KalyxJobs,
@@ -435,6 +487,32 @@ fn each_typed_line_converts_to_the_text_of_its_row() -> Checked {
     for row in &rows(CORPUS)? {
         if let Err(error) = check_line(row) {
             found.push(format!("{}: {error}", row.id));
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn typing_each_text_gives_the_same_line_as_before_or_a_listed_one() -> Checked {
+    let listed = |list: &[(&str, &'static str)], id: &str| {
+        let entry = list.iter().find(|(row, _)| *row == id);
+        entry.map(|(_, line)| *line)
+    };
+    let rows = rows(CORPUS)?;
+    for (id, now) in RETYPED {
+        assert_ne!(listed(&NOT_COMPLETE, id), Some(now), "{id}");
+    }
+    for (id, _) in RETYPED.iter().chain(&NOT_COMPLETE) {
+        assert!(rows.iter().any(|row| row.id == *id), "{id}");
+    }
+    let mut found = Vec::new();
+    for row in &rows {
+        let before = listed(&NOT_COMPLETE, row.id).unwrap_or("complete");
+        let expected = listed(&RETYPED, row.id).unwrap_or(before);
+        let now = typed(row.text);
+        if now != expected {
+            found.push(format!("{}: {now}, not {expected}", row.id));
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));

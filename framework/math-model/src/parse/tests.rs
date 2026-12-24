@@ -1,27 +1,48 @@
 use super::*;
+use crate::Completeness;
 
 fn items(text: &str) -> Vec<Item> {
     text.chars().map(Item::Char).collect()
 }
 
+fn chars(text: &str) -> Vec<char> {
+    text.chars().collect()
+}
+
+fn read(text: &str, start: Start) -> OperationTree {
+    let items = items(text);
+    let block = NodeId::ROOT;
+    parse(
+        &Items {
+            block,
+            items: &items,
+        },
+        start,
+    )
+}
+
 fn kinds(text: &str) -> Vec<Kind> {
-    tokens(&items(text))
+    tokens(&chars(text))
         .iter()
         .map(|token| token.kind)
         .collect()
 }
 
 fn completeness(text: &str) -> Completeness {
-    analyse(NodeId::ROOT, &items(text)).completeness
+    read(text, Start::Input).completeness()
 }
 
 fn depth(text: &str) -> usize {
-    analyse(NodeId::ROOT, &items(text)).depth
+    read(text, Start::Input).depth()
 }
 
 /// The holes of an incomplete line as (kind, index) pairs.
 fn holes(text: &str) -> Vec<(HoleKind, usize)> {
-    match completeness(text) {
+    holes_from(text, Start::Input)
+}
+
+fn holes_from(text: &str, start: Start) -> Vec<(HoleKind, usize)> {
+    match read(text, start).completeness() {
         Completeness::Incomplete(holes) => holes
             .iter()
             .map(|hole| {
@@ -35,13 +56,20 @@ fn holes(text: &str) -> Vec<(HoleKind, usize)> {
 
 /// The kind and item range of the first invalid part of a line.
 fn invalid(text: &str) -> (InvalidKind, std::ops::Range<usize>) {
-    match completeness(text) {
+    invalid_from(text, Start::Input)
+}
+
+fn invalid_from(text: &str, start: Start) -> (InvalidKind, std::ops::Range<usize>) {
+    match read(text, start).completeness() {
         Completeness::Invalid(invalid) => (invalid.kind, invalid.fragment.range()),
         other => panic!("{text:?} is not invalid: {other:?}"),
     }
 }
 
-use HoleKind::{EmptyLine, MissingOperand, MissingOperator, MissingRightBracket};
+use HoleKind::{
+    EmptyLine, MissingArgument, MissingOperand, MissingOperator, MissingRelation,
+    MissingRightBracket,
+};
 
 const NUMBER: Kind = Kind::Number { valid: true };
 const NOT_A_NUMBER: Kind = Kind::Number { valid: false };
@@ -68,7 +96,7 @@ fn a_number_has_at_most_one_point_and_a_digit() {
 
 #[test]
 fn spaces_only_separate_tokens() {
-    let spaced = tokens(&items(" 1 +  x "));
+    let spaced = tokens(&chars(" 1 +  x "));
     let ranges: Vec<_> = spaced.iter().map(|token| token.start..token.end).collect();
     assert_eq!(ranges, [1..2, 3..4, 6..7]);
     assert_eq!(kinds("1 2"), [NUMBER, NUMBER]);
@@ -192,6 +220,8 @@ fn the_parse_depth_counts_brackets_and_unary_minus_signs() {
     // A right bracket ends the unary minus signs inside it.
     assert_eq!(depth("(-1)+(-1)"), 2);
     assert_eq!(depth("(--1+-1+(((1))))"), 4);
+    // The deepest nesting counts, wherever it stands.
+    assert_eq!(depth("((1))+(1)"), 2);
 }
 
 #[test]
@@ -214,19 +244,22 @@ fn single_operands_need_no_brackets() {
     for single in [
         "x", "12", "1.2.3", "(x+1)", "f(x)", "f()", "f (x+1)", " x ", "((x))", "", "  ",
     ] {
-        assert!(!needs_grouping(&items(single)), "{single:?}");
+        assert!(!needs_grouping(NodeId::ROOT, &items(single)), "{single:?}");
     }
     for compound in [
         "x+1", "-x", "x^2", "(1)+(2)", "((x)", ")", "+", "f x", "2x", "f(x)(y)", "(x)y", "f)",
         "-(x)", "x-(1)", "2(x)",
     ] {
-        assert!(needs_grouping(&items(compound)), "{compound:?}");
+        assert!(
+            needs_grouping(NodeId::ROOT, &items(compound)),
+            "{compound:?}"
+        );
     }
 }
 
 #[test]
 fn an_operand_is_needed_between_the_tokens_around_a_missing_one() {
-    let needs = |text: &str, index| analyse(NodeId::ROOT, &items(text)).needs_operand_at(index);
+    let needs = |text: &str, index| read(text, Start::Input).needs_operand_at(index);
     assert!(needs("2*", 2));
     assert!(!needs("2*", 1));
     assert!(needs("2* ", 2) && needs("2* ", 3));
@@ -235,11 +268,333 @@ fn an_operand_is_needed_between_the_tokens_around_a_missing_one() {
     assert!(needs("-", 1));
     assert!(needs("x^", 2));
     assert!(needs("( )", 1) && needs("( )", 2));
+    assert!(needs("sin( )", 4) && needs("sin( )", 5));
+    assert!(!needs("sin( )", 3));
     assert!(!needs("()", 2));
     assert!(!needs("2*x", 2));
     assert!(!needs("", 0));
     assert!(!needs("2x", 1));
+    assert!(!needs("rootn(8)", 7));
     // The gap starts at the end of the token before it.
     assert!(!needs("1++2", 1));
     assert!(needs("1++2", 2));
+}
+
+#[test]
+fn a_comparison_takes_the_equals_sign_after_it() {
+    use RelationOp::{Equal, Greater, GreaterOrEqual, Less, LessOrEqual, NotEqual};
+    for (text, op) in [
+        ("==", Equal),
+        ("!=", NotEqual),
+        ("<", Less),
+        ("<=", LessOrEqual),
+        (">", Greater),
+        (">=", GreaterOrEqual),
+    ] {
+        assert_eq!(kinds(text), [Kind::Relation(op)], "{text}");
+    }
+    assert_eq!(kinds("< ="), [Kind::Relation(Less), Kind::Equals]);
+    assert_eq!(kinds("=<"), [Kind::Equals, Kind::Relation(Less)]);
+    assert_eq!(kinds("==="), [Kind::Relation(Equal), Kind::Equals]);
+    assert_eq!(kinds("! ="), [Kind::Unreadable, Kind::Equals]);
+    assert_eq!(kinds("\u{e9};"), [Kind::Unreadable, Kind::Unreadable]);
+}
+
+#[test]
+fn a_call_that_lacks_arguments_has_a_hole_for_each() {
+    assert_eq!(holes("rootn(8)"), [(MissingArgument, 7)]);
+    assert_eq!(
+        holes("piecewise(x > 0 )"),
+        [(MissingArgument, 16), (MissingArgument, 16)]
+    );
+    assert_eq!(
+        holes("rootn()"),
+        [(MissingOperand, 6), (MissingArgument, 6)]
+    );
+    assert_eq!(holes("rootn(,3)"), [(MissingOperand, 6)]);
+    assert_eq!(holes("rootn(8,)"), [(MissingOperand, 8)]);
+    // Inner brackets end first.
+    assert_eq!(
+        holes("rootn(sin("),
+        [
+            (MissingOperand, 10),
+            (MissingRightBracket, 10),
+            (MissingArgument, 10),
+            (MissingRightBracket, 10)
+        ]
+    );
+}
+
+#[test]
+fn a_surplus_argument_is_invalid_at_its_comma() {
+    assert_eq!(invalid("sin(x, y)"), (InvalidKind::SurplusComma, 5..6));
+    assert_eq!(invalid("rootn(x,3,1)"), (InvalidKind::SurplusComma, 9..10));
+    assert_eq!(invalid("1, 2"), (InvalidKind::SurplusComma, 1..2));
+    assert_eq!(invalid("(x, y)"), (InvalidKind::SurplusComma, 2..3));
+    // The number of arguments of an unknown name is not judged.
+    for complete in ["f(x, y)", "pi(x, y, 2)", "Icc(0, 1)", "field(x, 1)"] {
+        assert_eq!(completeness(complete), Completeness::Complete, "{complete}");
+    }
+}
+
+#[test]
+fn a_condition_stands_only_where_one_is_read() {
+    for complete in [
+        "piecewise(x > 0, 1, 2)",
+        "piecewise(true, 1, 2)",
+        "piecewise(not(is_real(x)), 1, 2)",
+        "piecewise(and(x > 0, or(y == 1, false), defined(x)), 1, 2)",
+        "piecewise(sin(x) > true, 1, 2)",
+        "true + 1",
+    ] {
+        assert_eq!(completeness(complete), Completeness::Complete, "{complete}");
+    }
+    let misplaced = |range| (InvalidKind::MisplacedCondition, range);
+    assert_eq!(invalid("x > 0"), misplaced(2..3));
+    assert_eq!(invalid("1 < x < 2"), misplaced(2..3));
+    assert_eq!(invalid("not(x > 0)"), misplaced(0..3));
+    assert_eq!(invalid("sin(x >= 0)"), misplaced(6..8));
+    assert_eq!(invalid("piecewise(1 < x < 2, 1, 2)"), misplaced(16..17));
+    assert_eq!(invalid("piecewise((x > 0), 1, 2)"), misplaced(13..14));
+    assert_eq!(invalid("piecewise(true + 1 > 0, 1, 2)"), misplaced(15..16));
+    assert_eq!(invalid("piecewise(true = 1, 1, 2)"), misplaced(15..16));
+    assert_eq!(invalid("piecewise(is_real(x) y, 1, 2)"), misplaced(21..22));
+    assert_eq!(
+        invalid("piecewise(x == not(y > 0), 1, 2)"),
+        misplaced(15..18)
+    );
+}
+
+#[test]
+fn a_condition_without_a_comparison_misses_it() {
+    assert_eq!(holes("piecewise(x, 1, 2)"), [(MissingRelation, 11)]);
+    assert_eq!(holes("piecewise((true), 1, 2)"), [(MissingRelation, 16)]);
+    assert_eq!(
+        holes_from("x + ", Start::Condition),
+        [(MissingOperand, 4), (MissingRelation, 4)]
+    );
+    assert_eq!(holes("piecewise(, 1, 2)"), [(MissingOperand, 10)]);
+    assert_eq!(holes_from("x >", Start::Condition), [(MissingOperand, 3)]);
+    // The line's own hole comes after that of its open bracket.
+    assert_eq!(
+        holes_from("(x", Start::Condition),
+        [(MissingRightBracket, 2), (MissingRelation, 2)]
+    );
+}
+
+#[test]
+fn a_call_of_an_unknown_name_can_be_a_condition() {
+    for complete in [
+        "piecewise(is_postive(x), 1, 2)",
+        "piecewise(f(x, y) > 0, 1, 2)",
+        "piecewise(and(f(x), true(y)), 1, 2)",
+    ] {
+        assert_eq!(completeness(complete), Completeness::Complete, "{complete}");
+    }
+    // With an operation it is a value, as the call of a function always is.
+    assert_eq!(
+        holes_from("f(x)+1", Start::Condition),
+        [(MissingRelation, 6)]
+    );
+    assert_eq!(
+        holes_from("sin(x)", Start::Condition),
+        [(MissingRelation, 6)]
+    );
+    assert_eq!(holes("piecewise(f(), 1, 2)"), [(MissingOperand, 12)]);
+    // Neither a set nor a name can be such a call.
+    let from = |start| invalid_from("f(x)", start);
+    assert_eq!(from(Start::RealSet), (InvalidKind::UnexpectedToken, 0..1));
+    assert_eq!(from(Start::Binding), (InvalidKind::NotAName, 1..2));
+}
+
+#[test]
+fn a_token_that_is_wrong_in_two_ways_has_the_kind_that_comes_first() {
+    use InvalidKind::{
+        MalformedNumber, MisplacedCondition, MisplacedEquals, SurplusComma, SurplusRightBracket,
+    };
+    for (line, start, kind, range) in [
+        (
+            "derivative(x, y = 1, 1)",
+            Start::Input,
+            MisplacedEquals,
+            16..17,
+        ),
+        (
+            "derivative(x, y > 1, 1)",
+            Start::Input,
+            MisplacedCondition,
+            16..17,
+        ),
+        (
+            "derivative(x, 1.2.3, 1)",
+            Start::Input,
+            MalformedNumber,
+            14..19,
+        ),
+        ("x , y = 1", Start::Binding, SurplusComma, 2..3),
+        ("true 1.2.3", Start::Condition, MalformedNumber, 5..10),
+        ("Icc(0, 1))", Start::RealSet, SurplusRightBracket, 9..10),
+        ("Icc(0, 1), 2", Start::RealSet, SurplusComma, 9..10),
+        ("Icc(0, 1) = 1", Start::RealSet, MisplacedEquals, 10..11),
+        ("Icc(0, 1) > 1", Start::RealSet, MisplacedCondition, 10..11),
+        ("reals(,)", Start::RealSet, SurplusComma, 6..7),
+    ] {
+        assert_eq!(invalid_from(line, start), (kind, range), "{line}");
+    }
+}
+
+#[test]
+fn the_start_symbol_decides_whether_a_condition_can_stand() {
+    let line = "(x-1)*(x-2) > 0";
+    assert_eq!(
+        read(line, Start::Condition).completeness(),
+        Completeness::Complete
+    );
+    assert_eq!(invalid(line), (InvalidKind::MisplacedCondition, 12..13));
+}
+
+#[test]
+fn a_binding_is_a_name_an_equals_sign_and_a_value() {
+    for complete in ["x = 2", "x=-y^2", "true = 1", "pi = sin(1)"] {
+        assert_eq!(
+            read(complete, Start::Binding).completeness(),
+            Completeness::Complete,
+            "{complete}"
+        );
+    }
+    assert_eq!(
+        completeness("substitute(x + y, x = 1, y = 2)"),
+        Completeness::Complete
+    );
+    assert_eq!(holes_from("x", Start::Binding), [(MissingRelation, 1)]);
+    assert_eq!(holes_from("x =", Start::Binding), [(MissingOperand, 3)]);
+    assert_eq!(holes_from(" = 1", Start::Binding), [(MissingOperand, 1)]);
+    let from = |text| invalid_from(text, Start::Binding);
+    assert_eq!(from("2 = 1"), (InvalidKind::NotAName, 0..1));
+    assert_eq!(from("x+1 = 2"), (InvalidKind::NotAName, 1..2));
+    assert_eq!(from("(x) = 2"), (InvalidKind::NotAName, 0..1));
+    assert_eq!(from("f(x) = 2"), (InvalidKind::NotAName, 1..2));
+    assert_eq!(from("x == 2"), (InvalidKind::MisplacedCondition, 2..4));
+    assert_eq!(from("x = 1 = 2"), (InvalidKind::MisplacedEquals, 6..7));
+    assert_eq!(from("x = 1 > 2"), (InvalidKind::MisplacedCondition, 6..7));
+    assert_eq!(invalid("x = 2"), (InvalidKind::MisplacedEquals, 2..3));
+}
+
+#[test]
+fn a_name_is_bound_once_in_a_call() {
+    assert_eq!(
+        invalid("substitute(x, x = 1, y = 2, x = 3)"),
+        (InvalidKind::RepeatedName, 28..29)
+    );
+    assert_eq!(
+        completeness("substitute(substitute(x, x = 1), x = 2)"),
+        Completeness::Complete
+    );
+    // An inner call binds names of its own, also those of the outer one.
+    assert_eq!(
+        completeness("substitute(x, x = substitute(y, x = 1))"),
+        Completeness::Complete
+    );
+    assert_eq!(
+        invalid("substitute(x, x = substitute(y, y = 1), x = 2)"),
+        (InvalidKind::RepeatedName, 40..41)
+    );
+}
+
+#[test]
+fn the_variable_of_a_derivative_is_a_bare_name() {
+    assert_eq!(
+        completeness("derivative(x^2, x, 1)"),
+        Completeness::Complete
+    );
+    assert_eq!(
+        invalid("derivative(x, x+1, 1)"),
+        (InvalidKind::NotAName, 15..16)
+    );
+    assert_eq!(
+        invalid("derivative(x, 2, 1)"),
+        (InvalidKind::NotAName, 14..15)
+    );
+    assert_eq!(
+        invalid("derivative(x, f(x), 1)"),
+        (InvalidKind::NotAName, 15..16)
+    );
+}
+
+#[test]
+fn the_results_with_a_grammar_of_their_own_have_a_start_symbol() {
+    let state = |text, start| read(text, start).completeness();
+    for (start, complete) in [
+        (Start::RealSet, "reals()"),
+        (Start::RealSet, "union()"),
+        (Start::RealSet, "union(Iio(0), Ioc(1, root(-5 + x^2, 1)))"),
+        (Start::RealSet, "Icc(-1/2, 2)"),
+        (Start::NumberField, "field(1 + x^2, 1)"),
+        (
+            Start::FieldElement,
+            "field_element(field(-2 + x^2, 1), -1 + a)",
+        ),
+    ] {
+        assert_eq!(state(complete, start), Completeness::Complete, "{complete}");
+    }
+    let unexpected = |range| (InvalidKind::UnexpectedToken, range);
+    let set = |text| invalid_from(text, Start::RealSet);
+    assert_eq!(set("1"), unexpected(0..1));
+    assert_eq!(set("Icc"), unexpected(0..3));
+    assert_eq!(set("reals(1)"), unexpected(6..7));
+    assert_eq!(set("union(reals())"), unexpected(6..11));
+    assert_eq!(set("Icc(0, 1) + 1"), unexpected(10..11));
+    assert_eq!(
+        invalid_from("field_element(x, a)", Start::FieldElement),
+        unexpected(14..15)
+    );
+    assert_eq!(holes_from("Icc(0)", Start::RealSet), [(MissingArgument, 5)]);
+}
+
+#[test]
+fn a_character_that_no_formula_holds_is_invalid() {
+    assert_eq!(invalid("x!"), (InvalidKind::UnreadableCharacter, 1..2));
+    assert_eq!(invalid("x ; 1"), (InvalidKind::UnreadableCharacter, 2..3));
+    assert_eq!(invalid("!"), (InvalidKind::UnreadableCharacter, 0..1));
+}
+
+#[test]
+fn a_line_of_many_open_brackets_is_read_without_recursion() {
+    let deep = "(-sin(".repeat(20_000);
+    assert_eq!(depth(&deep), 60_000);
+    let sum = "x+".repeat(30_000);
+    assert_eq!(depth(&sum), 0);
+}
+
+#[test]
+fn single_operands_may_hold_arguments_and_conditions() {
+    for single in [
+        "rootn(8, 3)",
+        "piecewise(x > 0, 1, 2)",
+        "rootn(8)",
+        "(x > 0)",
+        "(1 ! 2)",
+    ] {
+        assert!(!needs_grouping(NodeId::ROOT, &items(single)), "{single:?}");
+    }
+    for compound in ["f(x, y)+1", "x!", "rootn(8, 3", "!"] {
+        assert!(
+            needs_grouping(NodeId::ROOT, &items(compound)),
+            "{compound:?}"
+        );
+    }
+    // No brackets hold these.
+    for more in ["1, 2", "x > 0", "x+1 == 0", "x = 2", "f(x), y"] {
+        assert!(!needs_grouping(NodeId::ROOT, &items(more)), "{more:?}");
+    }
+}
+
+#[test]
+fn a_whole_condition_or_binding_needs_no_brackets() {
+    let needs = |text: &str, index| read(text, Start::Input).needs_operand_at(index);
+    assert!(needs("rootn(8, )", 9));
+    assert!(needs("piecewise(x > , 1, 2)", 14));
+    assert!(!needs("piecewise(, 1, 2)", 10));
+    assert!(!needs("substitute(x, )", 14));
+    assert!(needs("substitute(x, y = )", 18));
 }

@@ -25,10 +25,10 @@ const MAX_STEPS: u64 = 64;
 
 /// The character set, written out apart from the library.
 const CHARACTER_SET: &str =
-    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.+-*/^() ";
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.,+-*/^=<>!() ";
 
 /// Characters outside the set that the sequences also try to insert.
-const OUTSIDE: [char; 8] = [',', '=', '\t', '\n', '□', 'λ', '\u{0}', '\u{a0}'];
+const OUTSIDE: [char; 8] = [';', ':', '\t', '\n', '□', 'λ', '\u{0}', '\u{a0}'];
 
 /// The SplitMix64 generator. When a test panics while a generator is alive,
 /// it reports its seed and how many values it produced.

@@ -7,7 +7,8 @@
 //! text, only to their holes. Nothing panics.
 //!
 //! The generator reports its seed and how many values it had drawn when a
-//! check fails, which identifies the failing line.
+//! check fails, which identifies the failing line. The calls here have one
+//! argument; `typed_lines.rs` has lines with every form that kalyx reads.
 
 mod support;
 
@@ -17,6 +18,7 @@ use std::ops::Range;
 use kalyx::{ErrorKind, FaultKind, Limits, parse};
 use kosmo_math_kalyx::{NotConverted, Place, convert, map_span};
 use kosmo_math_model::{Completeness, Fragment, Position};
+use support::random::SplitMix64;
 use support::{Checked, context, line};
 
 /// The seed of the first line; line `n` uses `SEED + n`.
@@ -37,65 +39,6 @@ const MAX_NESTING: usize = 8;
 
 /// The reserved names of kalyx 0.2.0.
 const RESERVED: [&str; 3] = ["pi", "i", "undefined"];
-
-/// The SplitMix64 generator. When a test panics while a generator is alive,
-/// it reports its seed and how many values it produced.
-struct SplitMix64 {
-    seed: u64,
-    state: u64,
-    drawn: u64,
-}
-
-impl SplitMix64 {
-    fn new(seed: u64) -> SplitMix64 {
-        SplitMix64 {
-            seed,
-            state: seed,
-            drawn: 0,
-        }
-    }
-
-    fn next(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        self.drawn += 1;
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    /// A value in `0..bound`, up to the generator's bias; 0 when `bound` is 0.
-    fn below(&mut self, bound: usize) -> usize {
-        let bound = bound as u64;
-        if bound == 0 {
-            0
-        } else {
-            (self.next() % bound) as usize
-        }
-    }
-
-    /// Whether a one-in-`n` chance came up.
-    fn one_in(&mut self, n: usize) -> bool {
-        self.below(n) == 0
-    }
-
-    /// One of `chars`.
-    fn pick(&mut self, chars: &str) -> char {
-        let chars: Vec<char> = chars.chars().collect();
-        chars[self.below(chars.len())]
-    }
-}
-
-impl Drop for SplitMix64 {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            eprintln!(
-                "random line: seed {:#x}, failure after {} values were drawn",
-                self.seed, self.drawn
-            );
-        }
-    }
-}
 
 const DIGITS: &str = "0123456789";
 const NAME_START: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";

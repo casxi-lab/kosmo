@@ -81,13 +81,14 @@ contains no kalyx type.
   [one parser](#one-parser), written to the grammar of the locked kalyx
   version. It gives an operation tree, which everything that needs the
   structure of a formula reads.
-- When an inserted fragment is not a single operand and the insertion point
-  needs one, it gets visible brackets: `x+1` inserted into `2*□` gives
-  `2*(x+1)`. A slot groups its content, so a fragment that becomes the whole
-  content of a slot needs none; [taking a template
-  apart](#taking-a-template-apart) says when brackets take the place of that
-  grouping. A temporary right bracket shown by an interactive frontend is
-  presentation only.
+- When an inserted fragment is not a single operand and a value is missing
+  where it goes, it gets visible brackets: `x+1` inserted into `2*□` gives
+  `2*(x+1)`. A fragment that no brackets can hold, one with a comparison, an
+  `=` or a comma outside its own brackets, is inserted as it is. A slot groups
+  its content, so a fragment that becomes the whole content of a slot needs
+  none; [taking a template apart](#taking-a-template-apart) says when brackets
+  take the place of that grouping. A temporary right bracket shown by an
+  interactive frontend is presentation only.
 
 ### Node identity
 
@@ -159,24 +160,34 @@ contains no kalyx type.
 
 ### Holes and completeness
 
-- Holes inside a block are not stored; parsing derives four kinds: empty
+- Holes inside a block are not stored; parsing derives six kinds: empty
   line, missing operand, missing operator (juxtaposition, including `2x`,
-  `2(x+1)` and adjacent templates) and missing right bracket.
+  `2(x+1)` and adjacent templates), missing right bracket, missing argument of
+  a call, and missing comparison, or missing `=`, of a condition or a binding.
 - An empty template slot is an explicit hole, identified by its slot block's
   identity.
 - Holes are ordered in reading order; matrix cells row by row.
 - Every state is exactly one of complete, incomplete and invalid:
-  - juxtaposition and unclosed brackets are incomplete;
+  - input is incomplete when filling its holes can complete it, and invalid
+    when no filling can. Juxtaposition and unclosed brackets are incomplete,
+    and so are a call that lacks arguments, as `rootn(8)`, and a value where a
+    condition is read, since a comparison can follow it;
   - `.5` and `1.` are complete; conversion normalizes them to `0.5` and `1`;
-  - writings that cannot form a number (`1.2.3`, a lone `.`) and surplus right
-    brackets are invalid;
+  - writings that cannot form a number (`1.2.3`, a lone `.`), surplus right
+    brackets, surplus arguments, a condition where a value is read, commas and
+    equals signs outside their places, and a call or an expression where a bare
+    name is read are invalid, at the place that makes them so. The state is
+    that of a start symbol: `x > 0` is invalid as an input and complete as a
+    condition;
   - a call (a name directly followed by `(`, whitespace allowed between) and
-    reserved names are operands and complete, whatever the name; whether the
-    name of a call is that of a function is for kalyx to judge. kalyx reads
-    `pi`, `i` and the calls of its functions. It reports a call of a name that
-    it does not know, a reserved name included, as `Syntax`, and `undefined`,
-    when it is evaluated, as `OutsideDomain`, both with the range of the name
-    alone.
+    reserved names are operands. kosmo knows the heads of the grammar with
+    their arguments. A call of any other name is complete with one complete
+    value or more: whether that name is that of a function is for kalyx to
+    judge.
+    kalyx reads `pi`, `i` and the calls of its functions. It reports a call of
+    a name that it does not know, a reserved name included, as `Syntax`, and
+    `undefined`, when it is evaluated, as `OutsideDomain`, both with the range
+    of the name alone.
 - Whether input is supported is decided by conversion against the grammar of
   the locked kalyx version.
 - `□` appears only on the screen and is never sent to kalyx.
@@ -190,7 +201,9 @@ Lines of characters, without templates, have these holes:
 | `x^□` | `x`, `^` | Missing operand at (root, 2) |
 | `(□` | `(` | Missing operand and missing right bracket at (root, 1) |
 | Empty line | None | Empty line at (root, 0) |
+| `rootn(8)` | `r`, `o`, `o`, `t`, `n`, `(`, `8`, `)` | Missing argument at (root, 7) |
 | `1)` | `1`, `)` | None; invalid at (root, 1) |
+| `x>0` | `x`, `>`, `0` | None; invalid at (root, 1) |
 
 ### Results never change the editing structure
 
@@ -277,6 +290,11 @@ impl OperationTree {
     pub fn name(&self, node: OpId) -> Option<&str>;                  // of a `Name`, a `Call` and a `Binding`
     pub fn children(&self, node: OpId) -> &[OpId];                   // in the order of the arguments
     pub fn origin(&self, node: OpId) -> Origin;
+    pub fn sign(&self, node: OpId) -> Option<Fragment>;              // `+`, `<=`, `=`: the items of the sign of an operation
+    pub fn brackets(&self, node: OpId) -> Option<Brackets>;          // of a `Group` and a `Call`; the right one can be missing
+    pub fn commas(&self, node: OpId) -> &[Fragment];                 // of a `Call`
+    pub fn unread(&self) -> &[OpId];                                 // the `Invalid` leaves that stand outside the tree
+    pub fn holes(&self) -> &[Hole];                                  // in reading order, also when the tree is invalid
     pub fn completeness(&self) -> Completeness;                      // of the whole tree, slots included
 }
 #[non_exhaustive]
@@ -301,20 +319,26 @@ pub enum Origin { Template(NodeId), Fragment(Fragment), Frame }      // `Frame`:
 - Each slot and each argument has its own start symbol. The condition slot of a
   piecewise template, the first argument of `piecewise` and the arguments of
   the three connectives are read from `Start::Condition`, the arguments of
-  `substitute` from the second on from `Start::Binding`, and everything else
-  from `Start::Input`, so a condition in the place of a value is an error
-  there. An operand with the role `binding` is read from `Start::Binding` as a
-  whole. The start symbols of an assignment and of a function definition typed
-  in a page are added with them.
+  `substitute` from the second on from `Start::Binding`, and every value from
+  `Start::Input`, so a condition in the place of a value is an error there.
+  The second argument of `derivative` can only be a bare name, and the
+  arguments of a set, a field and a field element are read as the forms of
+  their own that the grammar of kalyx gives them. An operand with the role
+  `binding` is read from `Start::Binding` as a whole. The start symbols of an
+  assignment and of a function definition typed in a page are added with them.
 - Seven kinds of result can be read. `term`, `function-value`, `real-algebraic`
   and `complex-algebraic` are read from `Start::Input`, so they can also be put
   back into a line; `real-set`, `number-field` and `field-element` are read
   from the start symbol of the same name.
-- Unfinished and wrong input has a tree too. A missing operand is a `Missing`
-  node without children; a missing operator (`2x`, `2(x+1)`, adjacent
-  templates) is a `Missing` node with two children, the operands on its sides;
-  each character that cannot be read is an `Invalid` leaf and leaves the
-  content beside it alone.
+- Unfinished and wrong input has a tree too. A missing operand or argument is
+  a `Missing` node without children; a missing operator (`2x`, `2(x+1)`,
+  adjacent templates) is a `Missing` node with two children, the operands on
+  its sides, and so is a condition without its comparison; each character that
+  cannot be read is an `Invalid` leaf and leaves the content beside it alone.
+  A run of digits and points that forms no number stands in the place of its
+  number, and the other such leaves outside the tree.
+- The range of a node runs from its first part to its last, so every item other
+  than a space belongs to exactly one leaf, name, sign, bracket or comma.
 - `2*(x+` is a product of the number 2 and an unclosed bracket, which holds a
   sum of the name `x` and a `Missing` node; it is incomplete.
 
@@ -831,19 +855,23 @@ conversion](features/math/formula-conversion.md) describes how
   position that makes the structure invalid instead, as
   [holes and completeness](#holes-and-completeness) defines them.
 - **Only the locked grammar.** Conversion writes only forms that kalyx 0.2.0's
-  grammar accepts, with one exception that the last item names:
+  grammar accepts, with two exceptions that the last items name; a call that
+  lacks arguments or has too many, and a condition in the place of a value, are
+  not complete and are not converted:
   - no juxtaposition, and no digit directly followed by a name: kosmo treats
     `2x` as a juxtaposition, and kalyx reads it as one invalid number literal,
     never as a product;
   - no unary plus and no character outside ASCII;
   - `.5` and `1.` are written as `0.5` and `1`;
-  - the exception is a call that kalyx does not take: conversion passes every
-    call on unchanged, whatever its name. kalyx reports a call of a name that
-    it does not know, a reserved name included, as `Syntax` with the range of
-    the name, and a call that lacks arguments, such as `rootn(x)`, as `Syntax`
-    too. The calls of its functions and the reserved names are in the grammar:
+  - the one exception is a call of a name that kalyx does not know, a reserved
+    name included: conversion passes it on unchanged, and kalyx reports it as
+    `Syntax` with the range of the name. The calls of its functions, with the
+    arguments that they take, and the reserved names are in the grammar:
     `pi` and `i` are constants, and `undefined` gives the error
-    `OutsideDomain` when it is evaluated.
+    `OutsideDomain` when it is evaluated;
+  - the other is a reserved name in the place of a variable, as in
+    `derivative(x, pi, 1)` or `substitute(x, i = 1)`: it is a name like any
+    other for kosmo, and kalyx reports it as `Unsupported`.
 - **The grammar only grows.** Text that kalyx 0.2.0 accepts reads the same in
   every later kalyx version. Writings that it rejects, such as calls of names
   that it does not know, may later get a value or a different error, so they
@@ -877,8 +905,7 @@ conversion](features/math/formula-conversion.md) describes how
   editing structure. For reuse, a value whose display text the input grammar
   reads back as the same term is read into a separate editing structure, from
   which copies are inserted into the buffer. The text of every value that
-  `eval`, `expand` and `diff` give in kalyx 0.2.0 is of this kind; it holds a
-  comma, which one-line input does not have, only when the input held one. Of
+  `eval`, `expand` and `diff` give in kalyx 0.2.0 is of this kind. Of
   the values of the other operations only the four kinds that [the
   parser](#one-parser) reads as input are, and the others cannot be inserted.
   That structure is checked against the editing structure's own limits, as
@@ -5983,6 +6010,7 @@ A component is a unit with its own role, contract and level.
 | Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | [Building and checking](../CONTRIBUTING.md#building-and-checking) for the steps of `cargo xtask check`, the table of [`std` on the device](#standard-library-on-the-device) in `xtask/std-paths.toml`, and [dependencies](../CONTRIBUTING.md#dependencies) for their rules and the weekly security advisory job; tests in `xtask/src/` |
 | Line-mode terminal frontend | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
+| Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [The result view](features/framework/controls.md#the-result-view) for the rendering of a result; tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
