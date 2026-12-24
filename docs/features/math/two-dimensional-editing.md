@@ -148,7 +148,10 @@ formula. At the start and the end of a slot they take the template apart:
 `linear_text` writes a formula with its templates as one line of characters. It
 is the only writer for this, so the formula control, the accessibility tree, the
 history, the copies, the terminal and the text for kalyx never differ in where
-they put a bracket. `Writing` names what the text is for:
+they put a bracket, with one exception: the text for kalyx is written from the
+start symbol of its operation and the others from `Start::Input`, so only the
+text for kalyx has the brackets that the start of a condition needs, the last
+case below. `Writing` names what the text is for:
 
 | Writing | Holes | Numbers |
 | --- | --- | --- |

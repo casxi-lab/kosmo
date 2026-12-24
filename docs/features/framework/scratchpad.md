@@ -124,10 +124,12 @@ after the update pass and brings each answer back in the next round.
    source version and the Scratchpad's context and settings versions. With
    it comes a `Pending` value that keeps the snapshot, the versions, the
    operation and the variable. Preparing changes nothing, neither the line
-   nor its source version. The line is checked first: an empty, incomplete
-   or invalid line is not converted, whatever the variable, and gives its
-   holes or its first invalid part instead, as `NotPrepared::NotConverted`,
-   so nothing is computed from it. Then a variable longer than
+   nor its source version. The line is checked first, read from the start
+   symbol that `kosmo_math_kalyx::input_start` gives for the operation, a
+   condition for an inequality and an expression for the others: an empty,
+   incomplete or invalid line is not converted, whatever the variable, and
+   gives its holes or its first invalid part instead, as
+   `NotPrepared::NotConverted`, so nothing is computed from it. Then a variable longer than
    `MAX_VARIABLE_BYTES`, 4,096 bytes, is not submitted and gives
    `NotPrepared::VariableTooLong`.
 2. `accept(pending, answer)` takes the pending value with the job layer's
