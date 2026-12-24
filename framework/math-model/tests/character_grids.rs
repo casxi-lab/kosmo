@@ -310,13 +310,14 @@ fn the_signs_are_those_that_the_architecture_page_lists() {
 
 #[test]
 fn the_deepest_tree_is_drawn_in_a_thread_with_a_stack_of_one_megabyte() {
-    let nested = |around: fn(Node) -> NodeKind| {
+    type Around = fn(Node) -> NodeKind;
+    let nested = |around: Around| {
         (1..MAX_LEVELS).try_fold(name("x"), |inside, _| {
             Node::new(around(inside), Origin::Frame)
         })
     };
     // Rows in rows take no more space, and every other kind is soon too large.
-    let shapes: [(fn(Node) -> NodeKind, Option<&str>); 4] = [
+    let shapes: [(Around, Option<&str>); 4] = [
         (|inside| NodeKind::Row(vec![inside]), Some("x")),
         (NodeKind::SquareRoot, None),
         (NodeKind::ErrorMark, None),
