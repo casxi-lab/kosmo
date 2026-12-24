@@ -41,8 +41,7 @@ struct Around {
     after: Option<usize>,
     /// The first hole at the place.
     hole: Option<usize>,
-    /// Where the radicand ends when a root is before the place, with nothing
-    /// that is drawn between them.
+    /// Where the radicand of the last root before the place ends.
     radicand: Option<Position>,
 }
 
@@ -123,13 +122,11 @@ impl Finder<'_> {
             around.hole.get_or_insert(index);
         } else if stop.line == line {
             around.after.get_or_insert(index);
-            if entered.is_some() {
-                stop.beside[1] = entered;
-            }
+            stop.beside[1] = entered;
         }
         if is_token && covers > 1 {
             let around = Around {
-                radicand: self.root_before(index, start),
+                radicand: self.root_before(start),
                 ..Around::default()
             };
             let stop = Stop {
@@ -167,7 +164,7 @@ impl Finder<'_> {
         self.boxes[index].items = items;
         let covered = items.filter(|items| !items.is_empty());
         if let (Some(start), Some(end), Some(_)) = (start, end, covered) {
-            let radicand = end_inside.or_else(|| self.root_before(index, start));
+            let radicand = end_inside.or_else(|| self.root_before(start));
             let number = self.place(end, line);
             let (stop, around) = &mut self.places[number];
             // A cursor beside a hole stands before the hole.
@@ -218,12 +215,8 @@ impl Finder<'_> {
         })
     }
 
-    /// Where the radicand of the root before the node `index` ends, when
-    /// nothing is drawn of the node, which starts at `start`.
-    fn root_before(&self, index: usize, start: Position) -> Option<Position> {
-        if !self.boxes[index].cell.shape.blank {
-            return None;
-        }
+    /// Where the radicand of the last root before the place `start` ends.
+    fn root_before(&self, start: Position) -> Option<Position> {
         let number = self.known.get(&(start.block, start.index))?;
         self.places[*number].1.radicand
     }
@@ -241,8 +234,8 @@ impl Finder<'_> {
                 (None, None, Some(after)) => left(after),
                 (None, None, None) => 0,
             };
-            // A cursor after a root is apart from one at the end of the
-            // radicand, which was met before.
+            // A cursor after a root, or after what follows it, is apart from
+            // one at the end of the radicand, which was met before.
             let inside = around
                 .radicand
                 .and_then(|end| self.known.get(&(end.block, end.index)))
