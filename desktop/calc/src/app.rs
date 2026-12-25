@@ -397,6 +397,15 @@ impl<S: PartialEq> Reveal<S> {
     }
 }
 
+/// What the offset of the context menu follows: the highlighted root row,
+/// whether an open submenu takes a part of the popup, the size of the popup,
+/// and the appearance.
+type MenuPlace = (Option<usize>, bool, (u32, u32), Appearance);
+
+/// What the offset of the open submenu follows: which one it is, its
+/// highlighted row, the size of the popup, and the appearance.
+type SubmenuPlace = (Option<usize>, Option<usize>, (u32, u32), Appearance);
+
 /// Active interactive context menu bound to a popup surface.
 #[derive(Clone, Debug)]
 pub struct ActiveMenu {
@@ -405,14 +414,12 @@ pub struct ActiveMenu {
     profile: KeyMapProfile,
     /// The width and the height of the popup in pixels.
     viewport: (u32, u32),
-    reveal: Reveal<(Option<usize>, bool, (u32, u32), Appearance)>,
-    submenu_reveal: Reveal<(Option<usize>, Option<usize>, (u32, u32), Appearance)>,
+    reveal: Reveal<MenuPlace>,
+    submenu_reveal: Reveal<SubmenuPlace>,
 }
 
 impl ActiveMenu {
-    /// The highlighted root row, whether an open submenu takes a part of the
-    /// popup, the size of the popup, and the appearance.
-    fn place(&self, appearance: Appearance) -> (Option<usize>, bool, (u32, u32), Appearance) {
+    fn place(&self, appearance: Appearance) -> MenuPlace {
         (
             self.open.selected_root(),
             self.open.open_submenu().is_some(),
@@ -421,12 +428,7 @@ impl ActiveMenu {
         )
     }
 
-    /// The open submenu with its highlighted row, the size of the popup, and
-    /// the appearance.
-    fn submenu_place(
-        &self,
-        appearance: Appearance,
-    ) -> (Option<usize>, Option<usize>, (u32, u32), Appearance) {
+    fn submenu_place(&self, appearance: Appearance) -> SubmenuPlace {
         let open = self.open.open_submenu();
         (
             open.map(|(submenu, _)| submenu),
