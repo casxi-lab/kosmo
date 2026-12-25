@@ -448,12 +448,13 @@ impl<'a> Flex<'a> {
     ///
     /// The child gets at most the room that the other fixed children, the
     /// spacing and the padding leave, less `rest`. Where that would be less
-    /// than half of this room, it gets at most the half. Within its limit it
-    /// is as long as it is without one. A child with a weight has no limit,
-    /// nor has any in a container without weighted children.
+    /// than half of this room, it gets at most the half. A child with a weight
+    /// has no limit, nor has any in a container without weighted children.
     ///
     /// A [`Scroll`] container as this child shows its content whole as long
-    /// as there is room for it, and scrolls it beyond that.
+    /// as there is room for it, and scrolls it beyond that. A child that fills
+    /// the length that it is given, as a [`Band`] along the axis does, fills its
+    /// limit.
     pub const fn limit(self, child: usize, rest: HeightSpec) -> Flex<'a> {
         Flex {
             limit: Some((child, rest)),

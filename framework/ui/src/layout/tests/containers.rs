@@ -582,9 +582,15 @@ fn check_flex(
             let length = lengths(kid.size, axis).0;
             let room = (max_main - 2 * padding - gaps - (fixed_used - length)).max(0);
             let most = (room - height_of(rest, tokens)).max(room / 2);
-            let given = lengths(kid.constraint.max, axis).0;
+            let (given, across) = lengths(kid.constraint.max, axis);
             if given != most {
                 return Err(format!("the limit is {given} and not {most}"));
+            }
+            let lane = (lengths(laid.constraint.max, axis).1 - 2 * padding).max(0);
+            if across != lane {
+                return Err(format!(
+                    "the limited child gets {across} across, not {lane}"
+                ));
             }
         }
     }

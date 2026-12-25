@@ -1689,6 +1689,10 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
         count: 1,
     };
     let limit = Some((1, line));
+    assert_eq!(
+        Flex::column().limit(1, line).weights(&[0, 0, 1]),
+        Flex::column().weights(&[0, 0, 1]).limit(1, line)
+    );
     // 100 px less the header, two gaps of 4 px and the padding on both sides
     // leave 64 px, 4096 units.
     assert_eq!(lay(limit, vec![0, 0, 1], 30, 100), [1920, 2176]);
