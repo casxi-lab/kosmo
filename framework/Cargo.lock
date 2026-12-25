@@ -437,6 +437,7 @@ version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-backend-headless",
  "kosmo-controls",
+ "kosmo-math-layout",
  "kosmo-math-model",
  "kosmo-platform",
  "kosmo-render",

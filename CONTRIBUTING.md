@@ -487,7 +487,11 @@ checks:
   build script, names in its manifest only `.rs` files under its directory
   as the roots of its targets, and `include!` and `#[path]` in it bring in
   only `.rs` files under its directory, so that, outside the limits below,
-  the step reads every file that the crate compiles;
+  the step reads every file that the crate compiles; a file under its
+  `tests/` also brings in `.rs` files under `tests/` of another crate of its
+  workspace that is marked `deterministic` too and that the table lets it
+  depend on, whose files the step reads with that crate, so that the tests
+  of several crates share one set of cases;
 - the test clock: tests take time only from an injected clock, so no test
   code of a crate of the table or of a tool workspace calls
   `std::thread::sleep` or `std::time::SystemTime::now`. Test code is every
@@ -620,7 +624,12 @@ attributes only by their own names: paths built by macros such as
 `use core::include_str as text;`, are not checked. Modules that a macro
 generates are not recognized either, so the `#[path]` and `#![path]` of an
 inline module such as `mod $name { ... }` in a `macro_rules!` body are not
-checked. Lint attributes are found by their own names too, so one that a
+checked. The product code of a deterministic crate can bring in files of its
+own `tests/`, those can bring in test files of another such crate, and through
+them come other files of that crate. The step finds the lint attributes in all
+of these files, each with the crate that has it, but the checks that read only
+`src/` do not read them for the crate that brings them in. Lint attributes are
+found by their own names too, so one that a
 macro assembles from parts or a procedural macro adds is not found, nor is
 one in a crate that the table does not mark `deterministic`, also when a
 `macro_rules!` macro of such a crate carries it into a deterministic crate
@@ -783,7 +792,9 @@ of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
 way on a surface of 160 by 24 pixels, and the drawings, named
 `result-<case>`, of scenes of the result view over a current value, a
-current error and a stale value, on a surface of 440 by 24 pixels. Those of
+current error and a stale value, on a surface of 440 by 24 pixels, and the
+drawings, named `math-<case>`, of twelve formulas in the read-only formula
+control, in both contrasts and at the four font sizes. Those of
 `kosmo-math-layout` hold the boxes of its formulas, each set at 16 pixels with
 the made-up font of its tests. Those of `kosmo-compositor` hold the pixel
 goldens of eight software compositing scenes, named `compose-<case>`, and five

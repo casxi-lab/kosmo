@@ -1187,6 +1187,10 @@ fn check_crates(
             &mut dependencies,
             problems,
         );
+        if place.krate.deterministic {
+            let workspace = repo::parent(&root.manifest);
+            check_lowerings(tree, index, place, table, workspace, problems);
+        }
     }
     check_edges(index, &dependencies.edges, &read, problems);
     check_apart(&dependencies, problems);
@@ -1944,16 +1948,6 @@ fn check_crate<'a>(
             "{TABLE}: crates.{name}: must set deterministic = true; the architecture puts it on the deterministic path"
         ));
     }
-    if krate.deterministic {
-        check_lowerings(
-            tree,
-            place,
-            manifest,
-            table,
-            repo::parent(&root.manifest),
-            problems,
-        );
-    }
     if let Some(version) = version {
         match package_field(table, "version", root.workspace).and_then(Value::as_str) {
             Some(own) if own == version => {}
@@ -2272,7 +2266,7 @@ fn check_pure_sources(
             ));
         }
         for found in &paths {
-            if brings_in_from_outside(tree, path, found, &src, workspace) {
+            if brings_in_from_outside(tree, path, found, &src, &[], workspace) {
                 problems.insert(format!(
                     "{path}:{}: the pure-core crate {name} brings in Rust code only from .rs files under {src}/, not {}",
                     found.line, found.path
@@ -2284,20 +2278,23 @@ fn check_pure_sources(
 
 /// Whether the literal path `found` of the Rust file `path` may name,
 /// inside `workspace`, what a crate that keeps its code under `code` does
-/// not bring in: for Rust code, anything but a `.rs` file under `code`; for
-/// the modules declared inside an inline module, which are read from its
-/// directory, a directory outside `code`. A file of data may be anywhere. A
-/// path that leaves the workspace or passes through a symbolic link is
-/// reported by the repository boundary instead.
+/// not bring in: for Rust code, anything but a `.rs` file under `code` or
+/// under a directory of `shared`; for the modules declared inside an inline
+/// module, which are read from its directory, a directory outside `code`. A
+/// file of data may be anywhere. A path that leaves the workspace or passes
+/// through a symbolic link is reported by the repository boundary instead.
 fn brings_in_from_outside(
     tree: &Tree,
     path: &str,
     found: &source::SourcePath,
     code: &str,
+    shared: &[String],
     workspace: &str,
 ) -> bool {
     let allowed = |resolved: &str| match found.kind {
-        source::Kind::Code | source::Kind::Module => is_rust_under(resolved, code),
+        source::Kind::Code | source::Kind::Module => {
+            is_rust_under(resolved, code) || shared.iter().any(|dir| is_rust_under(resolved, dir))
+        }
         source::Kind::Directory => repo::is_within(resolved, code),
         source::Kind::Data => true,
     };
@@ -2548,21 +2545,23 @@ fn platform_problem(place: Place, path: &str, hit: &platform::Hit) -> String {
 /// attribute covers that file only. So that the files read are, within the
 /// limits that CONTRIBUTING states for macros, all the files that the crate
 /// compiles, everything in the crate's directory is a
-/// regular file, the roots of the targets that its manifest `table`, at
-/// `manifest`, names are `.rs` files under it, and `include!` and `#[path]`
-/// bring in only `.rs` files under it. A file whose tokens cannot be read,
-/// and a path that leaves `workspace`, the crate's workspace, or passes
-/// through a symbolic link, are reported by the repository boundary
-/// instead.
+/// regular file, the roots of the targets that its manifest `table` names
+/// are `.rs` files under it, and `include!` and `#[path]` bring in only
+/// `.rs` files under it and, from its tests, files that tests of other
+/// crates on the path share, which [`shared_tests`] gives and which the
+/// check of their own crate reads. A file whose tokens cannot be read, and
+/// a path that leaves `workspace`, the crate's workspace, or passes through
+/// a symbolic link, are reported by the repository boundary instead.
 fn check_lowerings(
     tree: &Tree,
+    index: &Index,
     place: Place,
-    manifest: &str,
     table: &Table,
     workspace: &str,
     problems: &mut Problems,
 ) {
     let (name, krate) = (place.name, place.krate);
+    let manifest = format!("{}/Cargo.toml", krate.path);
     for target in target_paths(table) {
         if let Ok(resolved) = resolve(tree, &krate.path, target)
             && !is_rust_under(&resolved, &krate.path)
@@ -2583,6 +2582,8 @@ fn check_lowerings(
     }
     let wrapper = format!("{}/{}", krate.path, lints::WRAPPER.1);
     let wrapper = (name == lints::WRAPPER.0).then_some(wrapper.as_str());
+    let tests = tests_of(krate);
+    let others = shared_tests(index, place);
     for (path, text) in tree
         .texts()
         .filter(|(path, _)| is_rust_under(path, &krate.path))
@@ -2590,10 +2591,15 @@ fn check_lowerings(
         let Ok((stream, paths)) = read_rust(path, text) else {
             continue;
         };
+        let shared: &[String] = if repo::is_within(path, &tests) {
+            &others
+        } else {
+            &[]
+        };
         for found in &paths {
-            if brings_in_from_outside(tree, path, found, &krate.path, workspace) {
+            if brings_in_from_outside(tree, path, found, &krate.path, shared, workspace) {
                 problems.insert(format!(
-                    "{path}:{}: the deterministic crate {name} brings in Rust code only from .rs files under {}/, not {}",
+                    "{path}:{}: the deterministic crate {name} brings in Rust code only from .rs files under {}/ and, in its tests, from those under tests/ of deterministic crates of its workspace that it may depend on, not {}",
                     found.line, krate.path, found.path
                 ));
             }
@@ -2628,6 +2634,31 @@ fn check_lowerings(
             }
         }
     }
+}
+
+/// The directory of the integration tests of `krate`.
+fn tests_of(krate: &Crate) -> String {
+    format!("{}/tests", krate.path)
+}
+
+/// The directories from which the tests of the deterministic crate `place`
+/// may bring in Rust code of others: `tests/` of each other deterministic
+/// crate of its workspace that the rules of the table let it depend on.
+///
+/// [`check_lowerings`] reads the files in them for that crate and holds what
+/// they bring in to the same rule, so it reads each file that is reached
+/// this way.
+fn shared_tests(index: &Index, place: Place) -> Vec<String> {
+    index
+        .places()
+        .filter(|other| {
+            other.name != place.name
+                && other.workspace == place.workspace
+                && other.krate.deterministic
+                && direction(index, place, *other).is_none()
+        })
+        .map(|other| tests_of(other.krate))
+        .collect()
 }
 
 /// The problem of a Rust file whose tokens cannot be read.

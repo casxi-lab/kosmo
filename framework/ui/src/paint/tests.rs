@@ -375,6 +375,59 @@ fn a_glyph_run_at_a_size_outside_the_font_size_tokens_is_refused() {
     }
 }
 
+/// [`on_pixels`] in 1/64 pixel, of a box of 100 × 200 at `rect` in its group
+/// and at `at` on the surface with the baseline `baseline`: the left, top,
+/// right and bottom edge of the clip and the offset.
+fn moved(rect: (i32, i32), at: (i32, i32), baseline: i32) -> ([i32; 4], (i32, i32)) {
+    let point = |(x, y): (i32, i32)| Point::new(Fx::from_units(x), Fx::from_units(y));
+    let size = Size::new(Fx::from_units(100), Fx::from_units(200)).unwrap();
+    let laid = Rect::new(point(rect), size);
+    let (clip, offset) = on_pixels(laid, point(at), Fx::from_units(baseline)).unwrap();
+    let (left, top) = (clip.origin().x.units(), clip.origin().y.units());
+    let edges = [
+        left,
+        top,
+        left + clip.size().width().units(),
+        top + clip.size().height().units(),
+    ];
+    (edges, (offset.x.units(), offset.y.units()))
+}
+
+#[test]
+fn a_measured_leaf_goes_to_the_nearest_whole_pixels_and_from_the_middle_forward() {
+    // On whole pixels nothing moves, and the clip only gets whole pixels.
+    assert_eq!(moved((0, 0), (0, 0), 64), ([0, 0, 128, 256], (0, 0)));
+    // The baseline at 64 + 31 goes back and the left edge at 33 forward.
+    assert_eq!(moved((33, 31), (33, 31), 64), ([64, 0, 192, 256], (64, 0)));
+    // From the middle between two pixels, at 32 and at 64 + 32, both go
+    // forward.
+    assert_eq!(
+        moved((32, 32), (32, 32), 64),
+        ([64, 64, 192, 320], (64, 64))
+    );
+    // With the baseline on a whole pixel the box starts at 16 inside one.
+    assert_eq!(moved((0, 20), (0, 20), 48), ([0, 0, 128, 256], (0, 16)));
+    // The place in the group is apart from the place on the surface.
+    assert_eq!(
+        moved((1_000, 7), (1_050, 40), 0),
+        ([974, 31, 1_102, 287], (974, 31))
+    );
+}
+
+#[test]
+fn a_measured_leaf_left_of_and_above_the_surface_goes_forward_from_the_middle_too() {
+    // At −32 the nearest pixels are −64 and 0, and 0 is forward.
+    assert_eq!(
+        moved((-32, -96), (-32, -96), 64),
+        ([0, -64, 128, 192], (0, -64))
+    );
+    // −33 is nearer to −64.
+    assert_eq!(
+        moved((-33, -97), (-33, -97), 64),
+        ([-64, -128, 64, 128], (-64, -128))
+    );
+}
+
 /// The check compares values: a literal equal to the value of a token
 /// passes, and a table with another value refuses the literal.
 #[test]
