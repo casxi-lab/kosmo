@@ -670,10 +670,10 @@ The rules, in which G3 is the third group:
    what the user asks for goes to the front, the last request first. Each
    column of an entry is in the queue at most once: a further request replaces
    the digits and moves it to the front. While the front waits, the ones behind
-   it wait too. One refused with `Full` stays at the front until the next
-   terminal state; when none is to come, because cancelled jobs that the
-   backend has not reported hold every place, the queue is emptied and the
-   entries say that they have no approximation.
+   it wait too. One refused with `Full` goes back to its place in this order,
+   and the queue waits for the next terminal state; when none is to come,
+   because cancelled jobs that the backend has not reported hold every place,
+   the queue is emptied and the entries say that they have no approximation.
 7. **A new submission, or leaving a display mode, cancels the running
    back-computation and empties the queue.** The group is submitted first; only
    when it is accepted are the others cancelled, and a refusal changes nothing.
@@ -683,11 +683,12 @@ The rules, in which G3 is the third group:
    of a group and its answer the front of the queue is held back. Until the
    backend has reported it, a back-computation holds its place, and rule 3
    counts it.
-8. **Asking for more digits of the same entry, deleting or evicting the entry,
-   and a cancellation by the user cancel its back-computation too; editing does
-   not.** New digits wait at the front of the queue for the cancelled one to
-   end, and the old value stays meanwhile. Deleting an entry removes only its
-   own work; the queue goes on.
+8. **Asking for more digits of the same column of an entry, deleting or evicting
+   the entry, and a cancellation by the user cancel its back-computation too;
+   editing does not.** New digits wait at the front of the queue for the
+   cancelled one to end, and the old value stays meanwhile. While the other
+   column of the entry is being computed, they wait without cancelling it.
+   Deleting an entry removes only its own work; the queue goes on.
 9. **Among the groups, the user's cancellation acts on the latest first.** With
    the exact job of G5 and a back-computation of G3 running, the first press
    cancels the jobs of G5, the second the back-computation and the queue. The
@@ -716,7 +717,8 @@ its group ends, if all of these hold:
    approximation for it has ended without convergence, at a limit or with an
    error, and as soon as the user has asked to cancel one. One that rule 7
    cancelled, that was removed from the queue, or that a request for more
-   digits replaced does not count.
+   digits replaced does not count, unless it had ended by itself before its
+   cancellation.
 
 A request by the user skips the fourth condition; it is disabled while the
 first approximation runs. For an entry that is not real, while polar form is
@@ -2704,8 +2706,10 @@ impl<A: App, S> Context<'_, A, S> {
   submits, cancels and takes reports, with the request, the submission identity
   and the report as associated types; the calculator's request is a whole group
   and its submission identity a `GroupId`. Taking reports also returns the
-  number of jobs accepted through the port whose terminal state has not been
-  taken yet, which sets the [polling deadline](#job-reports).
+  number of jobs accepted through the port for which another report is to come,
+  which sets the [polling deadline](#job-reports): those whose terminal state
+  has not been taken yet and, for the calculator, those that have ended and
+  still hold a place in the job layer.
 - `kosmo-ui` depends on neither `kosmo-jobs` nor kalyx, so the control crates
   built on it, `kosmo-math-controls` included, do not depend on them even
   indirectly. In the first release the application's assembly, in
@@ -2835,8 +2839,7 @@ Timers:
   `poll` never blocks. Submissions happen in the effect pass, so the reports
   that have arrived are always taken before the round's submissions. The
   acceptance receipt of a submission keeps the next wait from blocking, so the
-  next round reads the new number of jobs whose terminal state has not been
-  taken.
+  next round reads the new number of jobs for which another report is to come.
 - While that number is above 0, the deadline of the next wait is at most the
   round's clock reading plus `JOB_POLL_INTERVAL`; when it is 0, only timers and
   deferred keys set the deadline. `JOB_POLL_INTERVAL` is 16 ms, one frame at
@@ -2852,7 +2855,8 @@ Timers:
 - A job cancelled while queued ends `cancelled` as soon as the job layer
   accepts the cancellation, or with its report if it [changes the
   context](#encodings-and-committed-changes-in-reports), and it is counted
-  until its terminal state is taken.
+  until no further report about it is to come. For the calculator, that is when
+  the backend is done with the job and its place is free.
 - The headless backend's wait returns according to the virtual clock, and the
   order in which jobs complete comes from the release plan of a [script
   test](#headless-backend-and-scripts).

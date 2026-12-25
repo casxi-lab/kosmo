@@ -147,12 +147,12 @@ after the update pass and brings each answer back in the next round.
    of its group. A refused submission changes nothing (including the local
    undo/redo stack): it appends no entry and does not become the latest, and
    the refusal comes back as `NotAccepted::Refused`. An identity that does
-   not come after the last job of the latest accepted group, which a second
-   answer or another job layer would give, comes back as
-   `NotAccepted::NotAfterLatest` and changes nothing either. The job layer did
-   accept those jobs, and they run on: unless they are the jobs of an entry
-   already, as for a second answer, cancel them or take their terminal states
-   without delivering them to the Scratchpad.
+   not come after the last job that was accepted, of a submission or of a
+   [back-computation](#back-computations), which a second answer or another job
+   layer would give, comes back as `NotAccepted::NotAfterLatest` and changes
+   nothing either. The job layer did accept those jobs, and they run on: unless
+   they are the jobs of an entry already, as for a second answer, cancel them or
+   take their terminal states without delivering them to the Scratchpad.
 
 `prepare_with_operands` does the same for a request that has
 [operands](../math/formula-conversion.md#operands-of-a-request) beside the
@@ -204,6 +204,96 @@ architecture. This is what the Scratchpad does:
   in which they arrive does not change what the entry shows in the end, and an
   error, a cancellation or a limit in one column leaves the other alone.
 
+## Back-computations
+
+A back-computation approximates an entry that has its first result already: with
+more digits, or because the entry has no approximation, or in polar form. It is
+a group of one job with an identity of its own, but it gets no entry and never
+becomes the latest submission. The Scratchpad decides which one comes next and
+what becomes of its result; you submit it and cancel it in your job layer. No
+frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
+
+- **Asking.** `ask(id, column, digits)` is a request by the user, for the column
+  `BackColumn::Approximate` or `BackColumn::Polar`. It gives `NotAsked` and
+  changes nothing when no entry has the identity, or while the approximate job
+  of the group runs; for a group without one the exact job counts.
+  `want(id, column, digits)` is for a display mode that shows the column: it
+  queues one when every job of the group has ended, the column has no value,
+  none for it runs or waits, and none was tried in vain, and tells whether it
+  did. Whether there is an expression to compute is up to you. Call it at two
+  moments only: for every entry when the display mode is entered, and in that
+  mode for an entry when the last job of its group has ended. The end of a
+  back-computation, for which `Delivery` has the column in `back`, is no such
+  moment: one that a new submission cancelled would come back at once.
+- **The queue.** At most one back-computation runs. What the user asked for goes
+  first, the last request before the others, and then what was queued
+  automatically, from the newest entry to the oldest, whenever it was queued.
+  Each column of an entry waits at most once: asking again replaces the number
+  of digits.
+- **Submitting.** `next_back_computation(session, unanswered, input)` gives the
+  next group to submit, or `None`, and `accept_back(answer)` takes the answer of
+  the job layer. `unanswered` is the number of your submissions that have no
+  answer yet; while there is one, nothing is given, because its acceptance
+  empties the queue. `input` is asked for the text at this moment, not when the
+  request was queued. It answers with a `BackInput`: `Submit`, the request with
+  the lines against which its output line is read; `Wait`, so that the whole
+  queue waits; or `Leave`, which takes it out of the queue, with the reason when
+  there is no expression to compute, and without one when nothing has to be
+  computed. Every one runs with `Limits::APPROXIMATE`, also after an earlier one
+  reached a limit. Ask for the next one after every `ask`, `want`, `deliver`,
+  `accept` and `accept_back`, since each of them can let it go, and when an
+  `input` that answered `Wait` would answer something else.
+- **Results.** You deliver its terminal state like any other. A value takes the
+  place of the whole column. Anything else leaves the column as it was, and
+  `back_state(id, column)` says how the latest one stands: `Queued` or
+  `Running`, each with its digits, or `NoValue` with the reason, which is a
+  cancellation, a state, an error with the limit that it reached, a failure
+  without a result that could be read, or that there was no expression. Once
+  another is queued, the earlier one has no say any more, also when it ends
+  later. A value that arrives after a request to cancel it still counts, and
+  takes a request for no more digits out of the queue.
+- **Cancelling.** An accepted submission cancels the one that runs and empties
+  the queue, and so do `drop_back_computations()`, for leaving a display mode,
+  and the [cancellation by the user](#cancelling-and-free-places). A request for
+  the same column of the same entry cancels only the one that runs, and waits
+  for it to end; one for the other column just waits. When an entry leaves the
+  history, only its own back-computation goes with it. An edit of the line
+  cancels nothing. What a cancellation takes out of the queue leaves no trace in
+  its entry.
+- **Tried in vain.** `want` queues nothing for a column for which an
+  approximation has ended without a value, or that the user has asked to cancel.
+  One that ended because it was cancelled for another reason does not count, but
+  one that had ended before its cancellation does. The user can still `ask`.
+- **A full job layer.** One that was refused with `Full` goes back to its place
+  in the queue, and nothing is given before the next terminal state. When no job
+  runs that could give one, or the job layer has no identities left, the queue
+  is emptied.
+
+## Cancelling and free places
+
+- `cancel_target()` says what a cancellation by the user acts on:
+  `CancelTarget::Group`, the latest submission while a job of it runs;
+  otherwise `CancelTarget::BackComputations`, the one that runs with the whole
+  queue; otherwise the newest of the older submissions that still run. What is
+  being cancelled already does not count, so each further cancellation goes one
+  step on. `cancel()` acts on the same target, so a frontend that shows the
+  command by the one and runs it by the other never shows it in vain.
+  `is_cancelling()` says that something runs and all of it is being cancelled.
+- After every call that can cancel, `take_cancels()` gives the groups to cancel
+  in your job layer, each once. A back-computation without an answer from the
+  job layer has no identity yet and is given after the answer.
+- `has_running_job()` says whether a job of a submission runs, also one whose
+  entry was evicted. A back-computation does not count.
+- `has_room(jobs, unanswered_jobs)` says whether the job layer has room for that
+  many more jobs. Of its 8 places, one is taken by each job of a submission and
+  by a back-computation that has not ended, by each job of your submissions that
+  have no answer yet, and by each job that has ended here but not in the
+  backend, as a job does that was cancelled before it started. The Scratchpad
+  cannot see the last two, so you give it the number of the first of them here
+  and of the second with `set_unreported`. A back-computation without an answer
+  is not among your `unanswered_jobs`: the Scratchpad has counted it since it was
+  handed out.
+
 ## History
 
 `history()` lists the entries, oldest first, and `entry(id)` finds the entry
@@ -211,11 +301,14 @@ of a group. An entry holds the identity of its group, the snapshot of the
 submitted line and those of its operands, the three versions of the submission,
 the operation, the variable and two columns, `exact()` and `approximate()`. A
 column is `Absent` when the group has no such job, `Pending` until the terminal
-state of its job has been delivered, and then `Ended` with the outcome.
-`outcome()` is the outcome of the exact column, and `is_pending()` says whether
-a job of the entry has not ended. An entry is a snapshot of its own: editing the
-current line, reusing the entry and later results change none of its input,
-operands, versions, operation and variable, and each outcome is written once.
+state of its job has been delivered, and then `Ended` with the outcome. A third
+column, `polar()`, is `Absent` until a [back-computation](#back-computations)
+gives it a value. `outcome()` is the outcome of the exact column, and
+`is_pending()` says whether a job of the entry has not ended. An entry is a
+snapshot of its own: editing the current line, reusing the entry and later
+results change none of its input, operands, versions, operation and variable.
+The outcome of each job of the group is written once; after that only the value
+of a back-computation replaces the approximate or the polar column.
 
 - The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries;
   `with_history_capacity` sets another number, for tests. Accepting a
@@ -230,7 +323,7 @@ operands, versions, operation and variable, and each outcome is written once.
   taken; delivering such a terminal state counts toward the discard count.
   A result slot that shows the entry when it is evicted stays as it is then: a
   column that was pending is still shown as pending, until the next current
-  result arrives.
+  result arrives. A back-computation of the entry is cancelled.
 - Job identities count up within one job layer, so the entries of one
   Scratchpad belong to the jobs of one job layer. A frontend that builds a
   new job layer, for example after the host stub's worker thread has ended,
@@ -257,6 +350,12 @@ of a different job that has an entry here.
   has an outcome already, which stays.
 - `entry`: the identity of the group whose entry has the job, or `None` when the
   terminal state was discarded.
+- `back`: the column that a back-computation was to fill, and `None` for a job of
+  a submission.
+
+For a [back-computation](#back-computations), `entry` is the entry that it was
+for, and `destination` is `Entry` also when it gave no value. It is never judged
+current, since it is never the latest submission.
 
 An outcome keeps the job's terminal state, its stop, whether it
 failed with an internal error, and the display item of its output line,
@@ -269,11 +368,12 @@ its request ran, keeps only its state and stop.
 
 The Scratchpad keeps no current result and does not know the result slot of the
 application. Whoever shows one writes what the entry shows, both columns, into
-the slot after each delivery: with the slot's `deliver` when the entry has
-something to show, which takes only a current result, and with its
-[`replace`](runtime.md#the-result-slot) when the slot holds the result of the
-same entry already. So the second result of a pair reaches the slot also after
-an edit, and the slot stays marked as stale.
+the slot after each delivery, once the entry has something to show: with the
+slot's `deliver` when the delivery was judged current, and otherwise with its
+[`replace`](runtime.md#the-result-slot), which changes a slot only when it holds
+the result of the same entry already. So the second result of a pair and the
+value of a back-computation reach the slot also after an edit, and the slot
+stays marked as stale; a slot with the result of another entry stays as it is.
 
 ## Reuse
 
@@ -415,7 +515,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
 3. An accepted submission becomes the latest and appends one entry with
    the snapshots and versions it was prepared from, also when the line
    changed before the answer; a refused submission, or an identity that
-   does not come after the last job of the latest, changes nothing. Tests:
+   does not come after the last job that was accepted, changes nothing. Tests:
    `tests/history.rs`: `an_entry_keeps_the_line_as_it_was_prepared`,
    `a_refused_submission_appends_no_entry_and_is_not_the_latest`,
    `the_second_job_of_a_pair_is_not_the_next_submission`;
@@ -535,12 +635,109 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     version changes, and stale when they arrive after it. Tests:
     `scratchpad::tests::a_pair_that_arrives_before_a_version_changes_is_current_until_then`,
     `scratchpad::tests::a_pair_that_arrives_after_a_version_changed_goes_into_its_entry_only`.
-17. In no order in which up to three pairs are submitted, end, are cancelled and
-    are evicted, with edits between them, does an older submission take the
-    place of a newer one in the result slot. After every event the entries, the
-    slot, its mark as stale and the discard count are those of a reference
-    model. The test runs every order within the bounds of its four parts, 46,220
-    in all: one pair and two pairs, each with up to one edit and two
-    cancellations, and three pairs with either up to one edit or up to one
-    cancellation. Test: `tests/group_orders.rs`:
-    `no_order_of_pairs_lets_an_older_result_cover_a_newer_one`.
+17. In no order in which up to three submissions are made, end, are cancelled
+    and are evicted, with back-computations and edits between them, does an
+    older submission take the place of a newer one in the result slot. After
+    every event the entries, their back-computations, the slot, its mark as
+    stale, what a cancellation acts on, the free places and the discard count
+    are those of a reference model. The test runs every order within the bounds
+    of its nine parts, 193,524 in all: three pairs with one edit, one
+    cancellation or one request for more digits; two pairs with up to two
+    requests or cancellations; and three exact jobs with up to three requests.
+    Test: `tests/group_orders.rs`:
+    `no_order_lets_an_older_result_cover_a_newer_one`.
+18. Only a value of a back-computation replaces a column, the whole of it, and
+    the result slot follows its entry; a limit, an error, a state or a
+    cancellation leaves the column and says why, by its kind and without a
+    place, unless another was queued for the column since. A value that arrives
+    in spite of a cancellation counts. Every approximation has the same limits.
+    Tests:
+    `back::tests::a_value_takes_the_place_of_the_whole_column`,
+    `back::tests::a_back_computation_without_a_value_keeps_the_column_and_says_why`,
+    `back::tests::a_cancelled_back_computation_keeps_the_column`,
+    `back::tests::a_value_that_came_before_its_cancellation_is_kept`,
+    `back::tests::a_late_value_with_more_digits_takes_out_what_asks_for_fewer`,
+    `back::tests::a_late_value_with_fewer_digits_leaves_what_asks_for_more`,
+    `back::tests::a_value_with_a_condition_is_a_value_too`,
+    `back::tests::a_result_of_another_entry_stays_in_the_slot`,
+    `back::tests::every_approximation_has_the_same_limits`.
+19. An accepted submission, leaving a display mode and the user cancel the
+    back-computation that runs and empty the queue; a request for the same
+    column and an entry that leaves the history cancel only their own; an edit,
+    a refused submission and a request for the other column cancel nothing. What
+    leaves the queue takes the reason of an earlier one along, also when that
+    one ends later. Tests:
+    `back::tests::an_accepted_submission_drops_the_back_computations`,
+    `back::tests::leaving_a_display_mode_drops_the_back_computations`,
+    `back::tests::the_user_cancels_the_one_that_runs_with_the_whole_queue`,
+    `back::tests::a_session_that_is_cancelled_from_outside_empties_the_queue`,
+    `back::tests::more_digits_for_the_same_column_replace_the_one_that_runs`,
+    `back::tests::the_other_column_waits_for_the_one_that_runs`,
+    `back::tests::an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along`,
+    `back::tests::the_first_reason_for_a_cancellation_stays`,
+    `back::tests::an_evicted_entry_loses_its_back_computation`,
+    `back::tests::an_edit_cancels_nothing`,
+    `back::tests::a_refused_submission_leaves_the_back_computations_alone`,
+    `back::tests::what_leaves_the_queue_takes_an_earlier_reason_along`,
+    `back::tests::a_replaced_one_that_ends_before_the_new_one_leaves_the_queue_says_nothing`,
+    `back::tests::a_replaced_one_that_ends_after_the_new_one_left_the_queue_says_nothing`,
+    `back::tests::one_that_is_wanted_again_before_it_ends_says_nothing`,
+    `back::tests::a_replaced_one_says_nothing_when_the_new_one_has_nothing_to_compute`,
+    `back::tests::a_replaced_one_says_nothing_when_the_entry_leaves_the_new_one`,
+    `back::tests::a_replaced_one_that_ends_after_its_entry_left_says_nothing`,
+    `back::tests::a_replaced_one_that_reached_its_limit_says_nothing_but_was_tried`,
+    `back::tests::a_replaced_one_that_the_job_layer_refuses_says_nothing`.
+20. One back-computation runs at a time. The requests of the user go first, the
+    last one before the others, and then the entries from newest to oldest,
+    whenever they were queued. Nothing is asked for before the first result has
+    ended, and nothing is queued automatically before every job of the group has.
+    What was tried in vain is not queued automatically again, also when it ended
+    before its cancellation, and the two columns do not count for each other. The
+    end of a back-computation is told from that of a submission. Tests:
+    `back::tests::what_the_user_asks_for_goes_first_and_then_the_newest_entry`,
+    `back::tests::one_that_is_queued_later_goes_by_its_entry_too`,
+    `back::tests::one_without_a_value_lets_the_next_one_go`,
+    `back::tests::nothing_is_asked_for_before_the_first_result_has_ended`,
+    `back::tests::leaving_a_display_mode_is_no_attempt`,
+    `back::tests::one_that_the_user_cancelled_is_not_queued_automatically_again`,
+    `back::tests::a_first_approximation_without_a_value_is_not_repeated_automatically`,
+    `back::tests::each_column_has_its_own_reason_and_its_own_attempts`,
+    `back::tests::an_exact_job_without_a_value_is_no_attempt`,
+    `back::tests::one_that_ended_before_its_cancellation_was_tried`,
+    `back::tests::the_end_of_a_back_computation_is_told_from_that_of_a_submission`.
+21. The text of a back-computation is asked for when it is submitted; one
+    without an expression, or for which nothing has to be computed, makes way
+    for the next, and one that cannot be submitted yet holds the queue. Tests:
+    `back::tests::one_without_an_expression_says_why_and_the_next_one_goes`,
+    `back::tests::one_that_cannot_be_submitted_yet_holds_the_queue`.
+22. A refused back-computation goes back to its place and waits for the next
+    terminal state, or the queue is emptied when none is to come or no identity
+    is left. A queue that was emptied is not held. An unanswered submission
+    holds the queue. A cancellation or a further request that comes before the
+    answer of the job layer takes effect with the answer, and one that was
+    replaced or whose entry has gone by then is not queued again. Tests:
+    `back::tests::a_full_job_layer_holds_the_queue_until_the_next_terminal_state`,
+    `back::tests::a_refused_one_goes_back_to_its_place_in_the_queue`,
+    `back::tests::a_replaced_one_that_the_job_layer_refuses_is_not_queued_again`,
+    `back::tests::a_full_job_layer_without_a_job_to_end_empties_the_queue`,
+    `back::tests::a_job_layer_without_identities_empties_the_queue`,
+    `back::tests::an_emptied_queue_is_not_held`,
+    `back::tests::an_unanswered_submission_holds_the_queue`,
+    `back::tests::a_cancellation_waits_for_the_answer_of_the_job_layer`,
+    `back::tests::a_refused_one_whose_entry_has_gone_holds_nobody_up`,
+    `back::tests::more_digits_before_the_answer_cancel_the_one_that_was_handed_out`,
+    `back::tests::an_identity_that_a_back_computation_used_is_not_new`.
+23. The user's cancellation goes to the latest submission, then to the
+    back-computations, then to the older submissions from the newest, each only
+    while it runs and is not being cancelled, also when its entry is gone. A
+    submission without an answer takes no part. Tests:
+    `back::tests::a_cancellation_goes_to_the_group_that_still_runs`,
+    `back::tests::cancellations_go_from_the_latest_group_over_the_back_computations_to_older_groups`,
+    `back::tests::a_submission_without_an_answer_is_not_cancelled`,
+    `back::tests::a_group_whose_entry_is_gone_still_runs_and_can_be_cancelled`.
+24. A back-computation is no running job and blocks no edit, but it holds a
+    place. Every job that holds a place is counted, also one that is being
+    cancelled, has no answer yet or was not reported by the backend; a pair
+    needs two places. Tests:
+    `back::tests::a_back_computation_is_no_running_job_and_blocks_no_edit`,
+    `back::tests::every_job_that_holds_a_place_is_counted`.

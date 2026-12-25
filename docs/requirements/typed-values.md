@@ -203,13 +203,15 @@ requirements rest on.
      number that is never reused; the snapshots of the input and of the operands
      beside it as they were submitted (requirement 1); its three versions
      (requirement 2); its operation; its variable, if the operation reads one;
-     and a column for the result of its exact job and one for that of its
-     approximate job. A column is absent, pending or a result, written at most
-     once: the terminal state, the stop reason, whether the job failed with an
+     a column for the result of its exact job, one for that of its approximate
+     job and one for its polar form. A column is absent, pending or a result:
+     the terminal state, the stop reason, whether the job failed with an
      internal error, and the display item (requirements 3 and 4). An entry is a
      snapshot of its own: editing the current line, reusing the entry and later
      results change none of its input, operands, versions, operation and
-     variable, and each result is written once, as the
+     variable. The result of each job of the group is written once, and after
+     that only the value of a later approximation of the same entry replaces the
+     approximate column or the polar form, as the
      [history](../features/framework/scratchpad.md#history) describes.
    - Version marks: the three versions at which it was submitted. A late
      result goes only into the entry of its own versions.

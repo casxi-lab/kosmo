@@ -39,6 +39,14 @@
 //! the discard count. [`Scratchpad::reuse`] inserts a copy of a range of an
 //! entry's input, or of its value read back into a line, at the cursor.
 //!
+//! An entry can be approximated later too, by a back-computation:
+//! [`Scratchpad::ask`] and [`Scratchpad::want`] queue one, and
+//! [`Scratchpad::next_back_computation`] gives the job to submit, whose answer
+//! goes to [`Scratchpad::accept_back`]. [`Scratchpad::cancel_target`] says what
+//! a cancellation by the user acts on, [`Scratchpad::cancel`] asks for it and
+//! [`Scratchpad::take_cancels`] gives what is to be cancelled in the job
+//! layer. [`Scratchpad::has_room`] says whether another job has a place there.
+//!
 //! The example runs one job on the controllable backend of the job layer,
 //! which answers with the line that kalyx 0.2.0 writes for differentiating
 //! `x^2` with respect to `x`, and reuses the result in the hole of `1/`:
@@ -89,19 +97,23 @@
 
 #![forbid(unsafe_code)]
 
+mod back;
 mod group;
 mod history;
+mod open;
 mod reuse;
 mod scratchpad;
 
 #[cfg(test)]
 mod test_jobs;
 
+pub use back::{BackColumn, BackInput, BackState, NoExpression, NoValue, NotAsked};
 pub use group::{GroupId, GroupRequest, Prepared, Submitted};
 pub use history::{
     Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
 };
 pub use kosmo_ui::UndoOutcome;
+pub use open::CancelTarget;
 pub use reuse::{NotReused, Part};
 pub use scratchpad::Scratchpad;
 
