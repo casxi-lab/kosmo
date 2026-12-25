@@ -142,3 +142,30 @@ impl MathMetrics for FontMetrics<'_> {
         self.0.ink(in_font(glyph), size)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
+
+    #[test]
+    fn each_constant_is_the_one_of_its_name() {
+        let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
+        let metrics = FontMetrics(fonts.math());
+        // The font set writes each constant as `name: value`, with the name of
+        // its field.
+        let written = format!("{:?}", metrics.0.constants());
+        let fields: Vec<&str> = written.split(&['{', ',', '}']).map(str::trim).collect();
+        for constant in MathConstant::ALL {
+            let mut name = String::new();
+            for c in format!("{constant:?}").chars() {
+                if c.is_uppercase() && !name.is_empty() {
+                    name.push('_');
+                }
+                name.push(c.to_ascii_lowercase());
+            }
+            let field = format!("{name}: {}", metrics.constant(*constant));
+            assert!(fields.contains(&field.as_str()), "{field} in {written}");
+        }
+    }
+}
