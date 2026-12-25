@@ -1,0 +1,26 @@
+checkpoint quotient
+calculator operation fexpr
+calculator input x^2/(x+1) cursor 9
+calculator result function-value (source 9, settings 0): x^2*(1 + x)^(-1)
+calculator history 1
+calculator entry 1 job 1: fexpr x^2/(x+1) => function-value (source 9, settings 0): x^2*(1 + x)^(-1)
+checkpoint cases
+calculator operation fexpr
+calculator input piecewise(x > 0, x, -x) cursor 23
+calculator result function-value (source 41, settings 0): piecewise(x > 0, x, -x)
+calculator result condition (source 41, settings 0): or(x > 0, not(x > 0))
+calculator history 2
+calculator entry 1 job 2: fexpr piecewise(x > 0, x, -x) => function-value (source 41, settings 0): piecewise(x > 0, x, -x)
+calculator entry 1 condition (source 41, settings 0): or(x > 0, not(x > 0))
+calculator entry 2 job 1: fexpr x^2/(x+1) => function-value (source 9, settings 0): x^2*(1 + x)^(-1)
+checkpoint logarithms
+calculator operation fexpr
+calculator input log(x)+log(y)+log(z) cursor 20
+calculator result function-value (source 84, settings 0): log(x) + log(y) + log(z)
+calculator result condition (source 84, settings 0): and(x != 0, y != 0, z != 0)
+calculator history 3
+calculator entry 1 job 3: fexpr log(x)+log(y)+log(z) => function-value (source 84, settings 0): log(x) + log(y) + log(z)
+calculator entry 1 condition (source 84, settings 0): and(x != 0, y != 0, z != 0)
+calculator entry 2 job 2: fexpr piecewise(x > 0, x, -x) => function-value (source 41, settings 0): piecewise(x > 0, x, -x)
+calculator entry 2 condition (source 41, settings 0): or(x > 0, not(x > 0))
+calculator entry 3 job 1: fexpr x^2/(x+1) => function-value (source 9, settings 0): x^2*(1 + x)^(-1)

@@ -1,0 +1,3 @@
+checkpoint quotient frame 480x200 stride=1920 xrgb8888 sha256=a62f133b8a6bded59170b3350a94a843152e377665432790bf5ba410983a9be3
+checkpoint cases frame 480x200 stride=1920 xrgb8888 sha256=6ba8278e92f538d2e425a36dd1fccf0fb30c3d5c4e2cc1a4a7e485fd8e537c97
+checkpoint logarithms frame 480x200 stride=1920 xrgb8888 sha256=77e26f4bae758e77411c111b68a488d46cc13032d834ed233e1ae4b3123df2a3
