@@ -1597,11 +1597,7 @@ impl<B: JobBackend> Calculator<B> {
             ClipboardTarget::Formula
             | ClipboardTarget::ResultView
             | ClipboardTarget::HistoryEntry(_) => {
-                // An inequality goes into the line of its operation, and an
-                // expression goes into every line.
-                let read = read_line(text, self.operation.start())
-                    .or_else(|| read_line(text, Start::Input));
-                let Some(snapshot) = read else {
+                let Some(snapshot) = read_line(text, self.operation.start()) else {
                     self.last_paste_error = Some(PasteError::ReadBackFailed);
                     return Err(PasteError::ReadBackFailed);
                 };
@@ -2838,17 +2834,20 @@ fn formula_items_text(items: &Items<'_>, start: Start) -> String {
     linear_text(items, start, Writing::Copied).into_text()
 }
 
-/// The line that `text` is, or `None` when it is not a complete one that is
-/// read from `start`.
+/// The line that `text` is, read from `start` or else as an expression, which
+/// can be a part of every line, or `None` when it is complete as neither.
 fn read_line(text: &str, start: Start) -> Option<Snapshot> {
     let mut line = EditBuffer::new();
     line.insert_text(text).ok()?;
     let line = line.snapshot();
-    convert_from(&line, start).is_ok().then_some(line)
+    let mut starts = [start, Start::Input].into_iter();
+    starts
+        .any(|start| convert_from(&line, start).is_ok())
+        .then_some(line)
 }
 
 /// The media types that offer `text`, which was written from `start`: also
-/// as mathematics when it is a line that reads back from there.
+/// as mathematics when a paste where a line is read from there reads it.
 fn formula_types(text: &str, start: Start) -> Vec<String> {
     let plain = MIME_TEXT_PLAIN.to_owned();
     if read_line(text, start).is_some() {

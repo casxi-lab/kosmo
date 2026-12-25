@@ -292,6 +292,10 @@ operations read it as an expression:
   again. A text is pasted as the chosen operation reads it, or else as an
   expression; one that is neither, such as a comparison while the operation is
   `Evaluate`, is refused.
+- Such a copy is offered as mathematics too when a paste would read it in one of
+  these two ways, and then it stays one operand: with `Solve Inequality in x`,
+  as with the other operations, a copied `x+1` pasted behind `2*` gives
+  `2*(x+1)`.
 
 ## Results
 
@@ -312,14 +316,15 @@ A value is shown in two dimensions: `1/2+1/3` gives a fraction, `sqrt(2)` a
 root with its line, a piecewise value a brace with its cases, and several
 conditions stand below each other. It is drawn as kalyx writes it, so a quotient
 with a variable below the line is a product with a negative power: `x^2/(x+1)`
-gives `x^2*(1 + x)^(-1)`, with a raised 2 and a raised -1. A result is shown as
-text, broken into lines where the window ends, in these cases:
+gives `x^2*(1 + x)^(-1)`, with a raised 2 and a raised -1. These are shown as
+text, broken into lines where the window ends:
 
 - an error or a state, and a value that is no expression, such as a list of
   roots or the solution of an inequality;
-- a formula that is wider than the window, or nested deeper than 64 levels;
-- a result with more than 4,096 parts, or that would take [too much of a
-  frame](#the-history-list).
+- a value or a condition that is wider than the window or nested deeper than 64
+  levels, while the other lines of the same result stay formulas;
+- all of a result that has more than 4,096 numbers, names, signs and other
+  parts, or that would take [too much of a frame](#the-history-list).
 
 The text that a screen reader gets, that a copy takes and that the [view model
 record](#the-view-model-record) has is the same in both forms. The history shows
@@ -624,10 +629,9 @@ records do not depend on the host that runs the check.
   although the Scratchpad can reuse and delete entries and undo a deletion; the
   history is in memory only and is lost when the calculator ends.
 - The result does not scroll. What is taller than the window is cut off at its
-  bottom edge: a value of several hundred characters at the standard font
-  size, and a shorter one at the largest, can leave no room for its condition
-  and for the history. A copy of the result has the whole value with its
-  condition.
+  bottom edge. Each condition has a line of its own, so at the standard font size
+  about five of them have room, and those leave none for the history; at a larger
+  size fewer have. A copy of the result has the whole value with its condition.
 - The context menu wraps its texts only between words. At the largest font
   size, in a window 480 pixels wide with the `Operation` submenu open, half of
   the width is too narrow for some German words: the end of
@@ -959,11 +963,15 @@ subprocess startup and shutdown timeouts.
     line shows a hole, and Execute moves the cursor there and submits nothing;
     `(x-1)*(x-2) > 0` gives its solution. A comparison is no line for the other
     operations. An entry of the history is shown and copied as its own operation
-    reads it, a line as the current one does, and a text is pasted as the current
-    operation reads it, or else as an expression. Tests: in `desktop/kosmo`,
+    reads it, a line or a part of it as the current one does, and a text is
+    pasted as the current operation reads it, or else as an expression. A copy
+    that can be pasted in this way is offered as mathematics. The history of the
+    line-mode terminal is written in the same way. Tests: in `desktop/kosmo`,
     `tests/structured_results.rs`:
-    `an_inequality_is_solved_once_its_comparison_is_there`;
+    `an_inequality_is_solved_once_its_comparison_is_there`, and
+    `output::tests::a_line_in_the_history_is_written_as_its_operation_reads_it`;
     `app::tests::a_line_is_complete_or_not_as_the_chosen_operation_reads_it`,
     `app::tests::a_paste_is_read_as_the_operation_reads_its_line_and_else_as_an_expression`,
     `app::clipboard_tests::an_entry_is_shown_and_copied_as_its_own_operation_reads_it`,
-    `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`.
+    `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`,
+    `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`.

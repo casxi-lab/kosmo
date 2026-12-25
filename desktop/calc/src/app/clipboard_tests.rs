@@ -1296,13 +1296,42 @@ fn a_line_is_copied_and_pasted_as_the_current_operation_reads_it() {
     );
     assert_eq!(h.shell.app().input().value(), "\u{25a1}");
 
-    // An expression is no inequality, but it can be pasted as a side of one.
+    // An expression is no inequality, but it is pasted as one operand of a
+    // side of one, as in the other operations.
     h.shell.app_mut().operation = Operation::IneqX;
     h.type_text(h.main, "x+1");
     assert_eq!(copied(&mut h), "x+1");
-    assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
+    assert_eq!(
+        h.platform.clipboard_offer_types(),
+        [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+    );
     h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "2*");
     h.press_char(h.main, 'v', 0x01);
     assert_eq!(h.shell.app().last_paste_error(), None);
-    assert_eq!(h.shell.app().input().value(), "x+1\u{25a1}");
+    assert_eq!(h.shell.app().input().value(), "2*(x+1)\u{25a1}");
+
+    // What is neither is copied as plain text only.
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "x+");
+    assert_eq!(copied(&mut h), "x+");
+    assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
+}
+
+#[test]
+fn a_selection_is_copied_as_the_current_operation_reads_it() {
+    // With the name `true` as its numerator, this fraction is written with
+    // brackets around it where a condition is read, and without them where an
+    // expression is.
+    for (operation, text) in [
+        (Operation::IneqX, "(true/(x+1)) > 0"),
+        (Operation::Eval, "true/(x+1) > 0"),
+    ] {
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().operation = operation;
+        insert_templates(&mut h, "true/(x+1)");
+        h.shell.app_mut().pad.insert_text(" > 0").unwrap();
+        h.shell.app_mut().pad.select_all();
+        assert_eq!(copied(&mut h), text, "{operation:?}");
+    }
 }
