@@ -271,19 +271,17 @@ and `Find Roots in x` of `0`, for which every number is a root, gives
 
 ## Results
 
-A job's terminal state goes to the Scratchpad, which writes its outcome into the
-entry of its group, and its result goes to the result slot, which judges it
-against the line's versions and latest submission. Only a current result enters
-the slot and replaces the one that the result view shows, so a result that
-arrives after the line has changed since its submission, or after a later
-submission, goes only into its own entry. A job without a result, such as a
-cancelled one, goes only into its entry. When the entry was
-[deleted](../framework/scratchpad.md#deleting-and-bringing-back) in the
-meantime, both go on as before: the entry has its result when it comes back.
-Neither a result nor its delivery changes the line, its cursor or its versions.
-The result view shows a result as the display model writes it, with its source
-and settings versions, and marks the result that it shows `, stale` once the
-line or the settings change after it, as [the result
+A job's terminal state goes to the Scratchpad, which writes its outcome
+into the entry of its group, and its result goes to the result slot, which
+judges it against the line's versions and latest submission. Only a
+current result enters the slot and replaces the one that the result view
+shows, so a result that arrives after the line has changed since its
+submission, or after a later submission, goes only into its own entry. A
+job without a result, such as a cancelled one, goes only into its entry.
+Neither a result nor its delivery changes the line, its cursor or its
+versions. The result view shows a result as the display model writes it,
+with its source and settings versions, and marks the result that it shows
+`, stale` once the line or the settings change after it, as [the result
 view](../framework/controls.md#the-result-view) describes.
 
 A value that holds only under a condition shows it on a line of its own, as
