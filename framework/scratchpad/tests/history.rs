@@ -12,8 +12,8 @@ use kosmo_jobs::{Limits, MAX_LIVE_JOBS, Operation, Rejected, Request, TerminalSt
 use kosmo_math_model::display::{Content, ErrorKind, LimitId};
 use kosmo_math_model::version::Judgement;
 use kosmo_scratchpad::{
-    Column, Destination, Entry, GroupId, MAX_HISTORY_ENTRIES, NotAccepted, Prepared, Scratchpad,
-    Submitted,
+    Change, Column, Destination, Entry, GroupId, MAX_HISTORY_ENTRIES, NotAccepted, Prepared,
+    Scratchpad, Submitted, UndoOutcome,
 };
 use kosmo_ui::{ResultSlot, Shown};
 use support::{
@@ -405,14 +405,14 @@ fn a_result_goes_into_an_entry_that_was_deleted_and_comes_back_with_it() -> Chec
     pair.arrive(1)?;
     assert_eq!(pair.pad.discarded(), 0);
     let kept = pair.pad.kept_entry(id).cloned().ok_or("not kept")?;
-    assert_eq!(pair.pad.restore_entries(), 1);
+    assert_eq!(pair.pad.undo()?, UndoOutcome::Applied);
     let entry = pair.pad.entry(id).ok_or("no entry")?;
     assert_eq!(entry, &kept);
     assert_eq!(entry.versions(), versions);
     assert_eq!(pair.state(), "1/2, 0.5; current");
     // There is nothing more to bring back.
     let before = pair.pad.clone();
-    assert_eq!(pair.pad.restore_entries(), 0);
+    assert_eq!(pair.pad.undo()?, UndoOutcome::Empty);
     assert_eq!(pair.pad, before);
     Ok(())
 }
@@ -431,7 +431,7 @@ fn a_result_is_discarded_when_its_deleted_entry_was_evicted() -> Checked {
     assert_eq!(delivery.entry, None);
     assert_eq!(pair.pad.discarded(), 1);
     // It does not come back either.
-    assert_eq!(pair.pad.restore_entries(), 0);
+    assert_eq!(pair.pad.undo()?, UndoOutcome::Empty);
     assert_eq!(listed(&pair.pad), newer);
     Ok(())
 }
@@ -446,7 +446,7 @@ fn a_deletion_of_which_nothing_is_left_is_no_step() -> Checked {
     assert!(pad.delete_entry(ids[0]));
     // The next one evicts the entry of the latest deletion.
     let next = fill(&mut jobs, &mut pad, 1)?;
-    assert_eq!(pad.restore_entries(), 1);
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
     assert_eq!(listed(&pad), [ids[1], next[0]]);
     Ok(())
 }
@@ -473,12 +473,16 @@ fn deleting_and_clearing_change_neither_the_line_nor_the_versions() -> Checked {
     assert_eq!(pad.clear_history(), 0);
     assert_eq!(pad, cleared);
 
-    // They come back deletion by deletion, each entry to its place.
-    assert_eq!(pad.restore_entries(), 2);
+    // They come back deletion by deletion, each entry to its place, after the
+    // edit of the line was undone.
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
+    let versions = pad.versions();
+    assert!(pad.history().is_empty());
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
     assert_eq!(listed(&pad), [ids[0], ids[2]]);
-    assert_eq!(pad.restore_entries(), 1);
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
     assert_eq!(pad.history(), entries.as_slice());
-    assert_eq!(pad, before);
+    assert_eq!(pad.versions(), versions);
     Ok(())
 }
 
@@ -490,7 +494,7 @@ fn deleted_entries_count_toward_the_bound_and_the_oldest_goes_first() -> Checked
     // Exactly at the bound nothing is lost.
     let last = MAX_HISTORY_ENTRIES - 1;
     assert!(pad.delete_entry(ids[last]));
-    assert_eq!(pad.restore_entries(), 1);
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
     assert_eq!(listed(&pad), ids);
 
     // One more evicts the oldest, although one of the others is deleted.
@@ -498,7 +502,7 @@ fn deleted_entries_count_toward_the_bound_and_the_oldest_goes_first() -> Checked
     let next = fill(&mut jobs, &mut pad, 1)?;
     assert_eq!(pad.history().len(), MAX_HISTORY_ENTRIES - 1);
     assert_eq!(pad.kept_entry(ids[0]), None);
-    assert_eq!(pad.restore_entries(), 1);
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
     let expected = [&ids[1..], &next].concat();
     assert_eq!(listed(&pad), expected);
 
@@ -507,7 +511,11 @@ fn deleted_entries_count_toward_the_bound_and_the_oldest_goes_first() -> Checked
     assert_eq!(pad.clear_history(), MAX_HISTORY_ENTRIES);
     let newest = fill(&mut jobs, &mut pad, 1)?;
     assert_eq!(listed(&pad), newest);
-    assert_eq!(pad.restore_entries(), MAX_HISTORY_ENTRIES - 1);
+    assert_eq!(
+        pad.next_undo(),
+        Some(Change::Clearing(MAX_HISTORY_ENTRIES - 1))
+    );
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
     let expected = [&ids[2..], &next, &newest].concat();
     assert_eq!(listed(&pad), expected);
     Ok(())

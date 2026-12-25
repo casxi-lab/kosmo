@@ -103,10 +103,12 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   `move_to_first_hole` does so only when something moves. So do an edit that
   adds a template, takes one apart or leaves its slot, and a Backspace or Delete
   that only moves the cursor into a template.
-- `undo()` and `redo()` step the local undo stack and return
-  `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `with_undo_capacity`,
-  `can_undo`, `can_redo`, `undo_len`, `redo_len`, `undo_capacity` and
-  `is_undo_group_open` inspect and configure the stack.
+- `undo()` and `redo()` step the local undo stack, and [the deletions in the
+  history](#one-undo-for-the-line-and-the-history) once it is empty, and return
+  `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `can_undo`,
+  `can_redo`, `next_undo` and `next_redo` cover both. `with_undo_capacity`,
+  `undo_len`, `redo_len`, `undo_capacity` and `is_undo_group_open` are about the
+  edits of the line only.
 - The Scratchpad never hands out the buffer to be changed or replaced, so
   the source version of the line starts at 0 and only increases — including
   on content-changing `undo()` and `redo()`.
@@ -145,12 +147,12 @@ after the update pass and brings each answer back in the next round.
    refusal. An accepted submission becomes the latest one, appends an entry to
    the history with the snapshots and the versions of the pending value, commits
    and clears the current line's local undo/redo stack, and returns the identity
-   of its group. A refused submission changes nothing (including the local
-   undo/redo stack): it appends no entry and does not become the latest, and
-   the refusal comes back as `NotAccepted::Refused`. An identity that does
-   not come after the last job that was accepted, of a submission or of a
-   [back-computation](#back-computations), which a second answer or another job
-   layer would give, comes back as `NotAccepted::NotAfterLatest` and changes
+   of its group. A refused submission changes nothing, neither what can be
+   undone nor what can be redone: it appends no entry and does not become the
+   latest, and the refusal comes back as `NotAccepted::Refused`. An identity
+   that does not come after the last job that was accepted, of a submission or
+   of a [back-computation](#back-computations), which a second answer or another
+   job layer would give, comes back as `NotAccepted::NotAfterLatest` and changes
    nothing either. The job layer did accept those jobs, and they run on: unless
    they are the jobs of an entry already, as for a second answer, cancel them or
    take their terminal states without delivering them to the Scratchpad.
@@ -242,8 +244,8 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   there is no expression to compute, and without one when nothing has to be
   computed. Every one runs with `Limits::APPROXIMATE`, also after an earlier one
   reached a limit. Ask for the next one after every `ask`, `want`, `deliver`,
-  `accept`, `accept_back` and `delete_entry`, since each of them can let it go,
-  and when an `input` that answered `Wait` would answer something else.
+  `accept`, `delete_entry` and `redo`, since each of them can let it go, and
+  when an `input` that answered `Wait` would answer something else.
 - **Results.** You deliver its terminal state like any other. A value takes the
   place of the whole column. Anything else leaves the column as it was, and
   `back_state(id, column)` says how the latest one stands: `Queued` or
@@ -266,9 +268,9 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   One that ended because it was cancelled for another reason does not count, but
   one that had ended before its cancellation does. The user can still `ask`.
 - **A full job layer.** One that was refused with `Full` goes back to its place
-  in the queue, and nothing is given before the next terminal state. When no job
-  runs that could give one, or the job layer has no identities left, the queue
-  is emptied.
+  in the queue, and nothing is given before the next terminal state, unless the
+  queue is emptied before that. When no job runs that could give one, or the job
+  layer has no identities left, the queue is emptied.
 
 ## Cancelling and free places
 
@@ -311,18 +313,23 @@ results change none of its input, operands, versions, operation and variable.
 The outcome of each job of the group is written once; after that only the value
 of a back-computation replaces the approximate or the polar column.
 
-- The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries, those that were
-  [deleted](#deleting-and-bringing-back) and can come back included;
-  `with_history_capacity` sets another number, for tests. Accepting a
-  submission when it is full evicts the oldest entry first, wherever it is. So
-  after you delete an entry and submit another line, a full history shows 31
-  entries, since the deleted one still takes a place, unless it was the oldest,
-  which is then the one that is evicted. There is no separate bound on its
-  bytes: an entry's input and each of its operands hold at most 4,096 items, its
-  variable at most 4,096 bytes, and the output line of each result at most the
-  larger of 65,536 bytes and the `max_output_bytes` of its job's limits, which
-  is 65,536 by default. How many operands there are is up to whoever submits;
-  those of the terminal come from one typed line.
+- The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries, and they count
+  at most `MAX_HISTORY_BYTES`, 4 MiB or 4,194,304 bytes, together. Entries that
+  were [deleted](#deleting-and-bringing-back) and can come back are included in
+  both; `with_history_capacity` and `with_history_byte_limit` set other bounds,
+  for tests. Whenever a submission is accepted and whenever a terminal state is
+  delivered, the oldest entries are evicted, wherever they are, until the rest
+  is within both bounds. Exactly at a bound nothing is evicted, and the newest
+  entry always stays. So after you delete an entry and submit another line, a
+  full history shows 31 entries, since the deleted one still takes a place,
+  unless it was the oldest, which is then the one that is evicted.
+- `Entry::bytes` says what an entry counts. Its input and each of its operands
+  count as in an undo step: 64 bytes, 16 for each item and 64 more for each
+  template. The variable, the output line of each result and the reason why a
+  back-computation gave no value count their bytes. An input holds at most 4,096
+  items, and an output line at most the larger of 65,536 bytes and the
+  `max_output_bytes` of its job's limits, which is 65,536 by default. So only
+  very long lines and results come to the 4 MiB before the 32 entries.
 - The jobs of an evicted entry are not cancelled. They run to their ends and
   count toward the job layer's live jobs until their terminal states are
   taken; delivering such a terminal state counts toward the discard count.
@@ -342,25 +349,51 @@ of a back-computation replaces the approximate or the polar column.
 
 `delete_entry(id)` deletes one entry and says whether there was one, and
 `clear_history()` deletes all of them and gives their number.
-`restore_entries()` takes back the latest deletion that was not taken back yet:
-the entry, or the whole history, comes back to its place with its identity, its
-versions and its results. A cleared history that was empty is no deletion.
+[`undo()`](#one-undo-for-the-line-and-the-history) takes the latest deletion
+back: the entry, or the whole history, comes back to its place with its
+identity, its versions and its results. A cleared history that was empty is no
+deletion.
 
 - Neither changes the current line, its cursor and selection, the versions or
   the latest submission.
 - The jobs of a deleted entry run on, and their results go into it, so they are
   there when it comes back. Its [back-computation](#back-computations) is
   cancelled, those of it that wait leave the queue, and the others go on. One
-  that ends cancelled leaves no trace in the entry; one that had ended before
-  its cancellation still counts.
+  that the deletion cancels leaves no reason in the entry. One that had ended
+  before, or whose cancellation you had asked for already, counts as it does
+  without the deletion.
 - A result slot that shows the entry stays as it is and goes on following it. A
   job that ends after its entry was deleted is shown when it is still current,
   that is, while the line is unchanged and no newer submission was accepted. So
   after you clear the history, the answer to the current line is still in view.
   `entry(id)` and `history()` give only what is in the history;
   `kept_entry(id)` also finds a deleted entry.
-- Deleted entries count toward the bound of the history. One that is evicted
+- Deleted entries count toward the bounds of the history. One that is evicted
   does not come back; a cleared history brings back what is left of it.
+
+## One undo for the line and the history
+
+`undo()` first takes back the edits of the current line since the last accepted
+submission, the latest one first. When the line has none left, it takes back the
+latest deletion of an entry or of the whole history. `redo()` makes them again
+in the opposite order.
+
+- `next_undo()` and `next_redo()` say what the next call changes, as a `Change`:
+  an `Edit`, the `Deletion` of the entry of a group, or a `Clearing` with the
+  number of entries. The number is that of the entries that are still there to
+  come back, or to be cleared again. Both give `None` when the call would change
+  nothing.
+- Every new change leaves nothing to redo, on the line and in the history: an
+  edit, an accepted submission, a deletion and a clearing. A cursor move, a
+  refused submission, a result that arrives and a back-computation are none.
+- An accepted submission commits the edits of the line. The deletions before it
+  can still be undone.
+- Undoing a deletion changes neither the line nor a version. Redoing one does
+  what the deletion did, so it cancels the back-computations of the entries too.
+- An entry that is evicted leaves the deletions as well. A deletion that has no
+  entry left is gone: `next_undo()` and `next_redo()` never name something that
+  the call then cannot do. Undo never goes beyond the bounds, because deleted
+  entries count toward them all the time.
 
 ## Delivering results
 
@@ -383,7 +416,8 @@ of a different job that has an entry here.
   has an outcome already, which stays.
 - `entry`: the identity of the group whose entry has the job, or `None` when the
   terminal state was discarded. The entry may be a deleted one, which
-  `kept_entry` finds.
+  `kept_entry` finds. When its own result takes the history beyond its bytes, an
+  old entry can be evicted at once, and `kept_entry` then gives `None`.
 - `back`: the column that a back-computation was to fill, and `None` for a job of
   a submission.
 
@@ -485,6 +519,9 @@ input line:
 - An accepted `accept()` commits and clears both the undo and redo queues of
   the current line while leaving submitted history entries immutable. Rejected
   `prepare()` or `accept()` calls keep the local undo/redo stack intact.
+- A deletion in the history drops the redo queue of the line and keeps its undo
+  queue, as [the one undo command](#one-undo-for-the-line-and-the-history)
+  needs it.
 - Separate `Scratchpad` instances hold independent lines, histories and undo
   stacks; editing, submitting, undoing or redoing on one instance never
   affects another.
@@ -503,12 +540,12 @@ history and of reuse, and finds them unchanged.
 
 ## Limits
 
-- The Scratchpad undoes edits of the line and brings deleted entries back, each
-  by an operation of its own; one undo for both, formula templates, a function
-  catalog, switching between calculation and graph, context menus and settings
-  remain planned, and its work cannot be
-  saved as a document. These belong to the Scratchpad and discovery
-  capability of [Scope](../../scope.md).
+- The Scratchpad undoes edits of the line and deletions in the history. It keeps
+  no variables or functions, so there is no undo for them; formula templates, a
+  function catalog, switching between calculation and graph, context menus and
+  settings remain planned, and its work cannot be saved as a document. These
+  belong to the Scratchpad and discovery capability of
+  [Scope](../../scope.md).
 - The terminal of the `kosmo` program lists the history but has no command
   that reuses or deletes an entry, and the one-line calculator `kosmo-calc`
   shows the history but has no key that does either.
@@ -521,8 +558,9 @@ history and of reuse, and finds them unchanged.
   then reads back as the same term. A later kalyx version is checked again
   when kosmo moves to it, as [formula
   conversion](../math/formula-conversion.md#limits) describes.
-- The history keeps the last 32 submissions, deleted ones included, and evicts
-  older ones without asking. It is lost when the Scratchpad is dropped.
+- The [history](#history) keeps at most the last 32 submissions, and at most
+  4 MiB of them, deleted ones included, and evicts older ones without asking. It
+  is lost when the Scratchpad is dropped.
 
 ## Requirements
 
@@ -771,6 +809,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::a_full_job_layer_without_a_job_to_end_empties_the_queue`,
     `back::tests::a_job_layer_without_identities_empties_the_queue`,
     `back::tests::an_emptied_queue_is_not_held`,
+    `back::tests::a_queue_that_a_deletion_empties_is_not_held`,
     `back::tests::an_unanswered_submission_holds_the_queue`,
     `back::tests::a_cancellation_waits_for_the_answer_of_the_job_layer`,
     `back::tests::a_refused_one_whose_entry_has_gone_holds_nobody_up`,
@@ -806,18 +845,49 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `a_deletion_of_which_nothing_is_left_is_no_step`,
     `deleting_and_clearing_change_neither_the_line_nor_the_versions`.
 27. The history and the deleted entries together hold at most the 32 entries of
-    the bound; the 33rd evicts the oldest, wherever it is. Test:
-    `tests/history.rs`:
-    `deleted_entries_count_toward_the_bound_and_the_oldest_goes_first`.
+    the bound; the 33rd evicts the oldest, wherever it is. They count at most
+    the bytes of the bound: exactly at it nothing is evicted, one byte more
+    evicts the oldest, on acceptance and on delivery, and the newest entry stays
+    whatever it counts. The oldest entry goes at once also when it is its own
+    result that is too much. An eviction cancels only the back-computations of
+    the evicted entry, so the queue, which holds each column of each entry at
+    most once, is bounded too. Tests: `tests/history.rs`:
+    `deleted_entries_count_toward_the_bound_and_the_oldest_goes_first`;
+    `tests/undo.rs`:
+    `the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays`;
+    `scratchpad::tests::a_new_scratchpad_is_empty_at_version_zero`,
+    `back::tests::an_entry_counts_its_lines_its_results_and_its_reasons`,
+    `back::tests::an_entry_that_makes_room_for_a_result_loses_only_its_own_back_computation`,
+    `back::tests::the_queue_holds_each_column_of_each_entry_once`,
+    `back::tests::a_scratchpad_that_is_dropped_leaves_no_job_behind`.
 28. A result slot stays the same as its entry also after the entry was deleted.
     Test: `tests/history.rs`:
     `a_result_slot_follows_its_entry_when_it_is_deleted`.
 29. A deleted entry takes only its own back-computations along, and the queue
-    goes on without them. One that ends cancelled leaves the entry as if it had
-    not been asked for. None is queued for a deleted entry. Tests:
+    goes on without them. One that the deletion cancels gives no reason and
+    counts as no attempt. None is queued for a deleted entry. Tests:
     `back::tests::an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along`,
     `back::tests::a_deleted_entry_that_held_the_queue_lets_the_next_one_go`,
     `back::tests::clearing_the_history_withdraws_every_back_computation`.
 30. The next older and the next newer entry are found also from an entry that is
     gone. Test: `tests/history.rs`:
     `neighbours_are_found_also_of_an_entry_that_is_gone`.
+31. One undo takes back the edits of the line and then the deletions, a redo
+    makes them again in the opposite order, and what they are going to change is
+    known before. A new change leaves nothing to redo on either level. The test
+    of the sequences runs all 46,656 sequences of six operations out of an edit,
+    a submission, the deletion of the newest entry, a clearing, an undo and a
+    redo, from a history of two entries that holds at most three. After every
+    operation the entries with their versions and results, the line, its version
+    and the next undo and redo are those of a reference model. Tests:
+    `tests/undo.rs`: `the_edits_of_the_line_are_undone_before_the_deletions`,
+    `a_new_change_leaves_nothing_to_redo_on_either_level`;
+    `tests/history_undo.rs`:
+    `every_sequence_of_edits_deletions_undos_and_redos_is_that_of_the_model`;
+    `back::tests::a_back_computation_leaves_what_can_be_redone`,
+    `back::tests::an_undone_deletion_that_is_made_again_cancels_the_back_computation`.
+32. An evicted entry leaves the deletions that can be undone and those that can
+    be redone. The rest of a cleared history still comes back or is cleared
+    again, and a deletion without an entry is gone. Tests: `tests/undo.rs`:
+    `an_undo_brings_back_what_the_bound_has_left`,
+    `an_evicted_entry_leaves_the_deletions_that_can_be_redone`.

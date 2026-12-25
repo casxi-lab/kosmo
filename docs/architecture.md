@@ -662,8 +662,9 @@ The rules, in which G3 is the third group:
 5. **A back-computation leaves the group's versions alone, and only a value
    replaces a value.** G4 has 6 digits and is asked for 12: a value replaces
    the whole column; no convergence, an error or a cancellation keeps the 6
-   digits and states the reason. The result slot [follows the
-   entry](#effects-and-the-result-slot) while it holds the result of G4.
+   digits and states the reason, unless another one was queued for the column
+   since. The result slot [follows the entry](#effects-and-the-result-slot)
+   while it holds the result of G4.
 6. **At most one back-computation has not ended; the others queue.** The next
    one is submitted when the one before has ended. Those started automatically
    go from the newest entry to the oldest, also when they join the queue later;
@@ -6309,8 +6310,8 @@ A component is a unit with its own role, contract and level.
 
 - Every planned crate and `xtask/` appear in at least one row; crates with
   components of different roles (`kosmo-math-model`, `kosmo-math-kalyx`,
-  `kosmo-proto`, `kosmo-server` and `kosmo-client`, the last three also for the
-  privileged shell extension) appear in several.
+  `kosmo-scratchpad`, `kosmo-proto`, `kosmo-server` and `kosmo-client`, the last
+  three also for the privileged shell extension) appear in several.
 - Evidence is `planned` until the component is delivered; the delivering
   change replaces it with a link to the feature document and the location of
   the tests. A tool without a feature document, such as `xtask/`, links
@@ -6337,7 +6338,8 @@ A component is a unit with its own role, contract and level.
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | [Typesetting formulas](features/math/typesetting.md); tests in `framework/math-layout/src/tests/` and `framework/math-layout/tests/`, with goldens of 48 formulas and bounded exhaustive enumerations of small formulas for the queries and for laying out again; the metrics of the bundled font in `framework/math-controls/src/metrics.rs` |
-| Scratchpad | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
+| Scratchpad (line, versions, reuse, delivery) | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
+| Submission groups, back-computations and undo of the history | `kosmo-scratchpad` | Data-structure core | A1 | [Scratchpad](features/framework/scratchpad.md) and the [rules of the groups](#submission-groups); tests in `framework/scratchpad/src/group.rs`, `framework/scratchpad/src/scratchpad/tests.rs`, `framework/scratchpad/src/back/tests.rs`, `framework/scratchpad/tests/history.rs` and `framework/scratchpad/tests/undo.rs`, with bounded exhaustive enumerations against reference models in `framework/scratchpad/tests/group_orders.rs` and `framework/scratchpad/tests/history_undo.rs` |
 | SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose tests of the calculator, its test of call relations among them, use both features, and review for holding only re-exports |
 | Shared types (geometry and the 26.6 fixed-point type, logical time, focus generation and epoch, event records, pixel formats, buffer descriptions and their conversion, damage regions) | `kosmo-types` | Shared types | A0 | [Rendering](features/framework/rendering.md#pixel-formats-buffers-and-damage-regions) for pixel formats, buffer descriptions, conversion and damage regions, and [Framework runtime](features/framework/runtime.md) for the other types; tests in `display/types/src/` and `display/types/tests/` |
 | Framework runtime (control tree and passes, event loop and clock, frame clock and animation scheduling, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/`, `framework/sdk/tests/client_frame_scheduling.rs`, and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |

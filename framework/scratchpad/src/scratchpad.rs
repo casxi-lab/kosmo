@@ -20,9 +20,9 @@ use crate::history::{
     Column, Delivery, Destination, Entry, NotAccepted, NotPrepared, Outcome, Pending,
 };
 use crate::open::{CancelTarget, OpenGroups};
-use crate::removed::Removed;
+use crate::removed::{Change, Removed};
 use crate::reuse::{NotReused, Part, read_result};
-use crate::{MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
+use crate::{MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES, MAX_VARIABLE_BYTES};
 
 /// The Scratchpad: the current line, the region's versions and latest
 /// accepted submission, the history and the discard count.
@@ -60,6 +60,8 @@ pub struct Scratchpad {
     removed: Removed,
     /// The most entries of the history and the deleted ones together.
     capacity: usize,
+    /// The most bytes that they count together.
+    most_bytes: usize,
     /// The newest entry that was evicted.
     evicted: Option<GroupId>,
     discarded: u64,
@@ -80,6 +82,7 @@ impl Default for Scratchpad {
             history: Vec::new(),
             removed: Removed::default(),
             capacity: MAX_HISTORY_ENTRIES,
+            most_bytes: MAX_HISTORY_BYTES,
             evicted: None,
             discarded: 0,
         }
@@ -124,33 +127,56 @@ impl Scratchpad {
         (capacity > 0).then_some(self)
     }
 
+    /// Sets the most bytes that the entries of the history count together, those
+    /// that were deleted and can come back included. Outside tests it is
+    /// [`MAX_HISTORY_BYTES`], as [`Scratchpad::new`] has it.
+    pub fn with_history_byte_limit(mut self, bytes: usize) -> Scratchpad {
+        self.most_bytes = bytes;
+        self
+    }
+
     /// The current line. It can be read and copied, but only the editing
     /// operations of the Scratchpad change it.
     pub const fn line(&self) -> &EditBuffer {
         &self.line
     }
 
-    /// Whether the current line has a local edit that can be undone.
+    /// Whether [`undo`](Scratchpad::undo) has something to undo.
     pub fn can_undo(&self) -> bool {
-        self.undo.can_undo()
+        self.next_undo().is_some()
     }
 
-    /// Whether the current line has an undone edit that can be redone.
+    /// Whether [`redo`](Scratchpad::redo) has something to redo.
     pub fn can_redo(&self) -> bool {
-        self.undo.can_redo()
+        self.next_redo().is_some()
     }
 
-    /// The number of steps currently on the local undo stack.
+    /// What the next [`undo`](Scratchpad::undo) takes back.
+    pub fn next_undo(&self) -> Option<Change> {
+        if self.undo.can_undo() {
+            Some(Change::Edit)
+        } else {
+            self.removed.next_undo()
+        }
+    }
+
+    /// What the next [`redo`](Scratchpad::redo) makes again.
+    pub fn next_redo(&self) -> Option<Change> {
+        let edit = self.undo.can_redo().then_some(Change::Edit);
+        self.removed.next_redo().or(edit)
+    }
+
+    /// The number of edits of the current line that can be undone.
     pub fn undo_len(&self) -> usize {
         self.undo.undo_len()
     }
 
-    /// The number of steps currently on the local redo stack.
+    /// The number of edits of the current line that can be redone.
     pub fn redo_len(&self) -> usize {
         self.undo.redo_len()
     }
 
-    /// The maximum depth of the local undo stack.
+    /// The most edits of the current line that can be undone.
     pub const fn undo_capacity(&self) -> usize {
         self.undo.capacity()
     }
@@ -166,11 +192,17 @@ impl Scratchpad {
         self.undo.close_group();
     }
 
-    /// Undoes the most recent local edit on the current line.
+    /// Undoes the most recent edit of the current line, or, when the line has
+    /// none left, the latest deletion of an entry or of the whole history.
+    /// [`next_undo`](Scratchpad::next_undo) says which it will be.
     ///
     /// Restoring a different line content increases the source version by
-    /// exactly 1 and leaves the submitted history unchanged. When the undo
-    /// stack is empty, returns `Ok(UndoOutcome::Empty)` and changes nothing.
+    /// exactly 1 and leaves the history unchanged. Undoing a deletion leaves the
+    /// line and the versions unchanged; each entry comes back to its place with
+    /// its identity, its versions and its results, those that arrived in the
+    /// meantime included. An entry that was evicted in the meantime does not
+    /// come back. When there is nothing to undo, returns
+    /// `Ok(UndoOutcome::Empty)` and changes nothing.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::undo` of
@@ -179,14 +211,30 @@ impl Scratchpad {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::undo");
         let line = &mut self.line;
-        self.undo.undo(|state| line.restore(state).map(|_| ()))
+        let undone = self.undo.undo(|state| line.restore(state).map(|_| ()))?;
+        if undone == UndoOutcome::Applied {
+            return Ok(undone);
+        }
+        let entries = self.removed.undo();
+        if entries.is_empty() {
+            return Ok(UndoOutcome::Empty);
+        }
+        self.history.extend(entries);
+        self.history.sort_by_key(Entry::id);
+        Ok(UndoOutcome::Applied)
     }
 
-    /// Redoes the most recently undone local edit on the current line.
+    /// Redoes what was undone last, an edit of the current line or a deletion.
+    /// [`next_redo`](Scratchpad::next_redo) says which it will be.
+    ///
+    /// Any new change leaves nothing to redo: an edit, an accepted submission,
+    /// a deletion. Moving the cursor, a result that arrives and a
+    /// back-computation are none.
     ///
     /// Restoring a different line content increases the source version by
-    /// exactly 1 and leaves the submitted history unchanged. When the redo
-    /// stack is empty, returns `Ok(UndoOutcome::Empty)` and changes nothing.
+    /// exactly 1 and leaves the history unchanged. Redoing a deletion does what
+    /// the deletion did. When there is nothing to redo, returns
+    /// `Ok(UndoOutcome::Empty)` and changes nothing.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::redo` of
@@ -194,6 +242,18 @@ impl Scratchpad {
     pub fn redo(&mut self) -> Result<UndoOutcome, Rejected> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::redo");
+        // The edits were undone before the deletions, so they come after them.
+        let (history, back) = (&mut self.history, &mut self.back);
+        let deleted = self.removed.redo(|ids| {
+            for id in ids {
+                back.withdraw(*id);
+            }
+            let gone = |entry: &mut Entry| ids.contains(&entry.id());
+            history.extract_if(.., gone).collect()
+        });
+        if deleted {
+            return Ok(UndoOutcome::Applied);
+        }
         let line = &mut self.line;
         self.undo.redo(|state| line.restore(state).map(|_| ()))
     }
@@ -225,6 +285,7 @@ impl Scratchpad {
                 EditKind::Atomic
             };
             self.undo.record(before, after, effective, time);
+            self.removed.drop_redo();
         } else if after != before {
             // Backspace behind a template and Delete before one only move the
             // cursor into it.
@@ -286,8 +347,7 @@ impl Scratchpad {
     }
 
     /// Deletes the entry of the group `id` from the history and tells whether
-    /// there was one. [`restore_entries`](Scratchpad::restore_entries) brings
-    /// it back.
+    /// there was one. [`undo`](Scratchpad::undo) brings it back.
     ///
     /// Its jobs run on, and their results still go into it. Its
     /// back-computation is cancelled, which
@@ -299,48 +359,40 @@ impl Scratchpad {
     pub fn delete_entry(&mut self, id: GroupId) -> bool {
         let entries = self.history.extract_if(.., |entry| entry.id() == id);
         let entries = entries.collect();
-        self.remove(entries) > 0
+        self.remove(entries, false) > 0
     }
 
     /// Deletes every entry of the history, as
     /// [`delete_entry`](Scratchpad::delete_entry) deletes one, and gives their
-    /// number. [`restore_entries`](Scratchpad::restore_entries) brings all of
-    /// them back at once.
+    /// number. [`undo`](Scratchpad::undo) brings all of them back at once.
     pub fn clear_history(&mut self) -> usize {
         let entries = core::mem::take(&mut self.history);
-        self.remove(entries)
+        self.remove(entries, true)
     }
 
-    /// Keeps `entries`, which left the history, for one deletion.
-    fn remove(&mut self, entries: Vec<Entry>) -> usize {
+    /// Keeps `entries`, which left the history, for one step of undo.
+    fn remove(&mut self, entries: Vec<Entry>, clearing: bool) -> usize {
         for entry in &entries {
             self.back.withdraw(entry.id());
         }
         let removed = entries.len();
-        self.removed.remove(entries);
+        if removed > 0 {
+            self.undo.drop_redo();
+        }
+        self.removed.remove(entries, clearing);
         removed
     }
 
-    /// Brings back the entries of the latest deletion that was not brought
-    /// back yet, one entry or a whole history, and gives their number. Each
-    /// comes back to its place with its identity, its versions and its results,
-    /// those that arrived in the meantime included. An entry that was evicted
-    /// in the meantime does not come back.
-    pub fn restore_entries(&mut self) -> usize {
-        let entries = self.removed.restore();
-        let restored = entries.len();
-        self.history.extend(entries);
-        self.history.sort_by_key(Entry::id);
-        restored
-    }
-
-    /// Evicts the oldest entries, in the history or deleted, until no more are
-    /// left than the history holds. An entry that is evicted takes its
-    /// back-computations along.
+    /// Evicts the oldest entries, in the history or deleted, until the rest is
+    /// within the bounds of the history. The newest entry always stays. An
+    /// entry that is evicted takes its back-computations along.
     fn evict(&mut self) {
-        while self.history.len() + self.removed.entries().len() > self.capacity {
-            let entries = self.history.iter().chain(self.removed.entries());
-            let Some(oldest) = entries.map(Entry::id).min() else {
+        loop {
+            let entries = || self.history.iter().chain(self.removed.entries());
+            let count = entries().count();
+            let bytes: usize = entries().map(Entry::bytes).sum();
+            let beyond = count > self.capacity || (bytes > self.most_bytes && count > 1);
+            let Some(oldest) = entries().map(Entry::id).min().filter(|_| beyond) else {
                 return;
             };
             self.history.retain(|entry| entry.id() != oldest);
@@ -688,20 +740,21 @@ impl Scratchpad {
     ///
     /// When the job layer accepted the submission as the group `id`, the
     /// group becomes the latest submission and its entry, with the snapshots
-    /// and the versions of `pending`, is appended to the history; when the
-    /// history was full, with [`MAX_HISTORY_ENTRIES`] entries, the deleted
-    /// ones that can come back included, the oldest of them all is evicted.
-    /// The jobs of an evicted entry are not cancelled: their terminal states,
-    /// when they are delivered, count toward the discard count.
-    /// Accepting also commits and clears the current line's local undo/redo
-    /// stack, leaving submitted history entries immutable, and it drops the
+    /// and the versions of `pending`, is appended to the history. The oldest
+    /// entries are evicted as long as there are more than
+    /// [`MAX_HISTORY_ENTRIES`] or they count more than [`MAX_HISTORY_BYTES`],
+    /// those that were deleted and can come back included. The jobs of an
+    /// evicted entry are not cancelled: their terminal states, when they are
+    /// delivered, count toward the discard count. Accepting also clears the
+    /// edits of the current line that could be undone and leaves nothing to
+    /// redo, while the deletions can still be undone, and it drops the
     /// back-computations, as
     /// [`drop_back_computations`](Scratchpad::drop_back_computations) does, so
     /// [`take_cancels`](Scratchpad::take_cancels) can have one to cancel. It
     /// returns `id`.
     ///
-    /// When the job layer refused the submission, nothing changes (including
-    /// the local undo/redo stack), and the refusal comes back as
+    /// When the job layer refused the submission, nothing changes, neither what
+    /// can be undone nor what can be redone, and the refusal comes back as
     /// [`NotAccepted::Refused`]. Nothing changes either for an identity that
     /// does not come after the last accepted job, which another job layer or
     /// a second answer would give, as [`NotAccepted::NotAfterLatest`]: the job
@@ -732,6 +785,7 @@ impl Scratchpad {
         self.history.push(Entry::new(members, pending));
         self.evict();
         self.undo.commit();
+        self.removed.drop_redo();
         Ok(id)
     }
 
@@ -771,6 +825,10 @@ impl Scratchpad {
     /// cancelled without a request of this Scratchpad, somebody cancelled the
     /// whole session, and the queue is emptied too.
     ///
+    /// A result makes its entry count more bytes. When the entries count more
+    /// than [`MAX_HISTORY_BYTES`] then, the oldest are evicted, which can be the
+    /// one that just took the result.
+    ///
     /// The Scratchpad keeps no current result: whoever shows one writes what
     /// the entry then shows into its result slot, once the entry has something
     /// to show, by a delivery of the slot when the judgement is current and by
@@ -782,6 +840,13 @@ impl Scratchpad {
     pub fn deliver(&mut self, terminal: &Terminal) -> Delivery {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::deliver");
+        let delivery = self.take_in(terminal);
+        self.evict();
+        delivery
+    }
+
+    /// Delivers a terminal state and lets the entries count what they then do.
+    fn take_in(&mut self, terminal: &Terminal) -> Delivery {
         let job = terminal.id();
         self.back.release();
         if self.back.is_running(job)
@@ -949,9 +1014,9 @@ impl Scratchpad {
     /// ask again after every call that can let the next one go, which are
     /// [`ask`](Scratchpad::ask), [`want`](Scratchpad::want),
     /// [`deliver`](Scratchpad::deliver), [`accept`](Scratchpad::accept),
-    /// [`accept_back`](Scratchpad::accept_back) and
-    /// [`delete_entry`](Scratchpad::delete_entry), and when an `input` that
-    /// said to wait would say something else.
+    /// [`delete_entry`](Scratchpad::delete_entry) and
+    /// [`redo`](Scratchpad::redo), and when an `input` that said to wait would
+    /// say something else.
     /// `unanswered` is the number of submissions of the caller that the job
     /// layer has not answered; while there is one, nothing is handed out,
     /// because its acceptance drops the queue. `input` says what to submit
@@ -993,11 +1058,11 @@ impl Scratchpad {
     ///
     /// One that was refused because the job layer was full goes back to its
     /// place in the queue, as if it had never left it, and the queue waits for
-    /// the next terminal state. When none is to come, because no group has a
-    /// job that has not ended, the queue is emptied, and so it is when the job
-    /// layer has no identities left. One whose cancellation was asked for in
-    /// the meantime is not queued again. A refused one comes back as
-    /// [`NotAccepted::Refused`].
+    /// the next terminal state, unless it is emptied before that. When none is
+    /// to come, because no group has a job that has not ended, the queue is
+    /// emptied, and so it is when the job layer has no identities left. One
+    /// whose cancellation was asked for in the meantime is not queued again. A
+    /// refused one comes back as [`NotAccepted::Refused`].
     ///
     /// # Errors
     ///
@@ -1109,9 +1174,9 @@ impl Scratchpad {
     /// that something else cancelled. Take them after every call that can
     /// cancel: `cancel`, [`accept`](Scratchpad::accept),
     /// [`accept_back`](Scratchpad::accept_back), [`ask`](Scratchpad::ask),
-    /// [`drop_back_computations`](Scratchpad::drop_back_computations),
-    /// [`delete_entry`](Scratchpad::delete_entry) and
-    /// [`clear_history`](Scratchpad::clear_history).
+    /// [`drop_back_computations`](Scratchpad::drop_back_computations), those
+    /// that delete entries, [`redo`](Scratchpad::redo), and
+    /// [`deliver`](Scratchpad::deliver), which can evict an entry.
     #[must_use = "each group is given once, and runs on when it is not cancelled"]
     pub fn take_cancels(&mut self) -> Vec<GroupId> {
         let back = self.back.take_cancel();

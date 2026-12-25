@@ -13,7 +13,7 @@ use kosmo_sdk::kosmo_types::{
 };
 use kosmo_sdk::kosmo_ui::{
     Event, Input, JOB_POLL_INTERVAL, JobPort, LayoutInput, Receipt, Runtime, Stamp, SurfaceId,
-    TOKENS, execute,
+    TOKENS, UndoOutcome, execute,
 };
 
 use super::*;
@@ -250,7 +250,7 @@ fn the_result_view_follows_an_entry_that_was_deleted() {
     assert_eq!(app.record()[2..], [shown, "history 0"]);
 
     // Deleted while it is shown: the result view stays as it is.
-    assert_eq!(app.pad.restore_entries(), 1);
+    assert_eq!(app.pad.undo(), Ok(UndoOutcome::Applied));
     let before = app.record();
     assert!(app.pad.delete_entry(id));
     assert_eq!(app.record()[..3], before[..3]);
@@ -263,7 +263,9 @@ fn the_result_view_follows_an_entry_that_was_deleted() {
     jobs.layer_mut().controllable().release(0, Gate::Finished);
     deliver(&mut app, &mut jobs);
     assert_eq!(app.record()[2..], ["result -", "history 0"]);
-    assert_eq!(app.pad.restore_entries(), 1);
+    for _ in ["the edit", "the deletion"] {
+        assert_eq!(app.pad.undo(), Ok(UndoOutcome::Applied));
+    }
     assert_eq!(
         app.record()[4],
         "entry 1 job 1: eval 1/3+1/6 => value (source 1, settings 0): 1/2"

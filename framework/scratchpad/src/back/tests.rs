@@ -4,16 +4,17 @@
 
 use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{Limits, MAX_LIVE_JOBS, Operation, OutcomeKind, Rejected, Request};
-use kosmo_math_kalyx::RequestLines;
+use kosmo_math_kalyx::{OperandRole, RequestLines};
 use kosmo_math_model::display::{Content, LimitId};
 use kosmo_math_model::version::{Judgement, SettingsVersion, Versions};
 use kosmo_math_model::{EditBuffer, Snapshot};
-use kosmo_ui::{ResultSlot, Shown, Tagged};
+use kosmo_ui::{ResultSlot, Shown, Tagged, UndoOutcome};
 
 use super::*;
 use crate::test_jobs::{Checked, Jobs, answer, report, value};
 use crate::{
-    CancelTarget, Column, Delivery, Destination, GroupRequest, NotAccepted, Prepared, Scratchpad,
+    CancelTarget, Change, Column, Delivery, Destination, Entry, GroupRequest, MAX_HISTORY_ENTRIES,
+    NotAccepted, Prepared, Scratchpad,
 };
 
 use BackColumn::{Approximate, Polar};
@@ -417,7 +418,7 @@ fn a_value_that_came_before_its_entry_was_deleted_is_kept() -> Checked {
     bench.deliver(back)?;
     assert_eq!(bench.approximation(id), Some(digits_of(12)));
     assert_eq!(bench.shown(id), Some(false));
-    bench.pad.restore_entries();
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(bench.approximation(id), Some(digits_of(12)));
     assert_eq!(bench.state(id), None);
     Ok(())
@@ -586,7 +587,7 @@ fn an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along() 
     assert_eq!(delivery.destination, Destination::Entry);
     assert_eq!(delivery.entry, Some(newer));
     // It says nothing about the approximation, and counts as no attempt.
-    assert_eq!(bench.pad.restore_entries(), 1);
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(bench.pad.entry(newer), whole.as_ref());
     assert_eq!(bench.state(newer), None);
     assert!(bench.pad.want(newer, Approximate, 6));
@@ -595,7 +596,7 @@ fn an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along() 
     // One that waits leaves the queue, and the one that runs goes on.
     assert!(bench.pad.delete_entry(newer));
     assert!(bench.cancels().is_empty());
-    assert_eq!(bench.pad.restore_entries(), 1);
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(bench.state(newer), None);
     Ok(())
 }
@@ -619,7 +620,7 @@ fn clearing_the_history_withdraws_every_back_computation() -> Checked {
     let delivery = bench.ended(back)?;
     assert_eq!(delivery.entry, Some(newer));
     assert!(bench.hand()?.is_none());
-    assert_eq!(bench.pad.restore_entries(), 2);
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     for id in [older, newer] {
         assert_eq!(bench.state(id), None);
         assert_eq!(bench.approximation(id), None);
@@ -637,7 +638,7 @@ fn the_first_reason_for_a_cancellation_stays() -> Checked {
     assert!(bench.pad.delete_entry(id));
     assert_eq!(bench.cancels(), [back]);
     bench.end(back)?;
-    assert_eq!(bench.pad.restore_entries(), 1);
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(reason(&bench, id)?, NoValue::Cancelled);
     Ok(())
 }
@@ -657,6 +658,115 @@ fn an_evicted_entry_loses_its_back_computation() -> Checked {
     assert_eq!(delivery.destination, Destination::Discarded);
     assert_eq!(delivery.entry, None);
     assert_eq!(bench.pad.discarded(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_entry_counts_its_lines_its_results_and_its_reasons() -> Checked {
+    let mut bench = Bench::new()?;
+    bench.pad.insert_char('x')?;
+    let operands = vec![(OperandRole::Binding, line("x=2")?)];
+    let limits = Limits::new();
+    let session = bench.jobs.session;
+    let (pad, subs) = (&bench.pad, Operation::Subs);
+    let Prepared { group, pending } = pad
+        .prepare_with_operands(session, subs, "abc", operands, limits, None)?
+        .with_approximate(Request::new(subs, "abc", "an approximation"));
+    let versions = group.versions();
+    let backend = bench.jobs.layer.controllable();
+    backend.plan(0, held(value(versions, "2.0")));
+    backend.plan(1, held(value(versions, "2")));
+    let submitted = group.submit(&mut bench.jobs.layer)?;
+    let id = bench.pad.accept(pending, Ok(submitted.group))?;
+    let counted = |bench: &Bench| bench.pad.entry(id).map(Entry::bytes);
+
+    // Two lines of 1 and of 3 items, and the variable.
+    let mut bytes = 64 + 16 + 64 + 3 * 16 + 3;
+    assert_eq!(counted(&bench), Some(bytes));
+    // Each result adds its output line with the line feed.
+    let output = |text: &str| "value\t1\t0\t0\t\n".len() + text.len();
+    bench.end(GroupId::new(submitted.jobs[1]))?;
+    bytes += output("2");
+    assert_eq!(counted(&bench), Some(bytes));
+    bench.end(id)?;
+    bytes += output("2.0");
+    assert_eq!(counted(&bench), Some(bytes));
+    bench.pad.ask(id, Polar, 8)?;
+    let (_, back) = bench.hand()?.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    bytes += output(&digits_of(8));
+    assert_eq!(counted(&bench), Some(bytes));
+
+    // And each column the words of the reason why it has no newer value.
+    bench.pad.ask(id, Approximate, 12)?;
+    let state =
+        |versions, _| Plan::new().request(report(OutcomeKind::State, versions, "IterationLimit"));
+    let (_, back) = bench.hand_with(state)?.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    bytes += "IterationLimit".len();
+    assert_eq!(counted(&bench), Some(bytes));
+    bench.pad.ask(id, Polar, 12)?;
+    let handed = bench.hand_with(|versions, _| limited(versions))?;
+    let (_, back) = handed.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    bytes += "ResourceLimit".len();
+    assert_eq!(counted(&bench), Some(bytes));
+    Ok(())
+}
+
+#[test]
+fn an_entry_that_makes_room_for_a_result_loses_only_its_own_back_computation() -> Checked {
+    let mut bench = Bench::new()?;
+    let [oldest, newer] = bench.entries()?;
+    let newest = bench.running()?;
+    bench.pad.ask(newer, Approximate, 12)?;
+    bench.pad.ask(oldest, Approximate, 12)?;
+    let back = bench.start((oldest, Approximate, 12))?;
+    // The entries are at the bound, and the result of the newest one takes
+    // them beyond it.
+    let bytes = bench.pad.history().iter().map(Entry::bytes).sum();
+    bench.pad = bench.pad.with_history_byte_limit(bytes);
+    bench.end(newest)?;
+    assert_eq!(bench.pad.entry(oldest), None);
+    assert_eq!(bench.pad.history().len(), 2);
+    assert_eq!(bench.cancels(), [back]);
+    assert_eq!(bench.ended(back)?.destination, Destination::Discarded);
+    // The one that waited goes next.
+    bench.start((newer, Approximate, 12))?;
+    Ok(())
+}
+
+#[test]
+fn a_back_computation_leaves_what_can_be_redone() -> Checked {
+    let mut bench = Bench::new()?;
+    let [older, newer] = bench.entries()?;
+    assert!(bench.pad.delete_entry(newer));
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
+    let redo = Some(Change::Deletion(newer));
+    bench.pad.ask(older, Approximate, 12)?;
+    assert_eq!(bench.pad.next_redo(), redo);
+    let back = bench.start((older, Approximate, 12))?;
+    assert_eq!(bench.pad.next_redo(), redo);
+    bench.end(back)?;
+    assert_eq!(bench.approximation(older), Some(digits_of(12)));
+    assert_eq!(bench.pad.next_redo(), redo);
+    Ok(())
+}
+
+#[test]
+fn an_undone_deletion_that_is_made_again_cancels_the_back_computation() -> Checked {
+    let mut bench = Bench::new()?;
+    let [older, newer] = bench.entries()?;
+    assert!(bench.pad.delete_entry(newer));
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
+    bench.pad.ask(older, Approximate, 12)?;
+    bench.pad.ask(newer, Approximate, 12)?;
+    let back = bench.start((newer, Approximate, 12))?;
+    assert_eq!(bench.pad.redo()?, UndoOutcome::Applied);
+    assert_eq!(bench.pad.entry(newer), None);
+    assert_eq!(bench.cancels(), [back]);
+    bench.end(back)?;
+    bench.start((older, Approximate, 12))?;
     Ok(())
 }
 
@@ -720,6 +830,46 @@ fn what_the_user_asks_for_goes_first_and_then_the_newest_entry() -> Checked {
     let order = [(b, 20), (a, 10), (d, 4), (c, 3)];
     let order = order.map(|(id, digits)| (id, Approximate, digits));
     assert_eq!(run_all(&mut bench)?, order);
+    Ok(())
+}
+
+#[test]
+fn the_queue_holds_each_column_of_each_entry_once() -> Checked {
+    let mut bench = Bench::new()?;
+    let ids: [GroupId; MAX_HISTORY_ENTRIES] = bench.entries()?;
+    for id in ids {
+        for column in [Approximate, Polar] {
+            bench.pad.ask(id, column, 12)?;
+        }
+    }
+    // With fewer digits, whose value would not satisfy the first request if it
+    // were still in the queue.
+    bench.pad.ask(ids[5], Polar, 8)?;
+    let ran = run_all(&mut bench)?;
+    assert_eq!(ran.len(), 2 * MAX_HISTORY_ENTRIES);
+    assert_eq!(ran[0], (ids[5], Polar, 8));
+    // Nothing is left of any job.
+    assert_eq!(bench.jobs.layer.live_jobs(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_scratchpad_that_is_dropped_leaves_no_job_behind() -> Checked {
+    let mut bench = Bench::new()?;
+    let [deleted, kept] = bench.entries()?;
+    bench.pad.ask(kept, Polar, 12)?;
+    bench.pad.ask(kept, Approximate, 12)?;
+    let back = bench.start((kept, Approximate, 12))?;
+    assert!(bench.pad.delete_entry(deleted));
+    bench.pad = Scratchpad::new();
+    bench.finish(back)?;
+    assert_eq!(
+        bench.jobs.layer.live_jobs(),
+        1,
+        "its terminal state is left"
+    );
+    assert!(bench.jobs.layer.take(back.first()).is_some());
+    assert_eq!(bench.jobs.layer.live_jobs(), 0);
     Ok(())
 }
 
@@ -864,7 +1014,7 @@ fn one_that_ended_before_its_cancellation_was_tried() -> Checked {
         cancel(&mut bench.pad, id);
         assert_eq!(bench.cancels(), [back]);
         bench.deliver(back)?;
-        bench.pad.restore_entries();
+        bench.pad.undo()?;
         assert!(matches!(reason(&bench, id)?, NoValue::Error(_)));
         assert!(!bench.pad.want(id, Approximate, 6));
         assert!(matches!(reason(&bench, id)?, NoValue::Error(_)), "it stays");
@@ -1118,7 +1268,7 @@ fn a_replaced_one_says_nothing_when_the_entry_leaves_the_new_one() -> Checked {
     assert!(bench.pad.delete_entry(id));
     assert_eq!(bench.cancels(), [back]);
     bench.end(back)?;
-    bench.pad.restore_entries();
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(bench.state(id), None);
     Ok(())
 }
@@ -1128,7 +1278,7 @@ fn a_replaced_one_that_ends_after_its_entry_left_says_nothing() -> Checked {
     let (mut bench, id, back) = replaced()?;
     assert!(bench.pad.delete_entry(id));
     bench.end(back)?;
-    bench.pad.restore_entries();
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
     assert_eq!(bench.state(id), None);
     Ok(())
 }
@@ -1389,6 +1539,21 @@ fn an_emptied_queue_is_not_held() -> Checked {
 }
 
 #[test]
+fn a_queue_that_a_deletion_empties_is_not_held() -> Checked {
+    let mut bench = Bench::new()?;
+    let [gone, kept] = bench.entries()?;
+    bench.running()?;
+    bench.pad.ask(gone, Approximate, 12)?;
+    bench.next(|versions, _| value(versions, "0"))?;
+    let refused = Err(Rejected::Full { live: 8 });
+    assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
+    assert!(bench.pad.delete_entry(gone));
+    bench.pad.ask(kept, Approximate, 12)?;
+    bench.start((kept, Approximate, 12))?;
+    Ok(())
+}
+
+#[test]
 fn an_unanswered_submission_holds_the_queue() -> Checked {
     let mut bench = Bench::new()?;
     let [id] = bench.entries()?;
@@ -1435,7 +1600,9 @@ fn a_cancellation_waits_for_the_answer_of_the_job_layer() -> Checked {
         }
         let refused = Err(Rejected::Full { live: 8 });
         assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
-        bench.pad.restore_entries();
+        if deleted {
+            assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
+        }
         assert_eq!(reason(&bench, id)?, NoValue::Cancelled, "{deleted}");
         assert!(bench.cancels().is_empty());
         assert_eq!(bench.hand()?, None);

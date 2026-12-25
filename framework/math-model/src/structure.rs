@@ -221,6 +221,12 @@ impl Content {
         self.templates.len()
     }
 
+    /// What the formula counts as in the limit of a history: 64 bytes, 16 more
+    /// for each item and 64 more for each template.
+    pub(crate) fn bytes(&self) -> usize {
+        64 + 16 * self.count() + 64 * self.count_templates()
+    }
+
     /// Whether the two formulas have the same templates, with the same
     /// identities.
     pub(crate) fn has_the_templates_of(&self, other: &Content) -> bool {

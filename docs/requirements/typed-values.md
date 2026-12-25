@@ -215,23 +215,28 @@ requirements rest on.
      [history](../features/framework/scratchpad.md#history) describes.
    - Version marks: the three versions at which it was submitted. A late
      result goes only into the entry of its own versions.
-   - Size bound: the history holds at most 32 entries, those that were deleted
-     and can come back included, and evicts the oldest first when it is full; a
-     variable holds at most 4,096 bytes. There is no
-     separate bound on bytes: an input and each operand hold at most 4,096
-     items, and the output line of a result at most the larger of 65,536
-     bytes and the output limit of its job. How many operands there are is up
-     to whoever submits.
+   - Size bound: the history holds at most 32 entries that count at most
+     4,194,304 bytes together, those that were deleted and can come back
+     included. Beyond either bound it evicts the oldest first and keeps the
+     newest. An input and each operand count 64 bytes, 16 for each item and 64
+     more for each template, and a variable, the output line of a result and the
+     reason why a later approximation gave no value their bytes. An input and
+     each operand hold at most 4,096 items, a variable at most 4,096 bytes, and
+     an output line at most the larger of 65,536 bytes and the output limit of
+     its job.
    - Unknown types: the kinds of operations and of terminal states only grow.
      Reuse refuses result content of a kind that it does not know and changes
      nothing; the first release cannot build such content, so no test covers
      it.
    - Now: entries are in memory only.
    - Types and tests: in `kosmo-scratchpad`, `Entry`, `GroupId`, `Column`,
-     `Outcome`, `MAX_HISTORY_ENTRIES` and `MAX_VARIABLE_BYTES`; in `kosmo-jobs`,
-     `Operation`. Tests in `kosmo-scratchpad`: `tests/history.rs`:
+     `Outcome`, `MAX_HISTORY_ENTRIES`, `MAX_HISTORY_BYTES` and
+     `MAX_VARIABLE_BYTES`; in `kosmo-jobs`, `Operation`. Tests in
+     `kosmo-scratchpad`: `tests/history.rs`:
      `the_oldest_entry_is_evicted_past_the_bound` and
      `a_late_result_goes_only_into_the_entry_of_its_own_version`,
+     `tests/undo.rs`:
+     `the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays`,
      `tests/reuse.rs`: `editing_after_reuse_changes_no_entry`,
      `scratchpad::tests::a_second_delivery_of_a_terminal_state_leaves_the_entry_as_it_was`.
 6. **The Scratchpad's separation from documents.** What keeps the

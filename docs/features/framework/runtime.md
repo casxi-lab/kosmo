@@ -882,7 +882,9 @@ formula-editing frontends share the same stack contract:
   `close_group()` (cursor/selection moves or focus loss), `undo()`/`redo()`,
   and `commit()` (submission boundaries) close the active group.
 - **Linear history and atomic apply**: recording a new edit clears any redo
-  tail. `undo(apply)` and `redo(apply)` return `Ok(UndoOutcome::Applied)` or
+  tail. `drop_redo()` clears it without an edit, for an application that undoes
+  other changes too and just made one; it keeps the undo queue and the active
+  group. `undo(apply)` and `redo(apply)` return `Ok(UndoOutcome::Applied)` or
   `Ok(UndoOutcome::Empty)`; when `apply` fails with `Err`, neither queue nor
   the active group flag changes.
 - **Call probes**: with the feature `call-probes`, `UndoStack::undo` records
@@ -1763,9 +1765,10 @@ wall clock.
     edits, on cursor/selection moves, on `close_group()`, on `undo()`/`redo()`
     and on `commit()`, keeps exact depth up to `DEFAULT_UNDO_DEPTH` (100) and
     evicts the oldest entry on the 101st group, keeps states of exactly its byte
-    limit together and evicts the oldest entry for one byte more, leaves stacks
-    unchanged on failed apply or rejected/no-op edits, and exposes the round's
-    injected clock via `Out::time()` and `Context::time()`. In 1,000 fixed-seed
+    limit together and evicts the oldest entry for one byte more, drops only the
+    redo queue on `drop_redo()`, leaves stacks unchanged on failed apply or
+    rejected/no-op edits, and exposes the round's injected clock via
+    `Out::time()` and `Context::time()`. In 1,000 fixed-seed
     (`0x6b6f_736d_6f02_0001`) random edit sequences of up to 64 steps checked
     against an independent grouping oracle, undoing `n` groups and redoing
     `n` groups restores exact items, root, cursor and selection at every step,
@@ -1778,6 +1781,7 @@ wall clock.
     `undo::tests::undo_and_redo_close_active_group_for_subsequent_mergeable_edits`,
     `undo::tests::depth_limit_keeps_exact_cap_and_evicts_oldest_on_overflow`,
     `undo::tests::byte_limit_keeps_exactly_what_fits_and_evicts_the_oldest_on_overflow`,
+    `undo::tests::dropping_the_redo_steps_keeps_the_undo_steps_and_the_open_group`,
     `undo::tests::failed_apply_leaves_undo_and_redo_stacks_unchanged`;
     `tests/undo_sequences.rs`:
     `seeded_random_edit_sequences_roundtrip_undo_and_redo_deterministically`,

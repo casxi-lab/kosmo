@@ -251,6 +251,25 @@ impl Entry {
         }
     }
 
+    /// The bytes that the entry counts in the limit of the history: its lines,
+    /// the input and the operands, as an undo step counts a line, which is 64
+    /// bytes, 16 more for each item and 64 more for each template; and the bytes
+    /// of the variable, of the output line of each result, and of the reason why
+    /// a back-computation gave no value.
+    pub fn bytes(&self) -> usize {
+        let operands = self.lines.operands().iter().map(|(_, line)| line.bytes());
+        let columns = [&self.exact, &self.approximate, &self.polar];
+        let results = columns
+            .into_iter()
+            .filter_map(|column| Some(column.outcome()?.bytes));
+        let tries = [&self.approximate_tries, &self.polar_tries];
+        let reasons = tries
+            .into_iter()
+            .filter_map(|tries| Some(tries.no_value.as_ref()?.bytes()));
+        let lines = self.input().bytes() + operands.sum::<usize>();
+        lines + self.variable.len() + results.chain(reasons).sum::<usize>()
+    }
+
     /// How its exact job ended, once the terminal state was delivered;
     /// `None` until then.
     pub const fn outcome(&self) -> Option<&Outcome> {
@@ -315,6 +334,8 @@ pub struct Outcome {
     stop: Option<StopReason>,
     internal_error: bool,
     item: Option<DisplayItem>,
+    /// The bytes of the output line, or 0 without one.
+    bytes: usize,
 }
 
 impl Outcome {
@@ -328,14 +349,13 @@ impl Outcome {
         versions: Versions,
     ) -> Outcome {
         let record = terminal.record();
+        let line = record.lines().first();
         Outcome {
             state: record.state(),
             stop: record.stop(),
             internal_error: record.internal_error(),
-            item: record
-                .lines()
-                .first()
-                .map(|line| lines.read_output_line(operation, line, versions)),
+            item: line.map(|line| lines.read_output_line(operation, line, versions)),
+            bytes: line.map_or(0, Vec::len),
         }
     }
 
@@ -387,7 +407,9 @@ pub struct Delivery {
     pub destination: Destination,
     /// The entry of the job, for a back-computation the entry that it was
     /// for, unless the terminal state was discarded. The entry may have been
-    /// deleted, so [`kept_entry`](crate::Scratchpad::kept_entry) finds it.
+    /// deleted, so [`kept_entry`](crate::Scratchpad::kept_entry) finds it. When
+    /// its own result takes the history beyond its bytes, an old entry can be
+    /// evicted at once, and `kept_entry` then gives `None`.
     pub entry: Option<GroupId>,
     /// The column that the job was to fill when it was a back-computation,
     /// and `None` for a job of a submission. The end of a back-computation is
