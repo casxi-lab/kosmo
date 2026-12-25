@@ -213,7 +213,10 @@ operands belong to that request alone and have no version of their own in it.
 ## What a result shows
 
 kalyx 0.2.0 writes the outcome of a job as one output line of one of five
-kinds. kosmo reads the line and shows the result as lines of text:
+kinds. kosmo reads the line and writes the result as lines of text, whose
+formulas the [calculator](../desktop/calculator.md#results) and the [line-mode
+terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions) also draw
+in two dimensions:
 
 ```text
 function-value (source 1, settings 0): log(x)

@@ -528,8 +528,8 @@ text stack.
   or Chinese, is off; no bundled font has those scripts.
 - Paragraphs are set in the two interface fonts only, at sizes from 1 to
   256 pixels per em. The math font gives the glyphs and the measures with which
-  the [read-only formula control](controls.md#the-read-only-formula-control)
-  sets formulas.
+  the [result view](controls.md#the-result-view) and the [read-only formula
+  control](controls.md#the-read-only-formula-control) set formulas.
 - Glyphs are not hinted; vertically a glyph has one position, and
   horizontally four steps.
 - parley's hit testing is not offered yet, and of its caret geometry only
