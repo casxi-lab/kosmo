@@ -375,8 +375,8 @@ it on the same baseline:
   not touch the next line. The baselines of the lines are whole pixels apart,
   and so all of them are on whole pixels.
 - The width of a value goes up to the next whole pixel, as far as there is room,
-  also when all of it is text, so a scroll view that is as wide dims nothing at
-  its right edge.
+  also when all of it is text, so a scroll view that is as wide and starts on a
+  whole pixel dims nothing at its right edge.
 
 | Display value | Drawing at `FontSize::Body` | Color token |
 | --- | --- | --- |
@@ -867,7 +867,8 @@ clock.
     set in two dimensions, and one more of each is text; the nodes of a value and
     of its condition count together. A value that comes after another is drawn as
     it is alone. A scroll view that is as large as such a value takes nothing
-    off it, at its upper edge and at its right one. Tests: `kosmo-math-controls`
+    off it, at its upper edge and, where it starts on a whole pixel, at its
+    right one. Tests: `kosmo-math-controls`
     `result::tests::a_width_goes_up_to_a_whole_pixel_within_the_room`;
     `tests/result_view.rs`:
     `a_scroll_view_between_whole_pixels_cuts_nothing_off_a_formula`,

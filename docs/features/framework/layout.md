@@ -264,8 +264,8 @@ the top of the box, and the `boxes`, a value of the type `Measure::Boxes`.
   hit testing and the layout tree give, stays where it is. The boxes around it
   still clip where they end, so a scroll container that ends exactly at the leaf
   can take off a part of a pixel. A leaf loses nothing when it leaves two pixels
-  of room above and below what it draws, and when it also is a whole number of
-  pixels wide or leaves such room at its sides.
+  of room above and below what it draws, and when it also leaves such room at its
+  sides, or is a whole number of pixels wide with its left edge on a whole pixel.
 - A row with `RowAlign::Baseline` aligns the leaf by its baseline.
 
 **When it is measured again.** The value of the content is its identity: there
