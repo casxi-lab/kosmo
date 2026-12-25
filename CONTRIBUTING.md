@@ -625,9 +625,11 @@ attributes only by their own names: paths built by macros such as
 generates are not recognized either, so the `#[path]` and `#![path]` of an
 inline module such as `mod $name { ... }` in a `macro_rules!` body are not
 checked. The product code of a deterministic crate can bring in files of its
-own `tests/`, and those can bring in test files of another such crate; the
-step finds the lint attributes in all of them, but the checks that read only
-`src/` see none. Lint attributes are found by their own names too, so one that a
+own `tests/`, those can bring in test files of another such crate, and through
+them come other files of that crate. The step finds the lint attributes in all
+of these files, each with the crate that has it, but the checks that read only
+`src/` do not read them for the crate that brings them in. Lint attributes are
+found by their own names too, so one that a
 macro assembles from parts or a procedural macro adds is not found, nor is
 one in a crate that the table does not mark `deterministic`, also when a
 `macro_rules!` macro of such a crate carries it into a deterministic crate

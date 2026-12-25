@@ -3155,12 +3155,12 @@ fn the_product_code_of_a_deterministic_crate_brings_in_no_rust_file_of_another()
 }
 
 /// The problems of the valid layout with the file `at` that holds `code`,
-/// and with a file `shared.rs` in `tests/` and in `src/` of each crate that
-/// the cases below bring one in from.
+/// and with a file `shared.rs` in `tests/`, in `src/` and in directories with
+/// similar names of each crate that the cases below bring one in from.
 fn with_shared_files(at: &str, code: &str) -> Vec<String> {
     problems_with(|files| {
         for krate in ["render", "ui", "math-model"] {
-            for dir in ["tests", "src"] {
+            for dir in ["tests", "src", "src/tests", "tests-more"] {
                 let path = format!("framework/{krate}/{dir}/shared.rs");
                 files.insert(path, "pub const SHARED: u8 = 0;\n".to_string());
             }
@@ -3187,14 +3187,35 @@ fn the_tests_of_a_deterministic_crate_share_files_with_those_of_another() {
 #[test]
 fn code_that_is_shared_otherwise_is_refused() {
     for (at, krate, literal) in [
-        // Product code brings nothing in, not even from tests.
+        // Product code brings nothing in, not even from tests, and neither do
+        // the tests in it.
         ("ui/src/sharing.rs", "ui", "../../render/tests/shared.rs"),
+        (
+            "ui/src/tests/sharing.rs",
+            "ui",
+            "../../../render/tests/shared.rs",
+        ),
+        (
+            "ui/tests-more/sharing.rs",
+            "ui",
+            "../../render/tests/shared.rs",
+        ),
         // Product code is not brought in, also by a path through `tests/`.
         ("ui/tests/sharing.rs", "ui", "../../render/src/shared.rs"),
         (
             "ui/tests/sharing.rs",
             "ui",
             "../../render/tests/../src/shared.rs",
+        ),
+        (
+            "ui/tests/sharing.rs",
+            "ui",
+            "../../render/src/tests/shared.rs",
+        ),
+        (
+            "ui/tests/sharing.rs",
+            "ui",
+            "../../render/tests-more/shared.rs",
         ),
         // `kosmo-math-model` is not on the deterministic path.
         (

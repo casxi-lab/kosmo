@@ -375,8 +375,6 @@ fn a_glyph_run_at_a_size_outside_the_font_size_tokens_is_refused() {
     }
 }
 
-/// The check compares values: a literal equal to the value of a token
-/// passes, and a table with another value refuses the literal.
 /// [`on_pixels`] in 1/64 pixel, of a box of 100 × 200 at `rect` in its group
 /// and at `at` on the surface with the baseline `baseline`: the left, top,
 /// right and bottom edge of the clip and the offset.
@@ -430,6 +428,8 @@ fn a_measured_leaf_left_of_and_above_the_surface_goes_forward_from_the_middle_to
     );
 }
 
+/// The check compares values: a literal equal to the value of a token
+/// passes, and a table with another value refuses the literal.
 #[test]
 fn the_check_compares_values_not_where_they_come_from() {
     let (tree, ids) = build([
