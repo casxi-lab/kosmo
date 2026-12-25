@@ -231,7 +231,7 @@ condition, assumptions or an explanation.
 | --- | --- | --- | --- | --- |
 | [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
 | [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Status` | The name given to `ResultView::new` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
-| [`MathView`](#the-read-only-formula-control) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
+| [`MathView`](#the-read-only-formula-control) | `Body`; `BorderWidth`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
 
 ## The formula editing control
 
