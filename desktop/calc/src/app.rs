@@ -581,12 +581,6 @@ impl ScrollSteps {
         self.steps.push_back((self.last, step));
     }
 
-    /// Goes back to the start instead of the steps before.
-    fn restart(&mut self) {
-        self.steps.clear();
-        self.push(ScrollStep::Start);
-    }
-
     /// The vertical scroll view named `name` that applies the steps.
     fn view(&self, name: &str) -> ScrollView {
         ScrollView::new(Axis::Y, name).steps(self.steps.iter().copied())
@@ -2122,14 +2116,14 @@ impl<B: JobBackend> Calculator<B> {
             submission,
         };
         // The entry holds the result already.
-        let delivered = self
+        let _ = self
             .slot
             .deliver(result, self.pad.versions(), self.pad.latest().as_ref());
         // The results of one submission can arrive one after another, and only
         // the first starts at its top.
-        if delivered.judgement == Judgement::Current && self.result_from_top != Some(submission) {
+        if self.result_from_top != Some(submission) {
             self.result_from_top = Some(submission);
-            self.result_scroll.restart();
+            self.result_scroll.push(ScrollStep::Start);
         }
     }
 }

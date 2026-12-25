@@ -10,8 +10,8 @@
 
 use kosmo_calc::{
     BINDINGS, CalcAuxSurfaces, Calculator, Jobs, SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN,
-    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SWITCH_OPERATION, headless_backend, main_surface,
-    resources, run_to_idle,
+    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT, SWITCH_OPERATION, headless_backend,
+    main_surface, resources, run_to_idle,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
@@ -19,16 +19,20 @@ use kosmo_sdk::kosmo_jobs::controllable::Plan;
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
 };
-use kosmo_sdk::kosmo_platform::{Capabilities, PixelSize, PlatformEvent, SurfacePort};
+use kosmo_sdk::kosmo_platform::{
+    Capabilities, PixelSize, PlatformCaps, PlatformEvent, SurfacePort,
+};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
+    PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
-    App, Appearance, Binding, Command, ContrastMode, Control, DEFAULT_SCROLL_LINE_STEP,
+    App, Appearance, Binding, Command, CommandId, ContrastMode, Control, DEFAULT_SCROLL_LINE_STEP,
     DEVICE_KEY_MAP, DrawContext, Event, FOCUS_NAV_BINDINGS, FontSize, FontTier, HOST_KEY_MAP,
-    Input, JobPort, Key, Kind, LayoutInput, MINIMAL_KEY_MAP, Message, Out, Runtime,
-    SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp,
-    SurfaceId, TOKENS, Tokens, View, WidgetId, check_table,
+    Input, JobPort, Key, Kind, LayoutInput, MENU_ACTIVATE, MENU_NEXT, MINIMAL_KEY_MAP, Message,
+    OPEN_COMMAND_PALETTE, Out, Runtime, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId, TOKENS, Tokens, View, WidgetId,
+    check_table,
 };
 
 #[derive(Default)]
@@ -431,9 +435,12 @@ impl Window {
         let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
         let appearance = Appearance::new(ContrastMode::Standard, tier);
         shell.app_mut().set_appearance(appearance);
-        let mut backend = headless_backend().unwrap();
+        // The window of the command palette is translucent.
+        let output = headless_backend().unwrap().caps().output();
+        let caps = PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output);
+        let mut backend = HeadlessBackend::new(caps, resources());
         let main = backend.create_surface(main_surface().unwrap()).unwrap();
-        let aux = CalcAuxSurfaces::new(backend.caps().output());
+        let aux = CalcAuxSurfaces::new(output);
         let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
         let focus = PlatformEvent::FocusIn {
             surface: main,
@@ -480,6 +487,14 @@ impl Window {
 
     fn scroll(&mut self, key: NamedKey, mods: u16) {
         self.press(KeyMeaning::Named(key), mods);
+    }
+
+    /// Gives the calculator the command `id`, as its key does.
+    fn command(&mut self, id: CommandId) {
+        let time = MonoTime::from_nanos(self.time);
+        let command = Command { id, text: None };
+        assert!(self.shell.dispatch_command(&command, time), "{id}");
+        self.settle();
     }
 
     /// Types a digit more and submits the line, whose job reports a logarithm
@@ -572,10 +587,7 @@ fn a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_f
                 if by_key {
                     window.scroll(key, mods);
                 } else {
-                    let time = MonoTime::from_nanos(window.time);
-                    let command = Command { id, text: None };
-                    assert!(window.shell.dispatch_command(&command, time), "{id}");
-                    window.settle();
+                    window.command(id);
                 }
                 expected = (expected + by).clamp(0, range);
                 assert_eq!(
@@ -658,6 +670,35 @@ fn a_new_result_starts_at_its_top_and_the_same_one_stays_where_it_is() {
         let fits = window.range(RESULT) == 0;
         assert_eq!(fits, tier != FontTier::Double, "{tier:?}");
     }
+}
+
+#[test]
+fn the_result_scrolls_from_the_command_palette() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(TWELVE);
+    let mut offsets = vec![window.offset(RESULT)];
+    for id in [
+        SCROLL_RESULT_DOWN,
+        SCROLL_RESULT_PAGE_DOWN,
+        SCROLL_RESULT_UP,
+        SCROLL_RESULT_PAGE_UP,
+    ] {
+        window.command(OPEN_COMMAND_PALETTE);
+        let palette = window.shell.app().active_palette().unwrap().open();
+        let mut matches = palette.matches().iter();
+        let above = matches.position(|matched| matched.state.id == id);
+        for _ in 0..above.unwrap() {
+            window.command(MENU_NEXT);
+        }
+        window.command(MENU_ACTIVATE);
+        assert!(window.shell.app().active_palette().is_none(), "{id}");
+        offsets.push(window.offset(RESULT));
+    }
+    let line = DEFAULT_SCROLL_LINE_STEP.units();
+    let page = window.heights(RESULT).0;
+    let last = (line + page).min(window.range(RESULT));
+    let up = last - line;
+    assert_eq!(offsets, [0, line, last, up, (up - page).max(0)]);
 }
 
 #[test]

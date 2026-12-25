@@ -1,7 +1,7 @@
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, MAX_LIVE_JOBS, OutcomeKind, RequestReport,
-    SerializeFailure, StopReason,
+    self, EchoedVersions, ErrorClass, JobClock, JobLayer, MAX_LIVE_JOBS, OutcomeKind, Request,
+    RequestReport, SerializeFailure, StopReason,
 };
 use kosmo_sdk::kosmo_math_controls::MAX_MATH_ITEMS;
 use kosmo_sdk::kosmo_platform::PixelSize;
@@ -294,6 +294,76 @@ fn a_result_that_arrives_after_an_edit_goes_only_to_its_entry() {
 }
 
 #[test]
+fn only_the_first_result_of_a_submission_starts_at_its_top() {
+    let (mut app, mut jobs) = calculator();
+    app.pad.insert_text("1/3").unwrap();
+    let submission = {
+        let (eval, limits) = (kosmo_jobs::Operation::Eval, Limits::new());
+        let prepared = app.pad.prepare(jobs.session(), eval, "", limits, None);
+        let approximate = Request::new(eval, "", "an approximation");
+        prepared.unwrap().with_approximate(approximate)
+    };
+    // The approximate job is submitted before the exact one.
+    for (order, text) in ["0.3333333333", "1/3"].into_iter().enumerate() {
+        let report = RequestReport::new(
+            OutcomeKind::Value,
+            ErrorClass::NoError,
+            Some(format!("value\t1\t0\t0\t{text}\n").into_bytes()),
+            EchoedVersions::new(1, 0, 0),
+        );
+        let held = Plan::new()
+            .request(report)
+            .gate(Gate::Started, Release::Manual);
+        jobs.layer_mut().controllable().plan(order, held);
+    }
+    app.pending.push_back(submission.pending);
+    let id = jobs.submit(submission.group).unwrap();
+    app.receipt(Ok(id));
+
+    // The exact one ends first, and its result is shown.
+    let start = (1, ScrollStep::Start);
+    jobs.layer_mut().controllable().release(1, Gate::Started);
+    deliver(&mut app, &mut jobs);
+    assert_eq!(app.result_scroll.steps, [start]);
+    assert!(app.has_running_job());
+    // The user scrolls, and then the approximate one ends.
+    app.result_scroll.push(ScrollStep::LineDown);
+    jobs.layer_mut().controllable().release(0, Gate::Started);
+    deliver(&mut app, &mut jobs);
+    assert!(!app.has_running_job());
+    assert_eq!(app.result_scroll.steps, [start, (2, ScrollStep::LineDown)]);
+}
+
+#[test]
+fn a_result_that_comes_too_late_does_not_move_the_one_that_is_shown() {
+    let (mut app, mut jobs) = calculator();
+    submit(&mut app, &mut jobs, "1/3+1/6", value("1/2"), None);
+    deliver(&mut app, &mut jobs);
+    app.result_scroll.push(ScrollStep::LineDown);
+    let steps = app.result_scroll.steps.clone();
+    let gate = Some(Gate::Finished);
+    submit(&mut app, &mut jobs, "1+2", value("3"), gate);
+    app.pad.insert_char('0').unwrap();
+    jobs.layer_mut().controllable().release(1, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    assert!(!app.has_running_job());
+    assert!(app.record()[2].ends_with(": 1/2"), "{:?}", app.record());
+    assert_eq!(app.result_scroll.steps, steps);
+}
+
+#[test]
+fn only_the_last_scroll_steps_are_kept() {
+    let mut scroll = ScrollSteps::default();
+    let last = MAX_PENDING_SCROLL_STEPS + 8;
+    for _ in 0..last {
+        scroll.push(ScrollStep::LineDown);
+    }
+    let kept = scroll.steps.iter().map(|&(number, _)| number);
+    let expected = 9..=u64::try_from(last).unwrap();
+    assert!(kept.eq(expected), "{:?}", scroll.steps);
+}
+
+#[test]
 fn the_list_shows_the_newest_entries_newest_first() {
     let (mut app, mut jobs) = calculator();
     let total = MAX_SHOWN_ENTRIES + 2;
@@ -480,6 +550,42 @@ fn largest_frame(app: &mut Calc) -> (usize, usize) {
         panic!("one frame: {:?}", output.frames.len());
     };
     (list.items(), list.commands().len())
+}
+
+#[test]
+fn a_line_of_the_history_shows_below_a_high_result_also_while_a_job_runs() {
+    let conditions = ["x != 0"; 12].join(", ");
+    let fields = format!("function-value\tlog(x)\tand({conditions})\t-");
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
+    let window = PixelSize::new(crate::SURFACE_WIDTH, crate::SURFACE_HEIGHT).unwrap();
+    let surface = SurfaceId::new(1);
+    for running in [false, true] {
+        let (mut app, mut jobs) = calculator();
+        submit(&mut app, &mut jobs, "x", answer(&fields), None);
+        deliver(&mut app, &mut jobs);
+        if running {
+            submit(&mut app, &mut jobs, "y", value("y"), Some(Gate::Finished));
+            app.set_progress_phase(Some(40));
+        }
+        let mut runtime = Runtime::new();
+        let input = Input::new(MonoTime::ZERO);
+        let layout = LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, window);
+        let _ = runtime.round(&mut app, input).finish_with(&app, layout);
+
+        let tree = runtime.tree();
+        let children = tree.children(tree.root().unwrap());
+        // The progress indicator stands between the result and the history.
+        assert_eq!(children.len(), if running { 4 } else { 3 });
+        let boxes = runtime.layout(surface).unwrap().boxes();
+        let height = |widget| {
+            let found = boxes.iter().find(|laid| laid.widget == widget);
+            found.unwrap().size.height()
+        };
+        let one_line = TOKENS.line_height(FontSize::Body).unwrap();
+        assert_eq!(height(children[children.len() - 1]), one_line, "{running}");
+        let result = children[1];
+        assert!(height(tree.children(result)[0]) > height(result));
+    }
 }
 
 #[test]
