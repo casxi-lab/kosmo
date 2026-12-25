@@ -1,8 +1,8 @@
 //! What the read-only formula control draws: each formula that the tests of
 //! the layout engine set, at every font size, with a glyph for each
 //! character; the same pixels wherever its box lies between whole pixels;
-//! signs of parts without seams, and rules that meet their hooks; and one
-//! line of text for a formula beyond a bound.
+//! ink beyond its ends in its box; signs of parts without seams, and rules
+//! that meet their hooks; and one line of text for a formula beyond a bound.
 //!
 //! What the formula editing control draws: every character of the
 //! character set as one glyph of Fira Mono, one advance apart on a line;
@@ -12,13 +12,13 @@
 
 mod support;
 
-use kosmo_math_controls::{MAX_MATH_ITEMS, MAX_MATH_NODES};
-use kosmo_math_model::Origin;
-use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
+use kosmo_math_controls::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES};
+use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree, Symbol};
+use kosmo_math_model::{HoleKind, Origin};
 use kosmo_render::{Command, DisplayList, Path, PathElement};
-use kosmo_text::{FontGlyph, FontSet, MATH, SANS};
+use kosmo_text::{FontGlyph, FontSet, MATH, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size, round};
-use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontTier, Output, TOKENS, Tokens};
+use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontSize, FontTier, Output, TOKENS, Tokens};
 use support::formulas::{self, FORMULAS};
 use support::golden::{self, HEADER, tall_fraction, tree};
 use support::{Calc, Checked, Ran, failed, font_set, typed};
@@ -333,6 +333,101 @@ fn a_formula_has_the_same_pixels_wherever_its_box_lies_between_whole_pixels() ->
     Ok(())
 }
 
+/// What `commands` draw in fonts other than Fira Sans, each with what it is
+/// and with its place in the leaf.
+fn placed(commands: &[Command]) -> Vec<(String, Point)> {
+    let mut placed = Vec::new();
+    for command in commands {
+        match command {
+            Command::Glyphs {
+                font, size, glyphs, ..
+            } if *font != SANS => {
+                placed.extend(glyphs.iter().map(|glyph| {
+                    let what = format!("{font:?} {size:?} {:?}", glyph.id);
+                    (what, glyph.origin)
+                }));
+            }
+            Command::FillRect { rect, .. } => {
+                placed.push((format!("rule {:?}", rect.size()), rect.origin()));
+            }
+            Command::FillPath { path, .. } | Command::StrokePath { path, .. } => {
+                let [left, top, right, bottom] = bounds(path, Point::default());
+                let what = format!("path {} {}", right - left, bottom - top);
+                placed.push((what, at(left, top)));
+            }
+            _ => {}
+        }
+    }
+    placed
+}
+
+#[test]
+fn ink_beyond_the_ends_of_a_formula_is_in_its_box_and_moves_all_of_it() -> Checked {
+    // The math font lacks this letter, and the one of Fira Sans reaches beyond
+    // its advance on both sides.
+    const LETTER: char = 'ʃ';
+    let mut fonts = font_set()?;
+    let bars = golden::scene("math-tall-signs")?;
+    let signs = (bars.app)()?.math.ok_or("no formula")?.tree.root().clone();
+    let hole = formulas::hole(HoleKind::MissingOperand, Origin::Frame);
+    let letter = || formulas::node(NodeKind::Text(LETTER.into()), Origin::Frame);
+    let row = |nodes| formulas::row(nodes, Origin::Frame);
+    let inside = row(vec![signs, tree("square-root")?, hole]);
+    let beyond = row(vec![letter(), inside.clone(), letter()]);
+    for tier in TIERS {
+        let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+        let app = Calc::with_math(PresentationTree::new(beyond.clone()), at(512, 512));
+        let (ran, output) = Ran::first_with_tokens(app, ROOM.0, ROOM.1, tokens, &mut fonts)?;
+        let commands = frame(&output)?.commands();
+        let mut letters = Vec::new();
+        for command in commands {
+            if let Command::Glyphs {
+                font: SANS,
+                size,
+                glyphs,
+                ..
+            } = command
+            {
+                letters.extend(glyphs.iter().map(|glyph| (*size, *glyph)));
+            }
+        }
+        let [(size, first), (_, last)] = letters[..] else {
+            return Err(format!("{} letters", letters.len()));
+        };
+        let mut math = fonts.math();
+        let glyph = math.glyph(LETTER, 0);
+        assert_eq!((glyph.font, glyph.missing), (SANS, false));
+        assert_eq!([first.id, last.id], [glyph.id; 2]);
+        let ink = math.ink(glyph, size);
+        let left = ink.origin().x.units();
+        let right = left + ink.size().width().units();
+        let em = i32::from(math.units_per_em(SANS));
+        assert!(left < 0 && right * em > math.advance(glyph) * size.units());
+
+        // All of the ink is in the box, whose left edge is less than a pixel
+        // away from it, and the formula starts at a whole pixel.
+        let start = first.origin.x.units();
+        assert_eq!(start.rem_euclid(64), 0, "{tier:?}");
+        assert!((0..64).contains(&(start + left)), "{tier:?}: {start}");
+        let width = ran.math()?.0.size.width().units();
+        assert_eq!(last.origin.x.units() + right, width, "{tier:?}");
+
+        // Everything between the letters is where it is without them, but for
+        // one step to the right.
+        let alone = placed(&drawn_formula(inside.clone(), tokens, &mut fonts)?);
+        let moved = placed(commands);
+        let by = moved[0].1.x.units() - alone[0].1.x.units();
+        assert!(by > start, "{tier:?}: {by}");
+        let there = |(what, place): (String, Point)| {
+            let place = place.translated(Fx::from_units(by), Fx::ZERO);
+            place.map(|place| (what, place))
+        };
+        let expected: Option<Vec<_>> = alone.into_iter().map(there).collect();
+        assert_eq!(Some(moved), expected, "{tier:?}");
+    }
+    Ok(())
+}
+
 /// A canvas of a formula and its commands with the places of their groups on
 /// it.
 struct Canvas {
@@ -544,7 +639,9 @@ fn with_the_rule_moved(frame: &[Command], moved: i32, shorter: i32) -> Checked<V
 #[test]
 fn the_rule_of_a_root_meets_its_hook() -> Checked {
     /// The ink that two edges in one pixel cover less than one that goes
-    /// through it, at most.
+    /// through it, at most. Wherever the edges are in their pixels, the ends
+    /// that lie over each other here lack at most 15.2, and a gap of a quarter
+    /// of a pixel lacks at least 17.4, both at the smallest font size.
     const ROUNDING: u8 = 16;
     let mut fonts = font_set()?;
     let mut roots = vec![(
@@ -593,6 +690,9 @@ fn stacked(levels: usize) -> Node {
     })
 }
 
+/// The most characters of the line of text in the place of a formula.
+const LINE: usize = 4_096;
+
 #[test]
 fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
     let mut fonts = font_set()?;
@@ -612,9 +712,68 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
         // The line does not make a frame too long either.
         for command in &beyond {
             if let Command::Glyphs { glyphs, .. } = command {
-                assert!(glyphs.len() <= 4_096, "{what}: {}", glyphs.len());
+                assert!(glyphs.len() <= LINE, "{what}: {}", glyphs.len());
             }
         }
     }
+    // It stays one line, in which each character can be seen.
+    let hidden = format!("\n\u{202e}{}", "a".repeat(MAX_MATH_ITEMS));
+    let hidden = Node::new(NodeKind::Text(hidden), Origin::Frame).map_err(failed)?;
+    let shown = format!("\\u{{a}}\\u{{202e}}{}", "a".repeat(LINE));
+    let shown: String = shown.chars().take(LINE).collect();
+    let style = TextStyle::new(SANS, TOKENS.font_size(FontSize::Body)).map_err(failed)?;
+    let line = fonts.layout(&shown, style, None).map_err(failed)?;
+    let expected = line
+        .run(Point::default(), TOKENS.color(ColorToken::Text))
+        .map_err(failed)?;
+    let drawn = drawn_formula(hidden, TOKENS, &mut fonts)?;
+    assert!(is_a_line_of_text(&drawn) && drawn.contains(&expected));
+    Ok(())
+}
+
+#[test]
+fn a_formula_with_more_commands_than_the_bound_is_one_line_of_text() -> Checked {
+    // Roots in roots have as many commands as nodes, and more where the sign of
+    // a root is assembled from parts. Such a sign has many items: with deeper
+    // roots the items reach their bound first, and with flatter ones the nodes.
+    let root = |inside| formulas::root(inside, Origin::Frame);
+    let two = || formulas::number("2", Origin::Frame);
+    let roots = || (0..18).fold(two(), |inside, _| root(inside));
+    let sum = |more: usize| {
+        let fractions = (0..99).map(|_| formulas::fraction(roots(), roots(), Origin::Frame));
+        let terms = fractions.chain((0..more).map(|_| root(two())));
+        let mut nodes = Vec::new();
+        for term in terms {
+            if !nodes.is_empty() {
+                nodes.push(formulas::infix(Symbol::Plus, Origin::Frame));
+            }
+            nodes.push(term);
+        }
+        formulas::row(nodes, Origin::Frame)
+    };
+    let mut fonts = font_set()?;
+    let mut drawn = |formula: &Node| -> Checked<Vec<Command>> {
+        let mut commands = drawn_formula(formula.clone(), TOKENS, &mut fonts)?;
+        commands.retain(|command| !matches!(command, Command::PushClip { .. } | Command::PopClip));
+        Ok(commands)
+    };
+    let least = drawn(&sum(0))?.len();
+    let more = MAX_MATH_COMMANDS
+        .checked_sub(least)
+        .ok_or_else(|| format!("too many commands: {least}"))?;
+    let most = drawn(&sum(more))?;
+    assert_eq!(most.len(), MAX_MATH_COMMANDS);
+    assert!(!is_a_line_of_text(&most));
+    // One more root is within the two other bounds.
+    let beyond = sum(more + 1);
+    assert!(beyond.count() <= MAX_MATH_NODES);
+    let items = most.iter().map(|command| match command {
+        Command::Glyphs { glyphs, .. } => glyphs.len(),
+        Command::FillPath { path, .. } => path.elements().len(),
+        _ => 0,
+    });
+    let items: usize = items.sum();
+    assert!(items + "+√2".chars().count() <= MAX_MATH_ITEMS, "{items}");
+    assert!(is_a_line_of_text(&drawn(&beyond)?));
     Ok(())
 }

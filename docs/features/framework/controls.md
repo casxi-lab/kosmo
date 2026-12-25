@@ -390,19 +390,24 @@ fn half() -> Result<MathView, TooDeep> {
   end counts to its width.
 - Drawing puts the baseline and the left edge on whole pixels, as for every
   measured leaf. So a formula has the same pixels wherever its box lies between
-  them.
-- The formula is drawn in `ColorToken::Text`; its holes, its notes and the
-  signs that stand for a missing bracket or operator in
-  `ColorToken::TextSecondary`; and a part that an error is about, with the line
-  below it, in `ColorToken::Error`.
+  them, as long as the boxes around it [leave it
+  room](layout.md#measured-leaves).
+- The formula is drawn in `ColorToken::Text`; its holes, its notes, the dots of
+  parts that are left out and the signs that stand for a missing bracket or
+  operator in `ColorToken::TextSecondary`; and a part that an error is about,
+  with the line below it, in `ColorToken::Error`.
 - Its accessibility node is a `Role::Math` that is named by the formula written
-  in one line, such as `1/2`, which `MathView::name` gives. It has no value.
+  in one line, such as `1/2`, which `MathView::name` gives. The name is whole and
+  has every character as it is, also one that cannot be seen. The node has no
+  value.
 - A formula is one line of text in Fira Sans instead when it nests deeper than
   the 64 levels of the engine, or is beyond one of three bounds:
   `MAX_MATH_NODES`, 4,096 nodes; `MAX_MATH_COMMANDS`, 4,096 commands of a
   display list; and `MAX_MATH_ITEMS`, 16,384 items of a display list, which are
   glyphs and elements of paths. The bounds leave room for the rest of a window,
-  whose display list is refused as a whole when it is too long. In the line,
+  whose display list is refused as a whole when it is too long. They are for one
+  control: a window with several large formulas has to keep their sum within the
+  [limits of a display list](rendering.md#display-lists). In the line,
   control characters and characters that cannot be seen are written as their
   code points, and it is cut after 4,096 characters, far beyond the right edge
   of the widest surface.
@@ -435,7 +440,7 @@ of 160 × 24 pixels, and of the result view over a current value, a current
 error and a stale value, `result-<case>`, on a surface of 440 × 24 pixels,
 and of the read-only formula control over twelve formulas, `math-<case>`, each
 on a surface that has room for it. Four of the twelve are in high contrast, and
-they take the four font sizes.
+the twelve together are at all four font sizes.
 A round lays each scene out and draws it with the table of design tokens
 of its appearance and the bundled fonts, and vello_cpu draws the frame over the
 background colour. [The goldens step](../../../CONTRIBUTING.md#the-goldens-step-and-cargo-xtask-golden)
@@ -775,17 +780,23 @@ clock.
 
 25. The read-only formula control sets each of the 48 formulas that the tests of
     the layout engine set, at each of the four font sizes, without a missing
-    glyph. A formula has the same pixels wherever its box lies between whole
-    pixels. A bar that is assembled from parts has no seam, and the rule of a
-    root meets its hook. Twelve formulas match their goldens, each golden scene
-    has room for its formula, and a formula beyond a bound is one line of text.
-    The node is a `Role::Math` named by the formula written in one line. Tests:
-    `kosmo-math-controls` `tests/drawing.rs`:
+    glyph. A formula with room around it has the same pixels wherever its box
+    lies between whole pixels. Ink beyond the ends of a formula is in its box,
+    and all that the formula draws goes with it. A bar that is assembled from
+    parts has no seam, and the rule of a root meets its hook. Twelve formulas
+    match their goldens, each golden scene has room for its formula, and a
+    formula beyond a bound is one line of text. Each constant of the math font is
+    the one that the layout engine asks for. The node is a `Role::Math` named by
+    the formula written in one line. Tests: `kosmo-math-controls`
+    `metrics::tests::each_constant_is_the_one_of_its_name`;
+    `tests/drawing.rs`:
     `every_formula_is_set_at_every_font_size_with_a_glyph_for_each_character`,
     `a_formula_has_the_same_pixels_wherever_its_box_lies_between_whole_pixels`,
+    `ink_beyond_the_ends_of_a_formula_is_in_its_box_and_moves_all_of_it`,
     `a_bar_of_parts_has_no_seam`,
     `the_rule_of_a_root_meets_its_hook`,
-    `a_formula_beyond_a_bound_is_one_line_of_text`;
+    `a_formula_beyond_a_bound_is_one_line_of_text`,
+    `a_formula_with_more_commands_than_the_bound_is_one_line_of_text`;
     `tests/golden.rs`:
     `a_fraction_matches_its_golden`,
     `a_fraction_of_sums_in_high_contrast_matches_its_golden`,
