@@ -191,7 +191,7 @@ which no program offers yet, and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
 characters and will be typeset, `kosmo-math-layout`, which places the glyphs and
 lines of [formulas](docs/features/math/typesetting.md) with fractions, roots,
-scripts and tables and which no program uses yet, `kosmo-jobs`, which runs
+scripts and tables, `kosmo-jobs`, which runs
 computations as [versioned jobs](docs/features/framework/job-layer.md),
 `kosmo-render`, which holds [display
 lists](docs/features/framework/rendering.md) with their text
@@ -237,8 +237,9 @@ scroll views, stacks, grids, flex, fixed-height boxes, buttons, separators,
 group boxes, progress indicators, menus, submenus, menu rows, modal
 application and system dialogs, single-line `TextInput`, and `CommandPalette`
 with `PaletteList` and `PaletteOption`, verified with 40 goldens and 8 call
-probes), `kosmo-math-controls`, the math controls (the formula editing control
-and the result view), the headless backend `kosmo-backend-headless`, which
+probes), `kosmo-math-controls`, the math controls (the formula editing control,
+the result view and a read-only control that draws a formula in two dimensions,
+which no program uses yet), the headless backend `kosmo-backend-headless`, which
 implements all ten traits of the platform interface without threads or a
 display, the
 [display server backend](docs/features/framework/display-backend.md)
@@ -327,7 +328,7 @@ Scratchpad, of the framework core, with its layout tree, two-level focus
 frozen vectors and pixel goldens, of the twenty basic controls, with their
 layout tree and pixel goldens, of the math controls, with the event scripts
 and pixel goldens of the formula editing control and the pixel goldens of the
-result view, of the headless backend with its test hooks, the 26-requirement
+result view and of formulas, of the headless backend with its test hooks, the 26-requirement
 conformance suite, clipboard tests, the shell and the extended script runner,
 of the display server backend with its test hooks, all 26 conformance
 requirements and cross-process step-mode tests, of the event scripts, the

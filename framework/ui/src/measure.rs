@@ -42,10 +42,13 @@ pub trait Measure: Debug + Eq + Send + Sync + 'static {
 pub struct Measured<B> {
     /// The natural size of the content. A side beyond [`MAX_LAYOUT_INPUT`]
     /// is cut to it. What the control draws outside its box is clipped, so
-    /// the size includes everything that has to be seen.
+    /// the size includes everything that has to be seen. A round draws the leaf
+    /// at most half a pixel away from its box, and clips it at the whole pixels
+    /// around it there.
     pub size: Size,
     /// The baseline, from the top of the box, by which a row aligns the
-    /// leaf. It is cut to [`MAX_LAYOUT_INPUT`] above and below the top.
+    /// leaf. It is cut to [`MAX_LAYOUT_INPUT`] above and below the top. A round
+    /// draws the leaf with it and with the left edge on whole pixels.
     pub baseline: Fx,
     /// What the layout keeps for drawing and for keys.
     pub boxes: B,

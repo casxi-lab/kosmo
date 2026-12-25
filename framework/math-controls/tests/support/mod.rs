@@ -6,30 +6,38 @@
 //! outcome. The view can show the result view of the slot instead, or
 //! both in a column, or the formula editing control with a focused child
 //! below it, and it names both controls by the names that the model holds.
+//! Or it shows one formula in two dimensions, the read-only formula control
+//! at a place of the surface.
 //! The module also builds lines directly, runs rounds that lay a surface
 //! out and draw it with the table of design tokens and the font set of the
 //! bundled fonts, and gives key events. The module `script` runs the
 //! event scripts, the module `results` builds the results that the result
-//! view shows, and the module `golden` holds the pixel goldens.
+//! view shows, the module `golden` holds the pixel goldens, and the module
+//! `formulas` is the 48 formulas that the tests of `kosmo-math-layout` set.
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
 
+#[path = "../../../math-layout/tests/support/formulas.rs"]
+pub mod formulas;
 pub mod golden;
 pub mod results;
 pub mod script;
 
 use kosmo_controls::{Stack, State};
-use kosmo_math_controls::{Edit, Formula, ResultView};
+use kosmo_math_controls::{Edit, Formula, MathView, ResultView};
 use kosmo_math_model::display::DisplayItem;
+use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_math_model::{EditBuffer, Item, Rejected};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_text::FontSet;
-use kosmo_types::{Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime};
+use kosmo_types::{
+    Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, Point, Size,
+};
 use kosmo_ui::{
     App, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext, EVALUATE_SELECTION, Event,
     Handling, Input, JobPort, Key, Kind, LayoutInput, Message, Node, Out, Output, Phase,
-    ResultSlot, Runtime, Stamp, SurfaceId, TOKENS, Tagged, View, WidgetId,
+    ResultSlot, Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -75,12 +83,33 @@ pub enum Msg {
 }
 
 /// A control of the application: the formula editing control, the result
-/// view, or the column that holds both.
+/// view, the read-only formula control, a blank of a size, or the row or
+/// column that holds others.
 #[derive(Clone, Debug)]
 pub enum Part {
     Formula(Formula<Msg>),
     Result(ResultView),
+    Math(MathView),
+    Blank(Blank),
     Stack(Stack),
+}
+
+/// Room of this size, which draws nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct Blank(pub Size);
+
+impl Control<Calc> for Blank {
+    type State = State;
+
+    fn kind(&self) -> Kind {
+        Kind::new("blank")
+    }
+
+    fn layout(&self, _: &State) -> Node<'_> {
+        Node::Fixed(self.0)
+    }
+
+    fn draw(&self, _: &mut DrawContext<'_, State>) {}
 }
 
 /// Evaluates `$call` with the control that `$part` holds bound to
@@ -90,6 +119,8 @@ macro_rules! each {
         match $part {
             Part::Formula($control) => $call,
             Part::Result($control) => $call,
+            Part::Math($control) => $call,
+            Part::Blank($control) => $call,
             Part::Stack($control) => $call,
         }
     };
@@ -159,6 +190,16 @@ pub enum Shows {
     /// The formula editing control with a child below it, an empty column,
     /// which is the focused control.
     FocusedChild,
+    /// The formula [`Calc::math`] alone at its place.
+    Math,
+}
+
+/// A formula in two dimensions with the top left corner of its box at a
+/// place of the surface.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub tree: PresentationTree,
+    pub at: Point,
 }
 
 /// The names that the view gives its controls.
@@ -182,8 +223,8 @@ impl Default for Names {
 /// The application: the line, the edits that `update` applied to it with
 /// their outcomes, the commands that reached the application, the result
 /// slot of the line's region with the region's current versions and its
-/// latest accepted submission, what the view shows and the names of its
-/// controls.
+/// latest accepted submission, the formula in two dimensions, what the view
+/// shows and the names of its controls.
 #[derive(Debug, Default)]
 pub struct Calc {
     pub line: EditBuffer,
@@ -192,6 +233,7 @@ pub struct Calc {
     pub results: ResultSlot<DisplayItem, u64>,
     pub current: Versions,
     pub latest: Option<u64>,
+    pub math: Option<Placed>,
     pub shows: Shows,
     pub names: Names,
 }
@@ -227,6 +269,15 @@ impl Calc {
         }
         app.current = current;
         Ok(app)
+    }
+
+    /// The application whose view shows the formula `tree` at `at`.
+    pub fn with_math(tree: PresentationTree, at: Point) -> Calc {
+        Calc {
+            math: Some(Placed { tree, at }),
+            shows: Shows::Math,
+            ..Calc::default()
+        }
     }
 
     /// The edits that `update` applied, without their outcomes.
@@ -272,6 +323,7 @@ impl App for Calc {
             Shows::FocusedChild => unfocused()
                 .child(View::new(Key::new(1), Part::Stack(Stack::column())).focused())
                 .region(),
+            Shows::Math => self.math.as_ref().map_or_else(unfocused, placed).region(),
         }
     }
 
@@ -280,6 +332,28 @@ impl App for Calc {
             .contains(&command.id)
             .then_some(Msg::Command(command.id))
     }
+}
+
+/// The view of a formula at its place: a row of a blank on its left and a
+/// column of a blank above it and the formula. The column has the padding
+/// `Space::S` around them, so it does not cut the formula off where it is
+/// moved onto whole pixels; the place is at least as far from the corner of
+/// the surface.
+fn placed(math: &Placed) -> View<Part> {
+    let padding = TOKENS.space(Space::S);
+    let blank = |width: Fx, height: Fx| {
+        let beyond = |length: Fx| length.checked_sub(padding).unwrap_or(Fx::ZERO);
+        let size = Size::new(beyond(width), beyond(height)).unwrap_or(Size::ZERO);
+        View::new(Key::new(0), Part::Blank(Blank(size)))
+    };
+    let formula = View::new(Key::new(1), Part::Math(MathView::new(math.tree.clone())));
+    let column = Stack::column().padding(Space::S);
+    let column = View::new(Key::new(1), Part::Stack(column))
+        .child(blank(padding, math.at.y))
+        .child(formula);
+    View::new(Key::new(0), Part::Stack(Stack::row()))
+        .child(blank(math.at.x, padding))
+        .child(column)
 }
 
 /// The line of `text` typed one character at a time, each with
@@ -343,13 +417,14 @@ pub fn press(meaning: KeyMeaning) -> Event {
     key(meaning, 0, KeyAction::Press)
 }
 
-/// A runtime after its rounds, with the application and the size of the
-/// surface in pixels.
+/// A runtime after its rounds, with the application, the size of the
+/// surface in pixels and the table of design tokens.
 pub struct Ran {
     pub runtime: Runtime<Calc>,
     pub app: Calc,
     pub width: u32,
     pub height: u32,
+    pub tokens: Tokens,
 }
 
 impl Ran {
@@ -368,11 +443,24 @@ impl Ran {
         height: u32,
         fonts: &mut FontSet,
     ) -> Checked<(Ran, Output)> {
+        Ran::first_with_tokens(app, width, height, TOKENS, fonts)
+    }
+
+    /// The first round as [`Ran::first_on`] runs it, with the table of
+    /// design tokens `tokens`.
+    pub fn first_with_tokens(
+        app: Calc,
+        width: u32,
+        height: u32,
+        tokens: Tokens,
+        fonts: &mut FontSet,
+    ) -> Checked<(Ran, Output)> {
         let mut ran = Ran {
             runtime: Runtime::new(),
             app,
             width,
             height,
+            tokens,
         };
         let output = ran.round(vec![focus_in()], fonts)?;
         Ok((ran, output))
@@ -382,7 +470,7 @@ impl Ran {
     /// it.
     pub fn round(&mut self, events: Vec<Event>, fonts: &mut FontSet) -> Checked<Output> {
         let size = PixelSize::new(self.width, self.height).ok_or("no surface size")?;
-        let layout = LayoutInput::new(fonts, 0, TOKENS).surface(SURFACE, size);
+        let layout = LayoutInput::new(fonts, 0, self.tokens).surface(SURFACE, size);
         let mut input = Input::new(MonoTime::ZERO);
         input.events = events;
         Ok(self
@@ -411,8 +499,25 @@ impl Ran {
                 .copied()
                 .ok_or_else(|| "the root has no child".to_string()),
             Shows::Formula | Shows::Result => Ok(root),
-            Shows::FocusedChild => Err("the view shows no result view".to_string()),
+            Shows::FocusedChild | Shows::Math => Err("the view shows no result view".to_string()),
         }
+    }
+
+    /// The box of the formula in two dimensions, the last of the layout, and
+    /// where its top left corner is on the surface.
+    pub fn math(&self) -> Checked<(&TreeBox, Point)> {
+        let laid = self.runtime.layout(SURFACE).ok_or("no layout")?;
+        let formula = laid.boxes().last().ok_or("no box")?;
+        let mut at = formula.position;
+        let mut parent = formula.parent;
+        while let Some(index) = parent {
+            let outer = laid.boxes().get(index).ok_or("no box of the parent")?;
+            at = at
+                .translated(outer.position.x, outer.position.y)
+                .ok_or("the place does not fit")?;
+            parent = outer.parent;
+        }
+        Ok((formula, at))
     }
 }
 

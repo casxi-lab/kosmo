@@ -1,7 +1,8 @@
 //! The drawing of the scene of each golden matches its golden byte for
 //! byte, and drawing a scene again gives the same bytes: the holes and the
-//! cursor of the formula editing control, and the value, the error and the
-//! stale result of the result view. The line of each scene with holes is
+//! cursor of the formula editing control, the value, the error and the
+//! stale result of the result view, and formulas in two dimensions in the
+//! read-only formula control, each of which has room on its surface. The line of each scene with holes is
 //! the line that the event script of its incomplete input builds. The
 //! ignored tests write the goldens; `cargo xtask golden` runs them.
 
@@ -9,9 +10,10 @@ mod support;
 
 use std::fs;
 
+use kosmo_ui::Tokens;
 use support::golden::{self, SCENES, matches_golden};
 use support::script::run_twice;
-use support::{Checked, failed, font_set};
+use support::{Checked, Ran, failed, font_set};
 
 #[test]
 fn a_missing_operand_with_the_cursor_in_front_of_it_matches_its_golden() -> Checked {
@@ -59,6 +61,66 @@ fn a_stale_result_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn a_fraction_matches_its_golden() -> Checked {
+    matches_golden("math-half")
+}
+
+#[test]
+fn a_fraction_of_sums_in_high_contrast_matches_its_golden() -> Checked {
+    matches_golden("math-wide-fraction")
+}
+
+#[test]
+fn powers_of_powers_in_three_sizes_match_their_golden() -> Checked {
+    matches_golden("math-four-levels")
+}
+
+#[test]
+fn a_square_root_matches_its_golden() -> Checked {
+    matches_golden("math-square-root")
+}
+
+#[test]
+fn a_root_with_a_degree_in_high_contrast_matches_its_golden() -> Checked {
+    matches_golden("math-degree")
+}
+
+#[test]
+fn roots_in_roots_match_their_golden() -> Checked {
+    matches_golden("math-nested-roots")
+}
+
+#[test]
+fn an_absolute_value_of_a_fraction_matches_its_golden() -> Checked {
+    matches_golden("math-absolute")
+}
+
+#[test]
+fn a_piecewise_value_matches_its_golden() -> Checked {
+    matches_golden("math-piecewise")
+}
+
+#[test]
+fn three_conditions_in_high_contrast_match_their_golden() -> Checked {
+    matches_golden("math-conditions")
+}
+
+#[test]
+fn signs_that_are_assembled_from_parts_match_their_golden() -> Checked {
+    matches_golden("math-tall-signs")
+}
+
+#[test]
+fn the_holes_of_a_formula_match_their_golden() -> Checked {
+    matches_golden("math-holes")
+}
+
+#[test]
+fn an_error_in_a_formula_in_high_contrast_matches_its_golden() -> Checked {
+    matches_golden("math-errors")
+}
+
+#[test]
 #[ignore = "writes the goldens; cargo xtask golden runs it and then writes MANIFEST"]
 fn write_goldens() -> Checked {
     golden::write(golden::GOLDENS)
@@ -100,6 +162,38 @@ fn each_scene_with_holes_is_the_line_that_its_event_script_builds() -> Checked {
         let driver = run_twice(script)?;
         assert_eq!(scene.line, driver.shell.app().line, "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn every_formula_of_a_scene_is_on_its_surface_as_a_whole() -> Checked {
+    let mut fonts = font_set()?;
+    let corner = golden::CORNER * 64;
+    let mut formulas = 0;
+    for case in &SCENES {
+        let app = (case.app)()?;
+        if app.math.is_none() {
+            continue;
+        }
+        formulas += 1;
+        let tokens = Tokens::for_appearance(case.appearance);
+        let (ran, _) = Ran::first_with_tokens(app, case.width, case.height, tokens, &mut fonts)?;
+        let (formula, at) = ran.math()?;
+        for (start, length, surface) in [
+            (at.x, formula.size.width(), case.width),
+            (at.y, formula.size.height(), case.height),
+        ] {
+            // As much room at the end as in front of it, up to a whole pixel.
+            let left = surface.cast_signed() * 64 - start.units() - length.units();
+            assert_eq!(start.units(), corner, "{}", case.name);
+            assert!(
+                (corner..corner + 64).contains(&left),
+                "{}: {left}",
+                case.name
+            );
+        }
+    }
+    assert_eq!(formulas, 12);
     Ok(())
 }
 

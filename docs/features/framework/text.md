@@ -333,9 +333,9 @@ A test measures what formulas take of it. The 24 formulas of
 [`framework/text/tests/data/formulas.tsv`](../../../framework/text/tests/data/formulas.tsv),
 inputs and results of a calculator, stand for a screen of its history. At a
 size of the body text they use that size and the sizes of the two script
-levels, 72% and 58% of it but at least 8 pixels per em. Nothing sets formulas
-yet, so the test puts the glyphs of each formula one after the other from the
-left by their advance widths. Rules and characters made of parts are paths,
+levels, 72% and 58% of it but at least 8 pixels per em. This crate does not set
+formulas, so the test puts the glyphs of each formula one after the other from
+the left by their advance widths. Rules and characters made of parts are paths,
 which take nothing of the cache:
 
 | Body text in pixels per em | Entries | Bytes |
@@ -527,8 +527,9 @@ text stack.
   breaking for scripts written without spaces between words, such as Thai
   or Chinese, is off; no bundled font has those scripts.
 - Paragraphs are set in the two interface fonts only, at sizes from 1 to
-  256 pixels per em. The math font gives the glyphs and the measures of
-  formulas; nothing sets formulas with them yet.
+  256 pixels per em. The math font gives the glyphs and the measures with which
+  the [read-only formula control](controls.md#the-read-only-formula-control)
+  sets formulas.
 - Glyphs are not hinted; vertically a glyph has one position, and
   horizontally four steps.
 - parley's hit testing is not offered yet, and of its caret geometry only

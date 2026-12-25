@@ -2,7 +2,7 @@
 //! damage region.
 
 use kosmo_render::{Command, DisplayList, ListBuilder, ListError};
-use kosmo_types::{Damage, DamageRect, Fx, Point, Rect, Size};
+use kosmo_types::{Damage, DamageRect, Fx, Point, Rect, Size, round};
 
 use crate::app::{App, Canvas, Control, DrawContext};
 use crate::hit::{LayoutError, LayoutResult, Placed, negate};
@@ -102,7 +102,9 @@ pub fn paint<A: App>(
 /// `laid`, in which the control of each text leaf gets the text that the
 /// layout laid out through [`DrawContext::text`], and that of each measured
 /// leaf the boxes that it keeps through [`DrawContext::measured`]. Glyph
-/// runs of measured leaves can also have the reduced sizes of `tokens`.
+/// runs of measured leaves can also have the reduced sizes of `tokens`, and
+/// their drawing is moved onto whole pixels, as [`on_pixels`] states. Whether
+/// a leaf is visible is judged by its box, as for any other control.
 pub(crate) fn paint_tree<A: App>(
     tree: &Tree<A>,
     laid: &LayoutTree,
@@ -189,9 +191,14 @@ fn draw<A: App>(
                 return Err(PaintError::MissingControl(id));
             };
             let laid = laid.and_then(|laid| laid.boxes().get(index));
-            let measured = laid.is_some_and(|laid| laid.measured.is_some());
-            let canvas =
-                Canvas::new(&mut list, tokens, id, layout_box.rect).with_reduced_sizes(measured);
+            let mut canvas = Canvas::new(&mut list, tokens, id, layout_box.rect);
+            if let Some(leaf) = laid.filter(|laid| laid.measured.is_some()) {
+                // A measured leaf always has a baseline.
+                let baseline = leaf.baseline.unwrap_or(Fx::ZERO);
+                let group = on_pixels(layout_box.rect, place.content, baseline)
+                    .ok_or(LayoutError::Overflow)?;
+                canvas = canvas.with_reduced_sizes(true).with_group(group);
+            }
             let mut cx = DrawContext::new(id, state, layout_box.rect.size(), laid, canvas);
             control.draw(&mut cx);
             cx.into_canvas().finish()?;
@@ -205,6 +212,42 @@ fn draw<A: App>(
         end(&mut list, last)?;
     }
     Ok(list.finish()?)
+}
+
+/// The clip and the offset of the group of a measured leaf whose box is
+/// `rect` in the group around it and lies at `at` on the surface, with its
+/// baseline `baseline` below its top.
+///
+/// The leaf is moved so that its baseline and its left edge are on the
+/// nearest whole pixels of the surface, with ties towards positive infinity
+/// as the rasterizer rounds the baselines of glyphs. So the lines and the
+/// paths of a formula keep their places among its glyphs wherever its box
+/// lies. The clip is the moved box with its edges moved outwards to whole
+/// pixels, since an edge inside a pixel would also dim what the leaf draws
+/// in it. `None` when a place does not fit the numeric representation.
+fn on_pixels(rect: Rect, at: Point, baseline: Fx) -> Option<(Rect, Point)> {
+    let to_nearest = |place: Fx| Fx::from_pixels(round(place))?.checked_sub(place);
+    let across = to_nearest(at.x)?;
+    let down = to_nearest(at.y.checked_add(baseline)?)?;
+    let offset = rect.origin().translated(across, down)?;
+    let size = rect.size();
+    let top = at.y.checked_add(down)?;
+    let bottom = top.checked_add(size.height())?;
+    // How far the edges are from the whole pixels outside them. The left
+    // edge is on one.
+    let above = Fx::from_units(top.units().rem_euclid(Fx::UNITS_PER_PIXEL));
+    let beyond =
+        |edge: Fx| Fx::from_units(edge.units().wrapping_neg().rem_euclid(Fx::UNITS_PER_PIXEL));
+    let clip = Rect::new(
+        offset.translated(Fx::ZERO, Fx::ZERO.checked_sub(above)?)?,
+        Size::new(
+            size.width().checked_add(beyond(size.width()))?,
+            size.height()
+                .checked_add(above)?
+                .checked_add(beyond(bottom))?,
+        )?,
+    );
+    Some((clip, offset))
 }
 
 /// Ends the group of the children of a box, if it was started.

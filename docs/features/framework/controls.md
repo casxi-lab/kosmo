@@ -9,9 +9,10 @@ separators, stacks of rows and columns, submenus, and single-line text
 inputs. `kosmo-math-controls` holds the math controls: the one-line formula
 editing control, which shows a line of [one-line formula
 input](../math/one-line-editing.md) with its holes and cursor and turns key
-presses into edits of the line, and the result view, which shows the current
-or stale result of a result slot. Both build on the control interface of the
-framework core `kosmo-ui`, whose rounds lay the controls out, draw them and
+presses into edits of the line, the result view, which shows the current
+or stale result of a result slot, and the read-only formula control, which
+shows a formula in two dimensions. Both libraries build on the control
+interface of the framework core `kosmo-ui`, whose rounds lay the controls out, draw them and
 give them their accessibility nodes, as the [framework runtime](runtime.md),
 [layout](layout.md) and [accessibility](accessibility.md) describe. The
 design rules are in the [application model and
@@ -45,7 +46,8 @@ editing control, whose edits the application applies to its line.
 A control keeps no application state. The formula editing control is
 built from the line that the model holds and sends its edits as messages;
 the result view is built from the display value of the region's result
-slot; a scroll view asks for the offset that its value gives.
+slot; the read-only formula control is built from a presentation tree; a
+scroll view asks for the offset that its value gives.
 
 ## Basic controls
 
@@ -362,11 +364,66 @@ the assumptions of a value that has them:
 - The view keeps nothing in its presentation state and handles no
   command.
 
+## The read-only formula control
+
+`MathView::new(tree)` shows the [presentation
+tree](../../architecture.md#presentation-tree) `tree` in two dimensions, at
+`FontSize::Body` in the bundled fonts: Fira Math, and Fira Sans for what the
+math font does not have. [Typesetting formulas](../math/typesetting.md) says how
+the parts of a formula are set.
+
+```rust
+use kosmo_math_controls::MathView;
+use kosmo_math_model::Origin;
+use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree, TooDeep};
+
+fn half() -> Result<MathView, TooDeep> {
+    let number = |digits: &str| Node::new(NodeKind::Number(digits.into()), Origin::Frame);
+    let half = NodeKind::Fraction { numerator: number("1")?, denominator: number("2")? };
+    Ok(MathView::new(PresentationTree::new(Node::new(half, Origin::Frame)?)))
+}
+```
+
+- The control is a [measured leaf](layout.md#measured-leaves) with the size and
+  the baseline of the formula, so a row that is aligned by baseline puts it on
+  the line of the text beside it. Ink that leans out at the left or at the right
+  end counts to its width.
+- Drawing puts the baseline and the left edge on whole pixels, as for every
+  measured leaf. So a formula has the same pixels wherever its box lies between
+  them, as long as the boxes around it [leave it
+  room](layout.md#measured-leaves).
+- The formula is drawn in `ColorToken::Text`; its holes, its notes, the dots of
+  parts that are left out and the signs that stand for a missing bracket or
+  operator in `ColorToken::TextSecondary`; and a part that an error is about,
+  with the line below it, in `ColorToken::Error`.
+- Its accessibility node is a `Role::Math` that is named by the formula written
+  in one line, such as `1/2`, which `MathView::name` gives. The name is whole and
+  has every character as it is, also one that cannot be seen. The node has no
+  value.
+- A formula is one line of text in Fira Sans instead when it nests deeper than
+  the 64 levels of the engine, or is beyond one of three bounds:
+  `MAX_MATH_NODES`, 4,096 nodes; `MAX_MATH_COMMANDS`, 4,096 commands of a
+  display list; and `MAX_MATH_ITEMS`, 16,384 items of a display list, which are
+  glyphs and elements of paths. The bounds leave room for the rest of a window,
+  whose display list is refused as a whole when it is too long. They are for one
+  control: a window with several large formulas has to keep their sum within the
+  [limits of a display list](rendering.md#display-lists). In the line,
+  control characters and characters that cannot be seen are written as their
+  code points, and it is cut after 4,096 characters, far beyond the right edge
+  of the widest surface.
+- What is wider or higher than the box is cut off: the control breaks no
+  formula into lines and does not scroll.
+- The control keeps nothing in its presentation state and handles no command.
+  It has no cursor and no selection.
+
+The programs do not use the control yet; the calculator still shows its results
+as lines of text.
+
 ## Goldens
 
 The goldens of `kosmo-controls` hold the layout tree, `layout-<scene>`, and
 the drawing, `<scene>`, of its scenes: 40 goldens in
-`framework/controls/tests/golden/MANIFEST`, of 180 goldens across the
+`framework/controls/tests/golden/MANIFEST`, of 192 goldens across the
 repository. A scene has the name of its control's kind, and a control with two
 scenes adds what tells them apart. `MenuRow` is drawn in the scenes of the
 menus, and `PaletteList` and `PaletteOption` in those of the command palette;
@@ -380,9 +437,12 @@ they have no scenes of their own. The surface has 120 × 80 pixels, except for
 drawings of the formula editing control over a line with each kind of
 hole or with the cursor between two items, `formula-<case>`, on a surface
 of 160 × 24 pixels, and of the result view over a current value, a current
-error and a stale value, `result-<case>`, on a surface of 440 × 24 pixels.
+error and a stale value, `result-<case>`, on a surface of 440 × 24 pixels,
+and of the read-only formula control over twelve formulas, `math-<case>`, each
+on a surface that has room for it. Four of the twelve are in high contrast, and
+the twelve together are at all four font sizes.
 A round lays each scene out and draws it with the table of design tokens
-and the bundled fonts, and vello_cpu draws the frame over the
+of its appearance and the bundled fonts, and vello_cpu draws the frame over the
 background colour. [The goldens step](../../../CONTRIBUTING.md#the-goldens-step-and-cargo-xtask-golden)
 describes the files and the commands that write and verify them.
 
@@ -391,7 +451,7 @@ describes the files and the commands that write and verify them.
 - The result view shows at most 4,096 bytes of a result's text, a bound
   that applies to the result's own text before escaping; the rest of a
   longer result cannot be shown, selected, expanded or copied in the view,
-  and there is no typeset form of a result.
+  and the view does not set a result in two dimensions.
 - The formula editing control handles only the four commands of its keys:
   there is no key to move to the start or the end of the line, to select
   or to delete forwards, the selection of a line is not drawn and the
@@ -718,8 +778,44 @@ clock.
     `tests/accessibility.rs`:
     `the_reason_of_a_disabled_command_describes_its_row_and_leaves_its_name`.
 
+25. The read-only formula control sets each of the 48 formulas that the tests of
+    the layout engine set, at each of the four font sizes, without a missing
+    glyph. A formula with room around it has the same pixels wherever its box
+    lies between whole pixels. Ink beyond the ends of a formula is in its box,
+    and all that the formula draws goes with it. A bar that is assembled from
+    parts has no seam, and the rule of a root meets its hook. Twelve formulas
+    match their goldens, each golden scene has room for its formula, and a
+    formula beyond a bound is one line of text. Each constant of the math font is
+    the one that the layout engine asks for. The node is a `Role::Math` named by
+    the formula written in one line. Tests: `kosmo-math-controls`
+    `metrics::tests::each_constant_is_the_one_of_its_name`;
+    `tests/drawing.rs`:
+    `every_formula_is_set_at_every_font_size_with_a_glyph_for_each_character`,
+    `a_formula_has_the_same_pixels_wherever_its_box_lies_between_whole_pixels`,
+    `ink_beyond_the_ends_of_a_formula_is_in_its_box_and_moves_all_of_it`,
+    `a_bar_of_parts_has_no_seam`,
+    `the_rule_of_a_root_meets_its_hook`,
+    `a_formula_beyond_a_bound_is_one_line_of_text`,
+    `a_formula_with_more_commands_than_the_bound_is_one_line_of_text`;
+    `tests/golden.rs`:
+    `a_fraction_matches_its_golden`,
+    `a_fraction_of_sums_in_high_contrast_matches_its_golden`,
+    `powers_of_powers_in_three_sizes_match_their_golden`,
+    `a_square_root_matches_its_golden`,
+    `a_root_with_a_degree_in_high_contrast_matches_its_golden`,
+    `roots_in_roots_match_their_golden`,
+    `an_absolute_value_of_a_fraction_matches_its_golden`,
+    `a_piecewise_value_matches_its_golden`,
+    `three_conditions_in_high_contrast_match_their_golden`,
+    `signs_that_are_assembled_from_parts_match_their_golden`,
+    `the_holes_of_a_formula_match_their_golden`,
+    `an_error_in_a_formula_in_high_contrast_matches_its_golden`,
+    `every_formula_of_a_scene_is_on_its_surface_as_a_whole`;
+    `tests/accessibility.rs`:
+    `a_read_only_formula_is_named_by_the_formula_written_in_one_line`.
+
 The examples of the documentation of both crates, and of `ResultView`,
-`Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which
+`MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which
 `cargo test` runs.
 
 ## Running the tests
