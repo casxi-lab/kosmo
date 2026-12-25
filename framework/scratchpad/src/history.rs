@@ -406,8 +406,10 @@ pub struct Delivery {
     /// Where the terminal state went.
     pub destination: Destination,
     /// The entry of the job, for a back-computation the entry that it was
-    /// for, unless the terminal state was discarded. The history evicts an old
-    /// entry at once whose own result takes it beyond its bytes.
+    /// for, unless the terminal state was discarded. The entry may have been
+    /// deleted, so [`kept_entry`](crate::Scratchpad::kept_entry) finds it. The
+    /// history evicts an old entry at once whose own result takes it beyond its
+    /// bytes, and then nothing does.
     pub entry: Option<GroupId>,
     /// The column that the job was to fill when it was a back-computation,
     /// and `None` for a job of a submission. The end of a back-computation is
@@ -424,9 +426,10 @@ pub enum Destination {
     /// into the column, or the reason why it gave none beside it, unless
     /// another was queued for the column since.
     Entry,
-    /// Toward the discard count: no entry of the history is of its job's
-    /// group, because the entry was evicted or the job was never accepted
-    /// here, or the entry that a back-computation was for has gone.
+    /// Toward the discard count: no entry is of its job's group, neither in
+    /// the history nor among the deleted ones that can come back, because the
+    /// entry was evicted or the job was never accepted here; or the entry that
+    /// a back-computation was for was evicted.
     Discarded,
     /// Nowhere: its column has an outcome already, which stays.
     AlreadyFinished,
