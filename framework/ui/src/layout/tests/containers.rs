@@ -153,9 +153,11 @@ fn random_flex(rng: &mut SplitMix64) -> Part {
             (1 + rng.below(4)) as u16
         });
     }
+    let limit = (rng.below(2) == 0).then(|| (rng.below(4), random_fixed_height(rng).spec()));
     Part::Flex {
         axis,
         weights,
+        limit,
         spacing: space(rng),
         padding: space(rng),
         align: [Align::Start, Align::Center, Align::End][rng.below(3)],
@@ -436,13 +438,7 @@ fn check(tree: &LayoutTree, parts: &[&Part], tokens: &Tokens) -> Result<(), Stri
             Part::Column(col) => {
                 check_lane(laid, kids, Axis::Y, col.spacing, col.padding, false, tokens)
             }
-            Part::Flex {
-                axis,
-                weights,
-                spacing,
-                padding,
-                ..
-            } => check_flex(laid, kids, *axis, weights, *spacing, *padding, tokens),
+            Part::Flex { .. } => check_flex(laid, kids, part, tokens),
             Part::Grid(grid) => check_grid(laid, kids, *grid, tokens),
             Part::FixedHeight(fixed) => check_fixed_height(laid, kids, *fixed, tokens),
             Part::Scroll(axis, request) => check_scroll(laid, kids, *axis, *request),
@@ -536,12 +532,20 @@ fn check_lane(
 fn check_flex(
     laid: &TreeBox,
     kids: &[&TreeBox],
-    axis: Axis,
-    weights: &[u16],
-    spacing: Option<Space>,
-    padding: Option<Space>,
+    part: &Part,
     tokens: &Tokens,
 ) -> Result<(), String> {
+    let &Part::Flex {
+        axis,
+        ref weights,
+        limit,
+        spacing,
+        padding,
+        ..
+    } = part
+    else {
+        return Err("not a flex container".to_string());
+    };
     check_lane(laid, kids, axis, spacing, padding, false, tokens)?;
     let units = |s: Option<Space>| s.map_or(0, |s| i64::from(tokens.space(s).units()));
     let (spacing, padding) = (units(spacing), units(padding));
@@ -570,6 +574,18 @@ fn check_flex(
             return Err(format!(
                 "flex children sum {flex_used} exceeds remaining {remaining}"
             ));
+        }
+        if let Some((child, rest)) = limit
+            && weights.get(child).copied().unwrap_or(0) == 0
+            && let Some(kid) = kids.get(child)
+        {
+            let length = lengths(kid.size, axis).0;
+            let room = (max_main - 2 * padding - gaps - (fixed_used - length)).max(0);
+            let most = (room - height_of(rest, tokens)).max(room / 2);
+            let given = lengths(kid.constraint.max, axis).0;
+            if given != most {
+                return Err(format!("the limit is {given} and not {most}"));
+            }
         }
     }
     Ok(())
@@ -651,18 +667,23 @@ fn check_grid(
     Ok(())
 }
 
+/// `height` in 1/64 pixel.
+fn height_of(height: HeightSpec, tokens: &Tokens) -> i64 {
+    match height {
+        HeightSpec::Lines { size, count } => {
+            i64::from(tokens.line_height(size).unwrap().units()) * i64::from(count)
+        }
+        HeightSpec::Token(token) => tokens.size(token).units().into(),
+    }
+}
+
 fn check_fixed_height(
     laid: &TreeBox,
     kids: &[&TreeBox],
     fixed: FixedHeight,
     tokens: &Tokens,
 ) -> Result<(), String> {
-    let target = match fixed.spec() {
-        HeightSpec::Lines { size, count } => {
-            i64::from(tokens.line_height(size).unwrap().units()) * i64::from(count)
-        }
-        HeightSpec::Token(token) => i64::from(tokens.size(token).units()),
-    };
+    let target = height_of(fixed.spec(), tokens);
     let child_w = kids
         .first()
         .map_or(0, |kid| i64::from(kid.size.width().units()));

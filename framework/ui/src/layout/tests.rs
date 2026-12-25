@@ -329,6 +329,7 @@ enum Part {
     Flex {
         axis: Axis,
         weights: Vec<u16>,
+        limit: Option<(usize, HeightSpec)>,
         spacing: Option<Space>,
         padding: Option<Space>,
         align: Align,
@@ -365,11 +366,15 @@ impl Control<Layouts> for Part {
             Part::Flex {
                 axis,
                 weights,
+                limit,
                 spacing,
                 padding,
                 align,
             } => {
                 let mut node = Flex::new(*axis).weights(weights).align(*align);
+                if let Some((child, rest)) = limit {
+                    node = node.limit(*child, *rest);
+                }
                 if let Some(spacing) = spacing {
                     node = node.spacing(*spacing);
                 }
@@ -510,6 +515,7 @@ fn flex(
         part: Part::Flex {
             axis,
             weights,
+            limit: None,
             spacing,
             padding,
             align,
@@ -1647,6 +1653,77 @@ fn flex_bounds_scroll_viewport_and_preserves_preorder_when_flex_precedes_fixed()
     assert_eq!(boxes[8].kind.name(), "fixed");
     assert_eq!(boxes[8].parent, Some(0));
     assert_eq!(boxes[8].position, Point::new(Fx::ZERO, px(64)));
+}
+
+#[test]
+fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_the_rest() {
+    let mut fonts = fonts();
+    let mut lay = |limit, weights: Vec<u16>, content: i32, height: i32| {
+        let part = Part::Flex {
+            axis: Axis::Y,
+            weights,
+            limit,
+            spacing: Some(Space::S),
+            padding: Some(Space::S),
+            align: Align::Start,
+        };
+        let children = vec![
+            fixed(80, 20),
+            scroll(Axis::Y, 0, fixed(80, content)),
+            scroll(Axis::Y, 0, fixed(80, 300)),
+        ];
+        let tree = build(&Spec { part, children });
+        let laid = layout(
+            &tree,
+            constraint(100, height, 100, height),
+            &TOKENS,
+            &mut fonts,
+        );
+        let laid = laid.unwrap();
+        // The scroll containers are the boxes 2 and 4.
+        [2, 4].map(|index: usize| laid.boxes()[index].size.height().units())
+    };
+    // One line of the body text is 1229 units high.
+    let line = HeightSpec::Lines {
+        size: FontSize::Body,
+        count: 1,
+    };
+    let limit = Some((1, line));
+    // 100 px less the header, two gaps of 4 px and the padding on both sides
+    // leave 64 px, 4096 units.
+    assert_eq!(lay(limit, vec![0, 0, 1], 30, 100), [1920, 2176]);
+    assert_eq!(lay(None, vec![0, 0, 1], 30, 100), [1920, 2176]);
+    assert_eq!(lay(limit, vec![0, 0, 1], 44, 100), [2816, 1280]);
+    assert_eq!(lay(limit, vec![0, 0, 1], 45, 100), [2867, 1229]);
+    assert_eq!(lay(limit, vec![0, 0, 1], 300, 100), [2867, 1229]);
+    // Without a limit the content takes all of it.
+    assert_eq!(lay(None, vec![0, 0, 1], 64, 100), [4096, 0]);
+    // 38 px, 2432 units, are less than two lines, so each gets half of them.
+    assert_eq!(lay(limit, vec![0, 0, 1], 300, 74), [1216, 1216]);
+    assert_eq!(lay(limit, vec![0, 0, 1], 300, 36), [0, 0]);
+    // A child with a weight has no limit, nor has one without a sibling that
+    // has a weight, nor one that is not there.
+    assert_eq!(lay(limit, vec![0, 1, 1], 300, 100), [2048, 2048]);
+    assert_eq!(lay(limit, vec![0, 0, 0], 300, 100), [19_200, 19_200]);
+    assert_eq!(lay(Some((3, line)), vec![0, 0, 1], 64, 100), [4096, 0]);
+    let too_long = HeightSpec::Lines {
+        size: FontSize::Large,
+        count: 20_000,
+    };
+    let part = Part::Flex {
+        axis: Axis::Y,
+        weights: vec![0, 1],
+        limit: Some((0, too_long)),
+        spacing: None,
+        padding: None,
+        align: Align::Start,
+    };
+    let children = vec![fixed(10, 10), fixed(10, 10)];
+    let tree = build(&Spec { part, children });
+    assert_eq!(
+        layout(&tree, constraint(0, 0, 100, 100), &TOKENS, &mut fonts),
+        Err(LayoutError::InputOutOfRange)
+    );
 }
 
 #[test]
