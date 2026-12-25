@@ -1014,7 +1014,6 @@ impl Scratchpad {
     /// ask again after every call that can let the next one go, which are
     /// [`ask`](Scratchpad::ask), [`want`](Scratchpad::want),
     /// [`deliver`](Scratchpad::deliver), [`accept`](Scratchpad::accept),
-    /// [`accept_back`](Scratchpad::accept_back),
     /// [`delete_entry`](Scratchpad::delete_entry) and
     /// [`redo`](Scratchpad::redo), and when an `input` that said to wait would
     /// say something else.
