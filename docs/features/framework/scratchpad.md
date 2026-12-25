@@ -848,10 +848,10 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     the bound; the 33rd evicts the oldest, wherever it is. They count at most
     the bytes of the bound: exactly at it nothing is evicted, one byte more
     evicts the oldest, on acceptance and on delivery, and the newest entry stays
-    whatever it counts. An older entry whose own result is too much goes at
-    once. An eviction cancels only the back-computations of the evicted entry,
-    so the queue, which holds each column of each entry at most once, is bounded
-    too. Tests: `tests/history.rs`:
+    whatever it counts. The oldest entry goes at once also when it is its own
+    result that is too much. An eviction cancels only the back-computations of
+    the evicted entry, so the queue, which holds each column of each entry at
+    most once, is bounded too. Tests: `tests/history.rs`:
     `deleted_entries_count_toward_the_bound_and_the_oldest_goes_first`;
     `tests/undo.rs`:
     `the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays`;
