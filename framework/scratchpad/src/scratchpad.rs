@@ -1058,11 +1058,11 @@ impl Scratchpad {
     ///
     /// One that was refused because the job layer was full goes back to its
     /// place in the queue, as if it had never left it, and the queue waits for
-    /// the next terminal state. When none is to come, because no group has a
-    /// job that has not ended, the queue is emptied, and so it is when the job
-    /// layer has no identities left. One whose cancellation was asked for in
-    /// the meantime is not queued again. A refused one comes back as
-    /// [`NotAccepted::Refused`].
+    /// the next terminal state, unless it is emptied before that. When none is
+    /// to come, because no group has a job that has not ended, the queue is
+    /// emptied, and so it is when the job layer has no identities left. One
+    /// whose cancellation was asked for in the meantime is not queued again. A
+    /// refused one comes back as [`NotAccepted::Refused`].
     ///
     /// # Errors
     ///

@@ -268,9 +268,9 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   One that ended because it was cancelled for another reason does not count, but
   one that had ended before its cancellation does. The user can still `ask`.
 - **A full job layer.** One that was refused with `Full` goes back to its place
-  in the queue, and nothing is given before the next terminal state. When no job
-  runs that could give one, or the job layer has no identities left, the queue
-  is emptied.
+  in the queue, and nothing is given before the next terminal state, unless the
+  queue is emptied before that. When no job runs that could give one, or the job
+  layer has no identities left, the queue is emptied.
 
 ## Cancelling and free places
 
@@ -416,7 +416,8 @@ of a different job that has an entry here.
   has an outcome already, which stays.
 - `entry`: the identity of the group whose entry has the job, or `None` when the
   terminal state was discarded. The entry may be a deleted one, which
-  `kept_entry` finds.
+  `kept_entry` finds. When its own result takes the history beyond its bytes, an
+  old entry can be evicted at once, and `kept_entry` then gives `None`.
 - `back`: the column that a back-computation was to fill, and `None` for a job of
   a submission.
 
@@ -557,8 +558,9 @@ history and of reuse, and finds them unchanged.
   then reads back as the same term. A later kalyx version is checked again
   when kosmo moves to it, as [formula
   conversion](../math/formula-conversion.md#limits) describes.
-- The history keeps the last 32 submissions, deleted ones included, and evicts
-  older ones without asking. It is lost when the Scratchpad is dropped.
+- The [history](#history) keeps at most the last 32 submissions, and at most
+  4 MiB of them, deleted ones included, and evicts older ones without asking. It
+  is lost when the Scratchpad is dropped.
 
 ## Requirements
 
@@ -846,12 +848,14 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     the bound; the 33rd evicts the oldest, wherever it is. They count at most
     the bytes of the bound: exactly at it nothing is evicted, one byte more
     evicts the oldest, on acceptance and on delivery, and the newest entry stays
-    whatever it counts. An eviction cancels only the back-computations of the
-    evicted entry, so the queue, which holds each column of each entry at most
-    once, is bounded too. Tests: `tests/history.rs`:
+    whatever it counts. An older entry whose own result is too much goes at
+    once. An eviction cancels only the back-computations of the evicted entry,
+    so the queue, which holds each column of each entry at most once, is bounded
+    too. Tests: `tests/history.rs`:
     `deleted_entries_count_toward_the_bound_and_the_oldest_goes_first`;
     `tests/undo.rs`:
     `the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays`;
+    `scratchpad::tests::a_new_scratchpad_is_empty_at_version_zero`,
     `back::tests::an_entry_counts_its_lines_its_results_and_its_reasons`,
     `back::tests::an_entry_that_makes_room_for_a_result_loses_only_its_own_back_computation`,
     `back::tests::the_queue_holds_each_column_of_each_entry_once`,
@@ -880,6 +884,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `a_new_change_leaves_nothing_to_redo_on_either_level`;
     `tests/history_undo.rs`:
     `every_sequence_of_edits_deletions_undos_and_redos_is_that_of_the_model`;
+    `back::tests::a_back_computation_leaves_what_can_be_redone`,
     `back::tests::an_undone_deletion_that_is_made_again_cancels_the_back_computation`.
 32. An evicted entry leaves the deletions that can be undone and those that can
     be redone. The rest of a cleared history still comes back or is cleared

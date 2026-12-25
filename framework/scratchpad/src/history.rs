@@ -407,9 +407,9 @@ pub struct Delivery {
     pub destination: Destination,
     /// The entry of the job, for a back-computation the entry that it was
     /// for, unless the terminal state was discarded. The entry may have been
-    /// deleted, so [`kept_entry`](crate::Scratchpad::kept_entry) finds it. The
-    /// history evicts an old entry at once whose own result takes it beyond its
-    /// bytes, and then nothing does.
+    /// deleted, so [`kept_entry`](crate::Scratchpad::kept_entry) finds it. When
+    /// its own result takes the history beyond its bytes, an old entry can be
+    /// evicted at once, and `kept_entry` then gives `None`.
     pub entry: Option<GroupId>,
     /// The column that the job was to fill when it was a back-computation,
     /// and `None` for a job of a submission. The end of a back-computation is
