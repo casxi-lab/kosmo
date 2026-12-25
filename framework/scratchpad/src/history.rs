@@ -421,7 +421,8 @@ pub struct Delivery {
 pub enum Destination {
     /// Into its column of the entry of its group, which had no outcome
     /// before, or into the entry that a back-computation was for: its value
-    /// into the column, or the reason why it gave none beside it.
+    /// into the column, or the reason why it gave none beside it, unless
+    /// another was queued for the column since.
     Entry,
     /// Toward the discard count: no entry of the history is of its job's
     /// group, because the entry was evicted or the job was never accepted

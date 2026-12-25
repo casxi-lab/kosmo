@@ -729,8 +729,9 @@ runner and test gates around them. No test sleeps or reads the wall clock.
 18. Only a value of a back-computation replaces a column, the whole of it, and
     the result slot follows its entry; a limit, an error, a state or a
     cancellation leaves the column and says why, by its kind and without a
-    place. A value that arrives in spite of a cancellation counts. Every
-    approximation has the same limits. Tests:
+    place, unless another was queued for the column since. A value that arrives
+    in spite of a cancellation counts. Every approximation has the same limits.
+    Tests:
     `back::tests::a_value_takes_the_place_of_the_whole_column`,
     `back::tests::a_back_computation_without_a_value_keeps_the_column_and_says_why`,
     `back::tests::a_cancelled_back_computation_keeps_the_column`,
@@ -771,8 +772,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     whenever they were queued. Nothing is asked for before the first result has
     ended, and nothing is queued automatically before every job of the group has.
     What was tried in vain is not queued automatically again, also when it ended
-    before its cancellation. The end of a back-computation is told from that of a
-    submission. Tests:
+    before its cancellation, and the two columns do not count for each other. The
+    end of a back-computation is told from that of a submission. Tests:
     `back::tests::what_the_user_asks_for_goes_first_and_then_the_newest_entry`,
     `back::tests::one_that_is_queued_later_goes_by_its_entry_too`,
     `back::tests::one_without_a_value_lets_the_next_one_go`,
@@ -780,6 +781,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::leaving_a_display_mode_is_no_attempt`,
     `back::tests::one_that_the_user_cancelled_is_not_queued_automatically_again`,
     `back::tests::a_first_approximation_without_a_value_is_not_repeated_automatically`,
+    `back::tests::each_column_has_its_own_reason_and_its_own_attempts`,
     `back::tests::an_exact_job_without_a_value_is_no_attempt`,
     `back::tests::one_that_ended_before_its_cancellation_was_tried`,
     `back::tests::the_end_of_a_back_computation_is_told_from_that_of_a_submission`.
