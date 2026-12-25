@@ -3,9 +3,9 @@ calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standa
 checkpoint palette_query_u
 calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Undo matches=8 dialog=closed
 checkpoint palette_down_1
-calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Evaluate matches=8 dialog=closed
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Scroll Result Up matches=8 dialog=closed
 checkpoint palette_down_2
-calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Evaluate matches=8 dialog=closed
+calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Scroll Result Page Up matches=8 dialog=closed
 checkpoint palette_selected_undo
 calc calc-1 operation eval | input 1+2+3 cursor 5 | result - | appearance=Standard/Standard palette=open query="u" selected=Undo matches=8 dialog=closed
 checkpoint after_exec_and_return
