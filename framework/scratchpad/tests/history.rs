@@ -437,6 +437,21 @@ fn a_result_is_discarded_when_its_deleted_entry_was_evicted() -> Checked {
 }
 
 #[test]
+fn a_deletion_of_which_nothing_is_left_is_no_step() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let pad = Scratchpad::new().with_history_capacity(2);
+    let mut pad = pad.ok_or("no capacity")?;
+    let ids = fill(&mut jobs, &mut pad, 2)?;
+    assert!(pad.delete_entry(ids[1]));
+    assert!(pad.delete_entry(ids[0]));
+    // The next one evicts the entry of the latest deletion.
+    let next = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
+    assert_eq!(listed(&pad), [ids[1], next[0]]);
+    Ok(())
+}
+
+#[test]
 fn deleting_and_clearing_change_neither_the_line_nor_the_versions() -> Checked {
     let mut jobs = Jobs::new()?;
     let mut pad = Scratchpad::new();

@@ -384,6 +384,7 @@ impl Back {
     /// the queue goes on without it.
     pub(crate) fn withdraw(&mut self, group: GroupId) {
         self.queue.retain(|wanted| wanted.group != group);
+        self.held &= !self.queue.is_empty();
         if self
             .running
             .as_ref()

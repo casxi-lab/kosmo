@@ -662,8 +662,9 @@ The rules, in which G3 is the third group:
 5. **A back-computation leaves the group's versions alone, and only a value
    replaces a value.** G4 has 6 digits and is asked for 12: a value replaces
    the whole column; no convergence, an error or a cancellation keeps the 6
-   digits and states the reason. The result slot [follows the
-   entry](#effects-and-the-result-slot) while it holds the result of G4.
+   digits and states the reason, unless another one was queued for the column
+   since. The result slot [follows the entry](#effects-and-the-result-slot)
+   while it holds the result of G4.
 6. **At most one back-computation has not ended; the others queue.** The next
    one is submitted when the one before has ended. Those started automatically
    go from the newest entry to the oldest, also when they join the queue later;
@@ -1472,7 +1473,8 @@ pub trait MathMetrics {
   brackets is one operand with all that is in it, and so is a function with its
   brackets; a left bracket without a partner holds nothing together. The parts
   of an assembled sign are glyphs too. Such a tree is drawn as one line of the
-  linear text, cut at the width.
+  linear text, cut at the width, by the read-only formula control. The result
+  view draws the text of that part of the result instead, broken into lines.
 
 ### Cursors, selections and points
 

@@ -19,7 +19,7 @@ use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Location, TextP
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_platform::accesskit::{NodeId, Role};
 use kosmo_render::{Color, Command, FontId};
-use kosmo_text::{FontSet, MATH, SANS};
+use kosmo_text::{FontGlyph, FontSet, MATH, SANS};
 use kosmo_types::Fx;
 use kosmo_ui::{Catalog, ColorToken, FontSize, Locale, Output, Shown, TOKENS, Tagged};
 use support::results::{
@@ -329,6 +329,157 @@ fn a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text() -> Checke
     Ok(())
 }
 
+/// Where a view with one formula draws it, in 1/64 pixel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Placed {
+    /// The width of the view.
+    width: i32,
+    /// The baseline of each line of the head, and where its last glyph starts.
+    head: Vec<(i32, i32)>,
+    /// The baseline of the formula.
+    baseline: i32,
+    /// The left end of the ink of the formula.
+    start: i32,
+    /// The right end of its ink.
+    end: i32,
+}
+
+impl Placed {
+    /// How the view shows the value `text` on a surface that is `width` pixels
+    /// wide, or in a row, which gives it as much width as it takes. `None` when
+    /// it has no formula.
+    fn of(text: &str, width: Option<u32>, fonts: &mut FontSet) -> Checked<Option<Placed>> {
+        let shows = width.map_or(Shows::ResultInRow, |_| Shows::Result);
+        let app = Calc::with_result(value(text), Versions::default(), shows)?;
+        let (ran, output) = Ran::first_on(app, width.unwrap_or(WIDTH), HEIGHT, fonts)?;
+        let mut placed = Placed {
+            width: ran.math()?.0.size.width().units(),
+            head: Vec::new(),
+            baseline: 0,
+            start: i32::MAX,
+            end: i32::MIN,
+        };
+        for command in commands(&output)? {
+            let Command::Glyphs {
+                font, size, glyphs, ..
+            } = command
+            else {
+                continue;
+            };
+            for glyph in glyphs {
+                let (x, y) = (glyph.origin.x.units(), glyph.origin.y.units());
+                if *font == SANS {
+                    match placed.head.last_mut() {
+                        Some((baseline, last)) if *baseline == y => *last = x,
+                        _ => placed.head.push((y, x)),
+                    }
+                    continue;
+                }
+                let drawn = FontGlyph {
+                    font: *font,
+                    id: glyph.id,
+                    missing: false,
+                };
+                let ink = fonts.math().ink(drawn, *size);
+                let left = x + ink.origin().x.units();
+                placed.baseline = y;
+                placed.start = placed.start.min(left);
+                placed.end = placed.end.max(left + ink.size().width().units());
+            }
+        }
+        Ok((placed.start < placed.end).then_some(placed))
+    }
+
+    /// The left edge of the place of the formula, the whole pixel in which its
+    /// ink starts.
+    fn left(&self) -> i32 {
+        self.start - self.start.rem_euclid(64)
+    }
+
+    /// Whether the formula is below the head, at the left edge, with all of its
+    /// ink in the view and a whole number of pixels below the first baseline.
+    fn is_below_its_head(&self) -> bool {
+        let lines = self.head.first().zip(self.head.last());
+        self.left() == 0
+            && self.end <= self.width
+            && lines.is_some_and(|(first, last)| {
+                self.baseline > last.0 && (self.baseline - first.0) % 64 == 0
+            })
+    }
+}
+
+/// How many pixels wide a surface has to be to hold `length` in 1/64 pixel.
+fn pixels(length: i32) -> Checked<u32> {
+    u32::try_from((length + 63) / 64).map_err(support::failed)
+}
+
+#[test]
+fn one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn() -> Checked {
+    let mut fonts = font_set()?;
+    // The ink of the first letter reaches beyond the left end of the formula,
+    // and that of the last one ends close to the right end. The formula alone
+    // is wider than the head.
+    let text = format!("j+{}+f", "1".repeat(24));
+    let mut at_width = |width| Placed::of(&text, width, &mut fonts);
+    let free = at_width(None)?.ok_or("no formula in a row")?;
+    assert!(
+        free.end <= free.width && free.width - free.end < 64,
+        "{free:?}"
+    );
+    let (beside, alone) = (pixels(free.width)?, pixels(free.width - free.left())?);
+
+    let shown = at_width(Some(beside))?.ok_or("no formula beside the head")?;
+    assert_eq!((shown.start, &shown.head), (free.start, &free.head));
+    assert_eq!(shown.head[0].0, shown.baseline);
+    for width in [beside - 1, alone] {
+        let shown = at_width(Some(width))?.ok_or("no formula below the head")?;
+        assert!(shown.is_below_its_head(), "{width}: {shown:?}");
+        assert_eq!(shown.head.len(), 1, "{width}");
+    }
+    assert_eq!(at_width(Some(alone - 1))?, None);
+    Ok(())
+}
+
+#[test]
+fn a_formula_stands_below_a_head_of_two_lines() -> Checked {
+    let mut fonts = font_set()?;
+    let mut at_width = |width| Placed::of("x", width, &mut fonts);
+    let free = at_width(None)?.ok_or("no formula in a row")?;
+    // One pixel less than the head takes, so it is broken into two lines.
+    let em = TOKENS.font_size(FontSize::Body).units();
+    let width = pixels(free.left() - em / 4)? - 1;
+    let shown = at_width(Some(width))?.ok_or("no formula")?;
+    let [(_, space), _] = shown.head.as_slice() else {
+        return Err(format!("not two lines: {shown:?}"));
+    };
+    // The first line ends with a space. With a quarter of an em for it, the
+    // same room before the formula and a pixel for the rounding, the formula
+    // would fit beside that line.
+    let formula = free.width - free.left();
+    assert!(pixels(space + em / 2 + 64 + formula)? <= width, "{shown:?}");
+    assert!(shown.is_below_its_head(), "{shown:?}");
+    Ok(())
+}
+
+#[test]
+fn a_part_without_room_is_text_and_the_other_stays_a_formula() -> Checked {
+    let mut fonts = font_set()?;
+    let mut item = conditioned();
+    if let Content::Answer(answer) = &mut item.content {
+        answer.text = "1".repeat(500);
+        answer.assumptions = None;
+    }
+    let app = Calc::with_result(item, Versions::default(), Shows::Result)?;
+    let (_, output) = Ran::first_on(app, 464, HEIGHT, &mut fonts)?;
+    let drawn = commands(&output)?;
+    let lengths = |font| runs_in(drawn, font).into_iter().map(|(count, ..)| count);
+    let value = "function-value (source 0, settings 0): ".len() + 500;
+    let head = "condition (source 0, settings 0):".len();
+    assert_eq!(lengths(SANS).collect::<Vec<_>>(), [value, head]);
+    assert_eq!(lengths(MATH).sum::<usize>(), "x≠0".chars().count());
+    Ok(())
+}
+
 /// What a frame draws besides its clips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Drawn {
@@ -389,6 +540,25 @@ fn a_value_with_more_nodes_than_the_bound_is_text() -> Checked {
     assert!(!text.formulas);
     // The text is cut at its own bound.
     assert!(text.items <= 4_146, "{text:?}");
+
+    // The nodes of a value and of its condition count together.
+    let mut formulas = |count: usize| -> Checked<bool> {
+        let mut item = conditioned();
+        if let Content::Answer(answer) = &mut item.content {
+            answer.text = ones(count);
+            answer.condition = Some(ones(count) + " != 0");
+            answer.assumptions = None;
+        }
+        let parts = item.parts().map_err(support::failed)?;
+        let each = parts.iter().map(|part| part.tree().root().count());
+        assert!(each.clone().all(|nodes| nodes <= MAX_MATH_NODES));
+        let within = each.sum::<usize>() <= MAX_MATH_NODES;
+        let (_, output) = first(item, Versions::default(), Shows::ResultInRow, &mut fonts)?;
+        assert_eq!(!runs_in(commands(&output)?, MATH).is_empty(), within);
+        Ok(within)
+    };
+    assert!(formulas(1_000)?);
+    assert!(!formulas(1_100)?);
     Ok(())
 }
 

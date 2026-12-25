@@ -9,10 +9,12 @@ selection covers. It knows no fonts and draws nothing.
 
 This page says what the library does and how to use it. The rules by which it
 places things, with the reasons, are in the
-[architecture](../../architecture.md#math-typesetting). The [read-only formula
-control](../framework/controls.md#the-read-only-formula-control) sets formulas
-with it in the bundled font Fira Math. No program uses that control yet: the
-calculator still shows formulas as lines of text.
+[architecture](../../architecture.md#math-typesetting). Two controls set
+formulas with it in the bundled font Fira Math: the [result
+view](../framework/controls.md#the-result-view), which shows the results of the
+calculator, and the [read-only formula
+control](../framework/controls.md#the-read-only-formula-control), which no
+program uses yet.
 
 ## What it sets
 

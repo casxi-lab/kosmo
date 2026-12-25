@@ -365,9 +365,9 @@ it on the same baseline:
 - A line is text as well when its part has no structure in two dimensions: a
   value of a [kind that is not read
   back](../math/formula-conversion.md#what-a-result-shows), such as the
-  relation that solves an inequality; one assumption; and a part that is longer
-  than `MAX_DISPLAY_BYTES`. So is a part that nests deeper than the 64 levels
-  of the engine.
+  relation that solves an inequality; one assumption; a part that does not read
+  back as a complete line; and a part that is longer than `MAX_DISPLAY_BYTES`.
+  So is a part that nests deeper than the 64 levels of the engine.
 - The view as a whole is text when all its formulas together have more than
   `MAX_MATH_NODES` nodes, or when it would draw more than `MAX_MATH_COMMANDS`
   commands or `MAX_MATH_ITEMS` items, its heads and lines of text included.
@@ -856,13 +856,18 @@ clock.
     `tests/accessibility.rs`:
     `a_read_only_formula_is_named_by_the_formula_written_in_one_line`.
 
-26. The formula of a value stands behind its head, below it when there is no
-    room beside it, and is text when it is wider than the view. A value of
-    4,096 nodes, one that draws 4,096 commands, one that draws 16,384 items and
-    one of 64 levels are set in two dimensions, and one more of each is text. A
-    value that comes after another is drawn as it is alone. Tests:
-    `kosmo-math-controls` `tests/result_view.rs`:
+26. The formula of a value stands behind its head, below it when one pixel of
+    the room beside it is missing or the head has two lines, and is text when it
+    is one pixel wider than the view; all of its ink is in the view. The other
+    parts of the same result stay formulas then. A value of 4,096 nodes, one that
+    draws 4,096 commands, one that draws 16,384 items and one of 64 levels are
+    set in two dimensions, and one more of each is text; the nodes of a value and
+    of its condition count together. A value that comes after another is drawn as
+    it is alone. Tests: `kosmo-math-controls` `tests/result_view.rs`:
     `a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text`,
+    `one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn`,
+    `a_formula_stands_below_a_head_of_two_lines`,
+    `a_part_without_room_is_text_and_the_other_stays_a_formula`,
     `a_value_with_more_nodes_than_the_bound_is_text`,
     `a_value_that_draws_more_commands_than_the_bound_is_text`,
     `a_value_that_draws_more_items_than_the_bound_is_text`,
