@@ -15,7 +15,9 @@ use std::path::Path;
 use kosmo_math_controls::{
     MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MAX_VIEW_BYTES, ResultView, explanation_of,
 };
-use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Location, TextPlace, Unreadable};
+use kosmo_math_model::display::{
+    Answer, Content, DisplayItem, ErrorKind, Location, TextPlace, Unreadable, ValueKind,
+};
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_platform::accesskit::{NodeId, Role};
 use kosmo_render::{Color, Command, FontId};
@@ -637,6 +639,36 @@ fn a_scroll_view_between_whole_pixels_cuts_nothing_off_a_formula() -> Checked {
     // stays where it is, and dims what is in the pixels that it goes through.
     for above in (129..256).step_by(9) {
         assert!(whole.contains(&drawn(above)?), "{above}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scroll_view_as_wide_as_the_result_dims_nothing_at_its_right_edge() -> Checked {
+    // Both end with ink that reaches into the pixel in which their width ends.
+    // The first is a formula, the second is text.
+    let mut fonts = font_set()?;
+    for (kind, text) in [
+        (ValueKind::FunctionValue, "log(x)"),
+        (ValueKind::Factorization, "(x-1)*(x+1)"),
+    ] {
+        let mut drawn = |shows| -> Checked<Vec<u8>> {
+            let content = Content::Answer(Answer {
+                kind,
+                text: text.to_string(),
+                condition: None,
+                assumptions: None,
+            });
+            let item = DisplayItem {
+                versions: Versions::default(),
+                content,
+            };
+            let (_, output) = first(item, Versions::default(), shows, &mut fonts)?;
+            golden::draw(&output, WIDTH, HEIGHT, TOKENS, &mut fonts)
+        };
+        // As the root of the window the view has room to the right.
+        let with_room = drawn(Shows::Result)?;
+        assert!(drawn(Shows::ResultBelow(Fx::ZERO))? == with_room, "{text}");
     }
     Ok(())
 }
