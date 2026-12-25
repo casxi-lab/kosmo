@@ -227,8 +227,8 @@ The first line has the value, the state or the error. A condition under
 which a value holds has a line of its own, and so have the assumptions that
 the value was computed under. The line-mode terminal writes all of them, also
 in its history. The calculator has them among the lines of the result and of
-its entry in the history, which a small window can [cut
-off](../desktop/calculator.md#limits). A copy of a value takes its condition
+its entry in the history, which [scroll](../desktop/calculator.md#scrolling)
+where a small window has no room for them. A copy of a value takes its condition
 and its assumptions along.
 
 A line that is not written as one of the five kinds, for example with a field
