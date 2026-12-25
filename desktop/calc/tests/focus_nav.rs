@@ -3,6 +3,11 @@
 //! binding table. The scrolling of the history, and that of the result by its
 //! own keys at each font size.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "integration test helpers construct known valid calculator states"
+)]
+
 use kosmo_calc::{
     BINDINGS, CalcAuxSurfaces, Calculator, Jobs, SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN,
     SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SWITCH_OPERATION, headless_backend, main_surface,
