@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 58
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 62
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -64,6 +64,10 @@ shows](../math/formula-conversion.md#what-a-result-shows) describes:
 | `CmdScrollDown` | `cmd.scroll_down` | — | `Scroll Down` | `Nach unten scrollen` |
 | `CmdPageUp` | `cmd.page_up` | — | `Page Up` | `Seite nach oben` |
 | `CmdPageDown` | `cmd.page_down` | — | `Page Down` | `Seite nach unten` |
+| `CmdScrollResultUp` | `cmd.scroll_result_up` | — | `Scroll Result Up` | `Ergebnis nach oben scrollen` |
+| `CmdScrollResultDown` | `cmd.scroll_result_down` | — | `Scroll Result Down` | `Ergebnis nach unten scrollen` |
+| `CmdScrollResultPageUp` | `cmd.scroll_result_page_up` | — | `Scroll Result Page Up` | `Ergebnis eine Seite nach oben` |
+| `CmdScrollResultPageDown` | `cmd.scroll_result_page_down` | — | `Scroll Result Page Down` | `Ergebnis eine Seite nach unten` |
 | `CmdReuseInput` | `cmd.reuse_input` | — | `Reuse Input` | `Eingabe übernehmen` |
 | `CmdReuseResult` | `cmd.reuse_result` | — | `Reuse Result` | `Ergebnis übernehmen` |
 | `DialogOk` | `dialog.ok` | — | `OK` | `OK` |
@@ -130,7 +134,7 @@ shows](../math/formula-conversion.md#what-a-result-shows) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-58 pseudo-localized messages inside a `640 × 360` viewport across all four font
+62 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -177,7 +181,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 58 messages (including cardinal plural counts `0`,
+   other, and format all 62 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -191,9 +195,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 58 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 62 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 58 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 62 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

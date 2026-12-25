@@ -1,6 +1,8 @@
 //! The flex container: fixed and proportionally weighted children along an axis.
 
-use kosmo_ui::{Align, App, Axis, Control, DrawContext, Flex as FlexNode, Kind, Node, Space};
+use kosmo_ui::{
+    Align, App, Axis, Control, DrawContext, Flex as FlexNode, HeightSpec, Kind, Node, Space,
+};
 
 use crate::State;
 
@@ -10,7 +12,9 @@ use crate::State;
 ///
 /// Inside a vertical flex container, giving a child [`ScrollView`](crate::ScrollView)
 /// a positive weight passes it a bounded viewport height so its content
-/// scrolls independently of fixed siblings.
+/// scrolls independently of fixed siblings. A scroll view that is a fixed
+/// child with a [limit](Flex::limit) is as long as its content and scrolls
+/// only when that is too long.
 ///
 /// Its accessibility node is the default `Role::GenericContainer` without
 /// a name.
@@ -27,6 +31,7 @@ use crate::State;
 pub struct Flex {
     axis: Axis,
     weights: Vec<u16>,
+    limit: Option<(usize, HeightSpec)>,
     spacing: Option<Space>,
     padding: Option<Space>,
     align: Align,
@@ -38,6 +43,7 @@ impl Flex {
         Flex {
             axis,
             weights: Vec::new(),
+            limit: None,
             spacing: None,
             padding: None,
             align: Align::Start,
@@ -59,6 +65,16 @@ impl Flex {
     pub fn weights(self, weights: impl Into<Vec<u16>>) -> Flex {
         Flex {
             weights: weights.into(),
+            ..self
+        }
+    }
+
+    /// Limits the length of the fixed child `child`, so that the weighted
+    /// children keep the length `rest`, as
+    /// [`kosmo_ui::Flex::limit`](FlexNode::limit) describes.
+    pub fn limit(self, child: usize, rest: HeightSpec) -> Flex {
+        Flex {
+            limit: Some((child, rest)),
             ..self
         }
     }
@@ -106,6 +122,9 @@ impl<A: App> Control<A> for Flex {
         let mut node = FlexNode::new(self.axis)
             .weights(&self.weights)
             .align(self.align);
+        if let Some((child, rest)) = self.limit {
+            node = node.limit(child, rest);
+        }
         if let Some(spacing) = self.spacing {
             node = node.spacing(spacing);
         }

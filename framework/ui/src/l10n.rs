@@ -115,6 +115,14 @@ pub enum MessageId {
     CmdPageUp,
     /// Scroll one page down command label (`cmd.page_down`).
     CmdPageDown,
+    /// Scroll the result up command label (`cmd.scroll_result_up`).
+    CmdScrollResultUp,
+    /// Scroll the result down command label (`cmd.scroll_result_down`).
+    CmdScrollResultDown,
+    /// Scroll the result one page up command label (`cmd.scroll_result_page_up`).
+    CmdScrollResultPageUp,
+    /// Scroll the result one page down command label (`cmd.scroll_result_page_down`).
+    CmdScrollResultPageDown,
     /// Reuse history entry input command label (`cmd.reuse_input`).
     CmdReuseInput,
     /// Reuse history entry result command label (`cmd.reuse_result`).
@@ -178,7 +186,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 58] = [
+    pub const ALL: [MessageId; 62] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -209,6 +217,10 @@ impl MessageId {
         MessageId::CmdScrollDown,
         MessageId::CmdPageUp,
         MessageId::CmdPageDown,
+        MessageId::CmdScrollResultUp,
+        MessageId::CmdScrollResultDown,
+        MessageId::CmdScrollResultPageUp,
+        MessageId::CmdScrollResultPageDown,
         MessageId::CmdReuseInput,
         MessageId::CmdReuseResult,
         MessageId::DialogOk,
@@ -272,6 +284,10 @@ impl MessageId {
             MessageId::CmdScrollDown => "cmd.scroll_down",
             MessageId::CmdPageUp => "cmd.page_up",
             MessageId::CmdPageDown => "cmd.page_down",
+            MessageId::CmdScrollResultUp => "cmd.scroll_result_up",
+            MessageId::CmdScrollResultDown => "cmd.scroll_result_down",
+            MessageId::CmdScrollResultPageUp => "cmd.scroll_result_page_up",
+            MessageId::CmdScrollResultPageDown => "cmd.scroll_result_page_down",
             MessageId::CmdReuseInput => "cmd.reuse_input",
             MessageId::CmdReuseResult => "cmd.reuse_result",
             MessageId::DialogOk => "dialog.ok",
@@ -997,7 +1013,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 55] = [
+        let simple_expected: [(MessageId, &str, &str); 59] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1063,6 +1079,26 @@ mod tests {
             ),
             (MessageId::CmdPageUp, "Page Up", "Seite nach oben"),
             (MessageId::CmdPageDown, "Page Down", "Seite nach unten"),
+            (
+                MessageId::CmdScrollResultUp,
+                "Scroll Result Up",
+                "Ergebnis nach oben scrollen",
+            ),
+            (
+                MessageId::CmdScrollResultDown,
+                "Scroll Result Down",
+                "Ergebnis nach unten scrollen",
+            ),
+            (
+                MessageId::CmdScrollResultPageUp,
+                "Scroll Result Page Up",
+                "Ergebnis eine Seite nach oben",
+            ),
+            (
+                MessageId::CmdScrollResultPageDown,
+                "Scroll Result Page Down",
+                "Ergebnis eine Seite nach unten",
+            ),
             (
                 MessageId::CmdReuseInput,
                 "Reuse Input",

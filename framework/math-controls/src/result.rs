@@ -277,8 +277,11 @@ impl Measure for Value {
 
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Laid> {
         let lines = lines_of(&self.item, self.freshness);
-        self.typeset(&lines, size, cx)
-            .unwrap_or_else(|| text_alone(&lines.join("\n"), size, cx))
+        let laid = self.typeset(&lines, size, cx);
+        let mut laid = laid.unwrap_or_else(|| text_alone(&lines.join("\n"), size, cx));
+        let width = whole_width(laid.size.width(), cx.max_width());
+        laid.size = Size::new(width, laid.size.height()).unwrap_or(laid.size);
+        laid
     }
 }
 
@@ -495,6 +498,14 @@ impl Rows {
     }
 }
 
+/// The width of a leaf that takes `width`: up to the next whole pixel, as far as
+/// `room` goes. A scroll view is as wide as the leaf in it and clips there, and
+/// an edge inside a pixel would dim what the leaf draws in this pixel.
+fn whole_width(width: Fx, room: Fx) -> Fx {
+    let whole = Fx::from_units(to_pixel(width.units()));
+    whole.min(room).max(width)
+}
+
 /// `length` in 1/64 pixel, up to the next whole pixel.
 fn to_pixel(length: i32) -> i32 {
     let pixel = Fx::UNITS_PER_PIXEL;
@@ -561,6 +572,19 @@ impl<A: App> Control<A> for ResultView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_width_goes_up_to_a_whole_pixel_within_the_room() {
+        let whole = |width, room| {
+            let [width, room] = [width, room].map(Fx::from_units);
+            whole_width(width, room).units()
+        };
+        assert_eq!([whole(65, 640), whole(127, 640), whole(128, 640)], [128; 3]);
+        // The room can end inside a pixel, and what does not fit stays as wide
+        // as it is, so that its overflow shows.
+        assert_eq!([whole(100, 110), whole(110, 110)], [110; 2]);
+        assert_eq!(whole(120, 110), 120);
+    }
 
     #[test]
     fn characters_outside_printable_ascii_are_escaped() {

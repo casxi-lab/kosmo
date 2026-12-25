@@ -17,7 +17,9 @@ mod support;
 
 use std::path::Path;
 
-use kosmo_calc::{HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, WINDOW_NAME};
+use kosmo_calc::{
+    HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, RESULT_SCROLL_NAME, WINDOW_NAME,
+};
 use kosmo_sdk::kosmo_platform::PlatformTestHooks;
 use kosmo_sdk::kosmo_platform::accesskit::Role;
 use kosmo_sdk::kosmo_testkit::probes;
@@ -79,7 +81,13 @@ fn calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid() {
     let tree = backend.a11y_tree(MAIN).unwrap().unwrap();
     find(tree, Role::Window, WINDOW_NAME).unwrap();
     find(tree, Role::TextInput, INPUT_NAME).unwrap();
-    find(tree, Role::Status, RESULT_NAME).unwrap();
+    let result_id = find(tree, Role::Status, RESULT_NAME).unwrap();
+    let result_scroll_id = find(tree, Role::ScrollView, RESULT_SCROLL_NAME).unwrap();
+    assert_eq!(
+        tree.node(result_scroll_id).unwrap().children(),
+        [result_id],
+        "the result must live inside its own scroll viewport"
+    );
     let scroll_id = find(tree, Role::ScrollView, HISTORY_SCROLL_NAME).unwrap();
     let grid_id = find(tree, Role::Grid, HISTORY_NAME).unwrap();
     assert!(

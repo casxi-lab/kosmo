@@ -63,7 +63,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `CommandPalette` | `CommandPalette::new(title)`; `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList` | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `FocusRingWidth`; `TextSecondary`, `Surface`, `FocusRing` | `Role::Dialog`, modal, named by its title |
 | `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `M` for the padding and `S` for the spacing unless set; `Body`; `CornerRadius`; an application dialog also `BorderWidth`; `Text`, `Surface`, `Border`; a system dialog `FocusRingWidth`; `AccentText`, `Background`, `Accent`, `FocusRing` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 | `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | The font size given to `lines`, or the size given to `token` | `Role::GenericContainer`, without a name |
-| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
+| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `limit`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children, one fixed child limited if asked | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
 | `Grid` | `Grid::columns(n)` or `Grid::weighted(&[...])`; `with_name`, `col_gap`, `row_gap`, `padding` | `grid` | A weighted `Grid` of its children | None unless set: a space each for `col_gap`, `row_gap` and `padding` | `Role::Grid`, optionally named |
 | `GroupBox` | `GroupBox::new(title)`; `padding`, `spacing` | `group-box` | A titled, bordered painted `Frame` over its children | `M` for the padding and `S` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Group`, named by its title |
 | `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them | `label` | A text leaf | `Body` and `Text` unless set | `Role::Label`, named by its text |
@@ -77,7 +77,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` and `steps` | `scroll` | A scroll container over its first child | None | `Role::ScrollView`, named by its name |
 | `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `SeparatorThickness`; `Border` | `Role::Splitter` without a name, with `Orientation` |
 | `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
-| `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Background`, `FocusRing` | `Role::Menu`, named by its name |
+| `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside or below a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Background`, `FocusRing` | `Role::Menu`, named by its name |
 | `TextInput` | `TextInput::new(name, text)`; `caret`, `selection`, `placeholder`, `focused`, `font` | `text-input` | A padded painted `Frame` of one line that fills the width | `S`; `Body`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Text`, `TextSecondary`, `Accent`, `AccentText`, `Background`, `Border`, `FocusRing` | `Role::TextInput`, named by its name, with its text as the value, its selection, and a `Role::TextRun` child to which the selection refers |
 
 - These basic controls handle commands, through `Control::handle`: `Button`
@@ -151,14 +151,20 @@ own constraint.
   vertical scroll view under a `Stack::column()`, or a horizontal one under a
   `Stack::row()`, is as long as its content and keeps the offset 0. A vertical
   scroll view scrolls independently whenever its parent bounds its height: at
-  the root of a surface, as a weighted child of a vertical `Flex`, as the
-  child of a `FixedBox`, or under a `Stack::row()`.
+  the root of a surface, as a weighted child of a vertical `Flex`, as its
+  fixed child with a `limit`, as the child of a `FixedBox`, or under a
+  `Stack::row()`. With `Flex::limit` it is as long as its content while there
+  is room for it, and the weighted children keep the length given to the limit.
 - A request whose absolute value exceeds `MAX_LAYOUT_INPUT` makes the
   layout of the whole surface fail with `LayoutError::InputOutOfRange`.
 - `ScrollView::handle` consumes `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`,
   and `SCROLL_PAGE_DOWN`, stepping from the clamped offset written back by
   `Control::scrolled` so requests beyond the range do not accumulate. A page
   step is the length of the viewport.
+- An application that scrolls a view from elsewhere gives it `steps`, each
+  with a number, and the view takes the steps whose number it has not had yet.
+  `ScrollStep::Start` takes it back to the offset 0, as when its content is
+  another one.
 
 ### Menus, submenus, and modal dialogs
 
@@ -217,14 +223,15 @@ own constraint.
 ## Math controls
 
 The tokens are named as in the table of the [basic controls](#basic-controls).
-The linear text is the value of the accessibility node: the content of the
-control as text, on one line but for a result with a condition, assumptions or
-an explanation.
+The linear text is the value of the accessibility node, or its name where it has
+no value: the content of the control as text, on one line but for a result with a
+condition, assumptions or an explanation.
 
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
 | [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
 | [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Status` | The name given to `ResultView::new` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
+| [`MathView`](#the-read-only-formula-control) | `Body`; `BorderWidth`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
 
 ## The formula editing control
 
@@ -333,7 +340,7 @@ condition and the assumptions of a value that has them:
   it, so the condition of a long value is always among the lines. The bound
   applies to the result's own texts before escaping, and `L` is their length.
   It bounds bytes and not height: a view that is taller than its room is cut
-  off at the bottom, where the condition is.
+  off at the bottom, where the condition is, unless a scroll view holds it.
   The display model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text,
   which `DisplayItem::lines` shows, as the [line-mode
   terminal](../desktop/line-mode-terminal.md#output) does; the view shows
@@ -368,6 +375,9 @@ it on the same baseline:
 - There is an eighth of an em above and below each formula, so a fraction does
   not touch the next line. The baselines of the lines are whole pixels apart,
   and so all of them are on whole pixels.
+- The width of a value goes up to the next whole pixel, as far as there is room,
+  also when all of it is text, so a scroll view that is as wide and starts on a
+  whole pixel dims nothing at its right edge.
 
 | Display value | Drawing at `FontSize::Body` | Color token |
 | --- | --- | --- |
@@ -496,8 +506,8 @@ describes the files and the commands that write and verify them.
 - A vertical scroll view directly inside an unbounded `Stack::column()` (or
   a horizontal one directly inside an unbounded `Stack::row()`) stays at
   offset 0 because `Stack` does not bound its children's main-axis length;
-  place it inside a weighted `Flex` slot, a `FixedBox`, or the surface root
-  when it needs a bounded viewport.
+  place it inside a weighted `Flex` slot, a `Flex` slot with a `limit`, a
+  `FixedBox`, or the surface root when it needs a bounded viewport.
 - Every control of an application shares `kosmo_controls::State`, so a
   control with presentation state of its own adds it to that type.
 - There is no multi-line text field yet, a list item holds only text, and
@@ -781,7 +791,8 @@ clock.
     visual and AccessKit `Role::Dialog` vs `Role::AlertDialog` differentiation)
     and `ScrollView` keyboard scroll commands (`SCROLL_UP`/`SCROLL_DOWN`/
     `SCROLL_PAGE_UP`/`SCROLL_PAGE_DOWN` with non-accumulating clamped offsets
-    and viewport-derived page steps) pass deterministically. Tests:
+    and viewport-derived page steps, and the numbered steps of an application,
+    each taken once) pass deterministically. Tests:
     `kosmo-controls` `tests/menus_dialogs.rs` and `tests/round.rs`.
 23. `TextInput`, `TextEdit`, `TextInputMetrics`, `CommandPalette`,
     `PaletteList`, and `PaletteOption` paint strictly through design tokens
@@ -856,7 +867,13 @@ clock.
     draws 4,096 commands, one that draws 16,384 items and one of 64 levels are
     set in two dimensions, and one more of each is text; the nodes of a value and
     of its condition count together. A value that comes after another is drawn as
-    it is alone. Tests: `kosmo-math-controls` `tests/result_view.rs`:
+    it is alone. A scroll view that is as large as such a value takes nothing
+    off it, at its upper edge and, where it starts on a whole pixel, at its
+    right one. Tests: `kosmo-math-controls`
+    `result::tests::a_width_goes_up_to_a_whole_pixel_within_the_room`;
+    `tests/result_view.rs`:
+    `a_scroll_view_between_whole_pixels_cuts_nothing_off_a_formula`,
+    `a_scroll_view_as_wide_as_the_result_dims_nothing_at_its_right_edge`,
     `a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text`,
     `one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn`,
     `a_formula_stands_below_a_head_of_two_lines`,

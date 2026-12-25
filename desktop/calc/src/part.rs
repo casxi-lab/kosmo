@@ -38,6 +38,8 @@ pub enum Part {
     Result(ResultView),
     /// The indeterminate progress bar driven by `FrameClock` while a job runs.
     Progress(ProgressIndicator),
+    /// The vertical scroll viewport bounding the result view.
+    ResultScroll(ScrollView),
     /// The vertical scroll viewport bounding the history grid.
     HistoryScroll(ScrollView),
     /// The vertical scroll viewport bounding an interactive context menu popup.
@@ -50,7 +52,8 @@ pub enum Part {
     Entry(GroupId, ListItem),
     /// Context menu panel rendered on a popup surface.
     Menu(Menu),
-    /// Single-level cascading submenu panel rendered beside its parent menu.
+    /// Single-level cascading submenu panel rendered beside or below its parent
+    /// menu.
     Submenu(Submenu),
     /// Interactive row inside a menu or submenu.
     MenuRow(MenuRow),
@@ -86,6 +89,7 @@ macro_rules! each {
             Part::Input($control) => $call,
             Part::Result($control) => $call,
             Part::Progress($control) => $call,
+            Part::ResultScroll($control) => $call,
             Part::HistoryScroll($control) => $call,
             Part::MenuScroll($control) => $call,
             Part::History($control) => $call,

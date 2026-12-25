@@ -78,7 +78,7 @@ are:
 | `Node::Row(Row)` | The control's children from left to right |
 | `Node::Column(Column)` | The control's children from top to bottom |
 | `Node::Grid(Grid)` | The control's children into up to 8 weighted columns with row and column gaps |
-| `Node::Flex(Flex)` | Fixed (`weight = 0`) and proportional (`weight > 0`) children along `Axis::X` or `Axis::Y` |
+| `Node::Flex(Flex)` | Fixed (`weight = 0`) and proportional (`weight > 0`) children along `Axis::X` or `Axis::Y`; one fixed child can have a limit |
 | `Node::FixedHeight(FixedHeight)` | The control's first child bounded to a height derived from a `FontSize` line multiple or `SizeToken` |
 | `Node::Scroll(Scroll)` | The control's first child, its content, moved by the scroll offset along one axis |
 | `Node::Frame(Frame)` | A padded painted container with an optional laid-out title header above vertically stacked children |
@@ -263,8 +263,9 @@ the top of the box, and the `boxes`, a value of the type `Measure::Boxes`.
   then clipped at the whole pixels around the moved box. The box itself, which
   hit testing and the layout tree give, stays where it is. The boxes around it
   still clip where they end, so a scroll container that ends exactly at the leaf
-  can take off a part of a pixel; a leaf with two pixels of room above and below
-  what it draws loses nothing.
+  can take off a part of a pixel. A leaf loses nothing when it leaves two pixels
+  of room above and below what it draws, and when it also leaves such room at its
+  sides, or is a whole number of pixels wide with its left edge on a whole pixel.
 - A row with `RowAlign::Baseline` aligns the leaf by its baseline.
 
 **When it is measured again.** The value of the content is its identity: there
@@ -325,6 +326,13 @@ nothing out.
   main-axis room proportionally among positive-weight children. A vertical
   `Flex` passes its weighted child a bounded maximum height, enabling a nested
   vertical `Scroll` container to scroll independently below fixed headers.
+  `Flex::limit(child, rest)` limits one fixed child, so that the weighted
+  children keep the length `rest`, a `HeightSpec`, however long its content
+  is: it gets at most the room that the other fixed children, the spacing and
+  the padding leave, less `rest`, or half of this room where that is more. A
+  `Scroll` container as this child is as long as its content while that fits,
+  and scrolls it beyond that. The limit does nothing for a child with a weight
+  and in a container without weighted children.
 - **Fixed-height containers (`Node::FixedHeight`)**: resolve target height
   from `HeightSpec::Lines { size: FontSize, lines: u16 }` (multiples of
   `Tokens::line_height(size)`) or `HeightSpec::Token(SizeToken)` and pass that
@@ -786,11 +794,14 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     satisfy their constraint, track, overflow, baseline, and incremental
     `relayout` invariants (including `Pass::copy` origin reset and finite
     unbounded band sizing) across 1,000 fixed-seed random trees and all four
-    font tiers, and match their layout tree goldens. Tests:
+    font tiers, and match their layout tree goldens; and a scroll container
+    with a limit is as long as its content up to that limit, which keeps the
+    rest for the weighted children and is not below half of the room. Tests:
     `layout::tests::containers::container_property_suite_holds_across_all_font_tiers`,
     `layout::tests::containers::container_incremental_relayout_matches_whole_layout`,
     `layout::tests::single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_position`,
-    `layout::tests::band_and_frame_layout_geometry_and_incremental_relayout`;
+    `layout::tests::band_and_frame_layout_geometry_and_incremental_relayout`,
+    `layout::tests::a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_the_rest`;
     `tests/golden.rs`: `a_weighted_grid_matches_its_golden`,
     `a_vertical_flex_with_scroll_matches_its_golden`,
     `a_fixed_height_container_with_scroll_matches_its_golden`.

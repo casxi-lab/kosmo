@@ -23,7 +23,7 @@ pub mod golden;
 pub mod results;
 pub mod script;
 
-use kosmo_controls::{Stack, State};
+use kosmo_controls::{ScrollView, Stack, State};
 use kosmo_math_controls::{Edit, Formula, MathView, ResultView};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
@@ -35,8 +35,8 @@ use kosmo_types::{
     Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, Point, Size,
 };
 use kosmo_ui::{
-    App, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext, EVALUATE_SELECTION, Event,
-    Handling, Input, JobPort, Key, Kind, LayoutInput, Message, Node, Out, Output, Phase,
+    App, Axis, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext, EVALUATE_SELECTION,
+    Event, Handling, Input, JobPort, Key, Kind, LayoutInput, Message, Node, Out, Output, Phase,
     ResultSlot, Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
 };
 
@@ -83,14 +83,15 @@ pub enum Msg {
 }
 
 /// A control of the application: the formula editing control, the result
-/// view, the read-only formula control, a blank of a size, or the row or
-/// column that holds others.
+/// view, the read-only formula control, a blank of a size, a scroll view, or
+/// the row or column that holds others.
 #[derive(Clone, Debug)]
 pub enum Part {
     Formula(Formula<Msg>),
     Result(ResultView),
     Math(MathView),
     Blank(Blank),
+    Scroll(ScrollView),
     Stack(Stack),
 }
 
@@ -121,6 +122,7 @@ macro_rules! each {
             Part::Result($control) => $call,
             Part::Math($control) => $call,
             Part::Blank($control) => $call,
+            Part::Scroll($control) => $call,
             Part::Stack($control) => $call,
         }
     };
@@ -187,6 +189,8 @@ pub enum Shows {
     /// The result view alone in a row, which gives it as much width as it
     /// takes.
     ResultInRow,
+    /// The result view in a scroll view that begins this far below the top.
+    ResultBelow(Fx),
     /// A column of the focused formula editing control and the result view
     /// below it.
     Both,
@@ -322,6 +326,14 @@ impl App for Calc {
             Shows::ResultInRow => View::new(Key::new(0), Part::Stack(Stack::row()))
                 .child(result())
                 .region(),
+            Shows::ResultBelow(above) => {
+                let above = Size::new(Fx::ZERO, above).unwrap_or(Size::ZERO);
+                let scroll = ScrollView::new(Axis::Y, "Result scroll");
+                View::new(Key::new(0), Part::Stack(Stack::column()))
+                    .child(View::new(Key::new(0), Part::Blank(Blank(above))))
+                    .child(View::new(Key::new(1), Part::Scroll(scroll)).child(result()))
+                    .region()
+            }
             Shows::Both => View::new(Key::new(0), Part::Stack(Stack::column()))
                 .child(formula())
                 .child(result())
@@ -494,16 +506,18 @@ impl Ran {
     }
 
     /// The result view: the root of the tree, or the last child of the
-    /// root when the view shows both controls or a row.
+    /// root when the view shows both controls or a row, or in the scroll view
+    /// that is this child.
     pub fn result(&self) -> Checked<WidgetId> {
         let tree = self.runtime.tree();
         let root = tree.root().ok_or("the tree has no root")?;
+        let last = |parent| {
+            let child = tree.children(parent).last().copied();
+            child.ok_or_else(|| "it has no child".to_string())
+        };
         match self.app.shows {
-            Shows::Both | Shows::ResultInRow => tree
-                .children(root)
-                .last()
-                .copied()
-                .ok_or_else(|| "the root has no child".to_string()),
+            Shows::Both | Shows::ResultInRow => last(root),
+            Shows::ResultBelow(_) => last(last(root)?),
             Shows::Formula | Shows::Result => Ok(root),
             Shows::FocusedChild | Shows::Math => Err("the view shows no result view".to_string()),
         }

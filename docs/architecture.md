@@ -2460,7 +2460,8 @@ against the new version instead of being shown as current and at once as stale.
   grids divide bounded width into up to 8 proportional tracks using exact
   integer fixed-point arithmetic with deterministic remainder distribution;
   flex containers measure zero-weight children first and distribute remaining
-  bounded main-axis space by positive integer weights; fixed-height containers
+  bounded main-axis space by positive integer weights, and one zero-weight child
+  can have a limit that keeps some of this space for them; fixed-height containers
   take a height from a font-size line multiple or component size token. Both
   flex and fixed-height containers pass a bounded height to a vertical scroll
   container child so it scrolls independently. A text leaf or titled frame

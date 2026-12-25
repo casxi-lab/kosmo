@@ -25,7 +25,7 @@ use kosmo_sdk::kosmo_ui::{
     self, App, Appearance, Axis, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog,
     ClipboardOfferState, ColorToken, Command, CommandId, CommandPaletteModel, CommandState,
     ContrastMode, CopyError, DIALOG_ACTIVATE, DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen,
-    FontSize, Key, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT,
+    FontSize, HeightSpec, Key, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT,
     MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MenuExecError, MenuItem,
     MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU,
     OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome, PasteError, REDO, ResultSlot,
@@ -39,11 +39,13 @@ use crate::part::Part;
 use crate::port::{JobReport, Jobs};
 use crate::{
     BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, OP_DIFF, OP_EVAL,
-    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PROGRESS_NAME, RESULT_NAME, REUSE_INPUT,
-    REUSE_RESULT, SWITCH_OPERATION,
+    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PROGRESS_NAME, RESULT_NAME,
+    RESULT_SCROLL_NAME, REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN,
+    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SWITCH_OPERATION,
 };
 
-/// Maximum queued relative scroll steps forwarded to the history [`ScrollView`].
+/// Maximum queued relative scroll steps forwarded to the [`ScrollView`] of the
+/// history or of the result.
 const MAX_PENDING_SCROLL_STEPS: usize = 32;
 
 /// The number of jobs of every submission, for all of which there has to be a
@@ -192,6 +194,8 @@ pub enum Action {
     ScrollHistoryPageUp,
     /// Scroll the history viewport downward by one page step.
     ScrollHistoryPageDown,
+    /// Scroll the result by one step.
+    ScrollResult(ScrollStep),
     /// Open the calculator's context menu on a popup surface.
     OpenContextMenu,
     /// Move context menu selection upward.
@@ -393,42 +397,66 @@ impl<S: PartialEq> Reveal<S> {
     }
 }
 
+/// What the offset of the context menu follows: the highlighted root row,
+/// whether an open submenu takes a part of the popup, the size of the popup,
+/// and the appearance.
+type MenuPlace = (Option<usize>, bool, (u32, u32), Appearance);
+
+/// What the offset of the open submenu follows: which one it is, its
+/// highlighted row, the size of the popup, and the appearance.
+type SubmenuPlace = (Option<usize>, Option<usize>, (u32, u32), Appearance);
+
 /// Active interactive context menu bound to a popup surface.
 #[derive(Clone, Debug)]
 pub struct ActiveMenu {
     surface: SurfaceId,
     open: OpenMenu,
     profile: KeyMapProfile,
-    viewport_height: u32,
-    reveal: Reveal<(Option<usize>, bool, u32, Appearance)>,
-    submenu_reveal: Reveal<(Option<usize>, Option<usize>, u32, Appearance)>,
+    /// The width and the height of the popup in pixels.
+    viewport: (u32, u32),
+    reveal: Reveal<MenuPlace>,
+    submenu_reveal: Reveal<SubmenuPlace>,
 }
 
 impl ActiveMenu {
-    /// The highlighted root row, whether an open submenu takes half of the
-    /// width, the height of the viewport, and the appearance.
-    fn place(&self, appearance: Appearance) -> (Option<usize>, bool, u32, Appearance) {
+    fn place(&self, appearance: Appearance) -> MenuPlace {
         (
             self.open.selected_root(),
             self.open.open_submenu().is_some(),
-            self.viewport_height,
+            self.viewport,
             appearance,
         )
     }
 
-    /// The open submenu with its highlighted row, the height of the viewport,
-    /// and the appearance.
-    fn submenu_place(
-        &self,
-        appearance: Appearance,
-    ) -> (Option<usize>, Option<usize>, u32, Appearance) {
+    fn submenu_place(&self, appearance: Appearance) -> SubmenuPlace {
         let open = self.open.open_submenu();
         (
             open.map(|(submenu, _)| submenu),
             open.and_then(|(_, row)| row),
-            self.viewport_height,
+            self.viewport,
             appearance,
         )
+    }
+
+    /// Whether an open submenu is below the menu and not beside it: when the
+    /// popup is narrower than the menu [asks for](crate::menu_popup_width), the
+    /// halves of its width have no room for the words of the menu.
+    fn stacks_submenu(&self, appearance: Appearance) -> bool {
+        self.viewport.0 < crate::menu_popup_width(appearance)
+    }
+
+    /// The heights in pixels in which the menu and an open submenu show their
+    /// rows. A submenu below the menu gets two thirds of the popup.
+    fn panel_heights(&self, appearance: Appearance) -> (u32, u32) {
+        let height = self.viewport.1;
+        if self.open.open_submenu().is_none() || !self.stacks_submenu(appearance) {
+            return (height, height);
+        }
+        let tokens = Tokens::for_appearance(appearance);
+        let padding = whole_px(tokens.space(Space::Xs)).saturating_mul(2);
+        let around = padding.saturating_add(whole_px(tokens.space(Space::S)));
+        let both = height.saturating_sub(around);
+        (both / 3, both.saturating_mul(2) / 3)
     }
 
     /// Popup surface rendering this menu.
@@ -446,9 +474,10 @@ impl ActiveMenu {
         self.profile
     }
 
-    /// Current popup viewport height in logical pixels used to scroll long menus.
-    pub const fn viewport_height(&self) -> u32 {
-        self.viewport_height
+    /// Current popup viewport `(width, height)` in logical pixels, which says
+    /// where an open submenu is and how far long menus scroll.
+    pub const fn viewport(&self) -> (u32, u32) {
+        self.viewport
     }
 }
 
@@ -532,6 +561,32 @@ impl ActiveDialog {
     }
 }
 
+/// The last scroll steps of a viewport, numbered in their order, at most
+/// [`MAX_PENDING_SCROLL_STEPS`]. Its [`ScrollView`] applies those that are new
+/// to it against its laid-out clamped offset and viewport extent.
+#[derive(Debug, Default)]
+struct ScrollSteps {
+    /// The number of the last step.
+    last: u64,
+    steps: VecDeque<(u64, ScrollStep)>,
+}
+
+impl ScrollSteps {
+    /// Adds a step, and drops the oldest when there are too many.
+    fn push(&mut self, step: ScrollStep) {
+        self.last = self.last.saturating_add(1);
+        if self.steps.len() >= MAX_PENDING_SCROLL_STEPS {
+            self.steps.pop_front();
+        }
+        self.steps.push_back((self.last, step));
+    }
+
+    /// The vertical scroll view named `name` that applies the steps.
+    fn view(&self, name: &str) -> ScrollView {
+        ScrollView::new(Axis::Y, name).steps(self.steps.iter().copied())
+    }
+}
+
 /// The calculator: the Scratchpad, which holds the input line with its
 /// versions and the history, the result slot of the region beside it, the
 /// operation, the session of its job layer and the submissions that the
@@ -577,12 +632,12 @@ pub struct Calculator<B> {
     /// Current indeterminate progress bar phase (`0..=100`) driven by the
     /// framework frame clock while a job runs, or `None` when idle or un-animated.
     progress_phase: Option<u8>,
-    /// Monotonic sequence number for relative history scroll steps forwarded
-    /// to the history [`ScrollView`].
-    history_scroll_seq: u64,
-    /// Bounded queue of relative history scroll steps applied by
-    /// [`ScrollView`] against its laid-out clamped offset and viewport extent.
-    history_scroll_steps: VecDeque<(u64, ScrollStep)>,
+    /// The scroll steps of the history.
+    history_scroll: ScrollSteps,
+    /// The scroll steps of the result.
+    result_scroll: ScrollSteps,
+    /// The submission whose result was the last to start at its top.
+    result_from_top: Option<GroupId>,
     /// Latest main-surface `(SurfaceId, EffectiveGen)` synced by the host driver.
     observed_focus: Option<(SurfaceId, EffectiveGen)>,
     /// Active interactive context menu mounted on a popup surface, if any.
@@ -647,8 +702,9 @@ impl<B: JobBackend> Calculator<B> {
             session,
             pending: VecDeque::new(),
             progress_phase: None,
-            history_scroll_seq: 0,
-            history_scroll_steps: VecDeque::new(),
+            history_scroll: ScrollSteps::default(),
+            result_scroll: ScrollSteps::default(),
+            result_from_top: None,
             observed_focus: None,
             active_menu: None,
             menu_open_requested: false,
@@ -828,14 +884,15 @@ impl<B: JobBackend> Calculator<B> {
         self.dialog_close_request.take()
     }
 
-    /// Updates the popup viewport height in logical pixels used to keep the
-    /// highlighted menu item scrolled into view. Returns `true` if changed.
-    pub fn set_menu_viewport_height(&mut self, height: u32) -> bool {
-        let clamped = height.max(1);
+    /// Updates the popup viewport in logical pixels used to place an open
+    /// submenu and to keep the highlighted menu item scrolled into view. Returns
+    /// `true` if changed.
+    pub fn set_menu_viewport(&mut self, width: u32, height: u32) -> bool {
+        let clamped = (width.max(1), height.max(1));
         if let Some(menu) = self.active_menu.as_mut()
-            && menu.viewport_height != clamped
+            && menu.viewport != clamped
         {
-            menu.viewport_height = clamped;
+            menu.viewport = clamped;
             return true;
         }
         false
@@ -1081,7 +1138,7 @@ impl<B: JobBackend> Calculator<B> {
             surface: popup_surface,
             open,
             profile,
-            viewport_height: crate::DEFAULT_POPUP_SIZE.1,
+            viewport: crate::DEFAULT_POPUP_SIZE,
             reveal: Reveal::new(),
             submenu_reveal: Reveal::new(),
         });
@@ -1152,15 +1209,6 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(dlg) = self.active_dialog.take() {
             self.dialog_close_request = Some(dlg.surface);
         }
-    }
-
-    fn push_history_scroll_step(&mut self, step: ScrollStep) {
-        self.history_scroll_seq = self.history_scroll_seq.saturating_add(1);
-        if self.history_scroll_steps.len() >= MAX_PENDING_SCROLL_STEPS {
-            self.history_scroll_steps.pop_front();
-        }
-        self.history_scroll_steps
-            .push_back((self.history_scroll_seq, step));
     }
 
     /// Currently focused Scratchpad history entry for clipboard copy, if any.
@@ -1717,6 +1765,25 @@ impl<B: JobBackend> Calculator<B> {
             state(SCROLL_PAGE_UP, text(MessageId::CmdPageUp, "Page Up")),
             state(SCROLL_PAGE_DOWN, text(MessageId::CmdPageDown, "Page Down")),
             state(
+                SCROLL_RESULT_UP,
+                text(MessageId::CmdScrollResultUp, "Scroll Result Up"),
+            ),
+            state(
+                SCROLL_RESULT_DOWN,
+                text(MessageId::CmdScrollResultDown, "Scroll Result Down"),
+            ),
+            state(
+                SCROLL_RESULT_PAGE_UP,
+                text(MessageId::CmdScrollResultPageUp, "Scroll Result Page Up"),
+            ),
+            state(
+                SCROLL_RESULT_PAGE_DOWN,
+                text(
+                    MessageId::CmdScrollResultPageDown,
+                    "Scroll Result Page Down",
+                ),
+            ),
+            state(
                 TOGGLE_HIGH_CONTRAST,
                 text(MessageId::CmdToggleHighContrast, "Toggle High Contrast"),
             )
@@ -1737,14 +1804,16 @@ impl<B: JobBackend> Calculator<B> {
     /// sourced directly from [`Self::command_states`] so palette and menu
     /// states stay identical.
     ///
-    /// Includes the calculator's user-invocable semantic commands plus the
-    /// appearance commands, excluding opener/viewport-navigation meta-commands,
-    /// row-bound history actions, and shell commands.
+    /// Includes the calculator's user-invocable semantic commands, the scroll
+    /// commands of the result and the appearance commands, excluding openers,
+    /// the scroll commands of the history, row-bound history actions, and shell
+    /// commands.
     pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
         self.command_states(profile)
             .into_iter()
             .filter(|st| {
                 Operation::selected_by(st.id).is_some()
+                    || result_scroll_step(st.id).is_some()
                     || matches!(
                         st.id,
                         EVALUATE_SELECTION
@@ -2050,6 +2119,12 @@ impl<B: JobBackend> Calculator<B> {
         let _ = self
             .slot
             .deliver(result, self.pad.versions(), self.pad.latest().as_ref());
+        // The results of one submission can arrive one after another, and only
+        // the first starts at its top.
+        if self.result_from_top != Some(submission) {
+            self.result_from_top = Some(submission);
+            self.result_scroll.push(ScrollStep::Start);
+        }
     }
 }
 
@@ -2092,16 +2167,19 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.pad.close_undo_group();
             }
             kosmo_ui::Message::Own(Action::ScrollHistoryUp) => {
-                self.push_history_scroll_step(ScrollStep::LineUp);
+                self.history_scroll.push(ScrollStep::LineUp);
             }
             kosmo_ui::Message::Own(Action::ScrollHistoryDown) => {
-                self.push_history_scroll_step(ScrollStep::LineDown);
+                self.history_scroll.push(ScrollStep::LineDown);
             }
             kosmo_ui::Message::Own(Action::ScrollHistoryPageUp) => {
-                self.push_history_scroll_step(ScrollStep::PageUp);
+                self.history_scroll.push(ScrollStep::PageUp);
             }
             kosmo_ui::Message::Own(Action::ScrollHistoryPageDown) => {
-                self.push_history_scroll_step(ScrollStep::PageDown);
+                self.history_scroll.push(ScrollStep::PageDown);
+            }
+            kosmo_ui::Message::Own(Action::ScrollResult(step)) => {
+                self.result_scroll.push(step);
             }
             kosmo_ui::Message::Own(Action::OpenContextMenu) => {
                 self.dispatch_menu_command(OPEN_CONTEXT_MENU, time, out);
@@ -2332,22 +2410,31 @@ impl<B: JobBackend> App for Calculator<B> {
         }
         let scroll = View::new(
             Key::new(2),
-            Part::HistoryScroll(
-                ScrollView::new(Axis::Y, HISTORY_SCROLL_NAME)
-                    .steps(self.history_scroll_steps.iter().copied()),
-            ),
+            Part::HistoryScroll(self.history_scroll.view(HISTORY_SCROLL_NAME)),
         )
         .child(grid);
+        // The result is as high as it needs, and beyond that scrolls, so that at
+        // least one line of the history shows.
+        let result = View::new(
+            Key::new(1),
+            Part::ResultScroll(self.result_scroll.view(RESULT_SCROLL_NAME)),
+        )
+        .child(View::new(Key::new(0), Part::Result(self.result())));
+        let one_line = HeightSpec::Lines {
+            size: FontSize::Body,
+            count: 1,
+        };
         if self.has_running_job()
             && let Some(phase) = self.progress_phase
         {
             let column = Flex::column()
                 .weights([0, 0, 0, 1])
+                .limit(1, one_line)
                 .spacing(Space::S)
                 .padding(Space::M);
             return View::new(Key::new(0), Part::Window(column))
                 .child(View::new(Key::new(0), Part::Input(self.input())).focused())
-                .child(View::new(Key::new(1), Part::Result(self.result())))
+                .child(result)
                 .child(View::new(
                     Key::new(3),
                     Part::Progress(ProgressIndicator::indeterminate(PROGRESS_NAME, phase)),
@@ -2357,11 +2444,12 @@ impl<B: JobBackend> App for Calculator<B> {
         }
         let column = Flex::column()
             .weights([0, 0, 1])
+            .limit(1, one_line)
             .spacing(Space::S)
             .padding(Space::M);
         View::new(Key::new(0), Part::Window(column))
             .child(View::new(Key::new(0), Part::Input(self.input())).focused())
-            .child(View::new(Key::new(1), Part::Result(self.result())))
+            .child(result)
             .child(scroll)
             .region()
     }
@@ -2415,7 +2503,9 @@ impl<B: JobBackend> App for Calculator<B> {
             COPY => Some(Action::Copy),
             CUT => Some(Action::Cut),
             PASTE => Some(Action::Paste),
-            id => Operation::selected_by(id).map(Action::SelectOperation),
+            id => result_scroll_step(id)
+                .map(Action::ScrollResult)
+                .or_else(|| Operation::selected_by(id).map(Action::SelectOperation)),
         }
     }
 
@@ -2469,10 +2559,10 @@ impl<B: JobBackend> Calculator<B> {
                     self.menu_open_requested = true;
                 }
             }
-            SCROLL_UP => self.push_history_scroll_step(ScrollStep::LineUp),
-            SCROLL_DOWN => self.push_history_scroll_step(ScrollStep::LineDown),
-            SCROLL_PAGE_UP => self.push_history_scroll_step(ScrollStep::PageUp),
-            SCROLL_PAGE_DOWN => self.push_history_scroll_step(ScrollStep::PageDown),
+            SCROLL_UP => self.history_scroll.push(ScrollStep::LineUp),
+            SCROLL_DOWN => self.history_scroll.push(ScrollStep::LineDown),
+            SCROLL_PAGE_UP => self.history_scroll.push(ScrollStep::PageUp),
+            SCROLL_PAGE_DOWN => self.history_scroll.push(ScrollStep::PageDown),
             TOGGLE_HIGH_CONTRAST => {
                 self.toggle_high_contrast();
             }
@@ -2480,11 +2570,25 @@ impl<B: JobBackend> Calculator<B> {
                 self.cycle_font_tier();
             }
             id => {
+                if let Some(step) = result_scroll_step(id) {
+                    self.result_scroll.push(step);
+                }
                 if let Some(operation) = Operation::selected_by(id) {
                     self.operation = operation;
                 }
             }
         }
+    }
+}
+
+/// The scroll step of the result that the command `id` is, if it is one.
+fn result_scroll_step(id: CommandId) -> Option<ScrollStep> {
+    match id {
+        SCROLL_RESULT_UP => Some(ScrollStep::LineUp),
+        SCROLL_RESULT_DOWN => Some(ScrollStep::LineDown),
+        SCROLL_RESULT_PAGE_UP => Some(ScrollStep::PageUp),
+        SCROLL_RESULT_PAGE_DOWN => Some(ScrollStep::PageDown),
+        _ => None,
     }
 }
 
@@ -2591,16 +2695,12 @@ fn build_menu_view(menu: &ActiveMenu, appearance: Appearance, locale: Locale) ->
     let model = open.model();
     let selected_root = open.selected_root();
     let open_sub = open.open_submenu();
+    let (root_height, submenu_height) = menu.panel_heights(appearance);
     let scroll_y = menu
         .reveal
         .offset(&menu.place(appearance))
         .unwrap_or_else(|| {
-            menu_scroll_offset(
-                model.items(),
-                selected_root,
-                appearance,
-                menu.viewport_height,
-            )
+            menu_scroll_offset(model.items(), selected_root, appearance, root_height)
         });
     let name = texts(locale)(MessageId::MenuCalculator, "Calculator menu");
     let mut root_menu = View::new(Key::new(0), Part::Menu(Menu::new(model.title())));
@@ -2643,9 +2743,7 @@ fn build_menu_view(menu: &ActiveMenu, appearance: Appearance, locale: Locale) ->
         let sub_scroll_y = menu
             .submenu_reveal
             .offset(&menu.submenu_place(appearance))
-            .unwrap_or_else(|| {
-                menu_scroll_offset(items, sub_sel, appearance, menu.viewport_height)
-            });
+            .unwrap_or_else(|| menu_scroll_offset(items, sub_sel, appearance, submenu_height));
         let mut sub_view = View::new(Key::new(0), Part::Submenu(Submenu::new(label.as_str())));
         for (idx, item) in items.iter().enumerate() {
             let key = idx as u64;
@@ -2666,14 +2764,14 @@ fn build_menu_view(menu: &ActiveMenu, appearance: Appearance, locale: Locale) ->
                 MenuItem::Submenu { .. } => {}
             }
         }
+        let panels = if menu.stacks_submenu(appearance) {
+            Flex::column().weights([1, 2])
+        } else {
+            Flex::row().weights([1, 1])
+        };
         return View::new(
             Key::new(0),
-            Part::Flex(
-                Flex::row()
-                    .weights([1, 1])
-                    .spacing(Space::S)
-                    .padding(Space::Xs),
-            ),
+            Part::Flex(panels.spacing(Space::S).padding(Space::Xs)),
         )
         .child(root_scroll)
         .child(

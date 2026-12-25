@@ -1,7 +1,8 @@
 //! The result view in a round: the text that it has of each kind of result,
 //! what it draws of it and in which colour token, a value in two dimensions
 //! with its condition and its assumptions below it, where a formula stands
-//! when there is little room, and the bounds beyond which a value is text;
+//! when there is little room or at the edge of a scroll view, and the bounds
+//! beyond which a value is text;
 //! the explanation of an error in both languages, the bound of a long
 //! result, the escape of control characters, an empty slot, a stale error
 //! beside the formula editing control, and its accessibility node, named by
@@ -14,7 +15,9 @@ use std::path::Path;
 use kosmo_math_controls::{
     MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MAX_VIEW_BYTES, ResultView, explanation_of,
 };
-use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Location, TextPlace, Unreadable};
+use kosmo_math_model::display::{
+    Answer, Content, DisplayItem, ErrorKind, Location, TextPlace, Unreadable, ValueKind,
+};
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_platform::accesskit::{NodeId, Role};
 use kosmo_render::{Color, Command, FontId};
@@ -25,7 +28,7 @@ use support::results::{
     after_one_insertion, conditioned, control_characters, division_by_zero, error, iteration_limit,
     long_value, long_value_shown, one_half,
 };
-use support::{Calc, Checked, Names, Ran, Shows, font_set, typed};
+use support::{Calc, Checked, Names, Ran, Shows, font_set, golden, typed};
 
 /// The width of the surface of the rounds, in pixels: wide enough for each
 /// result but the long ones on one line.
@@ -617,6 +620,56 @@ fn a_value_that_nests_deeper_than_64_levels_is_text() -> Checked {
     let levels = |count: usize| "1".to_string() + &"/2".repeat(count);
     assert!(drawn(&levels(64), &mut fonts)?.formulas);
     assert!(!drawn(&levels(65), &mut fonts)?.formulas);
+    Ok(())
+}
+
+#[test]
+fn a_scroll_view_between_whole_pixels_cuts_nothing_off_a_formula() -> Checked {
+    // The letter is as high as a line of text goes, and nothing is above it.
+    let mut fonts = font_set()?;
+    let mut drawn = |above: i32| -> Checked<Vec<u8>> {
+        let shows = Shows::ResultBelow(Fx::from_units(above));
+        let app = Calc::with_result(value("b/2"), Versions::default(), shows)?;
+        let (_, output) = Ran::first_on(app, WIDTH, HEIGHT, &mut fonts)?;
+        golden::draw(&output, WIDTH, HEIGHT, TOKENS, &mut fonts)
+    };
+    let whole = [drawn(128)?, drawn(192)?, drawn(256)?];
+    assert!(whole[0] != whole[1] && whole[1] != whole[2] && whole[0] != whole[2]);
+    // The formula is moved onto whole pixels, but the edge of the scroll view
+    // stays where it is, and dims what is in the pixels that it goes through.
+    for above in (129..256).step_by(9) {
+        assert!(whole.contains(&drawn(above)?), "{above}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scroll_view_as_wide_as_the_result_dims_nothing_at_its_right_edge() -> Checked {
+    // Both end with ink that reaches into the pixel in which their width ends.
+    // The first is a formula, the second is text.
+    let mut fonts = font_set()?;
+    for (kind, text) in [
+        (ValueKind::FunctionValue, "log(x)"),
+        (ValueKind::Factorization, "(x-1)*(x+1)"),
+    ] {
+        let mut drawn = |shows| -> Checked<Vec<u8>> {
+            let content = Content::Answer(Answer {
+                kind,
+                text: text.to_string(),
+                condition: None,
+                assumptions: None,
+            });
+            let item = DisplayItem {
+                versions: Versions::default(),
+                content,
+            };
+            let (_, output) = first(item, Versions::default(), shows, &mut fonts)?;
+            golden::draw(&output, WIDTH, HEIGHT, TOKENS, &mut fonts)
+        };
+        // As the root of the window the view has room to the right.
+        let with_room = drawn(Shows::Result)?;
+        assert!(drawn(Shows::ResultBelow(Fx::ZERO))? == with_room, "{text}");
+    }
     Ok(())
 }
 
