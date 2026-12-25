@@ -1,21 +1,26 @@
-//! The result view in a round: the text that it shows of each kind of
-//! result and its colour token, a condition and assumptions on lines of
-//! their own, the explanation of an error in both languages, the bound of a
-//! long result, the escape of control characters, an empty slot, a stale
-//! error beside the formula editing control, and its accessibility node,
-//! named by the name that the view gives it.
+//! The result view in a round: the text that it has of each kind of result,
+//! what it draws of it and in which colour token, a value in two dimensions
+//! with its condition and its assumptions below it, where a formula stands
+//! when there is little room, and the bounds beyond which a value is text;
+//! the explanation of an error in both languages, the bound of a long
+//! result, the escape of control characters, an empty slot, a stale error
+//! beside the formula editing control, and its accessibility node, named by
+//! the name that the view gives it.
 
 mod support;
 
 use std::path::Path;
 
-use kosmo_math_controls::{MAX_VIEW_BYTES, ResultView, explanation_of};
+use kosmo_math_controls::{
+    MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MAX_VIEW_BYTES, ResultView, explanation_of,
+};
 use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Location, TextPlace, Unreadable};
-use kosmo_math_model::version::Versions;
+use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_platform::accesskit::{NodeId, Role};
-use kosmo_render::Command;
-use kosmo_text::FontSet;
-use kosmo_ui::{Catalog, ColorToken, Locale, Output, Shown, TOKENS};
+use kosmo_render::{Color, Command, FontId};
+use kosmo_text::{FontGlyph, FontSet, MATH, SANS};
+use kosmo_types::Fx;
+use kosmo_ui::{Catalog, ColorToken, FontSize, Locale, Output, Shown, TOKENS, Tagged};
 use support::results::{
     after_one_insertion, conditioned, control_characters, division_by_zero, error, iteration_limit,
     long_value, long_value_shown, one_half,
@@ -23,11 +28,12 @@ use support::results::{
 use support::{Calc, Checked, Names, Ran, Shows, font_set, typed};
 
 /// The width of the surface of the rounds, in pixels: wide enough for each
-/// result but the long one on one line.
+/// result but the long ones on one line.
 const WIDTH: u32 = 1_000;
 
 /// The height of the surface of the rounds, in pixels: high enough for the
-/// formula editing control and the result view in a column.
+/// formula editing control and the result view of an error in a column. A
+/// result that is higher is drawn beyond the surface.
 const HEIGHT: u32 = 48;
 
 /// The first round of `app` on a surface of [`WIDTH`] × [`HEIGHT`]
@@ -61,26 +67,41 @@ fn commands(output: &Output) -> Checked<&[Command]> {
     }
 }
 
+/// The colour token of `color`.
+fn token(color: Color) -> Option<ColorToken> {
+    [
+        ColorToken::Text,
+        ColorToken::TextSecondary,
+        ColorToken::Accent,
+        ColorToken::Error,
+        ColorToken::Background,
+    ]
+    .into_iter()
+    .find(|token| TOKENS.color(*token) == color)
+}
+
 /// The glyph runs of `commands`, each as its colour token and its number
 /// of glyphs.
 fn runs(commands: &[Command]) -> Vec<(Option<ColorToken>, usize)> {
-    let token = |color| {
-        [
-            ColorToken::Text,
-            ColorToken::TextSecondary,
-            ColorToken::Accent,
-            ColorToken::Error,
-            ColorToken::Background,
-        ]
-        .into_iter()
-        .find(|token| TOKENS.color(*token) == color)
-    };
     commands
         .iter()
         .filter_map(|command| match command {
             Command::Glyphs { color, glyphs, .. } => Some((token(*color), glyphs.len())),
             _ => None,
         })
+        .collect()
+}
+
+/// The glyph runs of `commands` in the font `font`, each as its number of
+/// glyphs and the place of its first glyph in 1/64 pixel.
+fn runs_in(commands: &[Command], font: FontId) -> Vec<(usize, i32, i32)> {
+    let runs = commands.iter().filter_map(|command| match command {
+        Command::Glyphs {
+            font: own, glyphs, ..
+        } if *own == font => glyphs.first().map(|first| (glyphs.len(), first.origin)),
+        _ => None,
+    });
+    runs.map(|(count, origin)| (count, origin.x.units(), origin.y.units()))
         .collect()
 }
 
@@ -104,7 +125,7 @@ fn node(ran: &Ran, output: &Output) -> Checked<(Role, Option<String>, Option<Str
 }
 
 #[test]
-fn each_result_shows_its_rendering_in_the_colour_token_of_its_kind() -> Checked {
+fn each_result_is_shown_in_the_colour_token_of_its_kind() -> Checked {
     let one = after_one_insertion(0, 0)?;
     let cases = [
         (
@@ -164,16 +185,31 @@ fn each_result_shows_its_rendering_in_the_colour_token_of_its_kind() -> Checked 
         ),
     ];
     let mut fonts = font_set()?;
-    for (item, current, text, token) in cases {
+    for (item, current, text, color) in cases {
         let (ran, output) = first(item, current, Shows::Result, &mut fonts)?;
         let Some(support::Part::Result(view)) = ran.runtime.tree().control(ran.result()?) else {
             return Err("the root is not the result view".to_string());
         };
         assert_eq!(view.text(), Some(text));
-        assert_eq!(view.color(), Some(token), "{text}");
+        assert_eq!(view.color(), Some(color), "{text}");
         // One glyph for each character, spaces included.
         let glyphs = text.chars().count();
-        assert_eq!(runs(commands(&output)?), [(Some(token), glyphs)], "{text}");
+        let drawn = commands(&output)?;
+        let Some(head) = text.strip_suffix(" 1/2") else {
+            assert_eq!(runs(drawn), [(Some(color), glyphs)], "{text}");
+            continue;
+        };
+        // A value is a head and a formula: the two numbers of the fraction
+        // and the line between them.
+        assert_eq!(runs(drawn), [(Some(color), head.len()), (Some(color), 2)]);
+        let lines: Vec<_> = drawn
+            .iter()
+            .filter_map(|command| match command {
+                Command::FillRect { color, .. } => Some(token(*color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, [Some(color)], "{text}");
     }
     Ok(())
 }
@@ -190,9 +226,30 @@ fn a_condition_and_assumptions_are_shown_below_the_value() -> Checked {
         Shows::Result,
         &mut fonts,
     )?;
-    // One glyph for each character of the three lines.
-    let glyphs = expected.lines().map(str::len).sum();
-    assert_eq!(runs(commands(&output)?), [(Some(ColorToken::Text), glyphs)]);
+    let drawn = commands(&output)?;
+    let text = Some(ColorToken::Text);
+    assert!(runs(drawn).iter().all(|(color, _)| *color == text));
+    // The value and the condition are formulas behind their heads. One
+    // assumption is a text, so its line is drawn as it is.
+    let heads = runs_in(drawn, SANS);
+    let lengths: Vec<usize> = heads.iter().map(|(count, ..)| *count).collect();
+    let characters = [
+        "function-value (source 0, settings 0):",
+        "condition (source 0, settings 0):",
+        "assumptions (source 0, settings 0): x: real",
+    ];
+    assert_eq!(lengths, characters.map(str::len));
+    assert!(!runs_in(drawn, MATH).is_empty());
+    // The lines start at the left edge, one below the other, and their
+    // baselines are whole pixels apart.
+    let [first, second, third] = heads.as_slice() else {
+        return Err(format!("not three lines: {heads:?}"));
+    };
+    assert!([first, second, third].iter().all(|(_, x, _)| *x == 0));
+    for (above, below) in [(first, second), (second, third)] {
+        let apart = below.2 - above.2;
+        assert!(apart > 0 && apart % 64 == 0, "{heads:?}");
+    }
     // The accessibility node reads the same lines.
     assert_eq!(
         node(&ran, &output)?,
@@ -207,6 +264,384 @@ fn a_condition_and_assumptions_are_shown_below_the_value() -> Checked {
     let shown = stale.text().ok_or("nothing shown")?;
     assert!(shown.lines().all(|line| line.contains(", stale): ")));
     assert_eq!(stale.color(), Some(ColorToken::TextSecondary));
+    Ok(())
+}
+
+/// The value `text` of the versions (0, 0, 0).
+fn value(text: impl Into<String>) -> DisplayItem {
+    DisplayItem {
+        versions: Versions::default(),
+        content: Content::Value(text.into()),
+    }
+}
+
+/// How many glyphs the head of a value of the versions (0, 0, 0) has.
+const HEAD: usize = "value (source 0, settings 0):".len();
+
+#[test]
+fn a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text() -> Checked {
+    let mut fonts = font_set()?;
+    let mut at_width = |width: u32| -> Checked<Vec<Command>> {
+        let app = Calc::with_result(value("111111111111/2"), Versions::default(), Shows::Result)?;
+        let (_, output) = Ran::first_on(app, width, HEIGHT, &mut fonts)?;
+        Ok(commands(&output)?.to_vec())
+    };
+    // The top left corner of the fraction line, in 1/64 pixel.
+    let corner = |drawn: &[Command]| {
+        drawn.iter().find_map(|command| match command {
+            Command::FillRect { rect, .. } => Some(rect.origin()),
+            _ => None,
+        })
+    };
+    // With room beside the head, the line is above the baseline of the head,
+    // through the middle of its digits.
+    let drawn = at_width(WIDTH)?;
+    let heads = runs_in(&drawn, SANS);
+    let &[(HEAD, 0, baseline)] = heads.as_slice() else {
+        return Err(format!("not the head alone: {heads:?}"));
+    };
+    let line = corner(&drawn).ok_or("no fraction line")?;
+    let em = TOKENS.font_size(FontSize::Body).units();
+    assert!(line.x > Fx::ZERO);
+    assert!(
+        (baseline - em..baseline).contains(&line.y.units()),
+        "{line:?}"
+    );
+    // With room for each alone, the formula starts at the left edge below
+    // the head.
+    let drawn = at_width(240)?;
+    let heads = runs_in(&drawn, SANS);
+    let &[(HEAD, 0, baseline)] = heads.as_slice() else {
+        return Err(format!("not the head alone: {heads:?}"));
+    };
+    let line = corner(&drawn).ok_or("no fraction line")?;
+    assert!(line.x < Fx::from_units(em), "{line:?}");
+    assert!(line.y.units() > baseline + em, "{line:?}");
+    // A formula that is wider than the view would be cut, and text is broken
+    // into lines instead.
+    let drawn = at_width(80)?;
+    assert_eq!(corner(&drawn), None);
+    assert!(runs_in(&drawn, MATH).is_empty());
+    // A space where a line is broken has a glyph too.
+    assert_eq!(runs(&drawn).len(), 1);
+    assert_eq!(runs(&drawn)[0].1, HEAD + " 111111111111/2".len());
+    Ok(())
+}
+
+/// Where a view with one formula draws it, in 1/64 pixel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Placed {
+    /// The width of the view.
+    width: i32,
+    /// The baseline of each line of the head, and where its last glyph starts.
+    head: Vec<(i32, i32)>,
+    /// The baseline of the formula.
+    baseline: i32,
+    /// The left end of the ink of the formula.
+    start: i32,
+    /// The right end of its ink.
+    end: i32,
+}
+
+impl Placed {
+    /// How the view shows the value `text` on a surface that is `width` pixels
+    /// wide, or in a row, which gives it as much width as it takes. `None` when
+    /// it has no formula.
+    fn of(text: &str, width: Option<u32>, fonts: &mut FontSet) -> Checked<Option<Placed>> {
+        let shows = width.map_or(Shows::ResultInRow, |_| Shows::Result);
+        let app = Calc::with_result(value(text), Versions::default(), shows)?;
+        let (ran, output) = Ran::first_on(app, width.unwrap_or(WIDTH), HEIGHT, fonts)?;
+        let mut placed = Placed {
+            width: ran.math()?.0.size.width().units(),
+            head: Vec::new(),
+            baseline: 0,
+            start: i32::MAX,
+            end: i32::MIN,
+        };
+        for command in commands(&output)? {
+            let Command::Glyphs {
+                font, size, glyphs, ..
+            } = command
+            else {
+                continue;
+            };
+            for glyph in glyphs {
+                let (x, y) = (glyph.origin.x.units(), glyph.origin.y.units());
+                if *font == SANS {
+                    match placed.head.last_mut() {
+                        Some((baseline, last)) if *baseline == y => *last = x,
+                        _ => placed.head.push((y, x)),
+                    }
+                    continue;
+                }
+                let drawn = FontGlyph {
+                    font: *font,
+                    id: glyph.id,
+                    missing: false,
+                };
+                let ink = fonts.math().ink(drawn, *size);
+                let left = x + ink.origin().x.units();
+                placed.baseline = y;
+                placed.start = placed.start.min(left);
+                placed.end = placed.end.max(left + ink.size().width().units());
+            }
+        }
+        Ok((placed.start < placed.end).then_some(placed))
+    }
+
+    /// The left edge of the place of the formula, the whole pixel in which its
+    /// ink starts.
+    fn left(&self) -> i32 {
+        self.start - self.start.rem_euclid(64)
+    }
+
+    /// Whether the formula is below the head, at the left edge, with all of its
+    /// ink in the view and a whole number of pixels below the first baseline.
+    fn is_below_its_head(&self) -> bool {
+        let lines = self.head.first().zip(self.head.last());
+        self.left() == 0
+            && self.end <= self.width
+            && lines.is_some_and(|(first, last)| {
+                self.baseline > last.0 && (self.baseline - first.0) % 64 == 0
+            })
+    }
+}
+
+/// How many pixels wide a surface has to be to hold `length` in 1/64 pixel.
+fn pixels(length: i32) -> Checked<u32> {
+    u32::try_from((length + 63) / 64).map_err(support::failed)
+}
+
+#[test]
+fn one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn() -> Checked {
+    let mut fonts = font_set()?;
+    // The ink of the first letter reaches beyond the left end of the formula,
+    // and that of the last one ends close to the right end. The formula alone
+    // is wider than the head.
+    let text = format!("j+{}+f", "1".repeat(24));
+    let mut at_width = |width| Placed::of(&text, width, &mut fonts);
+    let free = at_width(None)?.ok_or("no formula in a row")?;
+    assert!(
+        free.end <= free.width && free.width - free.end < 64,
+        "{free:?}"
+    );
+    let (beside, alone) = (pixels(free.width)?, pixels(free.width - free.left())?);
+
+    let shown = at_width(Some(beside))?.ok_or("no formula beside the head")?;
+    assert_eq!((shown.start, &shown.head), (free.start, &free.head));
+    assert_eq!(shown.head[0].0, shown.baseline);
+    for width in [beside - 1, alone] {
+        let shown = at_width(Some(width))?.ok_or("no formula below the head")?;
+        assert!(shown.is_below_its_head(), "{width}: {shown:?}");
+        assert_eq!(shown.head.len(), 1, "{width}");
+    }
+    assert_eq!(at_width(Some(alone - 1))?, None);
+    Ok(())
+}
+
+#[test]
+fn a_formula_stands_below_a_head_of_two_lines() -> Checked {
+    let mut fonts = font_set()?;
+    let mut at_width = |width| Placed::of("x", width, &mut fonts);
+    let free = at_width(None)?.ok_or("no formula in a row")?;
+    // One pixel less than the head takes, so it is broken into two lines.
+    let em = TOKENS.font_size(FontSize::Body).units();
+    let width = pixels(free.left() - em / 4)? - 1;
+    let shown = at_width(Some(width))?.ok_or("no formula")?;
+    let [(_, space), _] = shown.head.as_slice() else {
+        return Err(format!("not two lines: {shown:?}"));
+    };
+    // The first line ends with a space. With a quarter of an em for it, the
+    // same room before the formula and a pixel for the rounding, the formula
+    // would fit beside that line.
+    let formula = free.width - free.left();
+    assert!(pixels(space + em / 2 + 64 + formula)? <= width, "{shown:?}");
+    assert!(shown.is_below_its_head(), "{shown:?}");
+    Ok(())
+}
+
+#[test]
+fn a_part_without_room_is_text_and_the_other_stays_a_formula() -> Checked {
+    let mut fonts = font_set()?;
+    let mut item = conditioned();
+    if let Content::Answer(answer) = &mut item.content {
+        answer.text = "1".repeat(500);
+        answer.assumptions = None;
+    }
+    let app = Calc::with_result(item, Versions::default(), Shows::Result)?;
+    let (_, output) = Ran::first_on(app, 464, HEIGHT, &mut fonts)?;
+    let drawn = commands(&output)?;
+    let lengths = |font| runs_in(drawn, font).into_iter().map(|(count, ..)| count);
+    let value = "function-value (source 0, settings 0): ".len() + 500;
+    let head = "condition (source 0, settings 0):".len();
+    assert_eq!(lengths(SANS).collect::<Vec<_>>(), [value, head]);
+    assert_eq!(lengths(MATH).sum::<usize>(), "x≠0".chars().count());
+    Ok(())
+}
+
+/// What a frame draws besides its clips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Drawn {
+    /// The commands.
+    commands: usize,
+    /// The glyphs and the elements of paths.
+    items: usize,
+    /// Whether a formula is in it.
+    formulas: bool,
+}
+
+/// What the result view draws of the value `text` in a row, which gives it as
+/// much width as it takes.
+fn drawn(text: &str, fonts: &mut FontSet) -> Checked<Drawn> {
+    let (_, output) = first(value(text), Versions::default(), Shows::ResultInRow, fonts)?;
+    let mut drawn = Drawn {
+        commands: 0,
+        items: 0,
+        formulas: false,
+    };
+    for command in commands(&output)? {
+        drawn.items += match command {
+            Command::PushClip { .. } | Command::PopClip => continue,
+            Command::Glyphs { font, glyphs, .. } => {
+                drawn.formulas |= *font == MATH;
+                glyphs.len()
+            }
+            Command::FillPath { path, .. } => path.elements().len(),
+            Command::FillRect { .. } => 0,
+            other => return Err(format!("not drawn by a result: {other:?}")),
+        };
+        drawn.commands += 1;
+    }
+    Ok(drawn)
+}
+
+/// How many nodes the tree of the value `text` has.
+fn nodes(text: &str) -> Checked<usize> {
+    let parts = value(text).parts().map_err(support::failed)?;
+    let [part] = parts.as_slice() else {
+        return Err(format!("{} parts", parts.len()));
+    };
+    Ok(part.tree().root().count())
+}
+
+#[test]
+fn a_value_with_more_nodes_than_the_bound_is_text() -> Checked {
+    let mut fonts = font_set()?;
+    // A node for each number and each sign, and one for the row.
+    let ones = |count: usize| vec!["1"; count].join("+");
+    let most = ones(2_048);
+    assert_eq!(nodes(&most)?, MAX_MATH_NODES);
+    assert!(drawn(&most, &mut fonts)?.formulas);
+    // The root is a node around its number.
+    let beyond = ones(2_047) + "+sqrt(1)";
+    assert_eq!(nodes(&beyond)?, MAX_MATH_NODES + 1);
+    let text = drawn(&beyond, &mut fonts)?;
+    assert!(!text.formulas);
+    // The text is cut at its own bound.
+    assert!(text.items <= 4_146, "{text:?}");
+
+    // The nodes of a value and of its condition count together.
+    let mut formulas = |count: usize| -> Checked<bool> {
+        let mut item = conditioned();
+        if let Content::Answer(answer) = &mut item.content {
+            answer.text = ones(count);
+            answer.condition = Some(ones(count) + " != 0");
+            answer.assumptions = None;
+        }
+        let parts = item.parts().map_err(support::failed)?;
+        let each = parts.iter().map(|part| part.tree().root().count());
+        assert!(each.clone().all(|nodes| nodes <= MAX_MATH_NODES));
+        let within = each.sum::<usize>() <= MAX_MATH_NODES;
+        let (_, output) = first(item, Versions::default(), Shows::ResultInRow, &mut fonts)?;
+        assert_eq!(!runs_in(commands(&output)?, MATH).is_empty(), within);
+        Ok(within)
+    };
+    assert!(formulas(1_000)?);
+    assert!(!formulas(1_100)?);
+    Ok(())
+}
+
+#[test]
+fn a_value_that_draws_more_items_than_the_bound_is_text() -> Checked {
+    let mut fonts = font_set()?;
+    // A glyph for each digit and for each character of the head. The line
+    // between the numbers has no items.
+    let digits = |count: usize| format!("{}/{}", "1".repeat(count - 8_000), "1".repeat(8_000));
+    let most = digits(MAX_MATH_ITEMS - HEAD);
+    assert_eq!(
+        drawn(&most, &mut fonts)?,
+        Drawn {
+            commands: 3,
+            items: MAX_MATH_ITEMS,
+            formulas: true
+        }
+    );
+    let beyond = digits(MAX_MATH_ITEMS - HEAD + 1);
+    assert!(!drawn(&beyond, &mut fonts)?.formulas);
+    Ok(())
+}
+
+#[test]
+fn a_value_that_draws_more_commands_than_the_bound_is_text() -> Checked {
+    let mut fonts = font_set()?;
+    // A root is a node with a line above its number, so roots in each other
+    // have as many commands as nodes, and more where a radical sign is
+    // assembled from parts. Such a sign has many items: with deeper roots the
+    // items reach their bound first, and with flatter ones the nodes.
+    let roots = format!("{}2{}", "sqrt(".repeat(18), ")".repeat(18));
+    let base = vec![format!("{roots}/{roots}"); 99].join("+");
+    let with = |more: usize| base.clone() + &"+sqrt(2)".repeat(more);
+    let least = drawn(&base, &mut fonts)?;
+    assert!(least.formulas);
+    let more = MAX_MATH_COMMANDS
+        .checked_sub(least.commands)
+        .ok_or_else(|| format!("too many commands: {least:?}"))?;
+    let most = drawn(&with(more), &mut fonts)?;
+    assert_eq!((most.commands, most.formulas), (MAX_MATH_COMMANDS, true));
+    // One more root is within the two other bounds.
+    let beyond = with(more + 1);
+    assert!(nodes(&beyond)? <= MAX_MATH_NODES);
+    assert!(
+        most.items + "+√2".chars().count() <= MAX_MATH_ITEMS,
+        "{most:?}"
+    );
+    assert!(!drawn(&beyond, &mut fonts)?.formulas);
+    Ok(())
+}
+
+#[test]
+fn a_value_that_nests_deeper_than_64_levels_is_text() -> Checked {
+    let mut fonts = font_set()?;
+    // Each division is a fraction one level deeper than the next, which has
+    // it as its numerator.
+    let levels = |count: usize| "1".to_string() + &"/2".repeat(count);
+    assert!(drawn(&levels(64), &mut fonts)?.formulas);
+    assert!(!drawn(&levels(65), &mut fonts)?.formulas);
+    Ok(())
+}
+
+#[test]
+fn a_value_after_another_is_drawn_as_it_is_alone() -> Checked {
+    // The layout of a formula can take over parts of the one that was in its
+    // place, here the denominator.
+    let list = |output: &Output| commands(output).map(<[Command]>::to_vec);
+    let mut fonts = font_set()?;
+    let (before, after) = ("(x+1)/(x^2+1)", "sqrt(2)/(x^2+1)");
+    let versions = Versions::default();
+    let (mut ran, _) = first(value(before), versions, Shows::Result, &mut fonts)?;
+    let result = Tagged {
+        value: value(after),
+        versions,
+        submission: 2,
+    };
+    ran.app.latest = Some(2);
+    let latest = ran.app.latest;
+    let delivered = ran.app.results.deliver(result, versions, latest.as_ref());
+    assert_eq!(delivered.judgement, Judgement::Current);
+    ran.runtime.mark_view_dirty();
+    let output = ran.round(Vec::new(), &mut fonts)?;
+    let (_, alone) = first(value(after), versions, Shows::Result, &mut fonts)?;
+    assert_eq!(list(&output)?, list(&alone)?);
     Ok(())
 }
 

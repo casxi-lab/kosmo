@@ -85,10 +85,15 @@ pub const HID_KEY_9: u16 = 0x0026;
 pub const HID_KEY_0: u16 = 0x0027;
 pub const HID_KEY_ENTER: u16 = 0x0028;
 pub const HID_KEY_ESC: u16 = 0x0029;
+pub const HID_KEY_BACKSPACE: u16 = 0x002A;
+pub const HID_KEY_SPACE: u16 = 0x002C;
 pub const HID_KEY_MINUS: u16 = 0x002D;
 pub const HID_KEY_EQUAL: u16 = 0x002E;
 pub const HID_KEY_LBRACKET: u16 = 0x002F;
 pub const HID_KEY_RBRACKET: u16 = 0x0030;
+pub const HID_KEY_COMMA: u16 = 0x0036;
+pub const HID_KEY_PERIOD: u16 = 0x0037;
+pub const HID_KEY_SLASH: u16 = 0x0038;
 pub const HID_KEY_F10: u16 = 0x0043;
 pub const HID_KEY_F11: u16 = 0x0044;
 pub const HID_KEY_F12: u16 = 0x0045;
@@ -1594,18 +1599,26 @@ fn typed_key(ch: char) -> (u16, bool) {
         '0' => (HID_KEY_0, false),
         '1'..='9' => (HID_KEY_1 + (ch as u16 - '1' as u16), false),
         'a'..='z' => (HID_KEY_A + (ch as u16 - 'a' as u16), false),
+        ' ' => (HID_KEY_SPACE, false),
         '-' => (HID_KEY_MINUS, false),
+        '=' => (HID_KEY_EQUAL, false),
+        ',' => (HID_KEY_COMMA, false),
+        '/' => (HID_KEY_SLASH, false),
+        '!' => (HID_KEY_1, true),
         '^' => (HID_KEY_6, true),
         '*' => (HID_KEY_8, true),
         '(' => (HID_KEY_9, true),
         ')' => (HID_KEY_0, true),
         '+' => (HID_KEY_EQUAL, true),
+        '<' => (HID_KEY_COMMA, true),
+        '>' => (HID_KEY_PERIOD, true),
         other => panic!("unsupported test character {other:?}"),
     }
 }
 
-/// Injects a short expression of digits, small letters, `+`, `-`, `*`, `^` and
-/// brackets, and optionally `Execute` (`Enter`).
+/// Injects a short expression or condition of digits, small letters, `+`, `-`,
+/// `*`, `/`, `^`, brackets, commas, spaces and the characters of comparisons, and
+/// optionally `Execute` (`Enter`).
 pub fn type_expression(
     server: &Arc<Mutex<ServerProcess>>,
     mut shell: Option<&mut ShellClient<HostClientTransport>>,

@@ -88,7 +88,7 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
 
 /// The framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 24] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
@@ -97,9 +97,12 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 24] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
     "kosmo-math-model::linear_text",
+    "kosmo-math-model::of_line",
+    "kosmo-math-model::parts",
     "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
@@ -107,17 +110,19 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 24] = [
     "kosmo-scratchpad::deliver",
     "kosmo-scratchpad::edit",
     "kosmo-scratchpad::prepare",
+    "kosmo-text::math",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
     "kosmo-ui::focus_check",
     "kosmo-ui::grid",
+    "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
 ];
 
 /// All client-side call probes, those of the display stack and of the
 /// framework, in lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 26] = [
+const ALL_CLIENT_ENTRIES: [&str; 31] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
     "kosmo-jobs::open_session",
@@ -128,9 +133,12 @@ const ALL_CLIENT_ENTRIES: [&str; 26] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
     "kosmo-math-model::linear_text",
+    "kosmo-math-model::of_line",
+    "kosmo-math-model::parts",
     "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
@@ -138,11 +146,13 @@ const ALL_CLIENT_ENTRIES: [&str; 26] = [
     "kosmo-scratchpad::deliver",
     "kosmo-scratchpad::edit",
     "kosmo-scratchpad::prepare",
+    "kosmo-text::math",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
     "kosmo-ui::focus_check",
     "kosmo-ui::grid",
+    "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
 ];
 

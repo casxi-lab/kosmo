@@ -1473,7 +1473,8 @@ pub trait MathMetrics {
   brackets is one operand with all that is in it, and so is a function with its
   brackets; a left bracket without a partner holds nothing together. The parts
   of an assembled sign are glyphs too. Such a tree is drawn as one line of the
-  linear text, cut at the width.
+  linear text, cut at the width, by the read-only formula control. The result
+  view draws the text of that part of the result instead, broken into lines.
 
 ### Cursors, selections and points
 

@@ -510,13 +510,13 @@ impl Scratchpad {
         self.undo.close_group();
     }
 
-    /// Moves the cursor to the first hole of the line, as
-    /// [`EditBuffer::move_to_first_hole`] does for an input. That closes the
+    /// Moves the cursor to the first hole that the line has when it is read
+    /// from `start`, as [`EditBuffer::move_to_first_hole`] does. That closes the
     /// active undo group, unless the cursor is there already and nothing is
     /// selected. The answer is `false` when the line has none.
-    pub fn move_to_first_hole(&mut self) -> bool {
+    pub fn move_to_first_hole(&mut self, start: Start) -> bool {
         let before = (self.line.cursor(), self.line.selection());
-        let found = self.line.move_to_first_hole(Start::Input);
+        let found = self.line.move_to_first_hole(start);
         if (self.line.cursor(), self.line.selection()) != before {
             self.undo.close_group();
         }

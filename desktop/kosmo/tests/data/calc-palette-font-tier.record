@@ -3,12 +3,12 @@ calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard
 checkpoint tier_large
 calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard/Large palette=closed last_palette_cmd=kosmo.CycleFontTier dialog=closed
 checkpoint palette_at_large
-calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard/Large palette=open query="" selected=Clear Line matches=14 last_palette_cmd=kosmo.CycleFontTier dialog=closed
+calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard/Large palette=open query="" selected=Clear Line matches=15 last_palette_cmd=kosmo.CycleFontTier dialog=closed
 checkpoint tier_extra_large
 calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard/ExtraLarge palette=closed last_palette_cmd=kosmo.CycleFontTier dialog=closed
 checkpoint tier_double
 calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard/Double palette=closed last_palette_cmd=kosmo.CycleFontTier dialog=closed
 checkpoint palette_at_double
-calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard/Double palette=open query="" selected=Clear Line matches=14 last_palette_cmd=kosmo.CycleFontTier dialog=closed
+calc calc-1 operation eval | input 3*4 cursor 3 | result - | appearance=Standard/Double palette=open query="" selected=Clear Line matches=15 last_palette_cmd=kosmo.CycleFontTier dialog=closed
 checkpoint after_double_return
 calc calc-1 operation eval | input 3*4+1 cursor 5 | result - | appearance=Standard/Double palette=closed last_palette_cmd=kosmo.CycleFontTier dialog=closed

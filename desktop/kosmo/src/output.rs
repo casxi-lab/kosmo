@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use kosmo_sdk::kosmo_jobs::{Operation, StopReason, TerminalState};
-use kosmo_sdk::kosmo_math_kalyx::NotConverted;
+use kosmo_sdk::kosmo_math_kalyx::{NotConverted, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::presentation::{CharacterGrid, Charset};
 use kosmo_sdk::kosmo_math_model::version::Versions;
@@ -259,23 +259,27 @@ fn typed(entry: &Entry) -> String {
     if entry.operation().reads_variable() {
         typed.push_str(&format!("{} ", entry.variable()));
     }
-    typed.push_str(&characters(entry.input()));
+    typed.push_str(&characters(entry.input(), input_start(entry.operation())));
     for (_, operand) in entry.lines().operands() {
         typed.push(';');
-        typed.push_str(&characters(operand));
+        typed.push_str(&characters(operand, Start::Input));
     }
     typed
 }
 
-/// The characters of a line, with its templates as the characters that they
-/// stand for.
-fn characters(line: &Snapshot) -> String {
-    linear_text(&line.content(), Start::Input, Writing::Copied).into_text()
+/// The characters of a line that is read from `start`, with its templates as
+/// the characters that they stand for.
+fn characters(line: &Snapshot, start: Start) -> String {
+    linear_text(&line.content(), start, Writing::Copied).into_text()
 }
 
 #[cfg(test)]
 mod tests {
+    use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
+    use kosmo_sdk::kosmo_jobs::{JobClock, JobLayer, Limits};
     use kosmo_sdk::kosmo_math_model::display::{LimitAmount, LimitExceeded, LimitId};
+    use kosmo_sdk::kosmo_scratchpad::Scratchpad;
+    use kosmo_sdk::kosmo_types::MonoTime;
 
     use super::*;
 
@@ -353,7 +357,42 @@ mod tests {
     #[test]
     fn a_line_with_templates_is_written_as_characters() {
         let line = Snapshot::read_templates("2*((x+1)/3)^2", Start::Input);
-        assert_eq!(characters(&line.unwrap().unwrap()), "2*((x+1)/3)^2");
+        assert_eq!(
+            characters(&line.unwrap().unwrap(), Start::Input),
+            "2*((x+1)/3)^2"
+        );
+    }
+
+    #[test]
+    fn a_line_in_the_history_is_written_as_its_operation_reads_it() {
+        struct StillClock;
+        impl JobClock for StillClock {
+            fn now(&mut self) -> u64 {
+                0
+            }
+            fn fork(&self) -> Box<dyn JobClock> {
+                Box::new(StillClock)
+            }
+        }
+
+        // At the start of a condition the word `true` is the whole condition.
+        // Here it is a name in the numerator of a fraction, so brackets around
+        // the fraction keep it from being one.
+        let fraction = Snapshot::read_templates("true/(x+1)", Start::Input);
+        let fraction = fraction.unwrap().unwrap();
+        let mut pad = Scratchpad::new();
+        pad.insert_fragment_at(&fraction, fraction.line(), MonoTime::ZERO)
+            .unwrap();
+        pad.insert_text(" > 0").unwrap();
+        let mut layer = JobLayer::new(ControllableBackend::new(), Box::new(StillClock));
+        let session = layer.open_session().unwrap();
+        let prepared = pad
+            .prepare(session, Operation::Ineq, "x", Limits::new(), None)
+            .unwrap();
+        let submitted = prepared.group.submit(&mut layer).unwrap();
+        let id = pad.accept(prepared.pending, Ok(submitted.group)).unwrap();
+        let entry = pad.entry(id).unwrap();
+        assert_eq!(typed(entry), ":ineq x (true/(x+1)) > 0");
     }
 
     #[test]

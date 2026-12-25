@@ -57,6 +57,10 @@ pub(crate) fn typeset(
         cx.reduced_size(size, Reduction::Second),
     ]);
     let mut metrics = FontMetrics(cx.fonts().math());
+    // The engine has no call probes, so its entry is recorded here, at the
+    // only place that calls it.
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-layout::layout");
     layout(tree, sizes, &mut metrics, previous).ok()
 }
 

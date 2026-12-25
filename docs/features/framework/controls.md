@@ -210,7 +210,8 @@ own constraint.
   `separator`, `group_box`, `menu`, `submenu`, `dialog`, `text_input`, and
   `command_palette`; and `kosmo-controls::command_reason` when a row gives the
   label of its reason. The same feature of `kosmo-math-controls` records the
-  drawing of its two controls (see
+  drawing of the formula editing control and of the result view, and each call
+  of the layout engine as `kosmo-math-layout::layout` (see
   [call probes](../../../CONTRIBUTING.md#call-probes)).
 
 ## Math controls
@@ -298,9 +299,9 @@ of `kosmo-math-model`. The view takes nothing else: the slot has judged the
 result against the region's versions, and the view reads neither the
 versions nor the line being edited.
 
-The view shows the lines of the item as the display model writes them, one
-for the value, the state or the error and then one each for the condition and
-the assumptions of a value that has them:
+The text of the view is the lines of the item as the display model writes
+them, one for the value, the state or the error and then one each for the
+condition and the assumptions of a value that has them:
 
 ```text
 <head> (source S, settings T[, stale]): <text>
@@ -336,7 +337,8 @@ the assumptions of a value that has them:
   The display model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text,
   which `DisplayItem::lines` shows, as the [line-mode
   terminal](../desktop/line-mode-terminal.md#output) does; the view shows
-  fewer so that every glyph of a result fits one display list.
+  fewer so that every glyph of a result fits one display list. The bound is
+  about text alone: a formula is never cut.
 - Every character outside 0x20 to 0x7E is written as `\u{h}`, its code
   point in lowercase hexadecimal digits, as the line-mode terminal writes
   its lines, so a name with a control character, such as U+0085, or a
@@ -344,23 +346,48 @@ the assumptions of a value that has them:
   never reaches the text leaf; so does any other character outside ASCII.
   The display model and the reading of output lines do not change.
 
-| Display value | Drawing | Accessibility value |
-| --- | --- | --- |
-| A current value or state | The text in Fira Sans at `FontSize::Body` in `ColorToken::Text` | The text |
-| A current error, or an output line that could not be read | The text in `ColorToken::Error` | The text |
-| Any stale result | The text in `ColorToken::TextSecondary` | The text |
-| An empty slot | Nothing: an empty leaf, which takes no room | None |
+A value, its condition and its assumptions are drawn in two dimensions. The
+head of each line, up to its colon, stays text, and the formula stands behind
+it on the same baseline:
 
-- The value `1/2` of the source version 1 shows as
+- The trees are those that `DisplayItem::parts` gives, set as [the read-only
+  formula control](#the-read-only-formula-control) sets a formula, so `1/2` is
+  a fraction, `sqrt(2)` a root, and several conditions stand below each other.
+- A formula that has no room beside its head starts at the left edge below it.
+  One that is wider than the view is shown as its line of text, which is broken
+  into lines, since a formula is not and would be cut off.
+- A line is text as well when its part has no structure in two dimensions: a
+  value of a [kind that is not read
+  back](../math/formula-conversion.md#what-a-result-shows), such as the
+  relation that solves an inequality; one assumption; a part that does not read
+  back as a complete line; and a part that is longer than `MAX_DISPLAY_BYTES`.
+  So is a part that nests deeper than the 64 levels of the engine.
+- The view as a whole is text when all its formulas together have more than
+  `MAX_MATH_NODES` nodes, or when it would draw more than `MAX_MATH_COMMANDS`
+  commands or `MAX_MATH_ITEMS` items, its heads and lines of text included.
+- There is an eighth of an em above and below each formula, so a fraction does
+  not touch the next line. The baselines of the lines are whole pixels apart,
+  and so all of them are on whole pixels.
+
+| Display value | Drawing at `FontSize::Body` | Color token |
+| --- | --- | --- |
+| A current value | Its heads in Fira Sans and its formulas in Fira Math | `Text` |
+| A current state | Its text in Fira Sans | `Text` |
+| A current error, or an output line that could not be read | Its text in Fira Sans | `Error` |
+| Any stale result | As the current one | `TextSecondary` |
+| An empty slot | Nothing: an empty leaf, which takes no room | |
+
+- The text of the value `1/2` of the source version 1 is
   `value (source 1, settings 0): 1/2`, and once the region's settings
-  version has become 1 as `value (source 1, settings 0, stale): 1/2`. The
+  version has become 1 it is `value (source 1, settings 0, stale): 1/2`. The
   division by zero of `0*(1/0)` shows as
   `error (source 0, settings 0): DivisionByZero at items 3..6`.
 - The place of an error appears only in the text. Neither the result view
   nor the formula editing control marks it on the line being edited, and
   a stale result never marks it there.
 - The view's accessibility node is a `Role::Status` named by its name,
-  whose value is the text that it shows; for an empty slot it has no value.
+  whose value is the text of the view, whether or not it is drawn in two
+  dimensions; for an empty slot it has no value.
 - The view keeps nothing in its presentation state and handles no
   command.
 
@@ -416,8 +443,9 @@ fn half() -> Result<MathView, TooDeep> {
 - The control keeps nothing in its presentation state and handles no command.
   It has no cursor and no selection.
 
-The programs do not use the control yet; the calculator still shows its results
-as lines of text.
+The programs do not use the control itself yet. The result view sets its
+formulas in the same way, but as parts of one leaf, so that a result stays one
+node for a screen reader.
 
 ## Goldens
 
@@ -437,7 +465,8 @@ they have no scenes of their own. The surface has 120 × 80 pixels, except for
 drawings of the formula editing control over a line with each kind of
 hole or with the cursor between two items, `formula-<case>`, on a surface
 of 160 × 24 pixels, and of the result view over a current value, a current
-error and a stale value, `result-<case>`, on a surface of 440 × 24 pixels,
+error and a stale value, `result-<case>`, on a surface of 440 × 48 pixels for
+the values and of 440 × 24 for the error,
 and of the read-only formula control over twelve formulas, `math-<case>`, each
 on a surface that has room for it. Four of the twelve are in high contrast, and
 the twelve together are at all four font sizes.
@@ -448,10 +477,12 @@ describes the files and the commands that write and verify them.
 
 ## Limits
 
-- The result view shows at most 4,096 bytes of a result's text, a bound
-  that applies to the result's own text before escaping; the rest of a
-  longer result cannot be shown, selected, expanded or copied in the view,
-  and the view does not set a result in two dimensions.
+- Of a result that it draws as text, the result view shows at most 4,096
+  bytes, a bound that applies to the result's own text before escaping; the
+  rest of a longer result cannot be shown, selected or expanded in the view.
+  Its accessibility value has the same bound, also for a longer result that is
+  drawn whole in two dimensions.
+- The result view breaks no formula into lines and shortens none.
 - The formula editing control handles only the four commands of its keys:
   there is no key to move to the start or the end of the line, to select
   or to delete forwards, the selection of a line is not drawn and the
@@ -609,15 +640,16 @@ clock.
     `the_control_is_a_text_input_named_by_its_name`,
     `the_node_takes_the_name_that_the_view_gives_the_control`,
     `each_hole_is_written_as_a_white_square_in_the_value`.
-11. The result view shows the rendering of a current value and a current
-    state in `ColorToken::Text`, of a current error and an output line that
-    could not be read in `ColorToken::Error`, and of a stale value and a
-    stale error in `ColorToken::TextSecondary`, as one run of one glyph for
-    each character. A condition and assumptions are shown on lines of their
-    own below the value, and an error with an explanation shows it in the
-    language of the interface. Tests: `kosmo-math-controls`
+11. The result view shows a current value and a current state in
+    `ColorToken::Text`, a current error and an output line that could not be
+    read in `ColorToken::Error`, and a stale value and a stale error in
+    `ColorToken::TextSecondary`; a value as its head and its formula, and
+    anything else as one run of one glyph for each character. A condition and
+    assumptions are shown on lines of their own below the value, whose
+    baselines are whole pixels apart, and an error with an explanation shows it
+    in the language of the interface. Tests: `kosmo-math-controls`
     `tests/result_view.rs`:
-    `each_result_shows_its_rendering_in_the_colour_token_of_its_kind`,
+    `each_result_is_shown_in_the_colour_token_of_its_kind`,
     `a_condition_and_assumptions_are_shown_below_the_value`,
     `each_error_with_an_explanation_shows_it_in_both_languages`,
     `the_table_of_explained_errors_is_that_of_the_catalogs`.
@@ -667,10 +699,13 @@ clock.
     `kosmo-math-controls` `tests/result_view.rs`:
     `a_stale_error_is_shown_only_in_the_result_view`.
 17. The result view is a `Role::Status` named by the name that the view
-    gives it, such as `Result` or `Answer`, whose value is the text that it
-    shows. Tests: `kosmo-math-controls` `tests/result_view.rs`:
+    gives it, such as `Result` or `Answer`, whose value is its text, the same
+    whether it is drawn in two dimensions or as text. Tests:
+    `kosmo-math-controls` `tests/result_view.rs`:
     `the_view_is_a_status_named_by_its_name_with_the_text_as_its_value`,
-    `the_node_takes_the_name_that_the_view_gives_the_result_view`.
+    `the_node_takes_the_name_that_the_view_gives_the_result_view`;
+    `tests/accessibility.rs`:
+    `a_result_is_a_status_with_the_same_lines_in_two_dimensions_and_as_text`.
 18. The basic controls declare no `kosmo-math-` crate, and may reach the
     math model through the framework core; the math controls reach neither
     the job layer, nor the kalyx adapter, nor kalyx, through their own
@@ -813,6 +848,24 @@ clock.
     `every_formula_of_a_scene_is_on_its_surface_as_a_whole`;
     `tests/accessibility.rs`:
     `a_read_only_formula_is_named_by_the_formula_written_in_one_line`.
+
+26. The formula of a value stands behind its head, below it when one pixel of
+    the room beside it is missing or the head has two lines, and is text when it
+    is one pixel wider than the view; all of its ink is in the view. The other
+    parts of the same result stay formulas then. A value of 4,096 nodes, one that
+    draws 4,096 commands, one that draws 16,384 items and one of 64 levels are
+    set in two dimensions, and one more of each is text; the nodes of a value and
+    of its condition count together. A value that comes after another is drawn as
+    it is alone. Tests: `kosmo-math-controls` `tests/result_view.rs`:
+    `a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text`,
+    `one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn`,
+    `a_formula_stands_below_a_head_of_two_lines`,
+    `a_part_without_room_is_text_and_the_other_stays_a_formula`,
+    `a_value_with_more_nodes_than_the_bound_is_text`,
+    `a_value_that_draws_more_commands_than_the_bound_is_text`,
+    `a_value_that_draws_more_items_than_the_bound_is_text`,
+    `a_value_that_nests_deeper_than_64_levels_is_text`,
+    `a_value_after_another_is_drawn_as_it_is_alone`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

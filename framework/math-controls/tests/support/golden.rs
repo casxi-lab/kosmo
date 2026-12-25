@@ -28,11 +28,13 @@
 //!
 //! The scenes of the result view, each the application whose view is the
 //! result view alone over a slot that holds a result, on a surface of
-//! [`RESULT_WIDTH`] × [`HEIGHT`](super::HEIGHT) pixels:
+//! [`RESULT_WIDTH`] pixels by [`VALUE_HEIGHT`] for a value and
+//! [`HEIGHT`](super::HEIGHT) for an error:
 //!
-//! - `result-value`: the current value `1/2` of the versions (1, 0, 0);
+//! - `result-value`: the current value `1/2` of the versions (1, 0, 0), a
+//!   fraction behind its head;
 //! - `result-error`: the current division by zero at the items 3..6 of the
-//!   versions (0, 0, 0);
+//!   versions (0, 0, 0), a line of text;
 //! - `result-stale`: the value `1/2` of the versions (1, 0, 0), stale since
 //!   the settings version of the region became 1.
 //!
@@ -83,6 +85,10 @@ pub const REDRAWN: &str = concat!(
 /// The width of the surface of the scenes of the result view, in pixels:
 /// each of their results fits on one line.
 pub const RESULT_WIDTH: u32 = 440;
+
+/// The height of the surface of a scene of a value, in pixels, which has room
+/// for a fraction.
+pub const VALUE_HEIGHT: u32 = 48;
 
 /// Where the formulas of the read-only formula control are on their
 /// surfaces, in pixels from the left and from the top.
@@ -239,14 +245,14 @@ pub const SCENES: [Case; 21] = [
     Case {
         name: "result-stale",
         width: RESULT_WIDTH,
-        height: HEIGHT,
+        height: VALUE_HEIGHT,
         appearance: Appearance::STANDARD,
         app: result_stale,
     },
     Case {
         name: "result-value",
         width: RESULT_WIDTH,
-        height: HEIGHT,
+        height: VALUE_HEIGHT,
         appearance: Appearance::STANDARD,
         app: result_value,
     },

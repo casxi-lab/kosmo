@@ -92,7 +92,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   `delete_backward`, `delete_forward` and `clear`, plus their `*_at(..., time)`
   variants taking an injected `MonoTime`) and cursor/selection moves
   (`move_left`, `move_right`, `move_to_start`, `move_to_end`,
-  `move_to_first_hole`, which reads the line as an input, `extend_left`,
+  `move_to_first_hole` with the start symbol that the line is read from, `extend_left`,
   `extend_right` and `select_all`) pass each edit on to it unchanged, with the
   results that [one-line
   editing](../math/one-line-editing.md#editing-operations) describes. A fragment

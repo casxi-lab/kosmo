@@ -1,0 +1,19 @@
+# Results of evaluating in the calculator: a sum of fractions and a square
+# root, drawn as formulas, the root still there when the line has changed, and
+# an error, which is text.
+submits eval 1/2+1/3
+type 1/2+1/3
+key enter
+checkpoint sum
+submits eval sqrt(2)
+key backspace 7
+type sqrt(2)
+key enter
+checkpoint root
+type +1
+checkpoint stale
+submits eval 1/0
+key backspace 9
+type 1/0
+key enter
+checkpoint error

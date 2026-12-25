@@ -105,6 +105,8 @@ pub enum MessageId {
     CmdExpandX,
     /// Show condition command label (`cmd.show_condition`).
     CmdShowCondition,
+    /// Solve an inequality in `x` command label (`cmd.solve_inequality_x`).
+    CmdSolveInequalityX,
     /// Scroll up command label (`cmd.scroll_up`).
     CmdScrollUp,
     /// Scroll down command label (`cmd.scroll_down`).
@@ -176,7 +178,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 57] = [
+    pub const ALL: [MessageId; 58] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -202,6 +204,7 @@ impl MessageId {
         MessageId::CmdFactorX,
         MessageId::CmdExpandX,
         MessageId::CmdShowCondition,
+        MessageId::CmdSolveInequalityX,
         MessageId::CmdScrollUp,
         MessageId::CmdScrollDown,
         MessageId::CmdPageUp,
@@ -264,6 +267,7 @@ impl MessageId {
             MessageId::CmdFactorX => "cmd.factor_x",
             MessageId::CmdExpandX => "cmd.expand_x",
             MessageId::CmdShowCondition => "cmd.show_condition",
+            MessageId::CmdSolveInequalityX => "cmd.solve_inequality_x",
             MessageId::CmdScrollUp => "cmd.scroll_up",
             MessageId::CmdScrollDown => "cmd.scroll_down",
             MessageId::CmdPageUp => "cmd.page_up",
@@ -993,7 +997,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 54] = [
+        let simple_expected: [(MessageId, &str, &str); 55] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1045,6 +1049,11 @@ mod tests {
                 MessageId::CmdShowCondition,
                 "Show Condition",
                 "Bedingung anzeigen",
+            ),
+            (
+                MessageId::CmdSolveInequalityX,
+                "Solve Inequality in x",
+                "Ungleichung in x lösen",
             ),
             (MessageId::CmdScrollUp, "Scroll Up", "Nach oben scrollen"),
             (

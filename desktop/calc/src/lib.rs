@@ -167,6 +167,8 @@ pub const OP_FACTOR: CommandId = CommandId::new("calc", "OpFactor", false);
 pub const OP_EXPAND: CommandId = CommandId::new("calc", "OpExpand", false);
 /// Selects [`Operation::Fexpr`].
 pub const OP_FEXPR: CommandId = CommandId::new("calc", "OpFexpr", false);
+/// Selects [`Operation::IneqX`].
+pub const OP_INEQ: CommandId = CommandId::new("calc", "OpIneq", false);
 /// Reuses the input expression of a history entry in the current line.
 pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
 /// Reuses the value result of a history entry when `kosmo-math-kalyx::read_back` accepts it.

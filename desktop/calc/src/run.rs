@@ -2495,10 +2495,10 @@ mod tests {
         let no_undo = Some(("Nothing to undo", "Nichts rückgängig zu machen"));
         for (list, rows) in [
             (List::Menu, [(0, 0, empty), (5, 6, None), (2, 9, None)]),
-            (List::Submenu, [(0, 0, None), (3, 3, None), (2, 5, None)]),
+            (List::Submenu, [(0, 0, None), (3, 3, None), (3, 6, None)]),
             (
                 List::Palette,
-                [(0, 0, empty), (5, 5, None), (8, 13, no_undo)],
+                [(0, 0, empty), (5, 5, None), (9, 14, no_undo)],
             ),
         ] {
             for tier in FontTier::ALL {

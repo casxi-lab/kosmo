@@ -10,10 +10,12 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
-use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert, read_back};
+use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
-use kosmo_sdk::kosmo_math_model::{Fragment, Items, Position, Start, Writing, linear_text};
+use kosmo_sdk::kosmo_math_model::{
+    EditBuffer, Fragment, Items, Position, Snapshot, Start, Writing, linear_text,
+};
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
 };
@@ -37,7 +39,7 @@ use crate::part::Part;
 use crate::port::{JobReport, Jobs};
 use crate::{
     BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, OP_DIFF, OP_EVAL,
-    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_ROOTS, PROGRESS_NAME, RESULT_NAME, REUSE_INPUT,
+    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PROGRESS_NAME, RESULT_NAME, REUSE_INPUT,
     REUSE_RESULT, SWITCH_OPERATION,
 };
 
@@ -67,17 +69,20 @@ pub enum Operation {
     /// Read the line as a function, and give the condition under which the
     /// result equals it.
     Fexpr,
+    /// Solve the line as an inequality or an equation in `x` over the reals.
+    IneqX,
 }
 
 impl Operation {
     /// Every operation, in the order of the menus.
-    pub const ALL: [Operation; 6] = [
+    pub const ALL: [Operation; 7] = [
         Operation::Eval,
         Operation::DiffX,
         Operation::RootsX,
         Operation::FactorX,
         Operation::ExpandX,
         Operation::Fexpr,
+        Operation::IneqX,
     ];
 
     /// The operation that `Ctrl+D` switches to: from evaluating to
@@ -100,6 +105,7 @@ impl Operation {
             Operation::FactorX => "factor x",
             Operation::ExpandX => "expand x",
             Operation::Fexpr => "fexpr",
+            Operation::IneqX => "ineq x",
         }
     }
 
@@ -113,7 +119,15 @@ impl Operation {
             Operation::FactorX => (Job::Factor, "x"),
             Operation::ExpandX => (Job::Expand, "x"),
             Operation::Fexpr => (Job::Fexpr, ""),
+            Operation::IneqX => (Job::Ineq, "x"),
         }
+    }
+
+    /// The start symbol that the operation reads the line from: that of a
+    /// condition for [`Operation::IneqX`] and of an expression for the others.
+    /// It says which lines are complete, and where one goes on that is not.
+    pub const fn start(self) -> Start {
+        input_start(self.request().0)
     }
 
     /// The command that selects the operation.
@@ -125,6 +139,7 @@ impl Operation {
             Operation::FactorX => OP_FACTOR,
             Operation::ExpandX => OP_EXPAND,
             Operation::Fexpr => OP_FEXPR,
+            Operation::IneqX => OP_INEQ,
         }
     }
 
@@ -145,6 +160,7 @@ impl Operation {
             Operation::FactorX => (MessageId::CmdFactorX, "Factor in x"),
             Operation::ExpandX => (MessageId::CmdExpandX, "Expand in x"),
             Operation::Fexpr => (MessageId::CmdShowCondition, "Show Condition"),
+            Operation::IneqX => (MessageId::CmdSolveInequalityX, "Solve Inequality in x"),
         }
     }
 }
@@ -1288,15 +1304,12 @@ impl<B: JobBackend> Calculator<B> {
         {
             return Some((text, types));
         }
-        let input_text = formula_items_text(&entry.input().content());
+        let start = input_start(entry.operation());
+        let input_text = formula_items_text(&entry.input().content(), start);
         if input_text.is_empty() {
             return None;
         }
-        let types = if read_back(&input_text).is_ok() {
-            vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
-        } else {
-            vec![MIME_TEXT_PLAIN.to_owned()]
-        };
+        let types = formula_types(&input_text, start);
         Some((input_text, types))
     }
 
@@ -1412,9 +1425,10 @@ impl<B: JobBackend> Calculator<B> {
         {
             let line = self.pad.line().snapshot();
             let selected = line.content_of(sel.fragment());
-            let text = selected.map_or_else(String::new, |items| formula_items_text(&items));
+            let start = self.operation.start();
+            let text = selected.map_or_else(String::new, |items| formula_items_text(&items, start));
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
-            return build_formula_write_request(text, cut, guard, time);
+            return build_formula_write_request(text, start, cut, guard, time);
         }
         if let Some((text, types)) = self.current_result_copy() {
             if cut {
@@ -1436,9 +1450,10 @@ impl<B: JobBackend> Calculator<B> {
             });
         }
         if !self.pad.line().items().is_empty() {
-            let text = formula_items_text(&self.pad.line().snapshot().content());
+            let start = self.operation.start();
+            let text = formula_items_text(&self.pad.line().snapshot().content(), start);
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
-            return build_formula_write_request(text, cut, guard, time);
+            return build_formula_write_request(text, start, cut, guard, time);
         }
         Err(CopyError::NothingToCopy)
     }
@@ -1582,7 +1597,7 @@ impl<B: JobBackend> Calculator<B> {
             ClipboardTarget::Formula
             | ClipboardTarget::ResultView
             | ClipboardTarget::HistoryEntry(_) => {
-                let Ok(snapshot) = read_back(text) else {
+                let Some(snapshot) = read_line(text, self.operation.start()) else {
                     self.last_paste_error = Some(PasteError::ReadBackFailed);
                     return Err(PasteError::ReadBackFailed);
                 };
@@ -1614,7 +1629,9 @@ impl<B: JobBackend> Calculator<B> {
         let line = self.pad.line();
         match id {
             EVALUATE_SELECTION | CLEAR_LINE if line.items().is_empty() => Some(Blocked::LineEmpty),
-            EVALUATE_SELECTION if convert(&line.snapshot()).is_err() => {
+            EVALUATE_SELECTION
+                if convert_from(&line.snapshot(), self.operation.start()).is_err() =>
+            {
                 Some(Blocked::LineIncomplete)
             }
             EVALUATE_SELECTION if !self.pad.has_room(JOBS, self.unanswered()) => {
@@ -1933,7 +1950,8 @@ impl<B: JobBackend> Calculator<B> {
 
     /// The formula editing control over the input line.
     fn input(&self) -> Formula<Action> {
-        Formula::new(INPUT_NAME, self.pad.line(), Action::Edit)
+        let start = self.operation.start();
+        Formula::with_start(INPUT_NAME, self.pad.line(), start, Action::Edit)
     }
 
     /// The result view of the slot's display value.
@@ -2053,9 +2071,10 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::Execute) => {
                 // The key shows where an unfinished line goes on; a line that is
                 // wrong stays as it is, because no hole is what is wrong with it.
-                let converted = convert(&self.pad.line().snapshot());
+                let start = self.operation.start();
+                let converted = convert_from(&self.pad.line().snapshot(), start);
                 if matches!(converted, Err(NotConverted::Incomplete(_))) {
-                    self.pad.move_to_first_hole();
+                    self.pad.move_to_first_hole(start);
                 }
                 self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
             }
@@ -2809,14 +2828,38 @@ fn build_dialog_view(dlg: &ActiveDialog) -> View<Part> {
         .region()
 }
 
-/// The text that a part of a formula is copied as: its characters, with its
-/// templates as the characters that they stand for.
-fn formula_items_text(items: &Items<'_>) -> String {
-    linear_text(items, Start::Input, Writing::Copied).into_text()
+/// The text that a part of a line read from `start` is copied as: its
+/// characters, with its templates as the characters that they stand for.
+fn formula_items_text(items: &Items<'_>, start: Start) -> String {
+    linear_text(items, start, Writing::Copied).into_text()
+}
+
+/// The line that `text` is, read from `start` or else as an expression, which
+/// can be a part of every line, or `None` when it is complete as neither.
+fn read_line(text: &str, start: Start) -> Option<Snapshot> {
+    let mut line = EditBuffer::new();
+    line.insert_text(text).ok()?;
+    let line = line.snapshot();
+    let mut starts = [start, Start::Input].into_iter();
+    starts
+        .any(|start| convert_from(&line, start).is_ok())
+        .then_some(line)
+}
+
+/// The media types that offer `text`, which was written from `start`: also
+/// as mathematics when a paste where a line is read from there reads it.
+fn formula_types(text: &str, start: Start) -> Vec<String> {
+    let plain = MIME_TEXT_PLAIN.to_owned();
+    if read_line(text, start).is_some() {
+        vec![MIME_KOSMO_MATH_V1.to_owned(), plain]
+    } else {
+        vec![plain]
+    }
 }
 
 fn build_formula_write_request(
     text: String,
+    start: Start,
     cut: bool,
     guard: Option<ClipboardSourceGuard>,
     time: MonoTime,
@@ -2831,11 +2874,7 @@ fn build_formula_write_request(
             limit: MAX_CLIPBOARD_BYTES,
         });
     }
-    let types = if read_back(&text).is_ok() {
-        vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
-    } else {
-        vec![MIME_TEXT_PLAIN.to_owned()]
-    };
+    let types = formula_types(&text, start);
     Ok(ClipboardWriteRequest {
         target: ClipboardTarget::Formula,
         snapshot: ClipboardSnapshot::new(types, bytes),

@@ -1,14 +1,15 @@
-//! Results that are more than one expression, end to end: roots, a
-//! factorization, a value with its condition and an error with its
-//! explanation, each in the line-mode terminal and in the calculator.
+//! Results that are more than one line of an expression, end to end: roots, a
+//! factorization, a value with its condition, an error with its explanation,
+//! values that are drawn in two dimensions, and the solutions of an inequality.
 //!
-//! Each script in `tests/scripts/structured-*.script` gives lines to the
-//! terminal, and then the same input to a calculator that is a client of a
+//! Each script gives its keys to a calculator that is a client of a
 //! `kosmo-server-headless` process, where the context menu chooses the
-//! operation. kalyx computes the result in the test for both. The expected
-//! record in `tests/data/` holds what the terminal writes and, at each
-//! checkpoint, what the calculator shows; the digests of the frames are beside
-//! it. Each script runs twice, with the same result.
+//! operation. A script `tests/scripts/structured-*.script` gives the same input
+//! to the line-mode terminal first. kalyx computes the results in the test for
+//! both. The expected record in `tests/data/` holds what the terminal writes and,
+//! at each checkpoint, what the calculator shows; the digests of the frames,
+//! which alone say how a result is drawn, are beside it. Each script runs twice,
+//! with the same result.
 
 #![cfg(all(feature = "test-hooks", feature = "call-probes"))]
 #![forbid(unsafe_code)]
@@ -26,7 +27,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use kosmo::{Ended, enter, job_layer, run};
+use kosmo::{Ended, job_layer, run};
 use kosmo_sdk::kosmo_jobs::controllable::Plan;
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, Operation, OutcomeKind, Request, RequestReport,
@@ -38,8 +39,9 @@ use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 use kosmo_sdk::kosmo_ui::MenuItem;
 
 use shell_support::{
-    CalcClient, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_LEFT_CTRL, HID_KEY_M, HID_KEY_RIGHT,
-    OUTPUT_HEIGHT, OUTPUT_WIDTH, ServerProcess, drive_quiescent, inject_key_chord, type_expression,
+    CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_LEFT, HID_KEY_LEFT_CTRL,
+    HID_KEY_M, HID_KEY_RIGHT, OUTPUT_HEIGHT, OUTPUT_WIDTH, ServerProcess, drive_quiescent,
+    inject_key_chord, type_expression,
 };
 
 /// A clock that always reads 0.
@@ -68,7 +70,7 @@ fn file(directory: &str, stem: &str, extension: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join(directory)
-        .join(format!("structured-{stem}.{extension}"))
+        .join(format!("{stem}.{extension}"))
 }
 
 /// What the terminal writes for `input`.
@@ -91,40 +93,37 @@ fn terminal(input: &str) -> String {
     String::from_utf8(output).unwrap()
 }
 
-/// The request that the calculator submits for `text`, typed one character at
-/// a time into its empty line.
+/// The request that the fields of the instruction `submits` write: the
+/// operation, the variable if the operation reads one, and the text, which can
+/// have spaces.
+fn request(fields: &str) -> Request {
+    let (name, rest) = fields.split_once(' ').expect("an operation and a text");
+    let operation = [
+        Operation::Eval,
+        Operation::Roots,
+        Operation::Factor,
+        Operation::Fexpr,
+        Operation::Ineq,
+    ]
+    .into_iter()
+    .find(|operation| operation.name() == name)
+    .unwrap_or_else(|| panic!("no operation {name:?}"));
+    let (variable, text) = if operation.reads_variable() {
+        rest.split_once(' ').expect("a variable and a text")
+    } else {
+        ("", rest)
+    };
+    Request::new(operation, variable, text)
+}
+
+/// A request that the calculator submits, with the versions of its line when
+/// the text of the request has been typed.
 struct Expected {
     request: Request,
     versions: Versions,
 }
 
 impl Expected {
-    /// The request of the fields of the instruction `submits`: the operation,
-    /// the variable if the operation reads one, and the text.
-    fn new(fields: &[&str]) -> Expected {
-        let named = |name: &str| {
-            [Operation::Roots, Operation::Factor, Operation::Fexpr]
-                .into_iter()
-                .find(|operation| operation.name() == name)
-                .unwrap_or_else(|| panic!("no operation {name:?}"))
-        };
-        let (operation, variable, text) = match *fields {
-            [operation, variable, text] => (named(operation), variable, text),
-            [operation, text] => (named(operation), "", text),
-            _ => panic!("not a request: {fields:?}"),
-        };
-        assert_eq!(operation.reads_variable(), !variable.is_empty());
-        let mut pad = Scratchpad::new();
-        enter(&mut pad, text.as_bytes()).unwrap();
-        Expected {
-            request: Request::new(operation, variable, text),
-            versions: Versions {
-                source: pad.line().version(),
-                ..Versions::default()
-            },
-        }
-    }
-
     /// A job that reports the line that kalyx writes for the request.
     fn plan(&self) -> Plan {
         let mut layer = job_layer(Box::new(Still)).unwrap();
@@ -147,14 +146,17 @@ impl Expected {
         );
         Plan::new().request(RequestReport::new(kind, class, Some(line.clone()), echoed))
     }
+}
 
-    /// Asserts that `calc` submitted this request and no other.
-    fn assert_submitted(&self, calc: &CalcClient) {
-        let backend = calc.shell.port().layer().backend();
-        assert_eq!(backend.received(), 1);
-        let received = backend.request(0).unwrap();
-        assert_eq!(received.requests(), std::slice::from_ref(&self.request));
-        assert_eq!(received.versions(), self.versions);
+/// Asserts that `calc` submitted the requests `expected`, in this order, and no
+/// other.
+fn assert_submitted(calc: &CalcClient, expected: &[Expected]) {
+    let backend = calc.shell.port().layer().backend();
+    assert_eq!(backend.received(), expected.len());
+    for (order, expected) in expected.iter().enumerate() {
+        let received = backend.request(order).unwrap();
+        assert_eq!(received.requests(), std::slice::from_ref(&expected.request));
+        assert_eq!(received.versions(), expected.versions);
     }
 }
 
@@ -179,10 +181,16 @@ fn submenu(calc: &CalcClient) -> Option<String> {
     Some(labels.collect::<Vec<_>>().join(", "))
 }
 
-/// Runs `script`: `terminal <line>` gives the terminal a line, `submits
-/// <request>` starts the calculator and says which request it will submit,
-/// `type <text>` and `key <key> [<times>]` give it keys, and `checkpoint
-/// <label>` writes what it shows.
+/// Runs `script`. These instructions are for the terminal and the calculator:
+///
+/// - `terminal <line>` gives the terminal a line;
+/// - `type <text>` types a text into the calculator, and
+///   `key <key> [<times>]` presses a key;
+/// - `submits <request>` says which request the calculator will submit for the
+///   text that is typed next, so that kalyx computes its result;
+/// - `submitted <count>` asserts how many requests the calculator has
+///   submitted;
+/// - `checkpoint <label>` writes what the calculator shows.
 fn execute(script: &str) -> Ran {
     let mut typed = String::new();
     for line in script.lines() {
@@ -200,34 +208,42 @@ fn execute(script: &str) -> Ran {
     let process = ServerProcess::spawn_v2_with_trusted_bar(OUTPUT_WIDTH, OUTPUT_HEIGHT, 1, 0, 0);
     let sock_path = process.sock_path.clone();
     let server = Arc::new(Mutex::new(process));
-    let mut client: Option<(Expected, CalcClient)> = None;
+    let mut calc = CalcClient::connect(&server, &sock_path, Vec::new());
+    drive_quiescent(&server, None, &mut [&mut calc], 0);
+    let mut announced: Option<Request> = None;
+    let mut expected: Vec<Expected> = Vec::new();
     let mut time_ns = 1_000_000;
     let mut pixels = String::new();
     for line in script.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let Some((&word, fields)) = words.split_first() else {
-            continue;
-        };
-        if word == "terminal" || word.starts_with('#') {
-            continue;
-        }
-        if word == "submits" {
-            assert!(client.is_none(), "one calculator for each script");
-            let expected = Expected::new(fields);
-            let calc = CalcClient::connect(&server, &sock_path, vec![expected.plan()]);
-            client = Some((expected, calc));
-        }
-        let (_, calc) = client.as_mut().expect("`submits` comes first");
-        match (word, fields) {
-            ("submits", _) => drive_quiescent(&server, None, &mut [calc], 0),
-            ("type", &[text]) => {
-                time_ns = type_expression(&server, None, &mut [calc], 0, time_ns, text, false);
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        match (word, fields.as_slice()) {
+            ("" | "#" | "terminal", _) => {}
+            ("submits", _) => {
+                let before = announced.replace(request(rest));
+                assert_eq!(before, None, "its text was not typed");
+            }
+            ("submitted", &[count]) => {
+                let received = calc.shell.port().layer().backend().received();
+                assert_eq!(received, count.parse::<usize>().unwrap(), "{line:?}");
+            }
+            ("type", _) => {
+                time_ns = type_expression(&server, None, &mut [&mut calc], 0, time_ns, rest, false);
+                if let Some(request) = announced.take() {
+                    let versions = calc.shell.app().scratchpad().versions();
+                    let submission = Expected { request, versions };
+                    let backend = calc.shell.port_mut().layer_mut().controllable();
+                    backend.plan(expected.len(), submission.plan());
+                    expected.push(submission);
+                }
             }
             ("key", &[key, ref times @ ..]) => {
                 let (modifier, usage) = match key {
                     "ctrl+m" => (Some(HID_KEY_LEFT_CTRL), HID_KEY_M),
                     "down" => (None, HID_KEY_DOWN),
+                    "left" => (None, HID_KEY_LEFT),
                     "right" => (None, HID_KEY_RIGHT),
+                    "backspace" => (None, HID_KEY_BACKSPACE),
                     "enter" => (None, HID_KEY_ENTER),
                     other => panic!("unsupported key {other:?}"),
                 };
@@ -236,7 +252,7 @@ fn execute(script: &str) -> Ran {
                     time_ns = inject_key_chord(
                         &server,
                         None,
-                        &mut [&mut *calc],
+                        &mut [&mut calc],
                         0,
                         time_ns,
                         modifier,
@@ -245,12 +261,12 @@ fn execute(script: &str) -> Ran {
                 }
             }
             ("checkpoint", &[label]) => {
-                drive_quiescent(&server, None, &mut [&mut *calc], 0);
+                drive_quiescent(&server, None, &mut [&mut calc], 0);
                 let _ = writeln!(record, "checkpoint {label}");
                 for line in calc.shell.app().record() {
                     let _ = writeln!(record, "calculator {line}");
                 }
-                if let Some(submenu) = submenu(calc) {
+                if let Some(submenu) = submenu(&calc) {
                     let _ = writeln!(record, "submenu {submenu}");
                 }
                 let frame = server.lock().unwrap().read_back(0, 0).expect("a frame");
@@ -267,9 +283,10 @@ fn execute(script: &str) -> Ran {
         }
     }
 
-    let (expected, mut calc) = client.expect("a calculator");
-    expected.assert_submitted(&calc);
-    // Both frontends show the same lines for the same request.
+    assert_eq!(announced, None, "its text was not typed");
+    assert_submitted(&calc, &expected);
+    // Both frontends show the same lines for the same request. A script without
+    // a line for the terminal has nothing to compare.
     let shown = calc.shell.app().record();
     let mut results = shown.iter().filter_map(|line| line.strip_prefix("result "));
     let mut lines = written.lines();
@@ -282,29 +299,71 @@ fn execute(script: &str) -> Ran {
     Ran { record, pixels }
 }
 
+/// The scripts, by the names of their files.
+const SCRIPTS: [&str; 7] = [
+    "structured-roots",
+    "structured-factorization",
+    "structured-condition",
+    "structured-error",
+    "two-dimensional-eval",
+    "two-dimensional-conditions",
+    "solve-inequality",
+];
+
 /// Runs the script `stem` twice and compares what it gave with the expected
-/// record.
+/// record. A failure prints what the script gave, also when there is no expected
+/// record yet.
 fn check(stem: &str) -> Ran {
     let script = fs::read_to_string(file("scripts", stem, "script")).unwrap();
     let ran = execute(&script);
     assert_eq!(ran, execute(&script), "the second run differs");
+    let mut problem = "not the expected record".to_string();
+    let mut expected = |extension: &str| {
+        let path = file("data", stem, extension);
+        fs::read_to_string(&path).unwrap_or_else(|error| {
+            problem = format!("{}: {error}", path.display());
+            String::new()
+        })
+    };
     let expected = Ran {
-        record: fs::read_to_string(file("data", stem, "record")).unwrap(),
-        pixels: fs::read_to_string(file("data", stem, "pixels")).unwrap(),
+        record: expected("record"),
+        pixels: expected("pixels"),
     };
     assert!(
         ran == expected,
-        "{stem}: not the expected record\n{}{}",
+        "{stem}: {problem}; the ignored test write_the_expected_records writes it\n{}{}",
         ran.record,
         ran.pixels
     );
     ran
 }
 
+/// The lines that `ran` recorded at the checkpoint `label`, each without the
+/// word `calculator` in front.
+fn shown_at<'a>(ran: &'a Ran, label: &str) -> Vec<&'a str> {
+    let checkpoint = format!("checkpoint {label}");
+    let after = ran.record.lines().skip_while(|line| *line != checkpoint);
+    let lines: Vec<&str> = after
+        .skip(1)
+        .take_while(|line| !line.starts_with("checkpoint "))
+        .map(|line| line.strip_prefix("calculator ").unwrap_or(line))
+        .collect();
+    assert!(!lines.is_empty(), "no checkpoint {label:?}");
+    lines
+}
+
+/// The lines of the result that `ran` recorded at the checkpoint `label`.
+fn result_at<'a>(ran: &'a Ran, label: &str) -> Vec<&'a str> {
+    let shown = shown_at(ran, label).into_iter();
+    shown
+        .filter_map(|line| line.strip_prefix("result "))
+        .collect()
+}
+
 #[test]
 #[ignore = "writes the expected records of the scripts under tests/data/"]
 fn write_the_expected_records() {
-    for stem in ["roots", "factorization", "condition", "error"] {
+    for stem in SCRIPTS {
         let script = fs::read_to_string(file("scripts", stem, "script")).unwrap();
         let ran = execute(&script);
         fs::write(file("data", stem, "record"), ran.record).unwrap();
@@ -314,7 +373,7 @@ fn write_the_expected_records() {
 
 #[test]
 fn the_roots_of_a_polynomial_are_shown_with_their_multiplicities() {
-    let ran = check("roots");
+    let ran = check("structured-roots");
     let result = "roots (source 5, settings 0): root(-2 + x^2, (-2, -1)); multiplicity: 1; \
                   root(-2 + x^2, (1, 2)); multiplicity: 1";
     for line in [
@@ -330,7 +389,7 @@ fn the_roots_of_a_polynomial_are_shown_with_their_multiplicities() {
 
 #[test]
 fn a_factorization_is_shown_as_a_product() {
-    let ran = check("factorization");
+    let ran = check("structured-factorization");
     let result = "factorization (source 5, settings 0): (-1 + x)*(1 + x)";
     for line in [
         format!("terminal {result}"),
@@ -345,7 +404,7 @@ fn a_factorization_is_shown_as_a_product() {
 
 #[test]
 fn a_value_is_shown_with_its_condition_on_a_line_of_its_own() {
-    let ran = check("condition");
+    let ran = check("structured-condition");
     let result = "function-value (source 6, settings 0): log(x)";
     let condition = "condition (source 6, settings 0): x != 0";
     for line in [
@@ -365,7 +424,7 @@ fn a_value_is_shown_with_its_condition_on_a_line_of_its_own() {
 
 #[test]
 fn an_error_of_an_operation_is_shown_with_its_explanation() {
-    let ran = check("error");
+    let ran = check("structured-error");
     let result = "error (source 1, settings 0): OutsideDomain on the whole line";
     for line in [
         format!("terminal {result}"),
@@ -377,4 +436,97 @@ fn an_error_of_an_operation_is_shown_with_its_explanation() {
     ] {
         assert!(ran.record.lines().any(|shown| shown == line), "{line}");
     }
+}
+
+#[test]
+fn a_formula_stays_until_the_next_result_and_an_error_is_a_line_of_text() {
+    let ran = check("two-dimensional-eval");
+    assert_eq!(
+        result_at(&ran, "sum"),
+        ["value (source 7, settings 0): 5/6"]
+    );
+    assert_eq!(
+        result_at(&ran, "root"),
+        ["value (source 21, settings 0): sqrt(2)"]
+    );
+    // The line has changed since: the result is still there, and stale.
+    let stale = shown_at(&ran, "stale");
+    assert!(stale.contains(&"input sqrt(2)+1 cursor 9"), "{stale:?}");
+    assert_eq!(
+        result_at(&ran, "stale"),
+        ["value (source 21, settings 0, stale): sqrt(2)"]
+    );
+    assert_eq!(
+        result_at(&ran, "error"),
+        ["error (source 35, settings 0): DivisionByZero at items 0..3"]
+    );
+}
+
+#[test]
+fn functions_are_shown_with_the_conditions_that_they_have() {
+    let ran = check("two-dimensional-conditions");
+    for label in ["quotient", "cases", "logarithms"] {
+        let shown = shown_at(&ran, label);
+        assert!(shown.contains(&"operation fexpr"), "{shown:?}");
+    }
+    // The value keeps the denominator, so kalyx gives the quotient no condition.
+    let quotient = result_at(&ran, "quotient");
+    let head = "function-value (source 9, settings 0): ";
+    assert!(
+        matches!(quotient.as_slice(), [value] if value.starts_with(head)),
+        "{quotient:?}"
+    );
+    assert_eq!(
+        result_at(&ran, "cases"),
+        [
+            "function-value (source 41, settings 0): piecewise(x > 0, x, -x)",
+            "condition (source 41, settings 0): or(x > 0, not(x > 0))",
+        ]
+    );
+    assert_eq!(
+        result_at(&ran, "logarithms"),
+        [
+            "function-value (source 84, settings 0): log(x) + log(y) + log(z)",
+            "condition (source 84, settings 0): and(x != 0, y != 0, z != 0)",
+        ]
+    );
+}
+
+#[test]
+fn an_inequality_is_solved_once_its_comparison_is_there() {
+    let ran = check("solve-inequality");
+    let choose = shown_at(&ran, "choose");
+    assert_eq!(
+        choose.last(),
+        Some(
+            &"submenu Evaluate, Differentiate x, Find Roots in x, Factor in x, Expand in x, \
+              Show Condition, [Solve Inequality in x]"
+        )
+    );
+    // A comparison is missing behind the power. Execute moves the cursor there
+    // from the start of the line, and the script asserts that it submits nothing.
+    for (label, cursor) in [("incomplete", 0), ("execute", 3)] {
+        assert_eq!(
+            shown_at(&ran, label),
+            [
+                "operation ineq x",
+                &format!("input x^2\u{25a1} cursor {cursor}"),
+                "result -",
+                "history 0",
+            ],
+            "{label}"
+        );
+    }
+    let result = "relation (source 21, settings 0): completeness=complete; \
+                  solutions=union(Iio(1), Ioi(2)); domain=reals()";
+    assert_eq!(
+        shown_at(&ran, "solved"),
+        [
+            "operation ineq x",
+            "input (x-1)*(x-2) > 0 cursor 15",
+            &format!("result {result}"),
+            "history 1",
+            &format!("entry 1 job 1: ineq x (x-1)*(x-2) > 0 => {result}"),
+        ]
+    );
 }

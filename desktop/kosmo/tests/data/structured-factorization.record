@@ -5,7 +5,7 @@ calculator operation eval
 calculator input x^2-1 cursor 5
 calculator result -
 calculator history 0
-submenu Evaluate, Differentiate x, Find Roots in x, [Factor in x], Expand in x, Show Condition
+submenu Evaluate, Differentiate x, Find Roots in x, [Factor in x], Expand in x, Show Condition, Solve Inequality in x
 checkpoint result
 calculator operation factor x
 calculator input x^2-1 cursor 5

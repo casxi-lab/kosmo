@@ -1,16 +1,22 @@
 //! The accessibility node of the formula editing control in a round's
 //! accessibility pass: a text input named by the name that the view gives
-//! it, whose value is the text of the line with U+25A1 for each hole; and
+//! it, whose value is the text of the line with U+25A1 for each hole; that
+//! of the result view, a status whose value is the lines of the result; and
 //! that of the read-only formula control, a formula named by its text.
 
 mod support;
 
+use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Snapshot, Start};
 use kosmo_platform::accesskit::{NodeId, Role};
+use kosmo_render::Command;
+use kosmo_text::MATH;
 use kosmo_types::Point;
 use support::golden::tree;
-use support::{Calc, Checked, Names, Ran, failed, font_set, typed};
+use support::results::conditioned;
+use support::{Calc, Checked, HEIGHT, Names, Ran, Shows, WIDTH, failed, font_set, typed};
 
 /// The role, the name and the value of the control's node in the first
 /// round over the line `text`.
@@ -21,8 +27,13 @@ fn node_over(text: &str) -> Checked<(Role, Option<String>, Option<String>)> {
 /// The role, the name and the value of the control's node in the first
 /// round of `app`.
 fn node_of(app: Calc) -> Checked<(Role, Option<String>, Option<String>)> {
+    node_on(app, WIDTH, HEIGHT)
+}
+
+/// The same on a surface of `width` × `height` pixels.
+fn node_on(app: Calc, width: u32, height: u32) -> Checked<(Role, Option<String>, Option<String>)> {
     let mut fonts = font_set()?;
-    let (ran, output) = Ran::first(app, &mut fonts)?;
+    let (ran, output) = Ran::first_on(app, width, height, &mut fonts)?;
     let [(_, update)] = output.accessibility.as_slice() else {
         return Err(format!("not one update: {:?}", output.accessibility));
     };
@@ -101,6 +112,33 @@ fn a_template_is_written_as_the_characters_that_it_stands_for() -> Checked {
     let (_, _, value) = node_of(Calc::over(line))?;
     // The operator between 2 and the fraction is missing.
     assert_eq!(value.as_deref(), Some("2\u{25a1}((x+1)/2)"));
+    Ok(())
+}
+
+#[test]
+fn a_result_is_a_status_with_the_same_lines_in_two_dimensions_and_as_text() -> Checked {
+    let lines = "function-value (source 0, settings 0): log(x)\n\
+                 condition (source 0, settings 0): x != 0\n\
+                 assumptions (source 0, settings 0): x: real";
+    let mut fonts = font_set()?;
+    // On the wide surface the value and its condition are formulas. The narrow
+    // one has no room for them.
+    for (width, formulas) in [(1_000, true), (20, false)] {
+        let item: DisplayItem = conditioned();
+        let app = || Calc::with_result(item.clone(), Versions::default(), Shows::Result);
+        let (_, output) = Ran::first_on(app()?, width, 200, &mut fonts)?;
+        let [(_, list, _)] = output.frames.as_slice() else {
+            return Err(format!("not one frame: {:?}", output.record.lines()));
+        };
+        let drawn = list
+            .commands()
+            .iter()
+            .any(|command| matches!(command, Command::Glyphs { font, .. } if *font == MATH));
+        assert_eq!(drawn, formulas, "{width}");
+        let (role, name, value) = node_on(app()?, width, 200)?;
+        assert_eq!((role, name.as_deref()), (Role::Status, Some("Result")));
+        assert_eq!(value.as_deref(), Some(lines), "{width}");
+    }
     Ok(())
 }
 

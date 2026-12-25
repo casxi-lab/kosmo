@@ -24,7 +24,7 @@ use crate::{
     CalcAuxSurfaces, ClipboardOfferSource, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
     main_surface, resources, run_to_idle, step_aux_surfaces,
 };
-use kosmo_sdk::kosmo_math_model::Snapshot;
+use kosmo_sdk::kosmo_math_model::{Completeness, parse};
 
 struct StillClock;
 
@@ -828,7 +828,7 @@ fn clipboard_command_states_track_clipboard_content() {
         Some("Alt+V")
     );
 
-    // Palette intentionally excludes COPY/CUT/PASTE (stays K=14 calc commands).
+    // Palette intentionally excludes COPY/CUT/PASTE (stays K=15 calc commands).
     let palette_ids: Vec<CommandId> = h
         .shell
         .app()
@@ -836,7 +836,7 @@ fn clipboard_command_states_track_clipboard_content() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(palette_ids.len(), 14);
+    assert_eq!(palette_ids.len(), 15);
     assert!(!palette_ids.contains(&COPY));
     assert!(!palette_ids.contains(&CUT));
     assert!(!palette_ids.contains(&PASTE));
@@ -1177,6 +1177,18 @@ fn copied(h: &mut CalcHarness) -> String {
     String::from_utf8(data.unwrap().unwrap().bytes).unwrap()
 }
 
+/// Submits the line to a job that does not end, so that its entry in the
+/// history has no result.
+fn submit_without_end(h: &mut CalcHarness) -> GroupId {
+    let backend = h.shell.port_mut().layer_mut().controllable();
+    backend.plan(0, Plan::new().gate(Gate::Finished, Release::OnCancel));
+    h.inject_named(h.main, NamedKey::EXECUTE, 0);
+    h.step_once();
+    h.step_once();
+    let latest = h.shell.app().scratchpad().latest();
+    latest.expect("job accepted")
+}
+
 #[test]
 fn a_line_with_templates_is_copied_as_its_characters() {
     let mut h = CalcHarness::new();
@@ -1201,29 +1213,8 @@ fn a_selection_with_templates_is_copied_as_its_characters() {
 fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
     let mut h = CalcHarness::new();
     insert_templates(&mut h, "(x+1)/3");
-    h.shell
-        .port_mut()
-        .layer_mut()
-        .controllable()
-        .plan(0, Plan::new().gate(Gate::Finished, Release::OnCancel));
-    let time = h.platform.advance_ns(10_000_000);
-    let stamp = h.current_stamp();
-    h.platform.inject(PlatformEvent::Key {
-        surface: h.main,
-        stamp,
-        event: KeyEvent {
-            usage: HidUsage::new(0x07, 0x28),
-            meaning: KeyMeaning::Named(NamedKey::EXECUTE),
-            mods: ModSet::EMPTY,
-            action: KeyAction::Press,
-            time,
-            synthetic: false,
-        },
-    });
-    h.step_once();
-    h.step_once();
+    let id = submit_without_end(&mut h);
     let app = h.shell.app();
-    let id = app.scratchpad().latest().expect("job accepted");
     // The job has no result yet, so its input is copied.
     let (text, _) = app.history_entry_copy_payload(id).unwrap();
     assert_eq!(text, "(x+1)/3");
@@ -1232,4 +1223,115 @@ fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
         panic!("{entries:?}");
     };
     assert!(shown.contains(" (x+1)/3 => "), "{shown}");
+}
+
+#[test]
+fn an_entry_is_shown_and_copied_as_its_own_operation_reads_it() {
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().operation = Operation::IneqX;
+    // At the start of a condition the word `true` is the whole condition, but
+    // here it is a name in the numerator of a fraction.
+    insert_templates(&mut h, "true/(x+1)");
+    h.shell.app_mut().pad.insert_text(" > 0").unwrap();
+    let id = submit_without_end(&mut h);
+    h.shell.app_mut().operation = Operation::Eval;
+
+    let app = h.shell.app();
+    let entry = app.scratchpad().entry(id).unwrap();
+    let submitted = parse(&entry.input().content(), Start::Condition);
+    assert_eq!(submitted.completeness(), Completeness::Complete);
+    let reads_back = |text: &str| {
+        let mut line = EditBuffer::new();
+        line.insert_text(text).unwrap();
+        let read = parse(&line.snapshot().content(), Start::Condition);
+        read.completeness() == Completeness::Complete && read.same_operations(&submitted)
+    };
+
+    let entries = shown_entries(app.scratchpad().history());
+    let [(_, shown)] = entries.as_slice() else {
+        panic!("{entries:?}");
+    };
+    let shown = shown
+        .strip_prefix("job 1: ineq x ")
+        .and_then(|shown| shown.strip_suffix(" => pending"))
+        .unwrap_or_else(|| panic!("{shown}"));
+    assert_eq!(shown, "(true/(x+1)) > 0");
+    assert!(reads_back(shown));
+
+    // The job has no result, so its input is copied, and as mathematics.
+    let (copied, types) = app.history_entry_copy_payload(id).unwrap();
+    assert_eq!(copied, shown);
+    assert!(reads_back(&copied));
+    assert_eq!(types, [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]);
+
+    // Written as evaluating reads the line, it lacks the brackets that keep the
+    // word from being the whole condition.
+    let evaluated = formula_items_text(&entry.input().content(), Start::Input);
+    assert_eq!(evaluated, "true/(x+1) > 0");
+    assert!(!reads_back(&evaluated));
+}
+
+#[test]
+fn a_line_is_copied_and_pasted_as_the_current_operation_reads_it() {
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().operation = Operation::IneqX;
+    h.type_text(h.main, "x^2 > 2");
+    assert_eq!(copied(&mut h), "x^2 > 2");
+    assert_eq!(
+        h.platform.clipboard_offer_types(),
+        [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+    );
+    h.shell.app_mut().pad.clear().unwrap();
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().last_paste_error(), None);
+    assert_eq!(h.shell.app().input().value(), "x^2 > 2");
+
+    // No other operation reads a comparison.
+    h.shell.app_mut().operation = Operation::Eval;
+    h.shell.app_mut().pad.clear().unwrap();
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(
+        h.shell.app().last_paste_error(),
+        Some(PasteError::ReadBackFailed)
+    );
+    assert_eq!(h.shell.app().input().value(), "\u{25a1}");
+
+    // An expression is no inequality, but it is pasted as one operand of a
+    // side of one, as in the other operations.
+    h.shell.app_mut().operation = Operation::IneqX;
+    h.type_text(h.main, "x+1");
+    assert_eq!(copied(&mut h), "x+1");
+    assert_eq!(
+        h.platform.clipboard_offer_types(),
+        [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+    );
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "2*");
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().last_paste_error(), None);
+    assert_eq!(h.shell.app().input().value(), "2*(x+1)\u{25a1}");
+
+    // What is neither is copied as plain text only.
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "x+");
+    assert_eq!(copied(&mut h), "x+");
+    assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
+}
+
+#[test]
+fn a_selection_is_copied_as_the_current_operation_reads_it() {
+    // With the name `true` as its numerator, this fraction is written with
+    // brackets around it where a condition is read, and without them where an
+    // expression is.
+    for (operation, text) in [
+        (Operation::IneqX, "(true/(x+1)) > 0"),
+        (Operation::Eval, "true/(x+1) > 0"),
+    ] {
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().operation = operation;
+        insert_templates(&mut h, "true/(x+1)");
+        h.shell.app_mut().pad.insert_text(" > 0").unwrap();
+        h.shell.app_mut().pad.select_all();
+        assert_eq!(copied(&mut h), text, "{operation:?}");
+    }
 }

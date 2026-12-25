@@ -38,7 +38,7 @@ use support::{MAIN, NEW_LINE, OLD_LINE, backend, reporting};
 /// The public framework entries reached when submitting a gated calculation,
 /// stepping the running-job progress indicator across `FrameClock` ticks,
 /// completing and cancelling jobs, and querying the accessibility tree.
-const ENTRIES: [&str; 28] = [
+const ENTRIES: [&str; 33] = [
     "kosmo-jobs::cancel",
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
@@ -48,9 +48,12 @@ const ENTRIES: [&str; 28] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
     "kosmo-math-model::linear_text",
+    "kosmo-math-model::of_line",
+    "kosmo-math-model::parts",
     "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
@@ -59,12 +62,14 @@ const ENTRIES: [&str; 28] = [
     "kosmo-scratchpad::edit",
     "kosmo-scratchpad::prepare",
     "kosmo-testkit::find",
+    "kosmo-text::math",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
     "kosmo-ui::focus_check",
     "kosmo-ui::frame_clock",
     "kosmo-ui::grid",
+    "kosmo-ui::measured_leaf",
     "kosmo-ui::request_frame",
     "kosmo-ui::run_round",
 ];

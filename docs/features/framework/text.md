@@ -18,7 +18,7 @@ the glyph runs of each frame in the glyph cache before the rasterizer draws
 it, as [the shell](runtime.md#the-shell) describes; the layout pass of
 each round lays text out with that font set. `kosmo-text` depends on
 `kosmo-types`, `kosmo-render`, parley 0.13.0 and skrifa 0.49.0, and with the
-feature `call-probes` only, on `kosmo-testkit` for its call probe, and it is
+feature `call-probes` only, on `kosmo-testkit` for its call probes, and it is
 a core library on the deterministic path. The SDK facade `kosmo-sdk`
 re-exports it as `kosmo_sdk::kosmo_text`. The design rules that it
 follows are in the [glyphs](../../architecture.md#glyphs),
@@ -528,8 +528,8 @@ text stack.
   or Chinese, is off; no bundled font has those scripts.
 - Paragraphs are set in the two interface fonts only, at sizes from 1 to
   256 pixels per em. The math font gives the glyphs and the measures with which
-  the [read-only formula control](controls.md#the-read-only-formula-control)
-  sets formulas.
+  the [result view](controls.md#the-result-view) and the [read-only formula
+  control](controls.md#the-read-only-formula-control) set formulas.
 - Glyphs are not hinted; vertically a glyph has one position, and
   horizontally four steps.
 - parley's hit testing is not offered yet, and of its caret geometry only

@@ -10,9 +10,9 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The call probe of the preparation of glyph masks, for tests of call
-# relations, and the counts of shaping and line breaking of a font set. Off
-# by default; only the command line turns it on, as
+# The call probes of the preparation of glyph masks and of the math font, for
+# tests of call relations, and the counts of shaping and line breaking of a
+# font set. Off by default; only the command line turns it on, as
 # `--features kosmo-text/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 # Offline generator for pre-generated trusted-presentation static UI label

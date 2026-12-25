@@ -37,6 +37,7 @@ const CALC_OP_ROOTS: CommandId = CommandId::new("calc", "OpRoots", false);
 const CALC_OP_FACTOR: CommandId = CommandId::new("calc", "OpFactor", false);
 const CALC_OP_EXPAND: CommandId = CommandId::new("calc", "OpExpand", false);
 const CALC_OP_FEXPR: CommandId = CommandId::new("calc", "OpFexpr", false);
+const CALC_OP_INEQ: CommandId = CommandId::new("calc", "OpIneq", false);
 const CALC_CLEAR_LINE: CommandId = CommandId::new("calc", "ClearLine", false);
 const CALC_REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
 const CALC_REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
@@ -103,6 +104,7 @@ fn calc_idle_menu(p: KeyMapProfile) -> MenuModel {
                     chk(CALC_OP_FACTOR, "Factor in x", false),
                     chk(CALC_OP_EXPAND, "Expand in x", false),
                     chk(CALC_OP_FEXPR, "Show Condition", false),
+                    chk(CALC_OP_INEQ, "Solve Inequality in x", false),
                 ],
             ),
             MenuItem::Separator,
@@ -133,6 +135,7 @@ fn calc_running_menu(p: KeyMapProfile) -> MenuModel {
                     chk(CALC_OP_FACTOR, "Factor in x", false),
                     chk(CALC_OP_EXPAND, "Expand in x", false),
                     chk(CALC_OP_FEXPR, "Show Condition", false),
+                    chk(CALC_OP_INEQ, "Solve Inequality in x", false),
                 ],
             ),
             MenuItem::Separator,
@@ -173,6 +176,7 @@ fn calc_op_submenu_checked_menu(p: KeyMapProfile) -> MenuModel {
                     chk(CALC_OP_FACTOR, "Factor in x", false),
                     chk(CALC_OP_EXPAND, "Expand in x", false),
                     chk(CALC_OP_FEXPR, "Show Condition", false),
+                    chk(CALC_OP_INEQ, "Solve Inequality in x", false),
                 ],
             ),
         ],

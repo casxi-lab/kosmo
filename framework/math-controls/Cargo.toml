@@ -9,8 +9,9 @@ publish = false
 
 [features]
 # The call probes of the drawing of the formula editing control and of the
-# result view, for tests of call relations. Off by default; only the command
-# line turns it on, as `--features kosmo-math-controls/call-probes`.
+# result view, and of the call of the layout engine, for tests of call
+# relations. Off by default; only the command line turns it on, as
+# `--features kosmo-math-controls/call-probes`.
 call-probes = ["dep:kosmo-testkit"]
 
 [dependencies]

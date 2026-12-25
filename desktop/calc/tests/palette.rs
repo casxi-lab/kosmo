@@ -13,8 +13,8 @@
 
 use kosmo_calc::{
     BINDINGS, CLEAR_LINE, CalcProgressAnimation, Calculator, Jobs, OP_DIFF, OP_EVAL, OP_EXPAND,
-    OP_FACTOR, OP_FEXPR, OP_ROOTS, REUSE_INPUT, REUSE_RESULT, SURFACE_FORMAT, SURFACE_HEIGHT,
-    SURFACE_WIDTH, SWITCH_OPERATION, headless_backend, main_surface, resources,
+    OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT, SURFACE_FORMAT,
+    SURFACE_HEIGHT, SURFACE_WIDTH, SWITCH_OPERATION, headless_backend, main_surface, resources,
     step_animated_round,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
@@ -117,8 +117,8 @@ fn assert_palette_consistent_with_states_and_menus(
 
     // Every palette entry matches the owning command_states entry and
     // shortcut_for_profile (app BINDINGS searched before profile key map).
-    assert_eq!(palette_cmds.len(), 14);
-    assert_eq!(palette_model.commands().len(), 14);
+    assert_eq!(palette_cmds.len(), 15);
+    assert_eq!(palette_model.commands().len(), 15);
     for st in palette_model.commands() {
         let from_table = states
             .iter()
@@ -290,6 +290,7 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
             (OP_FACTOR, "Factor in x"),
             (OP_EXPAND, "Expand in x"),
             (OP_FEXPR, "Show Condition"),
+            (OP_INEQ, "Solve Inequality in x"),
         ] {
             let op = find(id);
             assert_eq!(
@@ -475,7 +476,7 @@ fn press(
         SWITCH_OPERATION => ctrl(0x07, 'd'),
         _ => {
             let without = [
-                CLEAR_LINE, OP_EVAL, OP_DIFF, OP_ROOTS, OP_FACTOR, OP_EXPAND, OP_FEXPR,
+                CLEAR_LINE, OP_EVAL, OP_DIFF, OP_ROOTS, OP_FACTOR, OP_EXPAND, OP_FEXPR, OP_INEQ,
             ];
             assert!(without.contains(&id), "no key is known for {id}");
             return run(calc, rt, id);
@@ -623,7 +624,7 @@ fn a_disabled_command_says_why_in_both_lists_and_does_not_run_there_or_by_key() 
 
 #[test]
 fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled() {
-    const COMMANDS: [CommandId; 16] = [
+    const COMMANDS: [CommandId; 17] = [
         EVALUATE_SELECTION,
         CANCEL_JOB,
         UNDO,
@@ -640,6 +641,7 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         OP_FACTOR,
         OP_EXPAND,
         OP_FEXPR,
+        OP_INEQ,
     ];
     // What a calculator can do in every state.
     let always = [
@@ -652,6 +654,7 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         OP_FACTOR,
         OP_EXPAND,
         OP_FEXPR,
+        OP_INEQ,
     ];
     let cases: [(Case, &[CommandId]); 9] = [
         (Case::Fresh, &[]),
@@ -722,7 +725,7 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
             assert_eq!(taken, enabled, "{case:?}: {id}");
             let selects = matches!(
                 id,
-                OP_EVAL | OP_DIFF | OP_ROOTS | OP_FACTOR | OP_EXPAND | OP_FEXPR
+                OP_EVAL | OP_DIFF | OP_ROOTS | OP_FACTOR | OP_EXPAND | OP_FEXPR | OP_INEQ
             );
             for list in [List::Menu, List::Submenu, List::Palette] {
                 let (mut calc, _jobs, mut rt) = calculator_in(case, id);
@@ -834,7 +837,7 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
     assert!(focused);
     let target = MenuTarget::new(surface, Some(opener), eff_gen);
 
-    // Empty query lists exact 14 commands in CommandId Ord order and excludes
+    // Empty query lists exact 15 commands in CommandId Ord order and excludes
     // meta-commands, row-bound history actions, and every shell command.
     let model = calc.palette_model(KeyMapProfile::Host);
     let empty_ids: Vec<CommandId> = model.filter("").into_iter().map(|m| m.state.id).collect();
@@ -851,6 +854,7 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         OP_FACTOR,
         OP_EXPAND,
         OP_FEXPR,
+        OP_INEQ,
         TOGGLE_HIGH_CONTRAST,
         CYCLE_FONT_TIER,
     ];

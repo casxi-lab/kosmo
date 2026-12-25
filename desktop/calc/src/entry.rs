@@ -4,8 +4,9 @@
 use std::fmt::Write as _;
 
 use kosmo_sdk::kosmo_jobs::{StopReason, TerminalState};
+use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
-use kosmo_sdk::kosmo_math_model::{Place, Start, Writing, linear_text};
+use kosmo_sdk::kosmo_math_model::{Place, Writing, linear_text};
 use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 
 /// The most entries that the history list shows: the newest of the
@@ -25,10 +26,10 @@ pub const MAX_SHOWN_ENTRIES: usize = 8;
 ///
 /// The bound is 896 bytes so that the largest frame fits one display
 /// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
-/// that the escape writes with the most glyphs for a byte, the result view
-/// at its bound and a full input line with its holes draw about 62,700 of
-/// the 65,536 items of a display list, as the unit test
-/// `the_largest_frame_fits_one_display_list` checks.
+/// that the escape writes with the most glyphs for a byte, a full input line
+/// with its holes, and the result view at the bounds of a result in two
+/// dimensions draw about 64,700 of the 65,536 items of a display list, as the
+/// unit test `the_largest_frame_fits_one_display_list` checks.
 pub const MAX_ENTRY_BYTES: usize = 896;
 
 /// The entries that the history list shows, newest first, each with the
@@ -47,8 +48,9 @@ pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(GroupId, String)> {
 /// condition and the assumptions of its result, cut to
 /// [`MAX_ENTRY_BYTES`] together, each escaped and separated by line feeds.
 fn text(entry: &Entry) -> String {
-    let input = linear_text(&entry.input().content(), Start::Input, Writing::Shown);
     let operation = entry.operation();
+    let start = input_start(operation);
+    let input = linear_text(&entry.input().content(), start, Writing::Shown);
     let operation = if operation.reads_variable() {
         format!("{} {}", operation.name(), entry.variable())
     } else {

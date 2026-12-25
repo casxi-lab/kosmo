@@ -28,7 +28,7 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// The public framework entries that laying out the calculator's
 /// flex/scroll/grid view, evaluating a submission, and querying the
 /// accessibility tree reach, in lexicographical order.
-const ENTRIES: [&str; 26] = [
+const ENTRIES: [&str; 31] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
@@ -37,9 +37,12 @@ const ENTRIES: [&str; 26] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
     "kosmo-math-model::linear_text",
+    "kosmo-math-model::of_line",
+    "kosmo-math-model::parts",
     "kosmo-math-model::render",
     "kosmo-render::finish",
     "kosmo-render::render",
@@ -49,11 +52,13 @@ const ENTRIES: [&str; 26] = [
     "kosmo-scratchpad::prepare",
     "kosmo-testkit::find",
     "kosmo-testkit::run",
+    "kosmo-text::math",
     "kosmo-text::prepare",
     "kosmo-ui::deliver",
     "kosmo-ui::finish_with",
     "kosmo-ui::focus_check",
     "kosmo-ui::grid",
+    "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
 ];
 

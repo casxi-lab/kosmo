@@ -241,7 +241,13 @@ pub struct MathFont<'a> {
 
 impl FontSet {
     /// The math font with its fallback.
+    ///
+    /// With the feature `call-probes`, which only the command line turns
+    /// on, each call records the call probe `kosmo-text::math` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn math(&mut self) -> MathFont<'_> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-text::math");
         MathFont {
             data: &self.math_data,
             fonts: self.glyphs.fonts(),

@@ -12,7 +12,7 @@ use kosmo_types::MonoTime;
 use crate::text_model::TextModel;
 
 /// Structured mathematical expression media type carrying kalyx linear display
-/// text validated through `kosmo-math-kalyx::read_back`.
+/// text that `kosmo-math-kalyx` reads back into a line.
 pub const MIME_KOSMO_MATH_V1: &str = "application/x-kosmo-math;v=1";
 
 /// Plain UTF-8 text fallback media type accepted by all text-capable targets.

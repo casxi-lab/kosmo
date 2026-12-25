@@ -24,6 +24,7 @@ cmd.roots_x = Nullstellen in x finden
 cmd.factor_x = In x faktorisieren
 cmd.expand_x = In x ausmultiplizieren
 cmd.show_condition = Bedingung anzeigen
+cmd.solve_inequality_x = Ungleichung in x lösen
 cmd.scroll_up = Nach oben scrollen
 cmd.scroll_down = Nach unten scrollen
 cmd.page_up = Seite nach oben
