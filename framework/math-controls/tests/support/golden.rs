@@ -470,13 +470,7 @@ pub const HEADER: usize = 16;
 /// The format code of `Rgba8Premul` in the encoding.
 const RGBA8_PREMUL: u32 = 1;
 
-/// The one frame of `output`, drawn by vello_cpu from the coverage masks of
-/// the glyph cache of `fonts` over a rectangle of the canvas of `width` ×
-/// `height` pixels in `ColorToken::Background` of `tokens`, into a tightly
-/// packed `Rgba8Premul` canvas, encoded as the pixel goldens of `kosmo-render`
-/// are: the description of the buffer in 16 bytes, its width, height,
-/// stride and format code 1 as little-endian `u32`s, followed by the bytes
-/// of the buffer.
+/// The one frame of `output`, drawn as [`draw_commands`] draws its commands.
 pub fn draw(
     output: &Output,
     width: u32,
@@ -490,6 +484,23 @@ pub fn draw(
             output.record.lines()
         ));
     };
+    draw_commands(frame.commands(), width, height, tokens, fonts)
+}
+
+/// The commands `commands` of a frame, drawn by vello_cpu from the coverage
+/// masks of the glyph cache of `fonts` over a rectangle of the canvas of
+/// `width` × `height` pixels in `ColorToken::Background` of `tokens`, into a
+/// tightly packed `Rgba8Premul` canvas, encoded as the pixel goldens of
+/// `kosmo-render` are: the description of the buffer in 16 bytes, its width,
+/// height, stride and format code 1 as little-endian `u32`s, followed by the
+/// bytes of the buffer.
+pub fn draw_commands(
+    commands: &[Command],
+    width: u32,
+    height: u32,
+    tokens: Tokens,
+    fonts: &mut FontSet,
+) -> Checked<Vec<u8>> {
     let canvas = Rect::new(
         Point::default(),
         Size::new(in_units(width)?, in_units(height)?).ok_or("no canvas size")?,
@@ -500,7 +511,7 @@ pub fn draw(
         color: tokens.color(ColorToken::Background),
     })
     .map_err(failed)?;
-    for command in frame.commands() {
+    for command in commands {
         list.push(command.clone()).map_err(failed)?;
     }
     let list = list.finish().map_err(failed)?;

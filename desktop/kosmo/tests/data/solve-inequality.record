@@ -1,0 +1,22 @@
+checkpoint choose
+calculator operation eval
+calculator input x^2 cursor 3
+calculator result -
+calculator history 0
+submenu Evaluate, Differentiate x, Find Roots in x, Factor in x, Expand in x, Show Condition, [Solve Inequality in x]
+checkpoint incomplete
+calculator operation ineq x
+calculator input x^2□ cursor 0
+calculator result -
+calculator history 0
+checkpoint execute
+calculator operation ineq x
+calculator input x^2□ cursor 3
+calculator result -
+calculator history 0
+checkpoint solved
+calculator operation ineq x
+calculator input (x-1)*(x-2) > 0 cursor 15
+calculator result relation (source 21, settings 0): completeness=complete; solutions=union(Iio(1), Ioi(2)); domain=reals()
+calculator history 1
+calculator entry 1 job 1: ineq x (x-1)*(x-2) > 0 => relation (source 21, settings 0): completeness=complete; solutions=union(Iio(1), Ioi(2)); domain=reals()

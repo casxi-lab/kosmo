@@ -1,0 +1,28 @@
+checkpoint sum
+calculator operation eval
+calculator input 1/2+1/3 cursor 7
+calculator result value (source 7, settings 0): 5/6
+calculator history 1
+calculator entry 1 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint root
+calculator operation eval
+calculator input sqrt(2) cursor 7
+calculator result value (source 21, settings 0): sqrt(2)
+calculator history 2
+calculator entry 1 job 2: eval sqrt(2) => value (source 21, settings 0): sqrt(2)
+calculator entry 2 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint stale
+calculator operation eval
+calculator input sqrt(2)+1 cursor 9
+calculator result value (source 21, settings 0, stale): sqrt(2)
+calculator history 2
+calculator entry 1 job 2: eval sqrt(2) => value (source 21, settings 0): sqrt(2)
+calculator entry 2 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint error
+calculator operation eval
+calculator input 1/0 cursor 3
+calculator result error (source 35, settings 0): DivisionByZero at items 0..3
+calculator history 3
+calculator entry 1 job 3: eval 1/0 => error (source 35, settings 0): DivisionByZero at items 0..3
+calculator entry 2 job 2: eval sqrt(2) => value (source 21, settings 0): sqrt(2)
+calculator entry 3 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
