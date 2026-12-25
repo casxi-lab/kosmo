@@ -928,6 +928,37 @@ fn a_first_approximation_without_a_value_is_not_repeated_automatically() -> Chec
 }
 
 #[test]
+fn each_column_has_its_own_reason_and_its_own_attempts() -> Checked {
+    let mut bench = Bench::new()?;
+    // The first approximation was in vain, the polar form was not tried.
+    let pair = bench.pair(limited)?;
+    bench.end(pair)?;
+    assert!(!bench.pad.want(pair, Approximate, 6));
+    assert!(bench.pad.want(pair, Polar, 6));
+
+    // A polar form that reached its limit.
+    let [limit, cancelled] = bench.entries()?;
+    assert!(bench.pad.want(limit, Polar, 6));
+    let handed = bench.hand_with(|versions, _| limited(versions))?;
+    let (_, back) = handed.ok_or("nothing to submit")?;
+    bench.end(back)?;
+    let polar = bench.pad.back_state(limit, Polar);
+    assert!(matches!(polar, Some(BackState::NoValue(NoValue::Error(_)))));
+    assert_eq!(bench.state(limit), None);
+    assert!(!bench.pad.want(limit, Polar, 6));
+    assert!(bench.pad.want(limit, Approximate, 6));
+
+    // One that the user cancelled.
+    assert!(bench.pad.want(cancelled, Polar, 6));
+    let (asked, _) = bench.hand()?.ok_or("nothing to submit")?;
+    assert_eq!(asked, (cancelled, Polar, 6));
+    assert_eq!(bench.pad.cancel(), Some(CancelTarget::BackComputations));
+    assert!(!bench.pad.want(cancelled, Polar, 6));
+    assert!(bench.pad.want(cancelled, Approximate, 6));
+    Ok(())
+}
+
+#[test]
 fn an_exact_job_without_a_value_is_no_attempt() -> Checked {
     let mut bench = Bench::new()?;
     let id = bench.submit(|versions| held(limited(versions)))?;

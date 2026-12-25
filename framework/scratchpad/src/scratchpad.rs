@@ -624,8 +624,9 @@ impl Scratchpad {
     /// A value takes the place of the whole column, also after a request to
     /// cancel it, when the job ended first. Anything else leaves the column as
     /// it is, and [`back_state`](Scratchpad::back_state) says why there was no
-    /// value. When it ends cancelled without a request of this Scratchpad,
-    /// somebody cancelled the whole session, and the queue is emptied too.
+    /// value, unless another was queued for the column since. When it ends
+    /// cancelled without a request of this Scratchpad, somebody cancelled the
+    /// whole session, and the queue is emptied too.
     ///
     /// The Scratchpad keeps no current result: whoever shows one writes what
     /// the entry then shows into its result slot, once the entry has something
