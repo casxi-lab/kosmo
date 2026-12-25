@@ -257,8 +257,9 @@ the top of the box, and the `boxes`, a value of the type `Measure::Boxes`.
   the size includes everything that has to be seen.
 - A round moves the drawing of the leaf by at most half a pixel along each axis,
   so that its baseline and its left edge are on whole pixels, from the middle
-  between two pixels to the right and down. Glyphs always stand on whole pixels,
-  and without the move the lines and shapes around them would not. The drawing is
+  between two pixels to the right and down. The baselines of glyphs are always
+  drawn on whole pixels and their left ends on quarters of a pixel, and without
+  the move the lines and shapes around them would not go with them. The drawing is
   then clipped at the whole pixels around the moved box. The box itself, which
   hit testing and the layout tree give, stays where it is. The boxes around it
   still clip where they end, so a scroll container that ends exactly at the leaf
