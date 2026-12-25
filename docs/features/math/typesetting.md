@@ -9,9 +9,10 @@ selection covers. It knows no fonts and draws nothing.
 
 This page says what the library does and how to use it. The rules by which it
 places things, with the reasons, are in the
-[architecture](../../architecture.md#math-typesetting). No program uses the
-library yet: the controls still show formulas as lines of text, and the metrics
-of the bundled font Fira Math are `planned`.
+[architecture](../../architecture.md#math-typesetting). The [read-only formula
+control](../framework/controls.md#the-read-only-formula-control) sets formulas
+with it in the bundled font Fira Math. No program uses that control yet: the
+calculator still shows formulas as lines of text.
 
 ## What it sets
 
@@ -35,7 +36,7 @@ of the bundled font Fira Math are `planned`.
 
 - `size` and `baseline` say how much room the formula takes. The program puts
   the baseline on a whole pixel; then the baselines of all parts are on whole
-  pixels too.
+  pixels too. The drawing pass of `kosmo-ui` does so for the control.
 - `draws` lists the glyphs, the lines, the signs assembled from parts and the
   frames of empty places in the order in which they are drawn. Each but the
   frames has an `Ink`, for which the program has a color.

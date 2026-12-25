@@ -917,7 +917,8 @@ leaf](layout.md#measured-leaves), and with `DrawContext::color` the colour
 of a `ColorToken` in the table of design tokens of the drawing pass, and
 appends commands of `kosmo-render`'s display lists with `DrawContext::draw`.
 The commands are relative to the control's box, whose top-left corner is
-(0, 0), and are clipped to the box. A control ends every group that it starts
+(0, 0), and are clipped to the box; those of a measured leaf are [moved onto
+whole pixels](layout.md#measured-leaves). A control ends every group that it starts
 with `PushClip` and ends no other; a command that the display list refuses,
 a group left open, or a command whose colour or glyph size is not the value
 of a token makes the drawing pass return an error, and the control's later

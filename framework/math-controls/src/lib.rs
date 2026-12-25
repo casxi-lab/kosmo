@@ -1,8 +1,10 @@
 //! The math controls of kosmo's framework, on the editing structure, the
 //! versions and the display model of `kosmo-math-model` and the control
 //! interface of `kosmo-ui`: the one-line formula editing control
-//! [`Formula`], with the messages [`Edit`] of its editing operations, and
-//! the result view [`ResultView`].
+//! [`Formula`], with the messages [`Edit`] of its editing operations, the
+//! result view [`ResultView`] and the read-only formula control [`MathView`],
+//! which sets a formula in two dimensions with the engine
+//! `kosmo-math-layout`.
 //!
 //! The formula editing control shows the line that the application's
 //! model holds, an `EditBuffer`, with its holes and its cursor, and turns
@@ -16,8 +18,9 @@
 //! [`MAX_VIEW_BYTES`] and escaped, in the colour token of its kind. Below an
 //! error that [`explanation_of`] explains it can show the explanation in the
 //! language of the interface. It takes only that value, so it reads neither
-//! the line nor the region's versions. Like the basic controls of `kosmo-controls`,
-//! both implement `kosmo_ui::Control` for every application with the
+//! the line nor the region's versions. The read-only formula control shows a
+//! presentation tree. Like the basic controls of `kosmo-controls`, all of
+//! them implement `kosmo_ui::Control` for every application with the
 //! presentation state `kosmo_controls::State`, so an application puts them
 //! and the basic controls into one control enum, as the example below
 //! does with the formula editing control.
@@ -140,7 +143,10 @@
 #![forbid(unsafe_code)]
 
 mod formula;
+mod math_view;
+mod metrics;
 mod result;
 
 pub use formula::{Edit, Formula};
+pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

@@ -1,11 +1,15 @@
 //! The accessibility node of the formula editing control in a round's
 //! accessibility pass: a text input named by the name that the view gives
-//! it, whose value is the text of the line with U+25A1 for each hole.
+//! it, whose value is the text of the line with U+25A1 for each hole; and
+//! that of the read-only formula control, a formula named by its text.
 
 mod support;
 
+use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::{Snapshot, Start};
 use kosmo_platform::accesskit::{NodeId, Role};
+use kosmo_types::Point;
+use support::golden::tree;
 use support::{Calc, Checked, Names, Ran, failed, font_set, typed};
 
 /// The role, the name and the value of the control's node in the first
@@ -22,7 +26,12 @@ fn node_of(app: Calc) -> Checked<(Role, Option<String>, Option<String>)> {
     let [(_, update)] = output.accessibility.as_slice() else {
         return Err(format!("not one update: {:?}", output.accessibility));
     };
-    let id = NodeId(ran.formula()?.to_bits());
+    let widget = if ran.app.math.is_some() {
+        ran.math()?.0.widget
+    } else {
+        ran.formula()?
+    };
+    let id = NodeId(widget.to_bits());
     let (_, node) = update
         .nodes
         .iter()
@@ -92,5 +101,17 @@ fn a_template_is_written_as_the_characters_that_it_stands_for() -> Checked {
     let (_, _, value) = node_of(Calc::over(line))?;
     // The operator between 2 and the fraction is missing.
     assert_eq!(value.as_deref(), Some("2\u{25a1}((x+1)/2)"));
+    Ok(())
+}
+
+#[test]
+fn a_read_only_formula_is_named_by_the_formula_written_in_one_line() -> Checked {
+    for (formula, line) in [
+        ("quadratic-formula", "(-b + sqrt(b^2 - 4*a*c))/(2*a)"),
+        ("piecewise", "piecewise(x > 0, x, -x)"),
+    ] {
+        let app = Calc::with_math(PresentationTree::new(tree(formula)?), Point::default());
+        assert_eq!(node_of(app)?, (Role::Math, Some(line.to_string()), None));
+    }
     Ok(())
 }

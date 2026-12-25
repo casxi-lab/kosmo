@@ -35,16 +35,38 @@
 //!   versions (0, 0, 0);
 //! - `result-stale`: the value `1/2` of the versions (1, 0, 0), stale since
 //!   the settings version of the region became 1.
+//!
+//! The scenes of the read-only formula control, each a formula at [`CORNER`]
+//! of a surface that has room for it, in an appearance. The formulas are
+//! those of `formulas`, but for `math-tall-signs`:
+//!
+//! - `math-half`: `1/2`;
+//! - `math-wide-fraction`: `(x + 1)/(x + y + 2)` in high contrast;
+//! - `math-four-levels`: `2^(2^(2^2))` at 200 %, with all three sizes;
+//! - `math-square-root`: `sqrt(2)` at 200 %, with the rule and the hook;
+//! - `math-degree`: `rootn((x + 1)/2, n)` in high contrast at 125 %;
+//! - `math-nested-roots`: `sqrt(1 + sqrt(1 + sqrt(x)))` at 150 %;
+//! - `math-absolute`: `abs(a/b)` at 125 %;
+//! - `math-piecewise`: `piecewise(x > 0, x, -x)`;
+//! - `math-conditions`: the conditions `x > 0`, `y != 0` and `x^2 <= 2` in
+//!   high contrast;
+//! - `math-tall-signs`: a fraction of [`TALL`] levels in brackets, between
+//!   bars and under a root, each sign assembled from parts;
+//! - `math-holes`: a hole, a plus sign and a fraction of two holes;
+//! - `math-errors`: `x/(y - 1)` with an error in the denominator, in high
+//!   contrast at 150 %.
 
 use std::fs;
 
+use kosmo_math_model::presentation::{Node, NodeKind, Operator, PresentationTree, Symbol};
 use kosmo_math_model::version::Versions;
-use kosmo_math_model::{EditBuffer, Rejected};
+use kosmo_math_model::{EditBuffer, Origin, Rejected};
 use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
 use kosmo_text::FontSet;
 use kosmo_types::{BufferDesc, Fx, PixelFormat, Point, Rect, Size};
-use kosmo_ui::{ColorToken, Output, TOKENS};
+use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontTier, Output, Tokens};
 
+use super::formulas::{self, FORMULAS};
 use super::results::{after_one_insertion, division_by_zero, one_half};
 use super::{Calc, Checked, HEIGHT, Ran, Shows, WIDTH, failed, font_set};
 
@@ -62,69 +84,170 @@ pub const REDRAWN: &str = concat!(
 /// each of their results fits on one line.
 pub const RESULT_WIDTH: u32 = 440;
 
-/// A scene: the name of its golden, the size of its surface and its
-/// application.
+/// Where the formulas of the read-only formula control are on their
+/// surfaces, in pixels from the left and from the top.
+pub const CORNER: i32 = 8;
+
+/// The levels of the fractions of the scene `math-tall-signs`.
+pub const TALL: usize = 7;
+
+/// A scene: the name of its golden, the size of its surface, the appearance
+/// and its application.
 pub struct Case {
     pub name: &'static str,
     pub width: u32,
     pub height: u32,
+    pub appearance: Appearance,
     pub app: fn() -> Checked<Calc>,
 }
 
 /// The scene of each golden, in the order of the names.
-pub const SCENES: [Case; 9] = [
+pub const SCENES: [Case; 21] = [
     Case {
         name: "formula-bracket-hole",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: bracket_hole,
     },
     Case {
         name: "formula-cursor",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: cursor,
     },
     Case {
         name: "formula-empty-line",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: empty_line,
     },
     Case {
         name: "formula-operand-hole",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: operand_hole,
     },
     Case {
         name: "formula-operator-hole",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: operator_hole,
     },
     Case {
         name: "formula-two-holes",
         width: WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: two_holes,
+    },
+    Case {
+        name: "math-absolute",
+        width: 50,
+        height: 63,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::Large),
+        app: || formula("absolute-fraction"),
+    },
+    Case {
+        name: "math-conditions",
+        width: 59,
+        height: 79,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Standard),
+        app: || formula("three-conditions"),
+    },
+    Case {
+        name: "math-degree",
+        width: 84,
+        height: 70,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Large),
+        app: || formula("degree-over-fraction"),
+    },
+    Case {
+        name: "math-errors",
+        width: 72,
+        height: 74,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::ExtraLarge),
+        app: || formula("marked-denominator"),
+    },
+    Case {
+        name: "math-four-levels",
+        width: 71,
+        height: 69,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::Double),
+        app: || formula("four-levels"),
+    },
+    Case {
+        name: "math-half",
+        width: 29,
+        height: 54,
+        appearance: Appearance::STANDARD,
+        app: || formula("half"),
+    },
+    Case {
+        name: "math-holes",
+        width: 55,
+        height: 54,
+        appearance: Appearance::STANDARD,
+        app: || formula("holes"),
+    },
+    Case {
+        name: "math-nested-roots",
+        width: 153,
+        height: 62,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::ExtraLarge),
+        app: || formula("nested-roots"),
+    },
+    Case {
+        name: "math-piecewise",
+        width: 130,
+        height: 54,
+        appearance: Appearance::STANDARD,
+        app: || formula("piecewise"),
+    },
+    Case {
+        name: "math-square-root",
+        width: 57,
+        height: 60,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::Double),
+        app: || formula("square-root"),
+    },
+    Case {
+        name: "math-tall-signs",
+        width: 399,
+        height: 166,
+        appearance: Appearance::STANDARD,
+        app: tall_signs,
+    },
+    Case {
+        name: "math-wide-fraction",
+        width: 78,
+        height: 54,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Standard),
+        app: || formula("wide-fraction"),
     },
     Case {
         name: "result-error",
         width: RESULT_WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: result_error,
     },
     Case {
         name: "result-stale",
         width: RESULT_WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: result_stale,
     },
     Case {
         name: "result-value",
         width: RESULT_WIDTH,
         height: HEIGHT,
+        appearance: Appearance::STANDARD,
         app: result_value,
     },
 ];
@@ -192,6 +315,64 @@ fn result_stale() -> Checked<Calc> {
     Calc::with_result(one_half()?, after_one_insertion(0, 1)?, Shows::Result)
 }
 
+/// The application that shows the formula `tree` at [`CORNER`].
+fn shown(tree: Node) -> Checked<Calc> {
+    let corner = Fx::from_pixels(CORNER).ok_or("no corner")?;
+    let at = Point::new(corner, corner);
+    Ok(Calc::with_math(PresentationTree::new(tree), at))
+}
+
+/// The formula `name` of [`FORMULAS`].
+pub fn tree(name: &str) -> Checked<Node> {
+    FORMULAS
+        .iter()
+        .find(|formula| formula.name == name)
+        .map(|formula| (formula.tree)())
+        .ok_or_else(|| format!("no formula has the name {name}"))
+}
+
+/// The application of the scene of the formula `name`.
+fn formula(name: &str) -> Checked<Calc> {
+    shown(tree(name)?)
+}
+
+/// A fraction of `levels` levels, `1/(1+1/(1+...1/x))`.
+pub fn tall_fraction(levels: usize) -> Node {
+    let one = || formulas::number("1", Origin::Frame);
+    let mut below = formulas::name("x", Origin::Frame);
+    for level in 0..levels {
+        if level > 0 {
+            let plus = formulas::infix(Symbol::Plus, Origin::Frame);
+            below = formulas::row(vec![one(), plus, below], Origin::Frame);
+        }
+        below = formulas::fraction(one(), below, Origin::Frame);
+    }
+    below
+}
+
+/// The application of the scene `math-tall-signs`.
+fn tall_signs() -> Checked<Calc> {
+    let sign = |operator| formulas::node(NodeKind::Operator(operator), Origin::Frame);
+    let within = |left, right| {
+        let nodes = vec![
+            sign(Operator::opening(left)),
+            tall_fraction(TALL),
+            sign(Operator::closing(right)),
+        ];
+        formulas::row(nodes, Origin::Frame)
+    };
+    shown(formulas::row(
+        vec![
+            within(Symbol::LeftBracket, Symbol::RightBracket),
+            formulas::infix(Symbol::Plus, Origin::Frame),
+            within(Symbol::Bar, Symbol::Bar),
+            formulas::infix(Symbol::Plus, Origin::Frame),
+            formulas::root(tall_fraction(TALL), Origin::Frame),
+        ],
+        Origin::Frame,
+    ))
+}
+
 /// The scene of the golden `name`.
 pub fn scene(name: &str) -> Checked<&'static Case> {
     SCENES
@@ -208,8 +389,10 @@ pub fn file_in(dir: &str, name: &str) -> String {
 /// The scene `case`, drawn by the first round of a new runtime with
 /// `fonts`, as [`draw`] encodes it.
 pub fn drawn(case: &Case, fonts: &mut FontSet) -> Checked<Vec<u8>> {
-    let (_, output) = Ran::first_on((case.app)()?, case.width, case.height, fonts)?;
-    draw(&output, case.width, case.height, fonts)
+    let tokens = Tokens::for_appearance(case.appearance);
+    let (width, height) = (case.width, case.height);
+    let (_, output) = Ran::first_with_tokens((case.app)()?, width, height, tokens, fonts)?;
+    draw(&output, width, height, tokens, fonts)
 }
 
 /// Compares the encoding `drawn` of a canvas `width` pixels wide with
@@ -281,20 +464,37 @@ pub const HEADER: usize = 16;
 /// The format code of `Rgba8Premul` in the encoding.
 const RGBA8_PREMUL: u32 = 1;
 
-/// The one frame of `output`, drawn by vello_cpu from the coverage masks of
-/// the glyph cache of `fonts` over a rectangle of the canvas of `width` ×
-/// `height` pixels in `ColorToken::Background`, into a tightly packed
-/// `Rgba8Premul` canvas, encoded as the pixel goldens of `kosmo-render`
-/// are: the description of the buffer in 16 bytes, its width, height,
-/// stride and format code 1 as little-endian `u32`s, followed by the bytes
-/// of the buffer.
-pub fn draw(output: &Output, width: u32, height: u32, fonts: &mut FontSet) -> Checked<Vec<u8>> {
+/// The one frame of `output`, drawn as [`draw_commands`] draws its commands.
+pub fn draw(
+    output: &Output,
+    width: u32,
+    height: u32,
+    tokens: Tokens,
+    fonts: &mut FontSet,
+) -> Checked<Vec<u8>> {
     let [(_, frame, _)] = output.frames.as_slice() else {
         return Err(format!(
             "the scene was not drawn as one frame: {:?}",
             output.record.lines()
         ));
     };
+    draw_commands(frame.commands(), width, height, tokens, fonts)
+}
+
+/// The commands `commands` of a frame, drawn by vello_cpu from the coverage
+/// masks of the glyph cache of `fonts` over a rectangle of the canvas of
+/// `width` × `height` pixels in `ColorToken::Background` of `tokens`, into a
+/// tightly packed `Rgba8Premul` canvas, encoded as the pixel goldens of
+/// `kosmo-render` are: the description of the buffer in 16 bytes, its width,
+/// height, stride and format code 1 as little-endian `u32`s, followed by the
+/// bytes of the buffer.
+pub fn draw_commands(
+    commands: &[Command],
+    width: u32,
+    height: u32,
+    tokens: Tokens,
+    fonts: &mut FontSet,
+) -> Checked<Vec<u8>> {
     let canvas = Rect::new(
         Point::default(),
         Size::new(in_units(width)?, in_units(height)?).ok_or("no canvas size")?,
@@ -302,10 +502,10 @@ pub fn draw(output: &Output, width: u32, height: u32, fonts: &mut FontSet) -> Ch
     let mut list = ListBuilder::new();
     list.push(Command::FillRect {
         rect: canvas,
-        color: TOKENS.color(ColorToken::Background),
+        color: tokens.color(ColorToken::Background),
     })
     .map_err(failed)?;
-    for command in frame.commands() {
+    for command in commands {
         list.push(command.clone()).map_err(failed)?;
     }
     let list = list.finish().map_err(failed)?;
