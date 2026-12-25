@@ -354,7 +354,8 @@ takes the value with its condition:
 ## The history list
 
 The list shows the newest `MAX_SHOWN_ENTRIES`, 8, entries of the
-Scratchpad's history, newest first; the history keeps the entries of the
+Scratchpad's history, newest first; the
+[history](../framework/scratchpad.md#history) keeps the entries of at most the
 last 32 accepted submissions. An entry reads
 
 ```text

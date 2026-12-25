@@ -219,10 +219,11 @@ requirements rest on.
      4,194,304 bytes together, those that were deleted and can come back
      included. Beyond either bound it evicts the oldest first and keeps the
      newest. An input and each operand count 64 bytes, 16 for each item and 64
-     more for each template, and a variable and the output line of a result
-     their bytes. An input and each operand hold at most 4,096 items, a variable
-     at most 4,096 bytes, and an output line at most the larger of 65,536 bytes
-     and the output limit of its job.
+     more for each template, and a variable, the output line of a result and the
+     reason why a later approximation gave no value their bytes. An input and
+     each operand hold at most 4,096 items, a variable at most 4,096 bytes, and
+     an output line at most the larger of 65,536 bytes and the output limit of
+     its job.
    - Unknown types: the kinds of operations and of terminal states only grow.
      Reuse refuses result content of a kind that it does not know and changes
      nothing; the first release cannot build such content, so no test covers

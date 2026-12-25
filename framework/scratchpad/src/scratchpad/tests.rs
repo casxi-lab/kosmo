@@ -25,6 +25,8 @@ fn a_new_scratchpad_is_empty_at_version_zero() {
     assert_eq!(pad.discarded(), 0);
     assert_eq!(MAX_HISTORY_ENTRIES, 32);
     assert_eq!(Scratchpad::new().with_history_capacity(0), None);
+    // A new one keeps at most 4 MiB.
+    assert_eq!(pad, Scratchpad::new().with_history_byte_limit(4_194_304));
 
     let built = Scratchpad::with_versions(ContextVersion::new(2), SettingsVersion::new(3));
     assert_eq!(built.versions().source.get(), 0);

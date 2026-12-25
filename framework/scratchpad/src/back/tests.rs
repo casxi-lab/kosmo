@@ -13,7 +13,7 @@ use kosmo_ui::{ResultSlot, Shown, Tagged, UndoOutcome};
 use super::*;
 use crate::test_jobs::{Checked, Jobs, answer, report, value};
 use crate::{
-    CancelTarget, Column, Delivery, Destination, Entry, GroupRequest, MAX_HISTORY_ENTRIES,
+    CancelTarget, Change, Column, Delivery, Destination, Entry, GroupRequest, MAX_HISTORY_ENTRIES,
     NotAccepted, Prepared, Scratchpad,
 };
 
@@ -737,12 +737,28 @@ fn an_entry_that_makes_room_for_a_result_loses_only_its_own_back_computation() -
 }
 
 #[test]
+fn a_back_computation_leaves_what_can_be_redone() -> Checked {
+    let mut bench = Bench::new()?;
+    let [older, newer] = bench.entries()?;
+    assert!(bench.pad.delete_entry(newer));
+    assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
+    let redo = Some(Change::Deletion(newer));
+    bench.pad.ask(older, Approximate, 12)?;
+    assert_eq!(bench.pad.next_redo(), redo);
+    let back = bench.start((older, Approximate, 12))?;
+    assert_eq!(bench.pad.next_redo(), redo);
+    bench.end(back)?;
+    assert_eq!(bench.approximation(older), Some(digits_of(12)));
+    assert_eq!(bench.pad.next_redo(), redo);
+    Ok(())
+}
+
+#[test]
 fn an_undone_deletion_that_is_made_again_cancels_the_back_computation() -> Checked {
     let mut bench = Bench::new()?;
     let [older, newer] = bench.entries()?;
     assert!(bench.pad.delete_entry(newer));
     assert_eq!(bench.pad.undo()?, UndoOutcome::Applied);
-    // To ask for digits is no change that leaves nothing to redo.
     bench.pad.ask(older, Approximate, 12)?;
     bench.pad.ask(newer, Approximate, 12)?;
     let back = bench.start((newer, Approximate, 12))?;
@@ -826,10 +842,12 @@ fn the_queue_holds_each_column_of_each_entry_once() -> Checked {
             bench.pad.ask(id, column, 12)?;
         }
     }
-    bench.pad.ask(ids[5], Polar, 12)?;
+    // With fewer digits, whose value would not satisfy the first request if it
+    // were still in the queue.
+    bench.pad.ask(ids[5], Polar, 8)?;
     let ran = run_all(&mut bench)?;
     assert_eq!(ran.len(), 2 * MAX_HISTORY_ENTRIES);
-    assert_eq!(ran[0], (ids[5], Polar, 12));
+    assert_eq!(ran[0], (ids[5], Polar, 8));
     // Nothing is left of any job.
     assert_eq!(bench.jobs.layer.live_jobs(), 0);
     Ok(())

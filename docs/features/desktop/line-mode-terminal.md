@@ -295,7 +295,7 @@ The empty set stands here for no solution found, not for no solution: only with
   and otherwise the command as it was typed, with the variable and the operands
   that it takes, and `<result>` is the line that was written for it. A second
   and a third line that were written for it follow, each after `job <n>: `. The
-  history is the Scratchpad's own: the last 32 submissions, in memory.
+  history is the Scratchpad's own: at most the last 32 submissions, in memory.
 - Every character outside the bytes 0x20 to 0x7E is written as `\u{h}`, with
   `h` its code point in lower-case hexadecimal, so standard output holds only
   those bytes and line feeds; with `--unicode` the rows of formulas also have
@@ -516,7 +516,7 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-sdk
 - A formula that needs more than 80 columns or 40 rows is shown only as its
   line; it is not broken into several. What is typed is not drawn, only what
   comes back.
-- A line holds at most 4,096 bytes. The history holds the last 32
+- A line holds at most 4,096 bytes. The history holds at most the last 32
   submissions, only in memory, and is lost when the program exits. The
   syntax has no command that reuses an input or a result of the history.
 - That the `kosmo` package uses no interface of the operating system beyond
