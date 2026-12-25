@@ -23,6 +23,8 @@ pub enum ScrollStep {
     PageUp,
     /// Scroll forward along the axis by one viewport page step.
     PageDown,
+    /// Scroll back to the offset zero, as when the content is another one.
+    Start,
 }
 
 /// A scroll view: a named viewport along one axis onto its first child,
@@ -118,6 +120,7 @@ impl ScrollView {
     fn apply_step(&self, current: Fx, step: ScrollStep, state: &State) -> Fx {
         let page = self.effective_page_step(state);
         let delta = match step {
+            ScrollStep::Start => return Fx::ZERO,
             ScrollStep::LineUp => Fx::ZERO
                 .checked_sub(DEFAULT_SCROLL_LINE_STEP)
                 .unwrap_or(Fx::ZERO),

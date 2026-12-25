@@ -15,8 +15,8 @@ use kosmo_text::FontSet;
 use kosmo_types::{Fx, Point, Size};
 use kosmo_ui::{
     Appearance, Axis, ColorToken, CommandState, ContrastMode, EVALUATE_SELECTION, Font, FontSize,
-    FontTier, Overflow, REDO, SizeToken, Space, TOKENS, Tokens, TreeBox, UNDO, View, WidgetId,
-    hit_test,
+    FontTier, HeightSpec, Overflow, REDO, SizeToken, Space, TOKENS, Tokens, TreeBox, UNDO, View,
+    WidgetId, hit_test,
 };
 use support::{
     Checked, HEIGHT, Piece, Ran, WIDTH, failed, font_set, menu_row_view, node, palette_option_view,
@@ -153,6 +153,31 @@ fn flex_and_fixed_box_bound_vertical_scroll_views_for_independent_scrolling() ->
         .state(scroll_id)
         .ok_or("missing scroll state")?;
     assert_eq!(scroll_state.offset(), support::px(24));
+
+    // A ScrollView that is a fixed child is as high as its content, 8,654 units,
+    // and with a limit it leaves a line to the weighted child, 1,229 units.
+    let limited = |limit: Option<HeightSpec>| {
+        let column = Flex::column().weights([0, 1]);
+        let column = match limit {
+            Some(rest) => column.limit(0, rest),
+            None => column,
+        };
+        let scroll = ScrollView::new(Axis::Y, "Result").request(support::px(24));
+        node(0, Piece::Flex(column))
+            .child(node(0, Piece::Scroll(scroll)).child(support::history(&support::SIX)))
+            .child(node(1, Piece::Stack(Stack::column())))
+    };
+    let line = HeightSpec::Lines {
+        size: FontSize::Body,
+        count: 1,
+    };
+    for (limit, height, offset) in [(None, 8_654, 0), (Some(line), 5_120 - 1_229, 24)] {
+        let (ran, _) = Ran::first(limited(limit), 120, 80, Vec::new(), &mut fonts)?;
+        let scroll = ran.control(&[0])?;
+        let state = ran.runtime.tree().state(scroll).ok_or("no scroll state")?;
+        assert_eq!(state.offset(), support::px(offset), "{limit:?}");
+        assert_eq!(state.viewport(), Fx::from_units(height), "{limit:?}");
+    }
 
     // Under a Stack::column, FixedBox bounds the nested ScrollView so it scrolls.
     let fixed_view = node(0, Piece::Stack(Stack::column().spacing(Space::S)))

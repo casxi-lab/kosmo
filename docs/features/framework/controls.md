@@ -63,7 +63,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `CommandPalette` | `CommandPalette::new(title)`; `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList` | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `FocusRingWidth`; `TextSecondary`, `Surface`, `FocusRing` | `Role::Dialog`, modal, named by its title |
 | `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `M` for the padding and `S` for the spacing unless set; `Body`; `CornerRadius`; an application dialog also `BorderWidth`; `Text`, `Surface`, `Border`; a system dialog `FocusRingWidth`; `AccentText`, `Background`, `Accent`, `FocusRing` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 | `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | The font size given to `lines`, or the size given to `token` | `Role::GenericContainer`, without a name |
-| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
+| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `limit`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children, one fixed child limited if asked | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
 | `Grid` | `Grid::columns(n)` or `Grid::weighted(&[...])`; `with_name`, `col_gap`, `row_gap`, `padding` | `grid` | A weighted `Grid` of its children | None unless set: a space each for `col_gap`, `row_gap` and `padding` | `Role::Grid`, optionally named |
 | `GroupBox` | `GroupBox::new(title)`; `padding`, `spacing` | `group-box` | A titled, bordered painted `Frame` over its children | `M` for the padding and `S` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Group`, named by its title |
 | `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them | `label` | A text leaf | `Body` and `Text` unless set | `Role::Label`, named by its text |
@@ -77,7 +77,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` and `steps` | `scroll` | A scroll container over its first child | None | `Role::ScrollView`, named by its name |
 | `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `SeparatorThickness`; `Border` | `Role::Splitter` without a name, with `Orientation` |
 | `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
-| `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Background`, `FocusRing` | `Role::Menu`, named by its name |
+| `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside or below a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Background`, `FocusRing` | `Role::Menu`, named by its name |
 | `TextInput` | `TextInput::new(name, text)`; `caret`, `selection`, `placeholder`, `focused`, `font` | `text-input` | A padded painted `Frame` of one line that fills the width | `S`; `Body`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Text`, `TextSecondary`, `Accent`, `AccentText`, `Background`, `Border`, `FocusRing` | `Role::TextInput`, named by its name, with its text as the value, its selection, and a `Role::TextRun` child to which the selection refers |
 
 - These basic controls handle commands, through `Control::handle`: `Button`
@@ -151,14 +151,20 @@ own constraint.
   vertical scroll view under a `Stack::column()`, or a horizontal one under a
   `Stack::row()`, is as long as its content and keeps the offset 0. A vertical
   scroll view scrolls independently whenever its parent bounds its height: at
-  the root of a surface, as a weighted child of a vertical `Flex`, as the
-  child of a `FixedBox`, or under a `Stack::row()`.
+  the root of a surface, as a weighted child of a vertical `Flex`, as its
+  fixed child with a `limit`, as the child of a `FixedBox`, or under a
+  `Stack::row()`. With `Flex::limit` it is as long as its content while there
+  is room for it, and the weighted children keep the length given to the limit.
 - A request whose absolute value exceeds `MAX_LAYOUT_INPUT` makes the
   layout of the whole surface fail with `LayoutError::InputOutOfRange`.
 - `ScrollView::handle` consumes `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`,
   and `SCROLL_PAGE_DOWN`, stepping from the clamped offset written back by
   `Control::scrolled` so requests beyond the range do not accumulate. A page
   step is the length of the viewport.
+- An application that scrolls a view from elsewhere gives it `steps`, each
+  with a number, and the view takes the steps whose number it has not had yet.
+  `ScrollStep::Start` takes it back to the offset 0, as when its content is
+  another one.
 
 ### Menus, submenus, and modal dialogs
 
@@ -491,8 +497,8 @@ describes the files and the commands that write and verify them.
 - A vertical scroll view directly inside an unbounded `Stack::column()` (or
   a horizontal one directly inside an unbounded `Stack::row()`) stays at
   offset 0 because `Stack` does not bound its children's main-axis length;
-  place it inside a weighted `Flex` slot, a `FixedBox`, or the surface root
-  when it needs a bounded viewport.
+  place it inside a weighted `Flex` slot, a `Flex` slot with a `limit`, a
+  `FixedBox`, or the surface root when it needs a bounded viewport.
 - Every control of an application shares `kosmo_controls::State`, so a
   control with presentation state of its own adds it to that type.
 - There is no multi-line text field yet, a list item holds only text, and
@@ -776,7 +782,8 @@ clock.
     visual and AccessKit `Role::Dialog` vs `Role::AlertDialog` differentiation)
     and `ScrollView` keyboard scroll commands (`SCROLL_UP`/`SCROLL_DOWN`/
     `SCROLL_PAGE_UP`/`SCROLL_PAGE_DOWN` with non-accumulating clamped offsets
-    and viewport-derived page steps) pass deterministically. Tests:
+    and viewport-derived page steps, and the numbered steps of an application,
+    each taken once) pass deterministically. Tests:
     `kosmo-controls` `tests/menus_dialogs.rs` and `tests/round.rs`.
 23. `TextInput`, `TextEdit`, `TextInputMetrics`, `CommandPalette`,
     `PaletteList`, and `PaletteOption` paint strictly through design tokens

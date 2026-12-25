@@ -1,11 +1,11 @@
 //! What rounds do with the controls: a scroll view keeps the offset that
 //! the layout pass gave its container, also for a request beyond the range
-//! of its content, and a round with only a key that no control handles
-//! gives no frame.
+//! of its content, and takes each step once; and a round with only a key
+//! that no control handles gives no frame.
 
 mod support;
 
-use kosmo_controls::{Label, ScrollView, Stack};
+use kosmo_controls::{Label, ScrollStep, ScrollView, Stack};
 use kosmo_types::{
     Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
 };
@@ -49,6 +49,35 @@ fn a_request_beyond_the_content_scrolls_to_the_end_of_its_range() -> Checked {
     assert_eq!(laid.boxes()[0].size.height(), Fx::from_units(3_200));
     let end = Fx::from_units(5_454);
     assert_eq!(offsets(&ran)?, (end, end));
+    Ok(())
+}
+
+#[test]
+fn each_step_moves_the_offset_once_and_the_one_to_the_start_takes_it_back() -> Checked {
+    use ScrollStep::{LineDown, LineUp, PageDown, Start};
+    let view = |steps: &[(u64, ScrollStep)]| {
+        let scroll = ScrollView::new(Axis::Y, "History").steps(steps.iter().copied());
+        node(0, Piece::Scroll(scroll)).child(history(&SIX))
+    };
+    let mut fonts = font_set()?;
+    // The viewport is 50 pixels high, a line step 16.
+    let (mut ran, _) = Ran::first(view(&[]), 100, 50, Vec::new(), &mut fonts)?;
+    let cases: [(&[(u64, ScrollStep)], i32); 7] = [
+        (&[(1, LineDown)], 16),
+        (&[(1, LineDown)], 16),
+        (&[(1, LineDown), (2, PageDown)], 66),
+        (&[(2, PageDown), (3, LineUp)], 50),
+        (&[(4, Start)], 0),
+        (&[(4, Start), (5, LineDown)], 16),
+        // Steps of one round: the one to the start undoes those before it.
+        (&[(6, PageDown), (7, Start), (8, LineDown)], 16),
+    ];
+    for (steps, offset) in cases {
+        ran.app.view = view(steps);
+        ran.runtime.mark_view_dirty();
+        ran.round(100, 50, Vec::new(), &mut fonts)?;
+        assert_eq!(offsets(&ran)?, (px(offset), px(offset)), "{steps:?}");
+    }
     Ok(())
 }
 
