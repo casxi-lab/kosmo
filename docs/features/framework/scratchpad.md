@@ -244,8 +244,8 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   there is no expression to compute, and without one when nothing has to be
   computed. Every one runs with `Limits::APPROXIMATE`, also after an earlier one
   reached a limit. Ask for the next one after every `ask`, `want`, `deliver`,
-  `accept`, `accept_back`, `delete_entry` and `redo`, since each of them can let
-  it go, and when an `input` that answered `Wait` would answer something else.
+  `accept`, `delete_entry` and `redo`, since each of them can let it go, and
+  when an `input` that answered `Wait` would answer something else.
 - **Results.** You deliver its terminal state like any other. A value takes the
   place of the whole column. Anything else leaves the column as it was, and
   `back_state(id, column)` says how the latest one stands: `Queued` or
@@ -359,8 +359,9 @@ deletion.
 - The jobs of a deleted entry run on, and their results go into it, so they are
   there when it comes back. Its [back-computation](#back-computations) is
   cancelled, those of it that wait leave the queue, and the others go on. One
-  that ends cancelled leaves no trace in the entry; one that had ended before
-  its cancellation still counts.
+  that the deletion cancels leaves no reason in the entry. One that had ended
+  before, or whose cancellation you had asked for already, counts as it does
+  without the deletion.
 - A result slot that shows the entry stays as it is and goes on following it. A
   job that ends after its entry was deleted is shown when it is still current,
   that is, while the line is unchanged and no newer submission was accepted. So
@@ -859,8 +860,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     Test: `tests/history.rs`:
     `a_result_slot_follows_its_entry_when_it_is_deleted`.
 29. A deleted entry takes only its own back-computations along, and the queue
-    goes on without them. One that ends cancelled leaves the entry as if it had
-    not been asked for. None is queued for a deleted entry. Tests:
+    goes on without them. One that the deletion cancels gives no reason and
+    counts as no attempt. None is queued for a deleted entry. Tests:
     `back::tests::an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along`,
     `back::tests::a_deleted_entry_that_held_the_queue_lets_the_next_one_go`,
     `back::tests::clearing_the_history_withdraws_every_back_computation`.
