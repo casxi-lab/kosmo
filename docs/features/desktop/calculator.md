@@ -271,19 +271,17 @@ and `Find Roots in x` of `0`, for which every number is a root, gives
 
 ## Results
 
-A job's terminal state goes to the Scratchpad, which writes its outcome into the
-entry of its group, and its result goes to the result slot, which judges it
-against the line's versions and latest submission. Only a current result enters
-the slot and replaces the one that the result view shows, so a result that
-arrives after the line has changed since its submission, or after a later
-submission, goes only into its own entry. A job without a result, such as a
-cancelled one, goes only into its entry. When the entry was
-[deleted](../framework/scratchpad.md#deleting-and-bringing-back) in the
-meantime, both go on as before: the entry has its result when it comes back.
-Neither a result nor its delivery changes the line, its cursor or its versions.
-The result view shows a result as the display model writes it, with its source
-and settings versions, and marks the result that it shows `, stale` once the
-line or the settings change after it, as [the result
+A job's terminal state goes to the Scratchpad, which writes its outcome
+into the entry of its group, and its result goes to the result slot, which
+judges it against the line's versions and latest submission. Only a
+current result enters the slot and replaces the one that the result view
+shows, so a result that arrives after the line has changed since its
+submission, or after a later submission, goes only into its own entry. A
+job without a result, such as a cancelled one, goes only into its entry.
+Neither a result nor its delivery changes the line, its cursor or its
+versions. The result view shows a result as the display model writes it,
+with its source and settings versions, and marks the result that it shows
+`, stale` once the line or the settings change after it, as [the result
 view](../framework/controls.md#the-result-view) describes.
 
 A value that holds only under a condition shows it on a line of its own, as
@@ -572,9 +570,10 @@ records do not depend on the host that runs the check.
   programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
   `PageUp`, `PageDown`).
 - There is no recall of earlier lines, no reuse of an entry's input or
-  result in the line and no history-level or document-level undo (local
-  one-line input undo works), although the Scratchpad can reuse entries;
-  the history is in memory only and is lost when the calculator ends.
+  result in the line, no deletion of an entry and no history-level or
+  document-level undo (local one-line input undo works), although the
+  Scratchpad can reuse and delete entries; the history is in memory only and
+  is lost when the calculator ends.
 - The result does not scroll. What is taller than the window is cut off at its
   bottom edge: a value of several hundred characters at the standard font
   size, and a shorter one at the largest, can leave no room for its condition

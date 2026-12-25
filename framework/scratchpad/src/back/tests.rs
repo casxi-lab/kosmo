@@ -234,7 +234,7 @@ impl Bench {
     fn delivered(&mut self, id: GroupId) -> Checked<Delivery> {
         let terminal = self.jobs.layer.take(id.first()).ok_or("not terminal")?;
         let delivery = self.pad.deliver(&terminal);
-        if let Some(entry) = delivery.entry.and_then(|id| self.pad.entry(id)) {
+        if let Some(entry) = delivery.entry.and_then(|id| self.pad.kept_entry(id)) {
             let columns = (entry.exact().clone(), entry.approximate().clone());
             if delivery.judgement == Judgement::Current {
                 let result = Tagged {
@@ -258,9 +258,9 @@ impl Bench {
         self.pad.back_state(id, Approximate)
     }
 
-    /// The value of a column of the entry `id`.
+    /// The value of a column of the entry `id`, which may be deleted.
     fn value(&self, id: GroupId, column: BackColumn) -> Option<String> {
-        let entry = self.pad.entry(id)?;
+        let entry = self.pad.kept_entry(id)?;
         match &entry.column(column).outcome()?.item()?.content {
             Content::Value(text) => Some(text.clone()),
             _ => None,
@@ -274,7 +274,7 @@ impl Bench {
     /// Whether the slot shows the columns of the entry `id` as they are now,
     /// and whether as stale.
     fn shown(&self, id: GroupId) -> Option<bool> {
-        let entry = self.pad.entry(id)?;
+        let entry = self.pad.kept_entry(id)?;
         let latest = self.pad.latest();
         let (held, stale) = match self.slot.shown(self.pad.versions(), latest.as_ref()) {
             Shown::Empty => return None,
@@ -399,6 +399,25 @@ fn a_value_that_came_before_its_cancellation_is_kept() -> Checked {
     bench.pad.cancel();
     assert_eq!(bench.cancels(), [back]);
     bench.deliver(back)?;
+    assert_eq!(bench.approximation(id), Some(digits_of(12)));
+    assert_eq!(bench.state(id), None);
+    Ok(())
+}
+
+#[test]
+fn a_value_that_came_before_its_entry_was_deleted_is_kept() -> Checked {
+    let mut bench = Bench::new()?;
+    let id = bench.six_digits()?;
+    bench.pad.ask(id, Approximate, 12)?;
+    let back = bench.start((id, Approximate, 12))?;
+    // The job has ended in the job layer when the user deletes the entry.
+    bench.finish(back)?;
+    assert!(bench.pad.delete_entry(id));
+    assert_eq!(bench.cancels(), [back]);
+    bench.deliver(back)?;
+    assert_eq!(bench.approximation(id), Some(digits_of(12)));
+    assert_eq!(bench.shown(id), Some(false));
+    bench.pad.restore_entries();
     assert_eq!(bench.approximation(id), Some(digits_of(12)));
     assert_eq!(bench.state(id), None);
     Ok(())
@@ -590,6 +609,11 @@ fn clearing_the_history_withdraws_every_back_computation() -> Checked {
     let back = bench.start((newer, Approximate, 12))?;
     assert_eq!(bench.pad.clear_history(), 2);
     assert_eq!(bench.cancels(), [back]);
+    assert_eq!(bench.pad.cancel_target(), None);
+    // None is queued for an entry that is deleted.
+    let gone = Err(NotAsked::NotInHistory(older));
+    assert_eq!(bench.pad.ask(older, Approximate, 12), gone);
+    assert!(!bench.pad.want(older, Approximate, 6));
     assert_eq!(bench.pad.cancel_target(), None);
     // Its end reaches the deleted entry and leaves nothing there.
     let delivery = bench.ended(back)?;
@@ -1212,6 +1236,24 @@ fn one_that_cannot_be_submitted_yet_holds_the_queue() -> Checked {
     Ok(())
 }
 
+#[test]
+fn a_deleted_entry_that_held_the_queue_lets_the_next_one_go() -> Checked {
+    let mut bench = Bench::new()?;
+    let [older, newer] = bench.entries()?;
+    for id in [older, newer] {
+        assert!(bench.pad.want(id, Approximate, 6));
+    }
+    let session = bench.jobs.session;
+    let wait = bench
+        .pad
+        .next_back_computation(session, 0, |_, _, _| BackInput::Wait);
+    assert_eq!(wait, None);
+    assert!(bench.pad.delete_entry(newer));
+    assert!(bench.cancels().is_empty(), "none runs");
+    bench.start((older, Approximate, 6))?;
+    Ok(())
+}
+
 // While the job layer is full or has not answered.
 
 #[test]
@@ -1381,18 +1423,24 @@ fn a_cancellation_waits_for_the_answer_of_the_job_layer() -> Checked {
     assert_eq!(bench.hand()?, None);
 
     // A refused one is not queued again when its cancellation was asked for,
-    // and says so.
-    let [id] = bench.entries()?;
-    bench.running()?;
-    bench.pad.ask(id, Approximate, 30)?;
-    bench.next(|versions, _| value(versions, "0"))?;
-    bench.pad.drop_back_computations();
-    let refused = Err(Rejected::Full { live: 8 });
-    assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
-    assert_eq!(reason(&bench, id)?, NoValue::Cancelled);
-    assert!(bench.cancels().is_empty());
-    assert_eq!(bench.hand()?, None);
-    assert!(bench.pad.want(id, Approximate, 6), "it was not tried");
+    // and says so, also when its entry was deleted since.
+    for deleted in [false, true] {
+        let [id] = bench.entries()?;
+        bench.running()?;
+        bench.pad.ask(id, Approximate, 30)?;
+        bench.next(|versions, _| value(versions, "0"))?;
+        bench.pad.drop_back_computations();
+        if deleted {
+            assert!(bench.pad.delete_entry(id));
+        }
+        let refused = Err(Rejected::Full { live: 8 });
+        assert_eq!(bench.pad.accept_back(refused), Err(full(8)));
+        bench.pad.restore_entries();
+        assert_eq!(reason(&bench, id)?, NoValue::Cancelled, "{deleted}");
+        assert!(bench.cancels().is_empty());
+        assert_eq!(bench.hand()?, None);
+        assert!(bench.pad.want(id, Approximate, 6), "it was not tried");
+    }
     Ok(())
 }
 

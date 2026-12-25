@@ -292,9 +292,10 @@ impl Scratchpad {
     /// Its jobs run on, and their results still go into it. Its
     /// back-computation is cancelled, which
     /// [`take_cancels`](Scratchpad::take_cancels) then has, and those of it
-    /// that wait leave the queue, which goes on without them. The current line,
-    /// the versions and the latest submission stay as they are, and so does a
-    /// result slot that shows the entry.
+    /// that wait leave the queue. The queue goes on without them, so ask for
+    /// the [next one](Scratchpad::next_back_computation) again. The current
+    /// line, the versions and the latest submission stay as they are, and so
+    /// does a result slot that shows the entry.
     pub fn delete_entry(&mut self, id: GroupId) -> bool {
         let entries = self.history.extract_if(.., |entry| entry.id() == id);
         let entries = entries.collect();
@@ -688,9 +689,10 @@ impl Scratchpad {
     /// When the job layer accepted the submission as the group `id`, the
     /// group becomes the latest submission and its entry, with the snapshots
     /// and the versions of `pending`, is appended to the history; when the
-    /// history was full, with [`MAX_HISTORY_ENTRIES`] entries, the oldest is
-    /// evicted. The jobs of an evicted entry are not cancelled: their terminal
-    /// states, when they are delivered, count toward the discard count.
+    /// history was full, with [`MAX_HISTORY_ENTRIES`] entries, the deleted
+    /// ones that can come back included, the oldest of them all is evicted.
+    /// The jobs of an evicted entry are not cancelled: their terminal states,
+    /// when they are delivered, count toward the discard count.
     /// Accepting also commits and clears the current line's local undo/redo
     /// stack, leaving submitted history entries immutable, and it drops the
     /// back-computations, as
@@ -946,9 +948,10 @@ impl Scratchpad {
     /// At most one runs, from here until its terminal state is delivered. So
     /// ask again after every call that can let the next one go, which are
     /// [`ask`](Scratchpad::ask), [`want`](Scratchpad::want),
-    /// [`deliver`](Scratchpad::deliver), [`accept`](Scratchpad::accept) and
-    /// [`accept_back`](Scratchpad::accept_back), and when an `input` that said
-    /// to wait would say something else.
+    /// [`deliver`](Scratchpad::deliver), [`accept`](Scratchpad::accept),
+    /// [`accept_back`](Scratchpad::accept_back) and
+    /// [`delete_entry`](Scratchpad::delete_entry), and when an `input` that
+    /// said to wait would say something else.
     /// `unanswered` is the number of submissions of the caller that the job
     /// layer has not answered; while there is one, nothing is handed out,
     /// because its acceptance drops the queue. `input` says what to submit

@@ -95,8 +95,9 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   `move_to_first_hole`, which reads the line as an input, `extend_left`,
   `extend_right` and `select_all`) pass each edit on to it unchanged, with the
   results that [one-line
-  editing](../math/one-line-editing.md#editing-operations) describes. Fragments
-  come into the line only through reuse (`reuse`, `reuse_at`, `reuse_whole_at`
+  editing](../math/one-line-editing.md#editing-operations) describes. A fragment
+  of another line, such as a pasted one, comes in through `insert_fragment_at`,
+  and a part of an entry through reuse (`reuse`, `reuse_at`, `reuse_whole_at`
   and `reuse_last_result_at`). Cursor and selection moves, `close_undo_group()`,
   selection replacements and atomic edits close the active undo grouping window;
   `move_to_first_hole` does so only when something moves. So do an edit that
@@ -241,8 +242,8 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   there is no expression to compute, and without one when nothing has to be
   computed. Every one runs with `Limits::APPROXIMATE`, also after an earlier one
   reached a limit. Ask for the next one after every `ask`, `want`, `deliver`,
-  `accept` and `accept_back`, since each of them can let it go, and when an
-  `input` that answered `Wait` would answer something else.
+  `accept`, `accept_back` and `delete_entry`, since each of them can let it go,
+  and when an `input` that answered `Wait` would answer something else.
 - **Results.** You deliver its terminal state like any other. A value takes the
   place of the whole column. Anything else leaves the column as it was, and
   `back_state(id, column)` says how the latest one stands: `Queued` or
@@ -315,12 +316,13 @@ of a back-computation replaces the approximate or the polar column.
   `with_history_capacity` sets another number, for tests. Accepting a
   submission when it is full evicts the oldest entry first, wherever it is. So
   after you delete an entry and submit another line, a full history shows 31
-  entries: the deleted one still takes a place. There is no
-  separate bound on its bytes: an entry's input and each of its operands hold
-  at most 4,096 items, its variable at most 4,096 bytes, and the output line
-  of each result at most the larger of 65,536 bytes and the `max_output_bytes`
-  of its job's limits, which is 65,536 by default. How many operands there are
-  is up to whoever submits; those of the terminal come from one typed line.
+  entries, since the deleted one still takes a place, unless it was the oldest,
+  which is then the one that is evicted. There is no separate bound on its
+  bytes: an entry's input and each of its operands hold at most 4,096 items, its
+  variable at most 4,096 bytes, and the output line of each result at most the
+  larger of 65,536 bytes and the `max_output_bytes` of its job's limits, which
+  is 65,536 by default. How many operands there are is up to whoever submits;
+  those of the terminal come from one typed line.
 - The jobs of an evicted entry are not cancelled. They run to their ends and
   count toward the job layer's live jobs until their terminal states are
   taken; delivering such a terminal state counts toward the discard count.
@@ -331,7 +333,6 @@ of a back-computation replaces the approximate or the polar column.
   Scratchpad belong to the jobs of one job layer. A frontend that builds a
   new job layer, for example after the host stub's worker thread has ended,
   builds a new Scratchpad with it.
-
 - `entry_before(id)` and `entry_after(id)` give the group of the next older and
   of the next newer entry, or `None` at the end. The group `id` need not have an
   entry itself, so whoever goes through the history can go on from an entry that
@@ -349,13 +350,15 @@ versions and its results. A cleared history that was empty is no deletion.
   the latest submission.
 - The jobs of a deleted entry run on, and their results go into it, so they are
   there when it comes back. Its [back-computation](#back-computations) is
-  cancelled and leaves no trace, those of it that wait leave the queue, and the
-  others go on.
+  cancelled, those of it that wait leave the queue, and the others go on. One
+  that ends cancelled leaves no trace in the entry; one that had ended before
+  its cancellation still counts.
 - A result slot that shows the entry stays as it is and goes on following it. A
   job that ends after its entry was deleted is shown when it is still current,
-  that is, when the line was not edited since. So after you clear the history,
-  the answer to the current line is still in view. `entry(id)` and `history()`
-  give only what is in the history; `kept_entry(id)` also finds a deleted entry.
+  that is, while the line is unchanged and no newer submission was accepted. So
+  after you clear the history, the answer to the current line is still in view.
+  `entry(id)` and `history()` give only what is in the history;
+  `kept_entry(id)` also finds a deleted entry.
 - Deleted entries count toward the bound of the history. One that is evicted
   does not come back; a cleared history brings back what is left of it.
 
@@ -448,7 +451,7 @@ the line, its cursor, its selection and its source version stay as they were:
 
 | Reason | When |
 | --- | --- |
-| `NotFound` | No entry has the identity, because no such group was accepted here; without an identity for the last result of an empty history |
+| `NotFound` | No submission has the identity; also for that of a back-computation or of the second job of a pair, until a newer entry is evicted; without an identity for the last result of an empty history |
 | `Evicted` | The entry was evicted; also for an identity as old that never had an entry, such as that of a back-computation |
 | `Deleted` | The entry was [deleted](#deleting-and-bringing-back) and can come back |
 | `NoResultYet` | The exact job of the entry has not been delivered |
@@ -701,6 +704,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::a_back_computation_without_a_value_keeps_the_column_and_says_why`,
     `back::tests::a_cancelled_back_computation_keeps_the_column`,
     `back::tests::a_value_that_came_before_its_cancellation_is_kept`,
+    `back::tests::a_value_that_came_before_its_entry_was_deleted_is_kept`,
     `back::tests::a_late_value_with_more_digits_takes_out_what_asks_for_fewer`,
     `back::tests::a_late_value_with_fewer_digits_leaves_what_asks_for_more`,
     `back::tests::a_value_with_a_condition_is_a_value_too`,
@@ -799,6 +803,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     Tests: `tests/history.rs`:
     `a_result_goes_into_an_entry_that_was_deleted_and_comes_back_with_it`,
     `a_result_is_discarded_when_its_deleted_entry_was_evicted`,
+    `a_deletion_of_which_nothing_is_left_is_no_step`,
     `deleting_and_clearing_change_neither_the_line_nor_the_versions`.
 27. The history and the deleted entries together hold at most the 32 entries of
     the bound; the 33rd evicts the oldest, wherever it is. Test:
@@ -807,9 +812,11 @@ runner and test gates around them. No test sleeps or reads the wall clock.
 28. A result slot stays the same as its entry also after the entry was deleted.
     Test: `tests/history.rs`:
     `a_result_slot_follows_its_entry_when_it_is_deleted`.
-29. A deleted entry takes only its own back-computations along, and is
-    afterwards as if they had not been asked for. Tests:
+29. A deleted entry takes only its own back-computations along, and the queue
+    goes on without them. One that ends cancelled leaves the entry as if it had
+    not been asked for. None is queued for a deleted entry. Tests:
     `back::tests::an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along`,
+    `back::tests::a_deleted_entry_that_held_the_queue_lets_the_next_one_go`,
     `back::tests::clearing_the_history_withdraws_every_back_computation`.
 30. The next older and the next newer entry are found also from an entry that is
     gone. Test: `tests/history.rs`:
