@@ -52,7 +52,8 @@ pub enum Part {
     Entry(GroupId, ListItem),
     /// Context menu panel rendered on a popup surface.
     Menu(Menu),
-    /// Single-level cascading submenu panel rendered beside its parent menu.
+    /// Single-level cascading submenu panel rendered beside or below its parent
+    /// menu.
     Submenu(Submenu),
     /// Interactive row inside a menu or submenu.
     MenuRow(MenuRow),

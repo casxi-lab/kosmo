@@ -2621,6 +2621,27 @@ mod tests {
     }
 
     #[test]
+    fn the_first_view_of_a_submenu_below_the_menu_shows_the_selected_row() {
+        // No English name wraps over the whole width, so the estimate counts the
+        // lines of each row right.
+        let size = Some((480, 184));
+        let mut opened = Opened::new(List::Submenu, FontTier::Double, Locale::En, size);
+        assert!(opened.submenu_is_below());
+        for step in 0..7 {
+            if step > 0 {
+                opened.press(0x51, NamedKey::DOWN, 1);
+                opened.round();
+            }
+            assert_eq!(opened.selected(), Some(step));
+            let estimate = opened.scroll().1;
+            let row = opened.edges(None).expect("the row");
+            assert!(opened.shows(row), "row {step}: {row:?}");
+            opened.settle();
+            assert_eq!(opened.scroll().1, estimate, "row {step}");
+        }
+    }
+
+    #[test]
     fn a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then() {
         // At the largest tier the German reason of Undo takes two lines in the
         // menu, and so do the names of two operations in a palette that is as

@@ -22,6 +22,7 @@ use kosmo_sdk::kosmo_jobs::{
 use kosmo_sdk::kosmo_platform::{
     Capabilities, PixelSize, PlatformCaps, PlatformEvent, SurfacePort,
 };
+use kosmo_sdk::kosmo_scratchpad::GroupId;
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
     PixelFormat,
@@ -29,10 +30,10 @@ use kosmo_sdk::kosmo_types::{
 use kosmo_sdk::kosmo_ui::{
     App, Appearance, Binding, Command, CommandId, ContrastMode, Control, DEFAULT_SCROLL_LINE_STEP,
     DEVICE_KEY_MAP, DrawContext, Event, FOCUS_NAV_BINDINGS, FontSize, FontTier, HOST_KEY_MAP,
-    Input, JobPort, Key, Kind, LayoutInput, MENU_ACTIVATE, MENU_NEXT, MINIMAL_KEY_MAP, Message,
-    OPEN_COMMAND_PALETTE, Out, Runtime, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN,
-    SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId, TOKENS, Tokens, View, WidgetId,
-    check_table,
+    Input, JobPort, Key, Kind, LayoutInput, MENU_ACTIVATE, MENU_NEXT, MINIMAL_KEY_MAP, MenuItem,
+    Message, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, Out, Runtime, SCROLL_BINDINGS, SCROLL_DOWN,
+    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId, TOKENS, Tokens, View,
+    WidgetId, check_table,
 };
 
 #[derive(Default)]
@@ -470,9 +471,14 @@ impl Window {
     }
 
     fn press(&mut self, meaning: KeyMeaning, mods: u16) {
+        self.key(meaning, mods, KeyAction::Press);
+    }
+
+    fn key(&mut self, meaning: KeyMeaning, mods: u16, action: KeyAction) {
         self.time += 1_000_000;
         let event = KeyEvent {
             mods: ModSet::from_bits(mods),
+            action,
             ..press_key(0x51, meaning, self.time)
         };
         self.backend.advance_to(event.time).unwrap();
@@ -515,6 +521,14 @@ impl Window {
         let shown = self.shell.app().record();
         let expected = format!("result condition (source {source}, settings 0): {condition}");
         assert!(shown.contains(&expected), "{shown:?}");
+    }
+
+    /// The control that has the focus in the window, and the entry of the
+    /// history that the calculator then takes as the chosen one.
+    fn focus(&self) -> (WidgetId, Option<GroupId>) {
+        let manager = self.shell.runtime().focus_manager(self.main).unwrap();
+        let entry = self.shell.app().focused_history_entry();
+        (manager.focused().unwrap(), entry)
     }
 
     /// The scroll view that is the child `nth` of the window.
@@ -562,7 +576,6 @@ fn a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_f
         let one_line = tokens.line_height(FontSize::Body).unwrap().units();
         assert_eq!(window.heights(HISTORY).0, one_line, "{tier:?}");
 
-        let focused = window.shell.runtime().tree().focused();
         for by_key in [true, false] {
             let mut expected = 0;
             let steps = [
@@ -601,9 +614,57 @@ fn a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_f
                 window.scroll(NamedKey::PAGE_UP, ALT);
             }
         }
-        // The keys are near those that move the focus.
-        assert_eq!(window.shell.runtime().tree().focused(), focused);
         assert_eq!(window.offset(HISTORY), 0);
+    }
+}
+
+/// The keys that scroll the result, with their modifiers.
+const RESULT_KEYS: [(NamedKey, u16); 4] = [
+    (NamedKey::DOWN, ALT_SHIFT),
+    (NamedKey::PAGE_DOWN, ALT),
+    (NamedKey::UP, ALT_SHIFT),
+    (NamedKey::PAGE_UP, ALT),
+];
+
+#[test]
+fn the_keys_of_the_result_leave_the_focus_where_it_is() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(TWELVE);
+    let in_the_line = window.focus();
+    assert_eq!(in_the_line.1, None);
+    // They are near Alt+Down, which moves the focus into the history.
+    window.scroll(NamedKey::DOWN, ALT);
+    let on_an_entry = window.focus();
+    assert!(on_an_entry.0 != in_the_line.0 && on_an_entry.1.is_some());
+    for expected in [on_an_entry, in_the_line] {
+        for (key, mods) in RESULT_KEYS {
+            let offset = window.offset(RESULT);
+            window.scroll(key, mods);
+            assert_ne!(window.offset(RESULT), offset, "{key:?}");
+            assert_eq!(window.focus(), expected, "{key:?}");
+        }
+        window.scroll(NamedKey::UP, ALT);
+    }
+}
+
+#[test]
+fn a_held_key_goes_on_scrolling_the_result() {
+    for (key, mods) in RESULT_KEYS {
+        let mut window = Window::new(FontTier::Standard);
+        window.submit(TWELVE);
+        let up = key == NamedKey::UP || key == NamedKey::PAGE_UP;
+        while up && window.offset(RESULT) < window.range(RESULT) {
+            window.scroll(NamedKey::PAGE_DOWN, ALT);
+        }
+        let mut offsets = vec![window.offset(RESULT)];
+        for action in [KeyAction::Press, KeyAction::Repeat] {
+            window.key(KeyMeaning::Named(key), mods, action);
+            offsets.push(window.offset(RESULT));
+        }
+        if up {
+            offsets.reverse();
+        }
+        assert!(offsets.is_sorted_by(|a, b| a < b), "{key:?}: {offsets:?}");
     }
 }
 
@@ -633,6 +694,31 @@ fn the_result_and_the_history_scroll_each_on_its_own_at_each_font_size() {
             }
             offsets = now;
         }
+    }
+}
+
+#[test]
+fn the_context_menu_scrolls_the_history_and_not_the_result() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(TWELVE);
+    window.submit(TWELVE);
+    window.scroll(NamedKey::DOWN, ALT_SHIFT);
+    window.scroll(NamedKey::PAGE_DOWN, 0);
+    let result = window.offset(RESULT);
+    for (id, by) in [(SCROLL_UP, -1), (SCROLL_DOWN, 1)] {
+        let before = window.offset(HISTORY);
+        window.command(OPEN_CONTEXT_MENU);
+        let menu = window.shell.app().active_menu().unwrap().open().model();
+        let mut entries = menu.items().iter().filter(|item| !item.is_separator());
+        let is_it = |item: &MenuItem| matches!(item, MenuItem::Action(state) if state.id == id);
+        for _ in 0..entries.position(is_it).unwrap() {
+            window.command(MENU_NEXT);
+        }
+        window.command(MENU_ACTIVATE);
+        assert!(window.shell.app().active_menu().is_none(), "{id}");
+        let step = by * DEFAULT_SCROLL_LINE_STEP.units();
+        assert_eq!(window.offset(HISTORY), before + step, "{id}");
+        assert_eq!(window.offset(RESULT), result, "{id}");
     }
 }
 
