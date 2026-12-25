@@ -644,12 +644,14 @@ fn a_new_result_starts_at_its_top_and_the_same_one_stays_where_it_is() {
         }
         window.submit(TWELVE);
         assert_eq!(window.offset(RESULT), 0, "{tier:?}");
-        // So does a result that is lower than the window.
+        // So does a result that is lower, which only at the largest size has not
+        // enough room.
         window.scroll(NamedKey::PAGE_DOWN, ALT);
         assert!(window.offset(RESULT) > 0, "{tier:?}");
         window.submit("x != 0");
         assert_eq!(window.offset(RESULT), 0, "{tier:?}");
-        assert_eq!(window.range(RESULT), 0, "{tier:?}");
+        let fits = window.range(RESULT) == 0;
+        assert_eq!(fits, tier != FontTier::Double, "{tier:?}");
     }
 }
 

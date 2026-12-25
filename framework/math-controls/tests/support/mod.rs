@@ -506,16 +506,18 @@ impl Ran {
     }
 
     /// The result view: the root of the tree, or the last child of the
-    /// root when the view shows both controls or a row.
+    /// root when the view shows both controls or a row, or in the scroll view
+    /// that is this child.
     pub fn result(&self) -> Checked<WidgetId> {
         let tree = self.runtime.tree();
         let root = tree.root().ok_or("the tree has no root")?;
+        let last = |parent| {
+            let child = tree.children(parent).last().copied();
+            child.ok_or_else(|| "it has no child".to_string())
+        };
         match self.app.shows {
-            Shows::Both | Shows::ResultInRow => tree
-                .children(root)
-                .last()
-                .copied()
-                .ok_or_else(|| "the root has no child".to_string()),
+            Shows::Both | Shows::ResultInRow => last(root),
+            Shows::ResultBelow(_) => last(last(root)?),
             Shows::Formula | Shows::Result => Ok(root),
             Shows::FocusedChild | Shows::Math => Err("the view shows no result view".to_string()),
         }

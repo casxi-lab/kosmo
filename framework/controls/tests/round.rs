@@ -11,7 +11,7 @@ use kosmo_types::{
 };
 use kosmo_ui::{Axis, Event, Output, Stamp, ViewPass};
 use support::{
-    Checked, HEIGHT, Piece, Ran, SURFACE, WIDTH, font_set, history, node, px, scrolled_history,
+    Checked, HEIGHT, Piece, Ran, SIX, SURFACE, WIDTH, font_set, history, node, px, scrolled_history,
 };
 
 /// The offset of the scroll view at the root of `ran`: in its presentation
