@@ -9,6 +9,7 @@ mod support;
 
 use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{Limits, Operation, Rejected as JobRefusal};
+use kosmo_math_model::Rejected;
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_scratchpad::{
     BackColumn, Change, Destination, Entry, GroupId, NotAccepted, NotPrepared, Part, Scratchpad,
@@ -430,10 +431,15 @@ fn a_new_change_leaves_nothing_to_redo_on_either_level() -> Checked {
     let redo = Some(Change::Deletion(ids[1]));
     assert_eq!((pad.next_redo(), pad.redo_len()), (redo, 1));
 
-    // Neither the cursor, an entry that is gone already, a request for digits,
-    // a refused submission nor a result is a change.
-    pad.move_left();
-    pad.move_right();
+    // Neither the cursor, an edit that changes nothing or that the line
+    // refuses, an entry that is gone already, a request for digits, a
+    // submission that is refused or answered with an old identity, nor a
+    // result is a change.
+    pad.move_to_start();
+    pad.delete_backward()?;
+    let bell = '\u{7}';
+    assert_eq!(pad.insert_char(bell), Err(Rejected::Character(bell)));
+    pad.move_to_end();
     assert!(!pad.delete_entry(ids[0]));
     pad.ask(ids[2], BackColumn::Approximate, 12)?;
     let limits = Limits::new();
@@ -443,6 +449,11 @@ fn a_new_change_leaves_nothing_to_redo_on_either_level() -> Checked {
         pad.accept(refused.pending, Err(full)),
         Err(NotAccepted::Refused(full))
     );
+    let again = pad.prepare(jobs.session, Operation::Eval, "", limits, None)?;
+    assert!(matches!(
+        pad.accept(again.pending, Ok(open)),
+        Err(NotAccepted::NotAfterLatest { .. })
+    ));
     jobs.release(3);
     let delivery = pad.deliver(&jobs.take(open)?);
     assert_eq!(delivery.destination, Destination::Entry);
@@ -520,6 +531,16 @@ fn the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays() -> Checked 
     assert_eq!(counted, [bytes(1), bytes(2), bytes(3)]);
     assert_eq!(listed(&pad), ids, "exactly at the bound");
 
+    // A deleted entry counts too, and exactly at the bound it stays.
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(total);
+    let ids = fill(&mut jobs, &mut pad, 2)?;
+    assert!(pad.delete_entry(ids[0]));
+    let newest = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(pad.kept_entry(ids[0]).map(Entry::bytes), Some(bytes(1)));
+    assert_eq!(pad.next_undo(), Some(Change::Deletion(ids[0])));
+    assert_eq!(listed(&pad), [ids[1], newest[0]]);
+
     // One byte less, and the last result evicts the oldest entry.
     let mut jobs = Jobs::new()?;
     let mut pad = bounded(total - 1);
@@ -537,6 +558,22 @@ fn the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays() -> Checked 
     assert_eq!(listed(&pad), [ids[0], ids[1], newest]);
     let _ = pad.deliver(&jobs.take(newest)?);
     assert_eq!(listed(&pad), [newest]);
+
+    // An older entry goes at once when its own result is too much.
+    let mut jobs = Jobs::new()?;
+    let mut pad = bounded(bytes(1) + bytes(2) - 1);
+    pad.insert_char('1')?;
+    let plan = answer(&ones(1), pad.versions()).gate(Gate::Finished, Release::Manual);
+    let older = jobs.submit(&mut pad, Operation::Eval, "", plan)?;
+    let newest = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(listed(&pad), [older, newest[0]]);
+    jobs.release(0);
+    let delivery = pad.deliver(&jobs.take(older)?);
+    assert_eq!(delivery.destination, Destination::Entry);
+    assert_eq!(delivery.entry, Some(older));
+    assert_eq!(pad.kept_entry(older), None);
+    assert_eq!(pad.discarded(), 0);
+    assert_eq!(listed(&pad), newest);
 
     // An accepted submission does so before its result comes, also when the
     // oldest entry is deleted.

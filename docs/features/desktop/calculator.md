@@ -297,10 +297,11 @@ operations read it as an expression:
   again. A text is pasted as the chosen operation reads it, or else as an
   expression; one that is neither, such as a comparison while the operation is
   `Evaluate`, is refused.
-- Such a copy is offered as mathematics too when a paste would read it in one of
-  these two ways, and then it stays one operand: with `Solve Inequality in x`,
-  as with the other operations, a copied `x+1` pasted behind `2*` gives
-  `2*(x+1)`.
+- Such a copy is offered as mathematics too when it is complete as its operation
+  reads it, or as an expression. An expression then stays one operand where it
+  is pasted: with `Solve Inequality in x`, as with the other operations, a
+  copied `x+1` pasted behind `2*` gives `2*(x+1)`. A comparison goes in as it
+  is, so `x+1 > 0` gives `2*x+1 > 0` there.
 
 ## Results
 
@@ -358,7 +359,8 @@ takes the value with its condition:
 ## The history list
 
 The list shows the newest `MAX_SHOWN_ENTRIES`, 8, entries of the
-Scratchpad's history, newest first; the history keeps the entries of the
+Scratchpad's history, newest first; the
+[history](../framework/scratchpad.md#history) keeps the entries of at most the
 last 32 accepted submissions. An entry reads
 
 ```text

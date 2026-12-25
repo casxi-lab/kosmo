@@ -1855,10 +1855,10 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-layout::layout` | `layout`, setting a presentation tree in two dimensions (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the one-line formula editing control |
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
-  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms and `insert_fragment_at` (via internal `record_edit`, which `reuse_at` reaches too), editing the current line with local undo |
+  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the deletion or the edit that was undone last |
-  | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), copying the input or the result of a history entry into the current line |
+  | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), `Scratchpad::reuse_whole_at` and `Scratchpad::reuse_last_result_at`, copying the input or the result of a history entry, or a part of either, into the current line |
   | `kosmo-scratchpad::prepare` | `Scratchpad::prepare_with_operands`, which `Scratchpad::prepare` calls: the first step of a submission, which converts the current line and the operands beside it into a job |
   | `kosmo-scratchpad::accept` | `Scratchpad::accept`, the second step of a submission, which takes the job layer's answer |
   | `kosmo-scratchpad::deliver` | `Scratchpad::deliver`, the delivery of a job's terminal state into its history entry |

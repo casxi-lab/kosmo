@@ -34,10 +34,11 @@
 //! The Scratchpad holds no job layer: whoever holds the job layer submits,
 //! waits or polls, and hands each terminal state to
 //! [`Scratchpad::deliver`], which writes it into its column of the entry of
-//! its group. The history keeps at most [`MAX_HISTORY_ENTRIES`] entries and
-//! evicts the oldest; a terminal state whose entry was evicted counts toward
-//! the discard count. [`Scratchpad::reuse`] inserts a copy of a range of an
-//! entry's input, or of its value read back into a line, at the cursor.
+//! its group. The history keeps at most [`MAX_HISTORY_ENTRIES`] entries, which
+//! count at most [`MAX_HISTORY_BYTES`] together, and evicts the oldest; a
+//! terminal state whose entry was evicted counts toward the discard count.
+//! [`Scratchpad::reuse`] inserts a copy of a range of an entry's input, or of
+//! its value read back into a line, at the cursor.
 //! [`Scratchpad::delete_entry`] and [`Scratchpad::clear_history`] delete
 //! entries, and [`Scratchpad::undo`] brings them back once the line has no edit
 //! left to undo.
