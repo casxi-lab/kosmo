@@ -820,8 +820,9 @@ impl Scratchpad {
     /// A value takes the place of the whole column, also after a request to
     /// cancel it, when the job ended first. Anything else leaves the column as
     /// it is, and [`back_state`](Scratchpad::back_state) says why there was no
-    /// value. When it ends cancelled without a request of this Scratchpad,
-    /// somebody cancelled the whole session, and the queue is emptied too.
+    /// value, unless another was queued for the column since. When it ends
+    /// cancelled without a request of this Scratchpad, somebody cancelled the
+    /// whole session, and the queue is emptied too.
     ///
     /// A result makes its entry count more bytes. When the entries count more
     /// than [`MAX_HISTORY_BYTES`] then, the oldest are evicted, which can be the
