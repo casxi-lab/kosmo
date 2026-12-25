@@ -238,6 +238,39 @@ fn a_late_result_of_an_older_line_goes_only_to_its_entry() {
 }
 
 #[test]
+fn the_result_view_follows_an_entry_that_was_deleted() {
+    // Deleted before its job ended, with the line as it was submitted.
+    let (mut app, mut jobs) = calculator();
+    let gate = Some(Gate::Finished);
+    let id = submit(&mut app, &mut jobs, "1/3+1/6", value("1/2"), gate);
+    assert!(app.pad.delete_entry(id));
+    jobs.layer_mut().controllable().release(0, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    let shown = "result value (source 1, settings 0): 1/2";
+    assert_eq!(app.record()[2..], [shown, "history 0"]);
+
+    // Deleted while it is shown: the result view stays as it is.
+    assert_eq!(app.pad.restore_entries(), 1);
+    let before = app.record();
+    assert!(app.pad.delete_entry(id));
+    assert_eq!(app.record()[..3], before[..3]);
+
+    // Edited before the job ended, the result goes into the entry only.
+    let (mut app, mut jobs) = calculator();
+    let id = submit(&mut app, &mut jobs, "1/3+1/6", value("1/2"), gate);
+    assert!(app.pad.delete_entry(id));
+    app.pad.insert_char('0').unwrap();
+    jobs.layer_mut().controllable().release(0, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    assert_eq!(app.record()[2..], ["result -", "history 0"]);
+    assert_eq!(app.pad.restore_entries(), 1);
+    assert_eq!(
+        app.record()[4],
+        "entry 1 job 1: eval 1/3+1/6 => value (source 1, settings 0): 1/2"
+    );
+}
+
+#[test]
 fn a_result_that_arrives_after_an_edit_goes_only_to_its_entry() {
     let (mut app, mut jobs) = calculator();
     let gate = Some(Gate::Finished);

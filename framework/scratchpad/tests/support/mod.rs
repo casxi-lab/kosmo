@@ -22,7 +22,8 @@ use kosmo_math_model::Item;
 use kosmo_math_model::display::Content;
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_scratchpad::{
-    Column, Delivery, Entry, GroupId, GroupRequest, Outcome, Prepared, Scratchpad, Submitted,
+    Column, Delivery, Destination, Entry, GroupId, GroupRequest, Outcome, Prepared, Scratchpad,
+    Submitted,
 };
 use kosmo_ui::{ResultSlot, Tagged};
 
@@ -258,7 +259,7 @@ pub fn show<T: Clone>(
     slot: &mut ResultSlot<T, GroupId>,
     value: impl FnOnce(&Entry) -> Option<T>,
 ) {
-    let entry = delivery.entry.and_then(|id| pad.entry(id));
+    let entry = delivery.entry.and_then(|id| pad.kept_entry(id));
     let Some((entry, value)) = entry.and_then(|entry| Some((entry, value(entry)?))) else {
         return;
     };
@@ -293,6 +294,27 @@ pub fn numbers(versions: Versions) -> (u64, u64, u64) {
         versions.context.get(),
         versions.settings.get(),
     )
+}
+
+/// Types a `1` into `pad`, submits the line and delivers as many ones as the
+/// line has items, `count` times. Gives the groups.
+pub fn fill(jobs: &mut Jobs, pad: &mut Scratchpad, count: usize) -> Checked<Vec<GroupId>> {
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        pad.insert_char('1')?;
+        let versions = pad.versions();
+        let ones = "1".repeat(pad.line().items().len());
+        let line = format!("value\t{}\t0\t0\t{ones}", versions.source.get());
+        let id = jobs.submit(pad, Operation::Eval, "", answer(&line, versions))?;
+        assert_eq!(pad.deliver(&jobs.take(id)?).destination, Destination::Entry);
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// The groups of the entries of the history, oldest first.
+pub fn listed(pad: &Scratchpad) -> Vec<GroupId> {
+    pad.history().iter().map(Entry::id).collect()
 }
 
 /// The characters of the current line of `pad`.

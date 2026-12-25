@@ -2729,11 +2729,13 @@ impl<A: App, S> Context<'_, A, S> {
   identity and versions.
 - **The slot follows the entry.** As long as the slot holds the result of a
   group, its value is the same as the columns of the history entry of that
-  group. The result of a back-computation goes into the entry that it was asked
-  for. When a column of the entry changes later, by a back-computation or by a
-  result of the group that arrives when it is no longer current, the calculator
-  puts the columns as they are now into the slot with `ResultSlot::replace`; a
-  delivery would not write them.
+  group, also after the user has deleted the entry, since results still go into
+  a deleted entry that can come back. Deleting, clearing and evicting do not
+  change the slot. The result of a back-computation goes into the entry that it
+  was asked for. When a column of the entry changes later, by a back-computation
+  or by a result of the group that arrives when it is no longer current, the
+  calculator puts the columns as they are now into the slot with
+  `ResultSlot::replace`; a delivery would not write them.
 
   ```rust
   // kosmo-ui: puts `value` in the place of the held one, if that is the result of `submission`, and answers whether it did

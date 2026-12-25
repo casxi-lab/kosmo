@@ -570,9 +570,10 @@ records do not depend on the host that runs the check.
   programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
   `PageUp`, `PageDown`).
 - There is no recall of earlier lines, no reuse of an entry's input or
-  result in the line and no history-level or document-level undo (local
-  one-line input undo works), although the Scratchpad can reuse entries;
-  the history is in memory only and is lost when the calculator ends.
+  result in the line, no deletion of an entry and no history-level or
+  document-level undo (local one-line input undo works), although the
+  Scratchpad can reuse and delete entries; the history is in memory only and
+  is lost when the calculator ends.
 - The result does not scroll. What is taller than the window is cut off at its
   bottom edge: a value of several hundred characters at the standard font
   size, and a shorter one at the largest, can leave no room for its condition
@@ -646,9 +647,11 @@ subprocess startup and shutdown timeouts.
    line, its items, its cursor one place left of its end and its versions,
    is the same after each of the two rounds that deliver a result as before
    it. So does a result that arrives after the line was edited, and the result
-   view stays empty. Tests:
+   view stays empty. The result view follows an entry that was deleted as it
+   follows any other. Tests:
    `app::tests::a_late_result_of_an_older_line_goes_only_to_its_entry`,
-   `app::tests::a_result_that_arrives_after_an_edit_goes_only_to_its_entry`;
+   `app::tests::a_result_that_arrives_after_an_edit_goes_only_to_its_entry`,
+   `app::tests::the_result_view_follows_an_entry_that_was_deleted`;
    `tests/resubmitted_line.rs`:
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
 6. Two runs of each of the two scripts, each with a new calculator, shell,

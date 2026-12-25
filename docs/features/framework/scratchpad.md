@@ -3,9 +3,9 @@
 The library `kosmo-scratchpad` in the `framework/` workspace is the
 Scratchpad of the first release: one line of formula input that you edit,
 the submission of that line as a versioned group of one or two jobs, a bounded
-history of what you submitted with the results, and the reuse of inputs and
-results of the history in the line. Its state is only in memory: it reads and
-writes no file and refers to no document.
+history of what you submitted with the results, whose entries you can delete and
+bring back, and the reuse of inputs and results of the history in the line. Its
+state is only in memory: it reads and writes no file and refers to no document.
 
 It builds on the [one-line editing](../math/one-line-editing.md) structure
 of `kosmo-math-model`, on [formula conversion](../math/formula-conversion.md)
@@ -94,11 +94,12 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   (`move_left`, `move_right`, `move_to_start`, `move_to_end`,
   `move_to_first_hole`, which reads the line as an input, `extend_left`,
   `extend_right` and `select_all`) pass each edit on to it unchanged, with the
-  results that
-  [one-line editing](../math/one-line-editing.md#editing-operations)
-  describes. Fragments come into the line only through reuse (`reuse` /
-  `reuse_at`). Cursor and selection moves, `close_undo_group()`, selection
-  replacements and atomic edits close the active undo grouping window;
+  results that [one-line
+  editing](../math/one-line-editing.md#editing-operations) describes. A fragment
+  of another line, such as a pasted one, comes in through `insert_fragment_at`,
+  and a part of an entry through reuse (`reuse`, `reuse_at`, `reuse_whole_at`
+  and `reuse_last_result_at`). Cursor and selection moves, `close_undo_group()`,
+  selection replacements and atomic edits close the active undo grouping window;
   `move_to_first_hole` does so only when something moves. So do an edit that
   adds a template, takes one apart or leaves its slot, and a Backspace or Delete
   that only moves the cursor into a template.
@@ -241,8 +242,8 @@ frontend of kosmo asks for one yet, because kalyx 0.2.0 has no approximation.
   there is no expression to compute, and without one when nothing has to be
   computed. Every one runs with `Limits::APPROXIMATE`, also after an earlier one
   reached a limit. Ask for the next one after every `ask`, `want`, `deliver`,
-  `accept` and `accept_back`, since each of them can let it go, and when an
-  `input` that answered `Wait` would answer something else.
+  `accept`, `accept_back` and `delete_entry`, since each of them can let it go,
+  and when an `input` that answered `Wait` would answer something else.
 - **Results.** You deliver its terminal state like any other. A value takes the
   place of the whole column. Anything else leaves the column as it was, and
   `back_state(id, column)` says how the latest one stands: `Queued` or
@@ -310,14 +311,18 @@ results change none of its input, operands, versions, operation and variable.
 The outcome of each job of the group is written once; after that only the value
 of a back-computation replaces the approximate or the polar column.
 
-- The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries;
+- The history holds at most `MAX_HISTORY_ENTRIES`, 32, entries, those that were
+  [deleted](#deleting-and-bringing-back) and can come back included;
   `with_history_capacity` sets another number, for tests. Accepting a
-  submission when it is full evicts the oldest entry first. There is no
-  separate bound on its bytes: an entry's input and each of its operands hold
-  at most 4,096 items, its variable at most 4,096 bytes, and the output line
-  of each result at most the larger of 65,536 bytes and the `max_output_bytes`
-  of its job's limits, which is 65,536 by default. How many operands there are
-  is up to whoever submits; those of the terminal come from one typed line.
+  submission when it is full evicts the oldest entry first, wherever it is. So
+  after you delete an entry and submit another line, a full history shows 31
+  entries, since the deleted one still takes a place, unless it was the oldest,
+  which is then the one that is evicted. There is no separate bound on its
+  bytes: an entry's input and each of its operands hold at most 4,096 items, its
+  variable at most 4,096 bytes, and the output line of each result at most the
+  larger of 65,536 bytes and the `max_output_bytes` of its job's limits, which
+  is 65,536 by default. How many operands there are is up to whoever submits;
+  those of the terminal come from one typed line.
 - The jobs of an evicted entry are not cancelled. They run to their ends and
   count toward the job layer's live jobs until their terminal states are
   taken; delivering such a terminal state counts toward the discard count.
@@ -328,6 +333,34 @@ of a back-computation replaces the approximate or the polar column.
   Scratchpad belong to the jobs of one job layer. A frontend that builds a
   new job layer, for example after the host stub's worker thread has ended,
   builds a new Scratchpad with it.
+- `entry_before(id)` and `entry_after(id)` give the group of the next older and
+  of the next newer entry, or `None` at the end. The group `id` need not have an
+  entry itself, so whoever goes through the history can go on from an entry that
+  is gone.
+
+## Deleting and bringing back
+
+`delete_entry(id)` deletes one entry and says whether there was one, and
+`clear_history()` deletes all of them and gives their number.
+`restore_entries()` takes back the latest deletion that was not taken back yet:
+the entry, or the whole history, comes back to its place with its identity, its
+versions and its results. A cleared history that was empty is no deletion.
+
+- Neither changes the current line, its cursor and selection, the versions or
+  the latest submission.
+- The jobs of a deleted entry run on, and their results go into it, so they are
+  there when it comes back. Its [back-computation](#back-computations) is
+  cancelled, those of it that wait leave the queue, and the others go on. One
+  that ends cancelled leaves no trace in the entry; one that had ended before
+  its cancellation still counts.
+- A result slot that shows the entry stays as it is and goes on following it. A
+  job that ends after its entry was deleted is shown when it is still current,
+  that is, while the line is unchanged and no newer submission was accepted. So
+  after you clear the history, the answer to the current line is still in view.
+  `entry(id)` and `history()` give only what is in the history;
+  `kept_entry(id)` also finds a deleted entry.
+- Deleted entries count toward the bound of the history. One that is evicted
+  does not come back; a cleared history brings back what is left of it.
 
 ## Delivering results
 
@@ -349,7 +382,8 @@ of a different job that has an entry here.
   here, which increases `discarded()` by 1; `AlreadyFinished` when the column
   has an outcome already, which stays.
 - `entry`: the identity of the group whose entry has the job, or `None` when the
-  terminal state was discarded.
+  terminal state was discarded. The entry may be a deleted one, which
+  `kept_entry` finds.
 - `back`: the column that a back-computation was to fill, and `None` for a job of
   a submission.
 
@@ -401,16 +435,25 @@ gives them.
 | `expand` of `(x+1)^2` in `x` | Input, items 1..4, `x+1` | `2*` | `2*(x+1)` | `2*(x+1)` |
 | `expand` of `(x+1)^2` in `x`, value `1 + 2*x + x^2` | Result, items 0..3, `1 +` | `1/` | `1/(1 +)` | None: the line misses an operand |
 
-A copy that changes the line increases its source version by exactly 1, as
-every edit does. An empty range changes nothing when nothing is selected;
-with a selection it deletes the selection, as any insertion replaces it. The
-entry stays as it was. The result of an entry of an older version can be
-reused too. When nothing can be reused, `NotReused` says why, and the line,
-its cursor, its selection and its source version stay as they were:
+`reuse_whole_at(id, part, time)` copies the whole line instead of a range: the
+result of an entry, or its input with all its templates.
+`reuse_last_result_at(time)` copies the whole result of the newest entry of the
+history. Both insert at the cursor or in the place of the selection, as `reuse`
+does, and keep the rest of the line; clear the line first when you want the copy
+alone.
+
+A copy that changes the line increases its source version by exactly 1, as every
+edit does, and is one step for undo. An empty range changes nothing when nothing
+is selected; with a selection it deletes the selection, as any insertion
+replaces it. The entry stays as it was. The result of an entry of an older
+version can be reused too. When nothing can be reused, `NotReused` says why, and
+the line, its cursor, its selection and its source version stay as they were:
 
 | Reason | When |
 | --- | --- |
-| `NotInHistory` | No entry has the identity: it was evicted, or the group was never accepted here |
+| `NotFound` | No submission has the identity; also for that of a back-computation or of the second job of a pair, until a newer entry is evicted; without an identity for the last result of an empty history |
+| `Evicted` | The entry was evicted; also for an identity as old that never had an entry, such as that of a back-computation |
+| `Deleted` | The entry was [deleted](#deleting-and-bringing-back) and can come back |
 | `NoResultYet` | The exact job of the entry has not been delivered |
 | `NoLine` | The exact job ended without an output line, with its terminal state, such as a cancelled job |
 | `Error` | The result is an error |
@@ -460,14 +503,15 @@ history and of reuse, and finds them unchanged.
 
 ## Limits
 
-- The Scratchpad has local one-line editing undo only: history-level undo,
-  formula templates, a function catalog, switching between calculation and
-  graph, context menus and settings remain planned, and its work cannot be
+- The Scratchpad undoes edits of the line and brings deleted entries back, each
+  by an operation of its own; one undo for both, formula templates, a function
+  catalog, switching between calculation and graph, context menus and settings
+  remain planned, and its work cannot be
   saved as a document. These belong to the Scratchpad and discovery
   capability of [Scope](../../scope.md).
 - The terminal of the `kosmo` program lists the history but has no command
-  that reuses an entry, and the one-line calculator `kosmo-calc` shows the
-  history but has no key that reuses an entry.
+  that reuses or deletes an entry, and the one-line calculator `kosmo-calc`
+  shows the history but has no key that does either.
 - It holds one-line input only; two-dimensional templates come with
   two-dimensional editing.
 - The variable of a submission holds at most 4,096 bytes.
@@ -477,8 +521,8 @@ history and of reuse, and finds them unchanged.
   then reads back as the same term. A later kalyx version is checked again
   when kosmo moves to it, as [formula
   conversion](../math/formula-conversion.md#limits) describes.
-- The history keeps the last 32 submissions and evicts older ones without
-  asking. It is lost when the Scratchpad is dropped.
+- The history keeps the last 32 submissions, deleted ones included, and evicts
+  older ones without asking. It is lost when the Scratchpad is dropped.
 
 ## Requirements
 
@@ -575,7 +619,11 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    `reuse::tests::a_range_that_runs_backwards_or_past_the_line_is_rejected`,
    `reuse::tests::a_copy_that_the_line_cannot_hold_is_rejected`,
    `reuse::tests::a_refusal_keeps_the_selection`,
-   `reuse::tests::reasons_name_what_could_not_be_reused`.
+   `reuse::tests::reasons_name_what_could_not_be_reused`. An entry that was
+   never there, one that was evicted, one that was deleted and one without a
+   value give four different reasons. Tests: `tests/reuse.rs`:
+   `an_entry_that_is_not_there_says_what_became_of_it`,
+   `a_cancelled_entry_has_no_value_to_reuse`.
 10. Submitting, delivering, evicting and reusing write no file: the files of
     the working directory are the same before and after. Test:
     `tests/memory_only.rs`: `the_scratchpad_writes_no_file`.
@@ -656,6 +704,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `back::tests::a_back_computation_without_a_value_keeps_the_column_and_says_why`,
     `back::tests::a_cancelled_back_computation_keeps_the_column`,
     `back::tests::a_value_that_came_before_its_cancellation_is_kept`,
+    `back::tests::a_value_that_came_before_its_entry_was_deleted_is_kept`,
     `back::tests::a_late_value_with_more_digits_takes_out_what_asks_for_fewer`,
     `back::tests::a_late_value_with_fewer_digits_leaves_what_asks_for_more`,
     `back::tests::a_value_with_a_condition_is_a_value_too`,
@@ -741,3 +790,34 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     needs two places. Tests:
     `back::tests::a_back_computation_is_no_running_job_and_blocks_no_edit`,
     `back::tests::every_job_that_holds_a_place_is_counted`.
+25. The whole result of the last entry or of any other, or the whole input with
+    its templates, comes into the line at the cursor or in the place of the
+    selection, in brackets where the line needs them, and one undo takes it out
+    again. Tests: `tests/reuse.rs`:
+    `the_last_result_and_that_of_an_older_entry_are_reused_whole`,
+    `a_whole_input_comes_back_with_its_templates`.
+26. Deleting an entry and clearing the history change neither the line nor the
+    versions nor the latest submission, and what was deleted comes back to its
+    place, equal to what it was, the latest deletion first. Results that arrive
+    meanwhile go into the deleted entry, and are discarded once it was evicted.
+    Tests: `tests/history.rs`:
+    `a_result_goes_into_an_entry_that_was_deleted_and_comes_back_with_it`,
+    `a_result_is_discarded_when_its_deleted_entry_was_evicted`,
+    `a_deletion_of_which_nothing_is_left_is_no_step`,
+    `deleting_and_clearing_change_neither_the_line_nor_the_versions`.
+27. The history and the deleted entries together hold at most the 32 entries of
+    the bound; the 33rd evicts the oldest, wherever it is. Test:
+    `tests/history.rs`:
+    `deleted_entries_count_toward_the_bound_and_the_oldest_goes_first`.
+28. A result slot stays the same as its entry also after the entry was deleted.
+    Test: `tests/history.rs`:
+    `a_result_slot_follows_its_entry_when_it_is_deleted`.
+29. A deleted entry takes only its own back-computations along, and the queue
+    goes on without them. One that ends cancelled leaves the entry as if it had
+    not been asked for. None is queued for a deleted entry. Tests:
+    `back::tests::an_entry_that_leaves_the_history_takes_only_its_own_back_computation_along`,
+    `back::tests::a_deleted_entry_that_held_the_queue_lets_the_next_one_go`,
+    `back::tests::clearing_the_history_withdraws_every_back_computation`.
+30. The next older and the next newer entry are found also from an entry that is
+    gone. Test: `tests/history.rs`:
+    `neighbours_are_found_also_of_an_entry_that_is_gone`.

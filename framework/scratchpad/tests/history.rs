@@ -3,7 +3,7 @@
 //! refused submissions; the bound with its eviction of the oldest entry,
 //! whose job is not cancelled; and pairs of an exact and an approximate
 //! job, whose results fill the two columns of one entry and appear
-//! together in the result slot.
+//! together in the result slot; and entries that are deleted and come back.
 
 mod support;
 
@@ -17,7 +17,8 @@ use kosmo_scratchpad::{
 };
 use kosmo_ui::{ResultSlot, Shown};
 use support::{
-    Checked, Columns, DIVISION_BY_ZERO, Jobs, SUM, answer, cases, columns, numbers, ones, show,
+    Checked, Columns, DIVISION_BY_ZERO, Jobs, SUM, answer, cases, columns, fill, listed, numbers,
+    ones, show,
 };
 
 #[test]
@@ -212,7 +213,10 @@ impl Pair {
     /// The exact column, the approximate column and what the slot shows. A
     /// slot that shows anything shows the columns of the entry.
     fn state(&self) -> String {
-        let entry = &self.pad.history()[0];
+        let kept = self.pad.kept_entry(self.submitted.group);
+        let Some(entry) = kept else {
+            return "evicted".into();
+        };
         let latest = self.pad.latest();
         let (word, held) = match self.slot.shown(self.pad.versions(), latest.as_ref()) {
             Shown::Empty => ("empty", None),
@@ -380,5 +384,200 @@ fn the_second_job_of_a_pair_is_not_the_next_submission() -> Checked {
         );
         assert_eq!(pair.pad, before);
     }
+    Ok(())
+}
+
+#[test]
+fn a_result_goes_into_an_entry_that_was_deleted_and_comes_back_with_it() -> Checked {
+    let mut pair = Pair::new(APPROXIMATE, SUM)?;
+    let id = pair.submitted.group;
+    let versions = pair.pad.versions();
+    assert!(pair.pad.delete_entry(id));
+    assert!(!pair.pad.delete_entry(id), "it is gone already");
+    assert_eq!(pair.pad.entry(id), None);
+    assert!(pair.pad.history().is_empty());
+    // Its jobs run on, and it stays the latest submission.
+    assert!(pair.jobs.layer.backend().cancels().is_empty());
+    assert!(pair.pad.has_running_job());
+    assert_eq!(pair.pad.latest(), Some(id));
+
+    pair.arrive(0)?;
+    pair.arrive(1)?;
+    assert_eq!(pair.pad.discarded(), 0);
+    let kept = pair.pad.kept_entry(id).cloned().ok_or("not kept")?;
+    assert_eq!(pair.pad.restore_entries(), 1);
+    let entry = pair.pad.entry(id).ok_or("no entry")?;
+    assert_eq!(entry, &kept);
+    assert_eq!(entry.versions(), versions);
+    assert_eq!(pair.state(), "1/2, 0.5; current");
+    // There is nothing more to bring back.
+    let before = pair.pad.clone();
+    assert_eq!(pair.pad.restore_entries(), 0);
+    assert_eq!(pair.pad, before);
+    Ok(())
+}
+
+#[test]
+fn a_result_is_discarded_when_its_deleted_entry_was_evicted() -> Checked {
+    let mut pair = Pair::new(APPROXIMATE, SUM)?;
+    pair.pad = pair.pad.with_history_capacity(1).ok_or("no capacity")?;
+    assert!(pair.pad.delete_entry(pair.submitted.group));
+    let newer = fill(&mut pair.jobs, &mut pair.pad, 1)?;
+    assert_eq!(pair.state(), "evicted");
+    pair.jobs.release(1);
+    let terminal = pair.jobs.take_job(pair.submitted.jobs[1])?;
+    let delivery = pair.pad.deliver(&terminal);
+    assert_eq!(delivery.destination, Destination::Discarded);
+    assert_eq!(delivery.entry, None);
+    assert_eq!(pair.pad.discarded(), 1);
+    // It does not come back either.
+    assert_eq!(pair.pad.restore_entries(), 0);
+    assert_eq!(listed(&pair.pad), newer);
+    Ok(())
+}
+
+#[test]
+fn a_deletion_of_which_nothing_is_left_is_no_step() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let pad = Scratchpad::new().with_history_capacity(2);
+    let mut pad = pad.ok_or("no capacity")?;
+    let ids = fill(&mut jobs, &mut pad, 2)?;
+    assert!(pad.delete_entry(ids[1]));
+    assert!(pad.delete_entry(ids[0]));
+    // The next one evicts the entry of the latest deletion.
+    let next = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(pad.restore_entries(), 1);
+    assert_eq!(listed(&pad), [ids[1], next[0]]);
+    Ok(())
+}
+
+#[test]
+fn deleting_and_clearing_change_neither_the_line_nor_the_versions() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let mut pad = Scratchpad::new();
+    let ids = fill(&mut jobs, &mut pad, 3)?;
+    pad.insert_text("+2")?;
+    pad.extend_left();
+    let before = pad.clone();
+    let entries = pad.history().to_vec();
+    assert!(pad.delete_entry(ids[1]));
+    assert_eq!(listed(&pad), [ids[0], ids[2]]);
+    assert_eq!(pad.clear_history(), 2);
+    assert!(pad.history().is_empty());
+    assert_eq!(pad.line(), before.line());
+    assert_eq!(pad.line().selection(), before.line().selection());
+    assert_eq!(pad.versions(), before.versions());
+    assert_eq!(pad.latest(), before.latest());
+    // An empty history has nothing to clear, and that is no deletion.
+    let cleared = pad.clone();
+    assert_eq!(pad.clear_history(), 0);
+    assert_eq!(pad, cleared);
+
+    // They come back deletion by deletion, each entry to its place.
+    assert_eq!(pad.restore_entries(), 2);
+    assert_eq!(listed(&pad), [ids[0], ids[2]]);
+    assert_eq!(pad.restore_entries(), 1);
+    assert_eq!(pad.history(), entries.as_slice());
+    assert_eq!(pad, before);
+    Ok(())
+}
+
+#[test]
+fn deleted_entries_count_toward_the_bound_and_the_oldest_goes_first() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let mut pad = Scratchpad::new();
+    let ids = fill(&mut jobs, &mut pad, MAX_HISTORY_ENTRIES)?;
+    // Exactly at the bound nothing is lost.
+    let last = MAX_HISTORY_ENTRIES - 1;
+    assert!(pad.delete_entry(ids[last]));
+    assert_eq!(pad.restore_entries(), 1);
+    assert_eq!(listed(&pad), ids);
+
+    // One more evicts the oldest, although one of the others is deleted.
+    assert!(pad.delete_entry(ids[last]));
+    let next = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(pad.history().len(), MAX_HISTORY_ENTRIES - 1);
+    assert_eq!(pad.kept_entry(ids[0]), None);
+    assert_eq!(pad.restore_entries(), 1);
+    let expected = [&ids[1..], &next].concat();
+    assert_eq!(listed(&pad), expected);
+
+    // A deleted entry that is the oldest goes too, and one of a cleared
+    // history leaves the others to come back.
+    assert_eq!(pad.clear_history(), MAX_HISTORY_ENTRIES);
+    let newest = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(listed(&pad), newest);
+    assert_eq!(pad.restore_entries(), MAX_HISTORY_ENTRIES - 1);
+    let expected = [&ids[2..], &next, &newest].concat();
+    assert_eq!(listed(&pad), expected);
+    Ok(())
+}
+
+#[test]
+fn a_result_slot_follows_its_entry_when_it_is_deleted() -> Checked {
+    // Deleted while it is shown: nothing moves.
+    let mut pair = Pair::new(APPROXIMATE, SUM)?;
+    let id = pair.submitted.group;
+    pair.arrive(1)?;
+    assert!(pair.pad.delete_entry(id));
+    assert_eq!(pair.state(), "1/2, pending; current");
+    // The second result of the pair still arrives there.
+    assert_eq!(pair.arrive(0)?, Judgement::Current);
+    assert_eq!(pair.state(), "1/2, 0.5; current");
+
+    // Deleted before anything arrived, with the line as it was submitted.
+    let mut pair = Pair::new(APPROXIMATE, SUM)?;
+    assert!(pair.pad.delete_entry(id));
+    assert_eq!(pair.arrive(1)?, Judgement::Current);
+    assert_eq!(pair.state(), "1/2, pending; current");
+
+    // Deleted and then edited: the slot shows the entry already, and keeps
+    // following it.
+    let mut pair = Pair::new(APPROXIMATE, SUM)?;
+    pair.arrive(0)?;
+    assert!(pair.pad.delete_entry(id));
+    pair.pad.insert_char('0')?;
+    assert_eq!(pair.arrive(1)?, Judgement::Stale);
+    assert_eq!(pair.state(), "1/2, 0.5; stale");
+
+    // Deleted and then edited before anything arrived: it goes into the entry
+    // only.
+    let mut pair = Pair::new(APPROXIMATE, SUM)?;
+    assert!(pair.pad.delete_entry(id));
+    pair.pad.insert_char('0')?;
+    assert_eq!(pair.arrive(1)?, Judgement::Stale);
+    assert_eq!(pair.state(), "1/2, pending; empty");
+    Ok(())
+}
+
+#[test]
+fn neighbours_are_found_also_of_an_entry_that_is_gone() -> Checked {
+    let mut jobs = Jobs::new()?;
+    let mut pad = Scratchpad::new();
+    assert_eq!(pad.latest(), None);
+    let ids = fill(&mut jobs, &mut pad, 4)?;
+    let walk = |pad: &Scratchpad, from: GroupId, back: bool| {
+        let next = |id: &GroupId| {
+            if back {
+                pad.entry_before(*id)
+            } else {
+                pad.entry_after(*id)
+            }
+        };
+        let steps = std::iter::successors(Some(from), next);
+        // More than there are entries, so a walk that never ends fails.
+        steps.take(MAX_HISTORY_ENTRIES).collect::<Vec<_>>()
+    };
+    let backwards: Vec<GroupId> = ids.iter().rev().copied().collect();
+    assert_eq!(walk(&pad, ids[3], true), backwards);
+    assert_eq!(walk(&pad, ids[0], false), ids);
+
+    // The start and one on the way are deleted.
+    assert!(pad.delete_entry(ids[3]) && pad.delete_entry(ids[1]));
+    assert_eq!(walk(&pad, ids[3], true), [ids[3], ids[2], ids[0]]);
+    assert_eq!(pad.entry_after(ids[3]), None);
+    assert_eq!(walk(&pad, ids[1], false), [ids[1], ids[2]]);
+    pad.clear_history();
+    assert_eq!(pad.entry_before(ids[3]), None);
     Ok(())
 }
