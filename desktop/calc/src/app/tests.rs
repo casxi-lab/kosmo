@@ -1,16 +1,20 @@
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport, SerializeFailure,
-    StopReason,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, MAX_LIVE_JOBS, OutcomeKind, RequestReport,
+    SerializeFailure, StopReason,
 };
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
+use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
 use kosmo_sdk::kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
     ModSet, MonoTime, NamedKey,
 };
-use kosmo_sdk::kosmo_ui::{Event, Input, JobPort, LayoutInput, Runtime, Stamp, SurfaceId, TOKENS};
+use kosmo_sdk::kosmo_ui::{
+    Event, Input, JOB_POLL_INTERVAL, JobPort, LayoutInput, Receipt, Runtime, Stamp, SurfaceId,
+    TOKENS, execute,
+};
 
 use super::*;
 use crate::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
@@ -89,8 +93,8 @@ fn answer(fields: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
 fn deliver(app: &mut Calc, jobs: &mut Jobs<ControllableBackend>) {
     let mut reports = Vec::new();
     jobs.take_reports(&mut reports);
-    for terminal in &reports {
-        app.deliver(terminal);
+    for report in &reports {
+        app.report(report);
     }
 }
 
@@ -230,7 +234,7 @@ fn a_late_result_of_an_older_line_goes_only_to_its_entry() {
         "entry 2 job 1: diff x x^2 => value (source 1, settings 0): 2*x"
     );
     assert_eq!(app.pad.line(), &line);
-    assert_eq!(app.running(), None, "{second} has ended");
+    assert!(!app.has_running_job(), "{second} has ended");
 }
 
 #[test]
@@ -285,11 +289,11 @@ fn a_cancelled_job_shows_no_result() {
     let (mut app, mut jobs) = calculator();
     let id = submit(&mut app, &mut jobs, "1", value("1"), Some(Gate::Between(0)));
     deliver(&mut app, &mut jobs);
-    assert_eq!(app.running(), Some(id));
+    assert!(app.has_running_job());
     jobs.cancel(&id);
     jobs.layer_mut().controllable().release(0, Gate::Between(0));
     deliver(&mut app, &mut jobs);
-    assert_eq!(app.running(), None);
+    assert!(!app.has_running_job());
     assert_eq!(
         app.record()[2..],
         [
@@ -1024,4 +1028,295 @@ fn clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothin
     app.pad.insert_text("1").unwrap();
     assert!(run(&mut app, CLEAR_LINE).is_some());
     assert!(app.take_dialog_open_request());
+}
+
+/// A calculator whose line is `1`, run in rounds as its window runs it: a round
+/// takes the receipts of the round before and the reports that have arrived.
+struct Driven {
+    app: Calc,
+    jobs: Jobs<ControllableBackend>,
+    runtime: Runtime<Calc>,
+    receipts: Vec<Receipt<Jobs<ControllableBackend>>>,
+    /// The number of submissions that the job layer has refused.
+    refused: usize,
+    time: u64,
+}
+
+impl Driven {
+    fn new() -> Driven {
+        let (mut app, jobs) = calculator();
+        app.pad.insert_text("1").unwrap();
+        let mut driven = Driven {
+            app,
+            jobs,
+            runtime: Runtime::new(),
+            receipts: Vec::new(),
+            refused: 0,
+            time: 0,
+        };
+        driven.round(vec![Event::FocusIn {
+            surface: SurfaceId::new(1),
+            stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+        }]);
+        driven
+    }
+
+    /// Runs one round with `events`, and says whether the next one comes by
+    /// itself, to look for reports.
+    fn round(&mut self, events: Vec<Event>) -> bool {
+        self.time += 1;
+        let time = MonoTime::from_nanos(self.time);
+        let mut input = Input::new(time);
+        input.receipts = std::mem::take(&mut self.receipts);
+        input.events = events;
+        input.unfinished_jobs = self.jobs.take_reports(&mut input.reports);
+        let mut round = self.runtime.round(&mut self.app, input);
+        self.receipts = execute(&mut self.jobs, round.take_effects());
+        let receipts = self.receipts.iter();
+        self.refused += receipts
+            .filter(|receipt| matches!(receipt, Receipt::Rejected(_)))
+            .count();
+        let output = round.finish(&self.app);
+        output.next_deadline == Some(time.saturating_add_nanos(JOB_POLL_INTERVAL))
+    }
+
+    /// Presses Execute, or Cancel when `cancel` is set, `times` times in one
+    /// round, and runs the round after it.
+    fn press(&mut self, cancel: bool, times: usize) {
+        let (usage, name) = if cancel {
+            (0x29, NamedKey::CANCEL)
+        } else {
+            (0x28, NamedKey::EXECUTE)
+        };
+        let key = Event::Key {
+            surface: SurfaceId::new(1),
+            stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+            event: KeyEvent {
+                usage: HidUsage::new(0x07, usage),
+                meaning: KeyMeaning::Named(name),
+                mods: ModSet::from_bits(0),
+                action: KeyAction::Press,
+                time: MonoTime::from_nanos(self.time + 1),
+                synthetic: false,
+            },
+        };
+        self.round(vec![key; times]);
+        self.round(Vec::new());
+    }
+
+    /// Submits the line `times` times, each in a round of its own.
+    fn submit(&mut self, times: usize) {
+        for _ in 0..times {
+            self.press(false, 1);
+        }
+    }
+
+    /// Lets the job of submission order `order` go on to its end.
+    fn end(&mut self, order: usize) {
+        self.jobs
+            .layer_mut()
+            .controllable()
+            .plan(order, Plan::new());
+    }
+
+    /// The reason for which the command `id` is shown disabled, or `None` when
+    /// it is enabled.
+    fn reason(&self, id: CommandId) -> Option<String> {
+        let states = self.app.command_states(KeyMapProfile::Host);
+        let state = states.into_iter().find(|state| state.id == id).unwrap();
+        assert_eq!(state.enabled, state.reason.is_none(), "{id}");
+        state.reason
+    }
+
+    /// The jobs that the backend was told to cancel, in that order.
+    fn cancels(&self) -> Vec<u64> {
+        let cancels = self.jobs.layer().backend().cancels();
+        cancels.iter().map(|job| job.get()).collect()
+    }
+}
+
+/// The reason of `Evaluate` when no place is free.
+const NO_ROOM: Option<&str> = Some("Too many calculations at once");
+
+#[test]
+fn cancel_goes_to_an_older_submission_that_still_runs() {
+    let mut calc = Driven::new();
+    // Job 1 runs until it is released; job 2 ends first.
+    let held = Plan::new().gate(Gate::Between(0), Release::Manual);
+    calc.jobs.layer_mut().controllable().plan(0, held);
+    calc.submit(2);
+    calc.end(1);
+    calc.round(Vec::new());
+    assert_eq!(calc.app.record()[5], "entry 2 job 1: eval 1 => pending");
+
+    assert!(calc.app.has_running_job());
+    assert_eq!(calc.reason(CANCEL_JOB), None);
+    calc.press(true, 1);
+    assert_eq!(calc.cancels(), [1]);
+    let controllable = calc.jobs.layer_mut().controllable();
+    controllable.release(0, Gate::Between(0));
+    calc.round(Vec::new());
+    assert_eq!(
+        calc.app.record()[5],
+        "entry 2 job 1: eval 1 => internal error (source 1, settings 0): the job was cancelled"
+    );
+    assert!(!calc.app.has_running_job());
+}
+
+#[test]
+fn every_operation_submits_as_many_jobs_as_it_needs_places() {
+    for operation in Operation::ALL {
+        let (mut calc, _jobs) = calculator();
+        // A line that could be approximated directly.
+        calc.pad.insert_text("2").unwrap();
+        calc.operation = operation;
+        assert!(calc.submission().is_some(), "{operation:?}");
+        assert_eq!(calc.unanswered(), JOBS, "{operation:?}");
+    }
+}
+
+#[test]
+fn the_progress_goes_on_after_the_entry_has_left_the_history() {
+    let mut calc = Driven::new();
+    let held = Plan::new().gate(Gate::Between(0), Release::Manual);
+    calc.jobs.layer_mut().controllable().plan(0, held);
+    calc.submit(1);
+    let first = calc.app.pad.latest().unwrap();
+    calc.app.set_progress_phase(Some(40));
+    // As many other submissions as the history has entries come and end.
+    for order in 1..=MAX_HISTORY_ENTRIES {
+        calc.submit(1);
+        calc.end(order);
+        calc.round(Vec::new());
+    }
+    assert!(calc.app.pad.entry(first).is_none());
+    assert!(
+        calc.app
+            .pad
+            .history()
+            .iter()
+            .all(|entry| !entry.is_pending())
+    );
+    assert!(calc.app.has_running_job());
+    assert_eq!(calc.app.progress_phase(), Some(40));
+    assert_eq!(calc.reason(CANCEL_JOB), None);
+
+    let controllable = calc.jobs.layer_mut().controllable();
+    controllable.release(0, Gate::Between(0));
+    calc.round(Vec::new());
+    assert!(!calc.app.has_running_job());
+    assert_eq!(calc.app.progress_phase(), None);
+}
+
+#[test]
+fn evaluate_is_disabled_and_says_why_while_no_place_is_free() {
+    let mut calc = Driven::new();
+    calc.submit(MAX_LIVE_JOBS - 1);
+    assert_eq!(calc.reason(EVALUATE_SELECTION), None);
+    calc.submit(1);
+    assert_eq!(calc.reason(EVALUATE_SELECTION).as_deref(), NO_ROOM);
+    // The key submits nothing, and changes neither the line nor the history.
+    let before = calc.app.record();
+    calc.submit(1);
+    assert_eq!(calc.jobs.layer().backend().received(), MAX_LIVE_JOBS);
+    assert_eq!(calc.app.record(), before);
+    // The other commands do not mind, and one end is enough.
+    assert_eq!(calc.reason(CANCEL_JOB), None);
+    assert_eq!(calc.reason(CLEAR_LINE), None);
+    calc.end(3);
+    calc.round(Vec::new());
+    assert_eq!(calc.reason(EVALUATE_SELECTION), None);
+    calc.submit(1);
+    assert_eq!(calc.jobs.layer().backend().received(), MAX_LIVE_JOBS + 1);
+    assert_eq!(calc.reason(EVALUATE_SELECTION).as_deref(), NO_ROOM);
+    // An empty line is the nearer reason.
+    calc.app.pad.clear().unwrap();
+    let reason = calc.reason(EVALUATE_SELECTION);
+    assert_eq!(reason.as_deref(), Some("The line is empty"));
+}
+
+#[test]
+fn two_presses_of_execute_in_one_round_submit_only_what_has_a_place() {
+    let mut calc = Driven::new();
+    calc.submit(MAX_LIVE_JOBS - 1);
+    calc.press(false, 2);
+    // The second was not handed out, so there is no refusal to answer it.
+    assert_eq!(calc.refused, 0);
+    assert_eq!(calc.jobs.layer().backend().received(), MAX_LIVE_JOBS);
+    assert_eq!(calc.app.pad.history().len(), MAX_LIVE_JOBS);
+    assert!(calc.app.pending.is_empty());
+
+    // With two places free, both go.
+    calc.end(0);
+    calc.end(1);
+    calc.round(Vec::new());
+    calc.press(false, 2);
+    assert_eq!(calc.jobs.layer().backend().received(), MAX_LIVE_JOBS + 2);
+    assert_eq!(calc.app.pad.history().len(), MAX_LIVE_JOBS + 2);
+}
+
+#[test]
+fn a_cancelled_job_holds_its_place_until_the_backend_is_done_with_it() {
+    let mut calc = Driven::new();
+    // Job 1 runs, and the other seven wait for it.
+    let held = Plan::new().gate(Gate::Between(0), Release::Manual);
+    calc.jobs.layer_mut().controllable().plan(0, held);
+    calc.submit(MAX_LIVE_JOBS);
+    for _ in 1..MAX_LIVE_JOBS {
+        calc.press(true, 1);
+    }
+    assert_eq!(calc.cancels(), [8, 7, 6, 5, 4, 3, 2]);
+    // They have ended for the user, but none of their places is free, so the
+    // calculator goes on looking for reports.
+    let pending = calc
+        .app
+        .pad
+        .history()
+        .iter()
+        .filter(|entry| entry.is_pending());
+    assert_eq!(pending.count(), 1);
+    assert_eq!(calc.reason(EVALUATE_SELECTION).as_deref(), NO_ROOM);
+    assert!(calc.round(Vec::new()));
+    assert_eq!(calc.reason(EVALUATE_SELECTION).as_deref(), NO_ROOM);
+
+    // The places come back without anything that the user does, also while
+    // nothing is left to run.
+    let controllable = calc.jobs.layer_mut().controllable();
+    controllable.release(0, Gate::Between(0));
+    assert!(calc.round(Vec::new()));
+    assert!(!calc.app.has_running_job());
+    assert_eq!(calc.reason(EVALUATE_SELECTION), None);
+    calc.submit(1);
+    assert_eq!(calc.reason(EVALUATE_SELECTION).as_deref(), NO_ROOM);
+    for order in 1..=MAX_LIVE_JOBS {
+        assert!(calc.round(Vec::new()), "{order}");
+        calc.end(order);
+    }
+    assert!(!calc.round(Vec::new()));
+    assert_eq!(calc.reason(EVALUATE_SELECTION), None);
+}
+
+#[test]
+fn cancel_is_disabled_and_says_why_while_the_job_is_being_cancelled() {
+    let mut calc = Driven::new();
+    let held = Plan::new().gate(Gate::Between(0), Release::Manual);
+    calc.jobs.layer_mut().controllable().plan(0, held);
+    calc.submit(1);
+    assert_eq!(calc.reason(CANCEL_JOB), None);
+    // The second press of the same round finds nothing left to cancel.
+    calc.press(true, 2);
+    let reason = calc.reason(CANCEL_JOB);
+    assert_eq!(
+        reason.as_deref(),
+        Some("The calculation is being cancelled")
+    );
+    calc.press(true, 1);
+    assert_eq!(calc.cancels(), [1]);
+    assert!(calc.app.has_running_job());
+
+    let controllable = calc.jobs.layer_mut().controllable();
+    controllable.release(0, Gate::Between(0));
+    calc.round(Vec::new());
+    let reason = calc.reason(CANCEL_JOB);
+    assert_eq!(reason.as_deref(), Some("No calculation is running"));
 }

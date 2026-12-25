@@ -18,14 +18,15 @@
 //! history, the result slot of `kosmo-ui` beside it, and the operation that
 //! Execute submits. The keys of the minimal key map edit the line, undo and
 //! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), Execute submits it
-//! and Cancel cancels the latest submission while its job runs; the
-//! application's binding table adds `Ctrl+D`, which switches from evaluating
-//! the line to differentiating it with respect to `x`, and from any other
-//! operation back to evaluating. The menu and the command palette select every
-//! [`Operation`]. The execution port [`Jobs`] submits, cancels and polls the jobs on a job
-//! layer of `kosmo-jobs`, over any backend of the job layer, and never
-//! waits for one: the program `kosmo` runs the calculator with the host
-//! stub and the kalyx runner, and tests with the controllable backend.
+//! and Cancel cancels the latest submission while a job of it runs, or else the
+//! newest of the older ones that still run; the application's binding table
+//! adds `Ctrl+D`, which switches from evaluating the line to differentiating it
+//! with respect to `x`, and from any other operation back to evaluating. The
+//! menu and the command palette select every [`Operation`]. The execution port
+//! [`Jobs`] submits, cancels and polls the jobs on a job layer of `kosmo-jobs`,
+//! over any backend of the job layer, and never waits for one: the program
+//! `kosmo` runs the calculator with the host stub and the kalyx runner, and
+//! tests with the controllable backend.
 //!
 //! The crate is a core library: it reads no file, starts no thread and
 //! reads no clock of the host; the only time it reads is the platform's.
@@ -118,7 +119,7 @@ pub use app::{
 };
 pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 pub use part::Part;
-pub use port::Jobs;
+pub use port::{JobReport, Jobs};
 pub use run::{
     CalcAuxSurfaces, CalcProgressAnimation, ClipboardOfferSource, DEFAULT_DIALOG_SIZE,
     DEFAULT_PALETTE_SIZE, DEFAULT_POPUP_SIZE, MAX_ROUNDS, NotIdle, PROGRESS_CYCLE_NS,

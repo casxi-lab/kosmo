@@ -68,13 +68,9 @@ impl Members {
         }
     }
 
-    /// Whether the group `id` comes after the last job of this one.
-    pub(crate) fn precedes(self, id: GroupId) -> bool {
-        let jobs = if self.pair { 2 } else { 1 };
-        id.first()
-            .get()
-            .checked_sub(self.id.first().get())
-            .is_some_and(|after| after >= jobs)
+    /// The number of its last job.
+    pub(crate) fn last(self) -> u64 {
+        self.id.first().get() + u64::from(self.pair)
     }
 }
 
@@ -221,9 +217,11 @@ mod tests {
         let limits = Limits::new();
         let prepared = pad.prepare(jobs.session, Operation::Eval, "", limits, Some(7))?;
         let exact = prepared.group.exact.clone();
+        assert_eq!(prepared.pending.jobs(), 1);
         let prepared = prepared
             .with_approximate(eval("replaced"))
             .with_approximate(eval("approximate 2/3"));
+        assert_eq!(prepared.pending.jobs(), 2);
         let pair: Vec<_> = prepared.group.jobs().cloned().collect();
         assert_eq!(pair.len(), 2);
         assert_eq!(pair[0].requests(), [eval("approximate 2/3")]);
@@ -249,6 +247,7 @@ mod tests {
 
         let pair = Members { id, pair: true };
         let one = Members { id, pair: false };
+        assert_eq!((pair.last(), one.last()), (2, 1));
         let roles = |members: Members| {
             let of = |job: &JobId| members.role(*job);
             let all = submitted.jobs.iter().chain(&after.jobs);
@@ -262,15 +261,6 @@ mod tests {
             pair: false,
         };
         assert_eq!(last.role(id.first()), None);
-
-        // Only an identity after the last job of a group follows it.
-        let second = GroupId::new(submitted.jobs[1]);
-        assert!(!pair.precedes(id));
-        assert!(!pair.precedes(second));
-        assert!(pair.precedes(after.group));
-        assert!(!one.precedes(id));
-        assert!(one.precedes(second));
-        assert!(!last.precedes(id));
         Ok(())
     }
 

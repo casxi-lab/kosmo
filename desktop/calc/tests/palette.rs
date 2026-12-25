@@ -23,7 +23,7 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Plan};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, MAX_LIVE_JOBS, OutcomeKind, RequestReport,
 };
 use kosmo_sdk::kosmo_platform::{
     Clock as _, PixelSize, PlatformCaps, PlatformEvent, SurfacePort as _, WaitEnd,
@@ -372,6 +372,10 @@ enum Case {
     Running,
     /// The same, and `+2` was undone.
     RunningUndone,
+    /// The job of `1` runs and is being cancelled.
+    Cancelling,
+    /// `1` was submitted until no place was free.
+    Full,
 }
 
 /// A calculator in the state `case`, with a clipboard that holds text. Its
@@ -396,6 +400,19 @@ fn calculator_in(case: Case, id: CommandId) -> (Calc, Jobs<ControllableBackend>,
         Case::Undone => {
             type_text(&mut calc, &mut rt, "1+2");
             run(&mut calc, &mut rt, UNDO);
+        }
+        Case::Cancelling | Case::Full => {
+            type_text(&mut calc, &mut rt, "1");
+            let commands = match case {
+                Case::Full => vec![EVALUATE_SELECTION; MAX_LIVE_JOBS],
+                _ => vec![EVALUATE_SELECTION, CANCEL_JOB],
+            };
+            for command in commands {
+                let effects = run(&mut calc, &mut rt, command);
+                let mut input = Input::new(MonoTime::from_nanos(20));
+                input.receipts = execute(&mut jobs, effects);
+                rt.round(&mut calc, input).finish(&calc);
+            }
         }
         Case::Result | Case::Running | Case::RunningUndone => {
             type_text(&mut calc, &mut rt, "1");
@@ -554,7 +571,17 @@ fn a_disabled_command_says_why_in_both_lists_and_does_not_run_there_or_by_key() 
     for (case, id, reason) in [
         (Case::Fresh, EVALUATE_SELECTION, "The line is empty"),
         (Case::Incomplete, EVALUATE_SELECTION, incomplete),
+        (
+            Case::Full,
+            EVALUATE_SELECTION,
+            "Too many calculations at once",
+        ),
         (Case::Fresh, CANCEL_JOB, "No calculation is running"),
+        (
+            Case::Cancelling,
+            CANCEL_JOB,
+            "The calculation is being cancelled",
+        ),
         (Case::Fresh, UNDO, "Nothing to undo"),
         (Case::Fresh, REDO, "Nothing to redo"),
         (Case::Complete, REDO, "Nothing to redo"),
@@ -626,7 +653,7 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         OP_EXPAND,
         OP_FEXPR,
     ];
-    let cases: [(Case, &[CommandId]); 7] = [
+    let cases: [(Case, &[CommandId]); 9] = [
         (Case::Fresh, &[]),
         (
             Case::Complete,
@@ -637,7 +664,7 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         // A submission ends the undo history, and Cut would take the result,
         // which is read-only.
         (Case::Result, &[EVALUATE_SELECTION, COPY, CLEAR_LINE]),
-        // A running job blocks nothing: the line that was edited after its
+        // One running job blocks nothing: the line that was edited after its
         // submission can do what it can do without a job.
         (
             Case::Running,
@@ -647,9 +674,17 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
             Case::RunningUndone,
             &[EVALUATE_SELECTION, CANCEL_JOB, REDO, COPY, CUT, CLEAR_LINE],
         ),
+        (
+            Case::Cancelling,
+            &[EVALUATE_SELECTION, COPY, CUT, CLEAR_LINE],
+        ),
+        (Case::Full, &[CANCEL_JOB, COPY, CUT, CLEAR_LINE]),
     ];
     for (case, more) in cases {
-        let running = matches!(case, Case::Running | Case::RunningUndone);
+        let running = matches!(
+            case,
+            Case::Running | Case::RunningUndone | Case::Cancelling | Case::Full
+        );
         for id in COMMANDS {
             let enabled = more.contains(&id) || always.contains(&id);
             let (mut calc, _jobs, mut rt) = calculator_in(case, id);
@@ -736,7 +771,14 @@ fn every_name_title_and_reason_comes_from_the_message_catalog() {
 
     // The pseudo-locale puts each text of the catalog in brackets, so a text
     // without them is written in the source.
-    for case in [Case::Fresh, Case::Incomplete, Case::Result, Case::Running] {
+    for case in [
+        Case::Fresh,
+        Case::Incomplete,
+        Case::Result,
+        Case::Running,
+        Case::Cancelling,
+        Case::Full,
+    ] {
         let (mut calc, _jobs, _rt) = calculator_in(case, OP_DIFF);
         calc.set_locale(Locale::QpsPloc);
         for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {

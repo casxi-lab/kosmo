@@ -46,9 +46,8 @@ pub struct Input<P: JobPort> {
     pub events: Vec<Event>,
     /// The job reports taken from the execution port.
     pub reports: Vec<P::Report>,
-    /// The number of jobs accepted through the execution port whose
-    /// terminal state has not been taken, as its last take of reports
-    /// returned it.
+    /// The number of jobs accepted through the execution port for which
+    /// another report is to come, as its last take of reports returned it.
     pub unfinished_jobs: usize,
 }
 
