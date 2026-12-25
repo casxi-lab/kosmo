@@ -824,7 +824,7 @@ fn calc_palette_query_exec_filters_executes_undo_and_returns_focus() {
     assert_eq!(
         cp_undo.calc_palette_selected,
         Some((0, "Undo".to_owned())),
-        "fourth Down must wrap back to index 0 (Undo)"
+        "the last Down must wrap back to index 0 (Undo)"
     );
     assert_ne!(
         cp_query.frame.sha256, cp_down1.frame.sha256,

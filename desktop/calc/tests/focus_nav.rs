@@ -1,22 +1,29 @@
 //! Reachability of the calculator's own command (`calc.SwitchOperation`) and
 //! conflict-freedom of the combined framework + navigation + calculator
-//! binding table.
+//! binding table. The scrolling of the history, and that of the result by its
+//! own keys at each font size.
 
-use kosmo_calc::{BINDINGS, Calculator, Jobs, SWITCH_OPERATION, resources};
+use kosmo_calc::{
+    BINDINGS, CalcAuxSurfaces, Calculator, Jobs, SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN,
+    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SWITCH_OPERATION, headless_backend, main_surface,
+    resources, run_to_idle,
+};
+use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
 use kosmo_sdk::kosmo_jobs::controllable::Plan;
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
 };
-use kosmo_sdk::kosmo_platform::{PixelSize, SurfacePort};
+use kosmo_sdk::kosmo_platform::{Capabilities, PixelSize, PlatformEvent, SurfacePort};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
 };
 use kosmo_sdk::kosmo_ui::{
-    App, Binding, Command, Control, DEFAULT_SCROLL_LINE_STEP, DEVICE_KEY_MAP, DrawContext, Event,
-    FOCUS_NAV_BINDINGS, HOST_KEY_MAP, Input, JobPort, Key, Kind, LayoutInput, MINIMAL_KEY_MAP,
-    Message, Out, Runtime, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
-    SCROLL_UP, Stamp, SurfaceId, TOKENS, View, check_table,
+    App, Appearance, Binding, Command, ContrastMode, Control, DEFAULT_SCROLL_LINE_STEP,
+    DEVICE_KEY_MAP, DrawContext, Event, FOCUS_NAV_BINDINGS, FontSize, FontTier, HOST_KEY_MAP,
+    Input, JobPort, Key, Kind, LayoutInput, MINIMAL_KEY_MAP, Message, Out, Runtime,
+    SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp,
+    SurfaceId, TOKENS, Tokens, View, WidgetId, check_table,
 };
 
 #[derive(Default)]
@@ -383,4 +390,292 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
         DEFAULT_SCROLL_LINE_STEP
     );
     let _ = <kosmo_sdk::kosmo_backend_headless::HeadlessBackend as SurfacePort>::destroy_surface;
+}
+
+/// The calculator in its window, driven by keys, over jobs that report the
+/// lines that they are given.
+struct Window {
+    shell: Shell<Calculator<ControllableBackend>>,
+    backend: HeadlessBackend,
+    main: SurfaceId,
+    aux: CalcAuxSurfaces,
+    /// The time of the last key, in nanoseconds.
+    time: u64,
+}
+
+/// The children of the window that scroll.
+const RESULT: usize = 1;
+const HISTORY: usize = 2;
+
+/// Alt, and Alt with Shift, in the modifiers of a key.
+const ALT: u16 = 0x04;
+const ALT_SHIFT: u16 = 0x06;
+
+/// A result with a condition of twelve parts, each of them on a line, which is
+/// higher than the window at every font size.
+const TWELVE: &str = "and(a != 0, b != 0, c != 0, d != 0, f != 0, g != 0, h != 0, k != 0, \
+                      m != 0, n != 0, p != 0, q != 0)";
+
+/// One with a condition of three parts.
+const THREE: &str = "and(x != 0, y != 0, z != 0)";
+
+impl Window {
+    fn new(tier: FontTier) -> Window {
+        let layer = JobLayer::new(ControllableBackend::new(), Box::new(StillClock));
+        let jobs = Jobs::new(layer).unwrap();
+        let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
+        let appearance = Appearance::new(ContrastMode::Standard, tier);
+        shell.app_mut().set_appearance(appearance);
+        let mut backend = headless_backend().unwrap();
+        let main = backend.create_surface(main_surface().unwrap()).unwrap();
+        let aux = CalcAuxSurfaces::new(backend.caps().output());
+        let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+        let focus = PlatformEvent::FocusIn {
+            surface: main,
+            stamp,
+        };
+        backend.inject(focus).unwrap();
+        let mut window = Window {
+            shell,
+            backend,
+            main,
+            aux,
+            time: 0,
+        };
+        window.settle();
+        window
+    }
+
+    fn settle(&mut self) {
+        let Window {
+            shell,
+            backend,
+            main,
+            aux,
+            ..
+        } = self;
+        run_to_idle(shell, backend, *main, aux).unwrap();
+    }
+
+    fn press(&mut self, meaning: KeyMeaning, mods: u16) {
+        self.time += 1_000_000;
+        let event = KeyEvent {
+            mods: ModSet::from_bits(mods),
+            ..press_key(0x51, meaning, self.time)
+        };
+        self.backend.advance_to(event.time).unwrap();
+        let key = PlatformEvent::Key {
+            surface: self.main,
+            stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+            event,
+        };
+        self.backend.inject(key).unwrap();
+        self.settle();
+    }
+
+    fn scroll(&mut self, key: NamedKey, mods: u16) {
+        self.press(KeyMeaning::Named(key), mods);
+    }
+
+    /// Types a digit more and submits the line, whose job reports a logarithm
+    /// with `condition`.
+    fn submit(&mut self, condition: &str) {
+        self.press(KeyMeaning::Char('1'), 0);
+        let source = self.shell.app().scratchpad().versions().source.get();
+        let line = format!("answer\t{source}\t0\t0\tfunction-value\tlog(x)\t{condition}\t-\n");
+        let report = RequestReport::new(
+            OutcomeKind::Value,
+            ErrorClass::NoError,
+            Some(line.into_bytes()),
+            EchoedVersions::new(source, 0, 0),
+        );
+        let jobs = self.shell.port_mut().layer_mut().controllable();
+        jobs.plan(jobs.received(), Plan::new().request(report));
+        self.press(KeyMeaning::Named(NamedKey::EXECUTE), 0);
+        let shown = self.shell.app().record();
+        let expected = format!("result condition (source {source}, settings 0): {condition}");
+        assert!(shown.contains(&expected), "{shown:?}");
+    }
+
+    /// The scroll view that is the child `nth` of the window.
+    fn view(&self, nth: usize) -> WidgetId {
+        let tree = self.shell.runtime().tree();
+        tree.children(tree.root().unwrap())[nth]
+    }
+
+    fn offset(&self, nth: usize) -> i32 {
+        let tree = self.shell.runtime().tree();
+        tree.state(self.view(nth)).unwrap().offset().units()
+    }
+
+    /// The height of the child `nth` of the window and that of its content.
+    fn heights(&self, nth: usize) -> (i32, i32) {
+        let runtime = self.shell.runtime();
+        let view = self.view(nth);
+        let content = runtime.tree().children(view)[0];
+        let boxes = runtime.layout(self.main).unwrap().boxes();
+        let height = |widget: WidgetId| {
+            let found = boxes.iter().find(|laid| laid.widget == widget);
+            found.unwrap().size.height().units()
+        };
+        (height(view), height(content))
+    }
+
+    /// How far the child `nth` of the window scrolls.
+    fn range(&self, nth: usize) -> i32 {
+        let (height, content) = self.heights(nth);
+        content - height
+    }
+}
+
+#[test]
+fn a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_font_size() {
+    let line = DEFAULT_SCROLL_LINE_STEP.units();
+    for tier in FontTier::ALL {
+        let mut window = Window::new(tier);
+        window.submit(TWELVE);
+        let (page, content) = window.heights(RESULT);
+        let range = content - page;
+        assert!(range > line, "{tier:?}: {content} in {page}");
+        // One line of the history shows.
+        let tokens = Tokens::for_appearance(window.shell.app().appearance());
+        let one_line = tokens.line_height(FontSize::Body).unwrap().units();
+        assert_eq!(window.heights(HISTORY).0, one_line, "{tier:?}");
+
+        let focused = window.shell.runtime().tree().focused();
+        for by_key in [true, false] {
+            let mut expected = 0;
+            let steps = [
+                (NamedKey::DOWN, ALT_SHIFT, SCROLL_RESULT_DOWN, line),
+                (NamedKey::PAGE_DOWN, ALT, SCROLL_RESULT_PAGE_DOWN, page),
+                (NamedKey::UP, ALT_SHIFT, SCROLL_RESULT_UP, -line),
+                (NamedKey::PAGE_UP, ALT, SCROLL_RESULT_PAGE_UP, -page),
+                // What goes beyond an end does not add up.
+                (NamedKey::UP, ALT_SHIFT, SCROLL_RESULT_UP, -line),
+                (NamedKey::PAGE_DOWN, ALT, SCROLL_RESULT_PAGE_DOWN, range),
+                (NamedKey::PAGE_DOWN, ALT, SCROLL_RESULT_PAGE_DOWN, page),
+                (NamedKey::DOWN, ALT_SHIFT, SCROLL_RESULT_DOWN, line),
+                (NamedKey::UP, ALT_SHIFT, SCROLL_RESULT_UP, -line),
+            ];
+            for (nth, (key, mods, id, by)) in steps.into_iter().enumerate() {
+                if nth == 5 {
+                    // To the end, in as many pages as it takes.
+                    for _ in 0..range.div_euclid(page) {
+                        window.scroll(key, mods);
+                    }
+                }
+                if by_key {
+                    window.scroll(key, mods);
+                } else {
+                    let time = MonoTime::from_nanos(window.time);
+                    let command = Command { id, text: None };
+                    assert!(window.shell.dispatch_command(&command, time), "{id}");
+                    window.settle();
+                }
+                expected = (expected + by).clamp(0, range);
+                assert_eq!(
+                    window.offset(RESULT),
+                    expected,
+                    "{tier:?}: step {nth}, {id}"
+                );
+            }
+            window.scroll(NamedKey::PAGE_UP, ALT);
+            while window.offset(RESULT) > 0 {
+                window.scroll(NamedKey::PAGE_UP, ALT);
+            }
+        }
+        // The keys are near those that move the focus.
+        assert_eq!(window.shell.runtime().tree().focused(), focused);
+        assert_eq!(window.offset(HISTORY), 0);
+    }
+}
+
+#[test]
+fn the_result_and_the_history_scroll_each_on_its_own_at_each_font_size() {
+    for tier in FontTier::ALL {
+        let mut window = Window::new(tier);
+        window.submit(TWELVE);
+        window.submit(TWELVE);
+        assert!(window.range(RESULT) > 0 && window.range(HISTORY) > 0);
+        let mut offsets = [0, 0];
+        for (key, mods, moved) in [
+            (NamedKey::DOWN, ALT_SHIFT, RESULT),
+            (NamedKey::DOWN, 0, HISTORY),
+            (NamedKey::PAGE_DOWN, 0, HISTORY),
+            (NamedKey::PAGE_DOWN, ALT, RESULT),
+            (NamedKey::UP, 0, HISTORY),
+            (NamedKey::UP, ALT_SHIFT, RESULT),
+            (NamedKey::PAGE_UP, ALT, RESULT),
+            (NamedKey::PAGE_UP, 0, HISTORY),
+        ] {
+            window.scroll(key, mods);
+            let now = [window.offset(RESULT), window.offset(HISTORY)];
+            for nth in [RESULT, HISTORY] {
+                let same = now[nth - 1] == offsets[nth - 1];
+                assert_eq!(same, nth != moved, "{tier:?}: {offsets:?} to {now:?}");
+            }
+            offsets = now;
+        }
+    }
+}
+
+#[test]
+fn a_new_result_starts_at_its_top_and_the_same_one_stays_where_it_is() {
+    let line = DEFAULT_SCROLL_LINE_STEP.units();
+    for tier in FontTier::ALL {
+        let mut window = Window::new(tier);
+        window.submit(TWELVE);
+        window.scroll(NamedKey::DOWN, ALT_SHIFT);
+        assert_eq!(window.offset(RESULT), line, "{tier:?}");
+        // An edit makes the result stale, and the contrast and the size of the
+        // text change only how it is drawn.
+        window.press(KeyMeaning::Char('2'), 0);
+        assert_eq!(window.offset(RESULT), line, "{tier:?}");
+        for (contrast, other) in [
+            (ContrastMode::HighContrast, tier),
+            (ContrastMode::Standard, FontTier::Double),
+            (ContrastMode::Standard, tier),
+        ] {
+            let appearance = Appearance::new(contrast, other);
+            window.shell.app_mut().set_appearance(appearance);
+            window.shell.runtime_mut().mark_view_dirty();
+            window.settle();
+            assert_eq!(window.offset(RESULT), line, "{tier:?}: {appearance:?}");
+        }
+        window.submit(TWELVE);
+        assert_eq!(window.offset(RESULT), 0, "{tier:?}");
+        // So does a result that is lower than the window.
+        window.scroll(NamedKey::PAGE_DOWN, ALT);
+        assert!(window.offset(RESULT) > 0, "{tier:?}");
+        window.submit("x != 0");
+        assert_eq!(window.offset(RESULT), 0, "{tier:?}");
+        assert_eq!(window.range(RESULT), 0, "{tier:?}");
+    }
+}
+
+#[test]
+fn every_line_of_a_result_with_three_conditions_has_been_in_view_at_each_font_size() {
+    let mut scrolled = Vec::new();
+    for tier in FontTier::ALL {
+        for (key, mods) in [(NamedKey::DOWN, ALT_SHIFT), (NamedKey::PAGE_DOWN, ALT)] {
+            let mut window = Window::new(tier);
+            window.submit(THREE);
+            let (height, content) = window.heights(RESULT);
+            // From the top to here every height of the result has been in view,
+            // and so has each of its lines. At the largest size a line can be
+            // higher than the view, so it need not be in it as a whole.
+            let mut seen = height;
+            while window.offset(RESULT) < content - height {
+                window.scroll(key, mods);
+                let offset = window.offset(RESULT);
+                assert!(offset <= seen, "{tier:?}: {seen} to {offset}");
+                assert!(offset + height > seen, "{tier:?}: it stays at {offset}");
+                seen = offset + height;
+            }
+            assert_eq!(seen, content, "{tier:?}");
+            scrolled.push(content > height);
+        }
+    }
+    // It is as high as its content while there is room for it.
+    assert!(!scrolled[0] && scrolled[7], "{scrolled:?}");
 }

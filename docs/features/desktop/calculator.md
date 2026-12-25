@@ -154,8 +154,10 @@ which [call probes](../../../CONTRIBUTING.md#call-probes) describes.
 ## The window and its controls
 
 The view is a vertical flex column (`Flex::column().weights([0, 0, 1])`) at
-the root of the calculator's region with fixed-height input and result rows
-above a weighted vertical scroll viewport over the history grid. Each control
+the root of the calculator's region: the input line, the result in a scroll
+viewport that is as high as the result while there is room for it, and a weighted
+vertical scroll viewport over the history grid. [Scrolling](#scrolling) says how
+the two viewports share the height. Each control
 has an accessibility node with a role and a name, the names given by constants
 of `kosmo-calc`:
 
@@ -163,6 +165,7 @@ of `kosmo-calc`:
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
+| The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
 | The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
 | The history scroll viewport | `Role::ScrollView` | `History scroll`, `HISTORY_SCROLL_NAME` | None |
@@ -189,8 +192,8 @@ directory.
 
 ## Keys
 
-The calculator's binding table adds one key to the [minimal key
-map](../framework/runtime.md#commands-and-key-bindings):
+The calculator's binding table adds `Ctrl+D` and the four keys that scroll the
+result to the [minimal key map](../framework/runtime.md#commands-and-key-bindings):
 
 | Key | Command | What it does |
 | --- | --- | --- |
@@ -206,6 +209,8 @@ map](../framework/runtime.md#commands-and-key-bindings):
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
 | `Up`, `Down`, `PageUp`, `PageDown` | `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history viewport (and navigates menu rows via `MENU_NAV_BINDINGS` while a menu is open) |
+| `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
+| `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
 | Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
 | Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else the newest of the older ones that still run (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
@@ -391,19 +396,29 @@ commands](../framework/controls.md#the-result-view), which makes about 64,700,
 and one that is text, with at most 4,096 bytes, about 14,400 items. Without the
 bounds, the drawing pass would refuse the frame of enough long entries.
 
-## Scrollable history grid
+## Scrolling
 
-The root `Flex::column()` assigns weight `0` to the input line and result view
-and weight `1` to the vertical `ScrollView` wrapping the single-column
-weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`). Because the
-flex container bounds the scroll viewport to the remaining vertical height on
-the 480 by 200 pixel surface, the history grid scrolls independently when
-entries exceed the available height while keeping the input line and result
-view fixed at the top and producing the same rendered pixels as before.
-`Part::scrolled` delegates `Control::scrolled` so clamped scroll offsets write
-back into presentation state, and `ScrollView` handles `SCROLL_UP`,
-`SCROLL_DOWN`, `SCROLL_PAGE_UP`, and `SCROLL_PAGE_DOWN` to scroll the history
-grid interactively from the keyboard.
+The input line stays at the top of the window. Below it the result and the
+history each have a vertical `ScrollView`, and scrolling one does not move the
+other:
+
+- The result is as high as its content while that leaves at least one line of
+  text to the history. A higher one gets the height that remains but that line,
+  or half of the height when less than two lines remain, and scrolls in it. This
+  is the [limit of a flex
+  container](../framework/layout.md#grids-flex-fixed-height-containers-bands-and-frames).
+- The history gets the rest: its `ScrollView` has the weight `1` and holds the
+  single-column weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`).
+- The keys `Up`, `Down`, `PageUp` and `PageDown` scroll the history, and
+  [the same with `Alt`](#keys) the result, the first two with `Shift` as well.
+  The command palette has the four commands of the result too; the context menu
+  does not.
+- The result of a new submission starts at its top. An edit, which makes the
+  result stale, a change of the contrast and one of the text size leave it where
+  it is, as far as its new height allows.
+
+`Part::scrolled` delegates `Control::scrolled`, so the clamped offsets write back
+into the presentation state, and steps beyond an end do not add up.
 
 ## Context menu, submenu, and modal dialog
 
@@ -428,11 +443,14 @@ output, and less when trusted or shell bars reserve vertical space. The width
 grows with the font tier up to that of the main surface: 400 pixels at 125% and
 480 at the two largest tiers there. At the standard font tier `Evaluate`
 through `Clear Line` fit in `320×184` when none of them shows a reason. The
-`Operation` submenu opens beside the menu, takes half of the width and is
-higher than that. `build_menu_view` wraps the root `Menu` and the open
-`Submenu` each in a vertical `ScrollView` that follows [the selected
-row](#the-selected-row), so the rows below scroll into view on compact
-outputs. Opening a context menu binds a `MenuTarget` to
+`Operation` submenu opens beside the menu and takes half of the width. A popup
+that is narrower than the menu asks for, as at the largest font tier in a window
+of 480 pixels, has no room for two of them side by side: there the submenu opens
+below the menu, over the whole width, and gets two thirds of the height.
+`build_menu_view` wraps the root `Menu` and the open `Submenu` each in a vertical
+`ScrollView` that follows [the selected row](#the-selected-row), so the rows
+below scroll into view on compact outputs. Opening a context menu binds a
+`MenuTarget` to
 the live `EffectiveGen`, renders a `Menu` (and optional depth-1 `Submenu`) onto
 a `Popup` auxiliary surface via `App::surface_view`, keeps disabled entries
 visible and non-executable, and closes without executing if the server
@@ -493,7 +511,8 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 The context menu, its open submenu and the command palette each scroll in their
 popup so that the whole height of the selected row is in view, its reason
 included; a row higher than the popup shows its beginning. A text wraps between
-words; [a word wider than its place](#limits) is cut off at its end.
+words, and in a window 480 pixels wide each word has room, in English and in
+German.
 
 - The view is built before the layout, so its offset is an estimate from the
   active font tier with one line for each text. After the round,
@@ -501,7 +520,7 @@ words; [a word wider than its place](#limits) is cut off at its end.
   the offset if a text that wraps made the estimate fall short.
 - It compares once for each selection, so a list that the user scrolls with
   `PageUp` or `PageDown` stays there until the selection, the query, the open
-  submenu, the appearance or the height of the popup changes.
+  submenu, the appearance or the size of the popup changes.
 
 ## The view model record
 
@@ -617,25 +636,12 @@ records do not depend on the host that runs the check.
   the history are text. A formula is not broken into lines and not shortened;
   one that is wider than the window is [shown as text](#results). The parts of a
   result cannot be selected.
-- The history grid sits inside a flex-bounded vertical scroll viewport
-  ([scrollable history grid](#scrollable-history-grid)), supporting both
-  programmatic offsets and interactive keyboard scrolling (`Up`, `Down`,
-  `PageUp`, `PageDown`).
+- The result and the history [scroll](#scrolling) by keys and commands only,
+  not with a pointer.
 - There is no recall of earlier lines, no reuse of an entry's input or result in
   the line, no command that deletes an entry and no document-level undo,
   although the Scratchpad can reuse and delete entries and undo a deletion; the
   history is in memory only and is lost when the calculator ends.
-- The result does not scroll. What is taller than the window is cut off at its
-  bottom edge: a value of several hundred characters at the standard font
-  size, and a shorter one at the largest, can leave no room for its condition
-  and for the history. A copy of the result has the whole value with its
-  condition.
-- The context menu wraps its texts only between words. At the largest font
-  size, in a window 480 pixels wide with the `Operation` submenu open, half of
-  the width is too narrow for some German words: the end of
-  `In x ausmultiplizieren` in the submenu and of `Berechnen`, `Rückgängig` and
-  `Wiederholen` beside it is cut off. Their names for assistive technology are
-  whole, and so are the same entries in the command palette.
 - The place of an error appears only in the text of the result view and of
   the entry; the input line does not mark it.
 - The tests reach the script runner, the query and the test hooks only in
@@ -908,12 +914,13 @@ subprocess startup and shutdown timeouts.
 24. An entry at the beginning, one in the middle and the last one of the context
     menu, of its `Operation` submenu and of the command palette are in view with
     their whole height when they are selected, each with its reason, at every
-    font tier, in English and in German, and no word is cut off but those that
-    [the limits](#limits) name; a text that wraps above the selection makes the
-    driver correct the offset once, and not after the user scrolls; and the
-    popup of the menu is as high as its rows with their reasons and grows wider
-    with the font. Tests:
+    font tier, in English and in German, and no word is cut off; the submenu is
+    beside the menu and, while the popup is narrower than the menu asks for,
+    below it; a text that wraps above the selection makes the driver correct the
+    offset once, and not after the user scrolls; and the popup of the menu is as
+    high as its rows with their reasons and grows wider with the font. Tests:
     `run::tests::a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages`,
+    `run::tests::an_open_submenu_goes_below_the_menu_while_the_popup_is_too_narrow`,
     `run::tests::a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then`,
     `run::tests::a_list_shows_its_selection_when_the_font_tier_or_its_size_changes_while_it_is_open`,
     `run::tests::a_row_higher_than_the_popup_shows_its_beginning`,
@@ -969,3 +976,14 @@ subprocess startup and shutdown timeouts.
     `app::tests::a_paste_is_read_as_the_operation_reads_its_line_and_else_as_an_expression`,
     `app::clipboard_tests::an_entry_is_shown_and_copied_as_its_own_operation_reads_it`,
     `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`.
+30. A result that is higher than its place scrolls, by its four keys and by their
+    commands, with a line of the history below it; steps beyond an end do not add
+    up, the focus does not move, and neither the result nor the history moves the
+    other. The result of a new submission starts at its top, and an edit, the
+    contrast and the text size leave it where it is. Each line of a result with
+    three conditions comes into view between its top and its end. All of this
+    holds at every font tier. Tests: `tests/focus_nav.rs`:
+    `a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_font_size`,
+    `the_result_and_the_history_scroll_each_on_its_own_at_each_font_size`,
+    `a_new_result_starts_at_its_top_and_the_same_one_stays_where_it_is`,
+    `every_line_of_a_result_with_three_conditions_has_been_in_view_at_each_font_size`.

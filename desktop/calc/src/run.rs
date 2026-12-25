@@ -151,6 +151,19 @@ pub fn preferred_palette_size(appearance: Appearance, bounds: PixelSize) -> (u32
     (desired_w.min(max_w).max(1), desired_h.min(max_h).max(1))
 }
 
+/// `width` at the font tier of `appearance`, which scales it as it does the
+/// texts.
+fn at_font_tier(width: u32, appearance: Appearance) -> u32 {
+    width * u32::from(appearance.font_tier.percent()) / 100
+}
+
+/// The logical width that the context menu with its `Operation` submenu asks
+/// for, in which the submenu opens beside the menu. In a narrower popup, as on
+/// an output that is not as wide, it opens below it.
+pub fn menu_popup_width(appearance: Appearance) -> u32 {
+    at_font_tier(DEFAULT_POPUP_SIZE.0, appearance)
+}
+
 /// Computes the preferred logical `(width, height)` for a calculator context
 /// menu `model`, with the second line of each disabled entry that says why,
 /// at the font tier of `appearance`, which scales the width as it does the
@@ -167,12 +180,11 @@ pub fn preferred_popup_size(
         .items()
         .iter()
         .any(|item| matches!(item, MenuItem::Submenu { .. }));
-    let standard_w = if has_submenu {
-        DEFAULT_POPUP_SIZE.0
+    let desired_w = if has_submenu {
+        menu_popup_width(appearance)
     } else {
-        240
+        at_font_tier(240, appearance)
     };
-    let desired_w = standard_w * u32::from(appearance.font_tier.percent()) / 100;
     let heights = MenuHeights::new(appearance);
     let mut desired_h = heights
         .header
@@ -604,19 +616,19 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
             shell
                 .app_mut()
                 .attach_context_menu(popup_id, target, profile);
-            let _ = shell.app_mut().set_menu_viewport_height(ph);
+            let _ = shell.app_mut().set_menu_viewport(pw, ph);
             aux.popup_surface = Some(popup_id);
             shell.runtime_mut().mark_view_dirty();
             progress = true;
         }
     }
 
-    // Keep popup menu scroll viewport synced to the platform's configured size.
+    // Keep popup menu viewport synced to the platform's configured size.
     if let Some(popup_id) = aux.popup_surface
         && let Some(configured) = shell.size(popup_id)
         && shell
             .app_mut()
-            .set_menu_viewport_height(configured.height())
+            .set_menu_viewport(configured.width(), configured.height())
     {
         shell.runtime_mut().mark_view_dirty();
         progress = true;
@@ -2395,12 +2407,33 @@ mod tests {
 
         /// The index of the selected entry among those of the list.
         fn selected(&self) -> Option<usize> {
+            self.selected_in(self.list)
+        }
+
+        fn selected_in(&self, list: List) -> Option<usize> {
             let app = self.shell.app();
-            match self.list {
+            match list {
                 List::Menu => app.active_menu()?.open().selected_root(),
                 List::Submenu => app.active_menu()?.open().open_submenu()?.1,
                 List::Palette => app.active_palette()?.open().selected_index(),
             }
+        }
+
+        /// The box of the scroll view of `list`, by its index.
+        fn scroll_view(&self, list: List) -> usize {
+            let tree = self.shell.runtime().surface_tree(self.popup).expect("tree");
+            let layout = self.shell.runtime().layout(self.popup).expect("layout");
+            let root = tree.root().expect("root");
+            // Beside or above an open submenu, the menu is not the root.
+            let widget = match list {
+                List::Menu if matches!(tree.control(root), Some(Part::Flex(_))) => {
+                    tree.children(root)[0]
+                }
+                List::Menu | List::Palette => root,
+                List::Submenu => tree.children(root)[1],
+            };
+            let mut boxes = layout.boxes().iter();
+            boxes.position(|b| b.widget == widget).expect("box")
         }
 
         /// The scroll view of the list: its name, and its offset and its height
@@ -2408,18 +2441,21 @@ mod tests {
         fn scroll(&self) -> (&str, i32, i32) {
             let tree = self.shell.runtime().surface_tree(self.popup).expect("tree");
             let layout = self.shell.runtime().layout(self.popup).expect("layout");
-            let root = tree.root().expect("root");
-            let widget = match self.list {
-                List::Menu | List::Palette => root,
-                List::Submenu => tree.children(root)[1],
-            };
-            let Some(Part::MenuScroll(view)) = tree.control(widget) else {
+            let found = &layout.boxes()[self.scroll_view(self.list)];
+            let Some(Part::MenuScroll(view)) = tree.control(found.widget) else {
                 panic!("the list is in no scroll view");
             };
-            let mut boxes = layout.boxes().iter();
-            let found = boxes.find(|b| b.widget == widget).expect("box");
             let height = found.size.height().units();
             (view.name(), found.scroll.y.units(), height)
+        }
+
+        /// Whether the open submenu is below the menu; otherwise it is beside it.
+        fn submenu_is_below(&self) -> bool {
+            let layout = self.shell.runtime().layout(self.popup).expect("layout");
+            let place = |list| layout.boxes()[self.scroll_view(list)].position;
+            let (menu, submenu) = (place(List::Menu), place(List::Submenu));
+            assert_ne!(menu.x == submenu.x, menu.y == submenu.y);
+            menu.x == submenu.x
         }
 
         /// The texts of the popup with a word that is wider than their place,
@@ -2450,14 +2486,20 @@ mod tests {
         /// The upper and lower edges in the popup, in 1/64 pixels, of the row of
         /// the selected entry, or of the label `text` in it.
         fn edges(&self, text: Option<&str>) -> Option<(i32, i32)> {
+            self.edges_in(self.list, text)
+        }
+
+        fn edges_in(&self, list: List, text: Option<&str>) -> Option<(i32, i32)> {
             let tree = self.shell.runtime().surface_tree(self.popup)?;
-            let root = tree.children(tree.root()?);
-            let list = match self.list {
-                List::Menu => *root.first()?,
-                List::Submenu => *tree.children(*root.get(1)?).first()?,
-                List::Palette => *tree.children(*root.first()?).get(1)?,
+            let boxes = self.shell.runtime().layout(self.popup)?.boxes();
+            let panel = *tree
+                .children(boxes[self.scroll_view(list)].widget)
+                .first()?;
+            let rows = match list {
+                List::Menu | List::Submenu => panel,
+                List::Palette => *tree.children(panel).get(1)?,
             };
-            let mut found = *tree.children(list).get(self.selected()?)?;
+            let mut found = *tree.children(rows).get(self.selected_in(list)?)?;
             if let Some(text) = text {
                 let mut open = vec![found];
                 found = loop {
@@ -2468,7 +2510,6 @@ mod tests {
                     open.extend(tree.children(widget).iter().copied());
                 };
             }
-            let boxes = self.shell.runtime().layout(self.popup)?.boxes();
             let mut at = boxes.iter().position(|b| b.widget == found)?;
             let height = boxes[at].size.height().units();
             let mut top = boxes[at].position.y.units();
@@ -2479,10 +2520,19 @@ mod tests {
             Some((top, top + height))
         }
 
-        /// Whether these edges are both in the popup.
-        fn shows(&self, (top, bottom): (i32, i32)) -> bool {
+        /// Whether these edges are both in the popup, and in the part of it that
+        /// shows the list.
+        fn shows(&self, edges: (i32, i32)) -> bool {
+            self.shows_in(self.list, edges)
+        }
+
+        fn shows_in(&self, list: List, (top, bottom): (i32, i32)) -> bool {
             let size = self.shell.size(self.popup).expect("configured popup size");
-            top >= 0 && bottom <= size.height() as i32 * 64
+            let boxes = self.shell.runtime().layout(self.popup).expect("layout");
+            let view = &boxes.boxes()[self.scroll_view(list)];
+            let start = view.position.y.units();
+            let end = start + view.size.height().units();
+            top >= start && bottom <= end && end <= size.height() as i32 * 64
         }
     }
 
@@ -2498,7 +2548,7 @@ mod tests {
             (List::Submenu, [(0, 0, None), (3, 3, None), (3, 6, None)]),
             (
                 List::Palette,
-                [(0, 0, empty), (5, 5, None), (9, 14, no_undo)],
+                [(0, 0, empty), (5, 5, None), (13, 18, no_undo)],
             ),
         ] {
             for tier in FontTier::ALL {
@@ -2516,6 +2566,18 @@ mod tests {
                         };
                         assert_eq!(opened.scroll().0, name);
                     }
+                    if list == List::Submenu {
+                        // The popup grows with the font as far as the window
+                        // goes, which is 480 pixels wide here. At the largest
+                        // tier half of that is too narrow for the German names.
+                        assert_eq!(
+                            opened.submenu_is_below(),
+                            tier == FontTier::Double,
+                            "{case}"
+                        );
+                        let row = opened.edges_in(List::Menu, None).expect("the row");
+                        assert!(opened.shows_in(List::Menu, row), "{case}: {row:?}");
+                    }
                     for (steps, index, reason) in rows {
                         opened.press(0x51, NamedKey::DOWN, steps);
                         opened.settle();
@@ -2531,22 +2593,39 @@ mod tests {
                 }
             }
         }
-        // The popup grows with the font as far as the window goes, which is 480
-        // pixels wide here. At the largest tier half of that is too narrow for
-        // one German name in the submenu, and for three beside it that have a
-        // shortcut.
-        let beside = ["Berechnen", "Rückgängig", "Wiederholen"];
-        let too_long = [&beside[..], &["[ ] In x ausmultiplizieren"]].concat();
-        let case = |text: &str| (List::Submenu, FontTier::Double, Locale::De, text.to_owned());
-        assert_eq!(cut_off, too_long.into_iter().map(case).collect::<Vec<_>>());
+        assert_eq!(cut_off, Vec::new());
+    }
+
+    #[test]
+    fn an_open_submenu_goes_below_the_menu_while_the_popup_is_too_narrow() {
+        let size = |width| Some((width, 184));
+        for tier in FontTier::ALL {
+            let appearance = Appearance::new(ContrastMode::Standard, tier);
+            let wide = menu_popup_width(appearance);
+            let mut opened = Opened::new(List::Submenu, tier, Locale::De, size(wide));
+            opened.press(0x51, NamedKey::DOWN, 6);
+            opened.settle();
+            for (width, below) in [(wide, false), (wide - 1, true), (wide, false)] {
+                opened.resize(width, 184);
+                opened.settle();
+                assert_eq!(opened.submenu_is_below(), below, "{tier:?} {width}");
+                assert_eq!(opened.cut_off(), Vec::<&str>::new(), "{tier:?} {width}");
+                // Both lists show their selection after each change.
+                for list in [List::Menu, List::Submenu] {
+                    let row = opened.edges_in(list, None).expect("the row");
+                    let shown = opened.shows_in(list, row);
+                    assert!(shown, "{tier:?} {width} {list:?}: {row:?}");
+                }
+            }
+        }
     }
 
     #[test]
     fn a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then() {
         // At the largest tier the German reason of Undo takes two lines in the
         // menu, and so do the names of two operations in a palette that is as
-        // narrow, and most of them in the submenu, which has half of the width.
-        // The estimate counts one line for each.
+        // narrow, and those of some in the submenu. The estimate counts one line
+        // for each.
         for (list, steps) in [(List::Menu, 5), (List::Submenu, 3), (List::Palette, 5)] {
             let mut opened = Opened::new(list, FontTier::Double, Locale::De, Some((320, 184)));
             opened.press(0x51, NamedKey::DOWN, steps);

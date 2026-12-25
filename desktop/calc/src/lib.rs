@@ -2,14 +2,16 @@
 //! the `desktop/` workspace builds through the SDK facade `kosmo-sdk`, as
 //! any application does.
 //!
-//! The calculator shows one window, a vertical flex column whose bottom
-//! region scrolls its history grid, with five controls from top to bottom:
+//! The calculator shows one window, a vertical flex column whose lower two
+//! regions scroll the result and the history grid, each on its own, with six
+//! controls from top to bottom:
 //!
 //! | Control | Accessibility node |
 //! | --- | --- |
 //! | The flex column, the region's root | `Role::Window`, named [`WINDOW_NAME`] |
 //! | The input line, the formula editing control and the focused control | `Role::TextInput`, named [`INPUT_NAME`], with the line as its value |
-//! | The result view | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
+//! | The result scroll viewport | `Role::ScrollView`, named [`RESULT_SCROLL_NAME`] |
+//! | The result view inside the scroll viewport | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
 //! | The history scroll viewport | `Role::ScrollView`, named [`HISTORY_SCROLL_NAME`] |
 //! | The history grid inside the scroll viewport | `Role::Grid`, named [`HISTORY_NAME`], with one `Role::ListItem` for each shown entry, named by its text |
 //!
@@ -21,7 +23,8 @@
 //! and Cancel cancels the latest submission while a job of it runs, or else the
 //! newest of the older ones that still run; the application's binding table
 //! adds `Ctrl+D`, which switches from evaluating the line to differentiating it
-//! with respect to `x`, and from any other operation back to evaluating. The
+//! with respect to `x`, and from any other operation back to evaluating, and
+//! the keys that scroll the result. The
 //! menu and the command palette select every [`Operation`]. The execution port
 //! [`Jobs`] submits, cancels and polls the jobs on a job layer of `kosmo-jobs`,
 //! over any backend of the job layer, and never waits for one: the program
@@ -124,10 +127,11 @@ pub use run::{
     CalcAuxSurfaces, CalcProgressAnimation, ClipboardOfferSource, DEFAULT_DIALOG_SIZE,
     DEFAULT_PALETTE_SIZE, DEFAULT_POPUP_SIZE, MAX_ROUNDS, NotIdle, PROGRESS_CYCLE_NS,
     SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, headless_backend, main_surface,
-    preferred_palette_size, preferred_popup_size, resources, run_animated, run_to_idle,
-    step_animated_round, step_aux_surfaces,
+    menu_popup_width, preferred_palette_size, preferred_popup_size, resources, run_animated,
+    run_to_idle, step_animated_round, step_aux_surfaces,
 };
 
+use kosmo_sdk::kosmo_types::NamedKey;
 use kosmo_sdk::kosmo_ui::{Binding, CommandId, Mods, Trigger};
 
 /// The name of the calculator's window, the column at the root of its
@@ -143,6 +147,9 @@ pub const RESULT_NAME: &str = "Result";
 /// The name of the running-job progress indicator shown while frame-clock
 /// animation ticks drive active computation feedback.
 pub const PROGRESS_NAME: &str = "Calculating";
+
+/// The name of the result scroll viewport.
+pub const RESULT_SCROLL_NAME: &str = "Result scroll";
 
 /// The name of the history scroll viewport.
 pub const HISTORY_SCROLL_NAME: &str = "History scroll";
@@ -169,17 +176,49 @@ pub const OP_EXPAND: CommandId = CommandId::new("calc", "OpExpand", false);
 pub const OP_FEXPR: CommandId = CommandId::new("calc", "OpFexpr", false);
 /// Selects [`Operation::IneqX`].
 pub const OP_INEQ: CommandId = CommandId::new("calc", "OpIneq", false);
+/// Scrolls the result up by one line step.
+pub const SCROLL_RESULT_UP: CommandId = CommandId::new("calc", "ScrollResultUp", true);
+/// Scrolls the result down by one line step.
+pub const SCROLL_RESULT_DOWN: CommandId = CommandId::new("calc", "ScrollResultDown", true);
+/// Scrolls the result up by the height that it is shown in.
+pub const SCROLL_RESULT_PAGE_UP: CommandId = CommandId::new("calc", "ScrollResultPageUp", true);
+/// Scrolls the result down by the height that it is shown in.
+pub const SCROLL_RESULT_PAGE_DOWN: CommandId = CommandId::new("calc", "ScrollResultPageDown", true);
 /// Reuses the input expression of a history entry in the current line.
 pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
 /// Reuses the value result of a history entry when `kosmo-math-kalyx::read_back` accepts it.
 pub const REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
 
-/// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`].
+/// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`],
+/// `Alt+Shift+Up` and `Alt+Shift+Down` scroll the result by a line step, and
+/// `Alt+PageUp` and `Alt+PageDown` by a page.
 /// The framework looks it up after the tables of the focused control and
 /// its ancestors, and before the active profile key map
 /// ([`HOST_KEY_MAP`](kosmo_sdk::kosmo_ui::HOST_KEY_MAP) by default).
-pub const BINDINGS: &[Binding] = &[Binding {
-    trigger: Trigger::Char('d'),
-    mods: Mods::CTRL,
-    command: SWITCH_OPERATION,
-}];
+pub const BINDINGS: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Char('d'),
+        mods: Mods::CTRL,
+        command: SWITCH_OPERATION,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::UP),
+        mods: Mods::ALT.union(Mods::SHIFT),
+        command: SCROLL_RESULT_UP,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DOWN),
+        mods: Mods::ALT.union(Mods::SHIFT),
+        command: SCROLL_RESULT_DOWN,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::PAGE_UP),
+        mods: Mods::ALT,
+        command: SCROLL_RESULT_PAGE_UP,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::PAGE_DOWN),
+        mods: Mods::ALT,
+        command: SCROLL_RESULT_PAGE_DOWN,
+    },
+];
