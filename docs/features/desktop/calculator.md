@@ -450,7 +450,7 @@ grows with the font tier up to that of the main surface: 400 pixels at 125% and
 through `Clear Line` fit in `320×184` when none of them shows a reason. The
 `Operation` submenu opens beside the menu and takes half of the width. A popup
 that is narrower than the menu asks for, as at the largest font tier in a window
-of 480 pixels, has no room for two of them side by side: there the submenu opens
+of 480 pixels, has no room for the two side by side: there the submenu opens
 below the menu, over the whole width, and gets two thirds of the height.
 `build_menu_view` wraps the root `Menu` and the open `Submenu` each in a vertical
 `ScrollView` that follows [the selected row](#the-selected-row), so the rows
@@ -515,9 +515,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 
 The context menu, its open submenu and the command palette each scroll in their
 popup so that the whole height of the selected row is in view, its reason
-included; a row higher than the popup shows its beginning. A text wraps between
-words, and in a window 480 pixels wide each word has room, in English and in
-German.
+included; a row higher than the popup, or than its part of it when the submenu is
+below the menu, shows its beginning. A text wraps between words, and in a window
+480 pixels wide each word has room, in English and in German.
 
 - The view is built before the layout, so its offset is an estimate from the
   active font tier with one line for each text. After the round,
@@ -643,6 +643,11 @@ records do not depend on the host that runs the check.
   result cannot be selected.
 - The result and the history [scroll](#scrolling) by keys and commands only,
   not with a pointer.
+- In the [host preview window](../display/host-backend.md) the result and the
+  history cannot be scrolled yet, and the menu, the command palette and the
+  dialog do not open: this window speaks version 1 of the [display
+  protocol](../display/proto.md), which knows neither the keys `Up`, `Down`,
+  `PageUp` and `PageDown` nor popups.
 - There is no recall of earlier lines, no reuse of an entry's input or result in
   the line, no command that deletes an entry and no document-level undo,
   although the Scratchpad can reuse and delete entries and undo a deletion; the
@@ -926,6 +931,7 @@ subprocess startup and shutdown timeouts.
     high as its rows with their reasons and grows wider with the font. Tests:
     `run::tests::a_selected_row_is_whole_in_the_popup_at_each_font_tier_and_in_both_languages`,
     `run::tests::an_open_submenu_goes_below_the_menu_while_the_popup_is_too_narrow`,
+    `run::tests::the_first_view_of_a_submenu_below_the_menu_shows_the_selected_row`,
     `run::tests::a_text_that_wraps_above_the_selection_scrolls_the_list_once_more_and_only_then`,
     `run::tests::a_list_shows_its_selection_when_the_font_tier_or_its_size_changes_while_it_is_open`,
     `run::tests::a_row_higher_than_the_popup_shows_its_beginning`,
@@ -987,15 +993,19 @@ subprocess startup and shutdown timeouts.
     `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`.
 30. A result that is higher than its place scrolls, by its four keys and by their
     commands, also from the command palette, with a line of the history below it,
-    also while a job runs; steps beyond an end do not add up, the focus does not
-    move, and neither the result nor the history moves the other. The result of a
+    also while a job runs; a held key goes on scrolling, steps beyond an end do
+    not add up, the focus stays in the line or on the entry that has it, and
+    neither the result nor the history moves the other. The result of a
     new submission starts at its top, and an edit, the contrast, the text size, a
     result that comes too late and a second one of the same submission leave it
     where it is. Each line of a result with three conditions comes into view
     between its top and its end. The scrolling by keys holds at every font tier.
     Tests: `tests/focus_nav.rs`:
     `a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_font_size`,
+    `a_held_key_goes_on_scrolling_the_result`,
+    `the_keys_of_the_result_leave_the_focus_where_it_is`,
     `the_result_and_the_history_scroll_each_on_its_own_at_each_font_size`,
+    `the_context_menu_scrolls_the_history_and_not_the_result`,
     `a_new_result_starts_at_its_top_and_the_same_one_stays_where_it_is`,
     `every_line_of_a_result_with_three_conditions_has_been_in_view_at_each_font_size`,
     `the_result_scrolls_from_the_command_palette`; in the library:

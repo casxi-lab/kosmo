@@ -339,7 +339,7 @@ condition and the assumptions of a value that has them:
   it, so the condition of a long value is always among the lines. The bound
   applies to the result's own texts before escaping, and `L` is their length.
   It bounds bytes and not height: a view that is taller than its room is cut
-  off at the bottom, where the condition is.
+  off at the bottom, where the condition is, unless a scroll view holds it.
   The display model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text,
   which `DisplayItem::lines` shows, as the [line-mode
   terminal](../desktop/line-mode-terminal.md#output) does; the view shows
@@ -374,6 +374,9 @@ it on the same baseline:
 - There is an eighth of an em above and below each formula, so a fraction does
   not touch the next line. The baselines of the lines are whole pixels apart,
   and so all of them are on whole pixels.
+- The width of a value goes up to the next whole pixel, as far as there is room,
+  also when all of it is text, so a scroll view that is as wide dims nothing at
+  its right edge.
 
 | Display value | Drawing at `FontSize::Body` | Color token |
 | --- | --- | --- |
@@ -863,7 +866,12 @@ clock.
     draws 4,096 commands, one that draws 16,384 items and one of 64 levels are
     set in two dimensions, and one more of each is text; the nodes of a value and
     of its condition count together. A value that comes after another is drawn as
-    it is alone. Tests: `kosmo-math-controls` `tests/result_view.rs`:
+    it is alone. A scroll view that is as large as such a value takes nothing
+    off it, at its upper edge and at its right one. Tests: `kosmo-math-controls`
+    `result::tests::a_width_goes_up_to_a_whole_pixel_within_the_room`;
+    `tests/result_view.rs`:
+    `a_scroll_view_between_whole_pixels_cuts_nothing_off_a_formula`,
+    `a_scroll_view_as_wide_as_the_result_dims_nothing_at_its_right_edge`,
     `a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text`,
     `one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn`,
     `a_formula_stands_below_a_head_of_two_lines`,
