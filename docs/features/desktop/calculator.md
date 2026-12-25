@@ -984,13 +984,20 @@ subprocess startup and shutdown timeouts.
     `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`,
     `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`.
 30. A result that is higher than its place scrolls, by its four keys and by their
-    commands, with a line of the history below it; steps beyond an end do not add
-    up, the focus does not move, and neither the result nor the history moves the
-    other. The result of a new submission starts at its top, and an edit, the
-    contrast and the text size leave it where it is. Each line of a result with
-    three conditions comes into view between its top and its end. All of this
-    holds at every font tier. Tests: `tests/focus_nav.rs`:
+    commands, also from the command palette, with a line of the history below it,
+    also while a job runs; steps beyond an end do not add up, the focus does not
+    move, and neither the result nor the history moves the other. The result of a
+    new submission starts at its top, and an edit, the contrast, the text size, a
+    result that comes too late and a second one of the same submission leave it
+    where it is. Each line of a result with three conditions comes into view
+    between its top and its end. The scrolling by keys holds at every font tier.
+    Tests: `tests/focus_nav.rs`:
     `a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_font_size`,
     `the_result_and_the_history_scroll_each_on_its_own_at_each_font_size`,
     `a_new_result_starts_at_its_top_and_the_same_one_stays_where_it_is`,
-    `every_line_of_a_result_with_three_conditions_has_been_in_view_at_each_font_size`.
+    `every_line_of_a_result_with_three_conditions_has_been_in_view_at_each_font_size`,
+    `the_result_scrolls_from_the_command_palette`; in the library:
+    `app::tests::a_line_of_the_history_shows_below_a_high_result_also_while_a_job_runs`,
+    `app::tests::only_the_first_result_of_a_submission_starts_at_its_top`,
+    `app::tests::a_result_that_comes_too_late_does_not_move_the_one_that_is_shown`,
+    `app::tests::only_the_last_scroll_steps_are_kept`.
