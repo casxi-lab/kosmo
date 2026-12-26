@@ -515,7 +515,8 @@ look like this:
   lines while the size is the same.
 - A place that is opened within the bounds of the tree can still be too much to
   draw. The view then shows as much as before that step, and the place says that
-  no more fits, when there is room for this longer note. Another place that is opened afterwards is shown when it fits.
+  no more fits, when there is room for this longer note. Another place that is
+  opened afterwards is shown when it fits.
 - None of this changes the text of the view, its accessibility value or what is
   copied, and nothing is computed again.
 

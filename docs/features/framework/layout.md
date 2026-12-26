@@ -329,10 +329,10 @@ that its control gave, however long ago, the runtime computes for each scroll
 container around the leaf the offset at which the place is in the viewport, moving
 it as little as possible, in whole pixels, and gives it to the container's control
 through `Control::reveal(offset, state)`. So a control that shows other content
-goes on counting. A place that is longer than the viewport is
-shown from its start. Each move scrolls once, so a user who scrolls away from the
-place afterwards stays there. `Control::reveal` does nothing by default; a
-control that keeps its request in its presentation state writes the offset there.
+goes on counting. A place that is longer than the viewport is shown from its
+start. Each move scrolls once, so a user who scrolls away from the place
+afterwards stays there. `Control::reveal` does nothing by default; a control that
+keeps its request in its presentation state writes the offset there.
 
 ## Grids, flex, fixed-height containers, bands and frames
 

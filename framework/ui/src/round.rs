@@ -388,8 +388,9 @@ pub struct Runtime<A: App> {
     /// surface view).
     dirty_view: bool,
     /// The key events that wait for the next round because a control put one
-    /// of them off or the layouts were dropped for their bytes, each with the region generation of its surface when the
-    /// round that first took it started.
+    /// of them off or the layouts were dropped for their bytes, each with the
+    /// region generation of its surface when the round that first took it
+    /// started.
     waiting: Vec<(Event, RegionGen)>,
     /// Whether the model or the control tree may be newer than the kept
     /// layouts: a key has produced a message, or a view was rebuilt, since
@@ -881,10 +882,10 @@ impl<A: App> Runtime<A> {
         drawn.map(|last| last.picture.bytes()).sum()
     }
 
-    /// Drops the latest drawings but for their hashes when the layouts and they count
-    /// more than the byte limit, and the layouts too when these alone do. The
-    /// next round makes again what is missing. While a key waits, the layouts
-    /// stay for it: the next round comes at once, and may drop them.
+    /// Drops the latest drawings but for their hashes when the layouts and they
+    /// count more than the byte limit, and the layouts too when these alone do.
+    /// The next round makes again what is missing. While a key waits, the
+    /// layouts stay for it: the next round comes at once, and may drop them.
     fn keep_within_bytes(&mut self) {
         let Reading {
             bytes, most_bytes, ..
