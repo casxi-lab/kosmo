@@ -14,9 +14,6 @@ mod font;
 mod formulas;
 #[path = "support/trees.rs"]
 mod trees;
-#[allow(dead_code, reason = "the lines of text are not used here")]
-#[path = "../../math-model/tests/support/formulas.rs"]
-mod typed;
 
 use std::collections::{BTreeMap, HashSet};
 use std::thread;
@@ -27,7 +24,7 @@ use kosmo_math_layout::{MAX_DEPTH, MathBoxes, MathSizes, TooLarge, layout};
 use kosmo_math_model::presentation::{
     Elided, Ellipsis, Node, NodeKind, Operator, PresentationTree, Symbol, Table,
 };
-use kosmo_math_model::{Fragment, HoleKind, NodeId, Origin, Position, Start};
+use kosmo_math_model::{EditBuffer, Fragment, HoleKind, NodeId, Origin, Position, Start};
 use kosmo_types::{Fx, Point, Rect};
 use trees::{Binary, Expr, Written, binary, negate, up_to, write};
 
@@ -414,15 +411,69 @@ fn every_formula_answers_where_a_superscript_covers_its_base() {
     );
 }
 
+/// How tightly the parts of a typed line hold together, the loosest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Binds {
+    Sum,
+    Product,
+    Negation,
+    /// One item or one pair of brackets.
+    One,
+}
+
+/// The keys that type `expr` in two dimensions, where `>` is the right arrow
+/// key, and how tightly they bind. A division is a fraction, which takes in the
+/// brackets of its numerator, and a power a superscript.
+fn keys_of(expr: &Expr) -> (String, Binds) {
+    let beside = |expr: &Expr, least: Binds| {
+        let (keys, binds) = keys_of(expr);
+        if binds < least {
+            format!("({keys})")
+        } else {
+            keys
+        }
+    };
+    let (left, sign, right, binds, right_needs) = match expr {
+        Expr::One => return ("1".into(), Binds::One),
+        Expr::X => return ("x".into(), Binds::One),
+        Expr::Negate(inside) => {
+            let inside = beside(inside, Binds::Negation);
+            return (format!("-{inside}"), Binds::Negation);
+        }
+        Expr::Binary(Binary::Divide, left, right) => {
+            let (left, right) = (keys_of(left).0, keys_of(right).0);
+            return (format!("({left})/{right}>"), Binds::One);
+        }
+        Expr::Binary(Binary::Power, left, right) => {
+            let (left, right) = (beside(left, Binds::One), keys_of(right).0);
+            return (format!("{left}^{right}>"), Binds::One);
+        }
+        Expr::Binary(Binary::Plus, left, right) => (left, '+', right, Binds::Sum, Binds::Product),
+        Expr::Binary(Binary::Minus, left, right) => (left, '-', right, Binds::Sum, Binds::Product),
+        Expr::Binary(Binary::Times, left, right) => {
+            (left, '*', right, Binds::Product, Binds::Negation)
+        }
+        _ => panic!("no formula of `up_to`: {expr:?}"),
+    };
+    let (left, right) = (beside(left, binds), beside(right, right_needs));
+    (format!("{left}{sign}{right}"), binds)
+}
+
 /// The cursor goes through each formula with the arrow keys, from its start to
 /// its end, and every position that it has on the way is one of the layout.
 #[test]
 fn the_positions_of_typed_formulas_are_those_of_their_cursors() {
     let mut passed = 0;
-    let formulas = typed::keys_of_formulas(typed::LEVELS);
-    assert_eq!(formulas.len(), typed::FORMULAS);
-    for keys in formulas.into_iter().map(|formula| formula.line) {
-        let mut line = typed::typed(&keys).unwrap();
+    let formulas = up_to(3);
+    assert_eq!(formulas.len(), 2_906);
+    for (keys, _) in formulas.iter().map(keys_of) {
+        let mut line = EditBuffer::new();
+        for key in keys.chars() {
+            match key {
+                '>' => line.move_right(),
+                key => line.type_char(key).unwrap(),
+            }
+        }
         let tree = PresentationTree::of_structure(&line.snapshot().content(), Start::Input);
         let boxes = set(tree.unwrap().root(), Font::default());
         let end = line.cursor();
