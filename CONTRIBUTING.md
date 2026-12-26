@@ -1855,7 +1855,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-kalyx::read_output_line` | `read_output_line` (also via `RequestLines::read_output_line`), reading an output line of kalyx into a display item |
   | `kosmo-math-kalyx::run` | `<KalyxRunner as JobRunner>::run`, running the requests of a job with kalyx on the worker thread of the host stub |
   | `kosmo-math-layout::layout` | `layout`, setting a presentation tree in two dimensions (probed at its only call site, in `kosmo-math-controls`) |
-  | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the one-line formula editing control |
+  | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the formula editing control |
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |

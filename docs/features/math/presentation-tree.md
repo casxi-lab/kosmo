@@ -180,13 +180,15 @@ with kalyx 0.2.0.
     `a_kind_that_is_only_shown_is_one_row_and_is_not_read_back`.
 16. The tree of an editing structure has one node for each block, each part
     that was typed and each operation, but for those that stand in the row
-    around them, and it draws every item once and every hole at its position. For
-    a complete formula of fractions and superscripts its nodes are those of the
-    tree of its linear text, but for brackets. Tests: `tests/presentation_tree.rs`:
+    around them, and it draws every item once and every hole at its position and
+    in the order of the [holes of the
+    line](one-line-editing.md#holes). For a complete formula of
+    fractions and superscripts its nodes are those of the tree of its linear
+    text, but for brackets. Tests: `tests/presentation_tree.rs`:
     `each_part_of_a_typed_formula_has_one_node_and_the_nodes_of_its_text`, over
     2,906 formulas typed with their keys, and
     `the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole`,
-    over what every number of their keys gives and over lines that cannot be
+    over what is there after each of their keys and over lines that cannot be
     read, from three start symbols; in `edit::tests`:
     `a_slot_is_a_block_of_its_own`,
     `a_superscript_covers_its_base_and_what_stands_between`,

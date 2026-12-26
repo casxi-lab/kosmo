@@ -24,7 +24,9 @@ use crate::math_view::{Drawing, Overhang, typeset};
 ///
 /// This bound and [`MAX_INPUT_ITEMS`] leave room in a display list for the
 /// rest of a window: a display list that is too long is refused, and the
-/// window would not be drawn at all.
+/// window would not be drawn at all. It bounds the commands too: with its
+/// cursor and its selection, a formula draws at most a few more than it has
+/// nodes.
 pub const MAX_INPUT_NODES: usize = 8_192;
 
 /// The most items of a display list, glyphs and elements of paths, that the
@@ -181,7 +183,7 @@ impl Content {
 }
 
 /// The cells that are laid out of a line of `length` cells with the cursor at
-/// `cell`: at most [`WINDOW`]. They change only when the cursor has moved by
+/// `cell`: at most [`WINDOW`]. They change where the cursor passes a multiple of
 /// half of them, and a quarter of them is on each side of the cursor unless the
 /// line ends before.
 fn window(cell: usize, length: usize) -> Range<usize> {

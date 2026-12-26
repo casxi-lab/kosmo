@@ -1448,6 +1448,22 @@ fn own_sources(blocks: &Blocks<'_>, read: &OperationTree) -> BTreeSet<Source> {
     own.into_iter().filter_map(source_of).collect()
 }
 
+/// Checks that no two nodes of the tree below `root` have one source, but for
+/// holes in one place and for a row that only adds holes to one node.
+fn check_sources(root: &Node, text: &str) {
+    let mut seen = BTreeSet::new();
+    let is_hole = |node: &&Node| matches!(node.kind(), NodeKind::Hole(_));
+    for node in nodes_of(root).into_iter().filter(|node| !is_hole(node)) {
+        let others: Vec<&Node> = node.children().filter(|child| !is_hole(child)).collect();
+        let only_adds_holes = matches!(node.kind(), NodeKind::Row(_))
+            && node.children().any(|child| is_hole(&child))
+            && matches!(others.as_slice(), [only] if only.origin() == node.origin());
+        if let Some(source) = source_of(node.origin()).filter(|_| !only_adds_holes) {
+            assert!(seen.insert(source), "{text}: {source:?} has two nodes");
+        }
+    }
+}
+
 /// `node` without its brackets, holes and spaces, and without a row that shows
 /// one node. Names are compared by their characters.
 fn bare(node: &Node) -> Option<String> {
@@ -1457,7 +1473,7 @@ fn bare(node: &Node) -> Option<String> {
         NodeKind::Text(text) if text.chars().all(|c| c == ' ') => None,
         NodeKind::Operator(sign) => match sign.symbol() {
             Symbol::LeftBracket | Symbol::RightBracket => None,
-            symbol => Some(symbol.written().to_owned()),
+            symbol => Some(format!("{} {:?}", symbol.written(), sign.form())),
         },
         NodeKind::Number(text) | NodeKind::Text(text) => Some(text.clone()),
         NodeKind::Identifier(name) => Some(name.written().to_owned()),
@@ -1527,6 +1543,10 @@ fn the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole() {
         "^2>^3>^4",
         "true/2>",
         "and(x>0,",
+        "and((x",
+        "and(x>0,(y",
+        "rootn((8+1",
+        "rootn(sin(8 ",
         "(1/(2",
     ];
     started.extend(odd.map(str::to_owned));
@@ -1538,6 +1558,7 @@ fn the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole() {
             let read = parse(&content, start);
             let tree = PresentationTree::of_structure(&content, start).unwrap();
             blocks.check(tree.root(), &read, keys);
+            check_sources(tree.root(), keys);
         }
     }
 }
