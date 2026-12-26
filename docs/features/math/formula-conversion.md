@@ -32,7 +32,7 @@ and `map_span_from` does so for the snapshot and the start symbol of
 `convert_from`. `read_back` takes the display text of a value and gives a
 snapshot of a separate line, or the reason why the value cannot be reused.
 `read_back_as` does so for a value of any kind, from the start symbol of that
-kind, and `read_back_in_templates` with fractions and superscripts for its
+kind, and `read_back_in_templates` with a template for each of its
 divisions and powers. `RequestLines` converts the lines of a request, reads its
 output line and maps the errors in them. A request that has
 [operands](#operands-of-a-request) beside its input needs it, and so does one
@@ -96,7 +96,7 @@ editing](two-dimensional-editing.md#linear-text) states the rules.
 | Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range, or, when the request has no operands, with the range of the whole input. kalyx checks this, not kosmo. An item of a line gives at most seven bytes, so one line always fits: [limits](#limits) | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together`; `tests/template_lines.rs`: `random_formulas_keep_their_operations_in_the_converted_text` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. In a line of characters nothing else is added, left out or put in another order; a [template](two-dimensional-editing.md#linear-text) adds its sign and the brackets that it needs | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
 | Reading back by kind of value | The text of a value is read back from the start symbol of its kind: `term`, `function-value`, `real-algebraic` and `complex-algebraic` from `Start::Input`, so that a copy can go into a line, and `real-set`, `number-field` and `field-element` from the start symbol of the same name. The other 16 kinds are not read back, also when their text happens to be an expression. The condition and the assumptions of a value are not part of its text | `tests/read_back.rs`: `a_value_is_read_back_from_the_start_symbol_of_its_kind`, `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is`; `read_back::tests::the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only` |
-| Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its parts in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed, and the whole template gets brackets where the text would otherwise read differently, as in `2*(1/3)`. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | For fractions and superscripts `conversion::tests::templates_are_written_with_brackets_where_they_need_them`, [requirement 21](#requirements) and requirements 6 and 9 of [two-dimensional editing](two-dimensional-editing.md#requirements); the other four come with their templates |
+| Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its parts in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed, and the whole template gets brackets where the text would otherwise read differently, as in `2*(1/3)`. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | `conversion::tests::templates_are_written_with_brackets_where_they_need_them`; `tests/template_lines.rs`: `the_templates_of_the_functions_are_converted_and_read_back_the_same`, `random_formulas_keep_their_operations_in_the_converted_text`; requirements 6 and 9 of [two-dimensional editing](two-dimensional-editing.md#requirements) |
 | Static tables of functions and operations | kalyx has no list of its functions and operations that a program can ask for, so the catalog of kosmo is a table for the locked version. An entry too many or too few fails a test, and every new version is checked against it | Come with the catalog of functions |
 
 kalyx reads more than an expression in some places: an operation can take a
@@ -354,12 +354,13 @@ expression. Only the text of the value is read back: a condition or an
 assumption of the value does not come along.
 
 `read_back_in_templates` takes the kind and the text too, and gives a line in
-which each division is a fraction and each power a superscript, as [reading a
-line into templates](two-dimensional-editing.md#reading-a-line-into-templates)
-describes. That line has the same operations as the text, but not always the same
-linear text, because the brackets that a slot does not need are gone. The text is
-read as it is written: kalyx writes `1/pi` as `pi^(-1)`, and that gives `pi` with
-the exponent $-1$. [Reusing a result](../framework/scratchpad.md#reuse) in the
+which each division, power, root, absolute value and piecewise value is a
+template, as [reading a line into
+templates](two-dimensional-editing.md#reading-a-line-into-templates) describes.
+That line has the same operations as the text, but not always the same linear
+text, because the brackets that a slot does not need are gone. The text is read
+as it is written: kalyx writes `1/pi` as `pi^(-1)`, and that gives `pi` with the
+exponent $-1$. [Reusing a result](../framework/scratchpad.md#reuse) in the
 Scratchpad goes through this function.
 
 A value whose text the editing structure rejects, or whose line is not
@@ -387,15 +388,18 @@ minus signs nest more than 64 deep. Nothing is inserted anywhere.
   Neither bound holds for what is shown: a value, its condition and its
   assumptions share [65,536 bytes](presentation-tree.md#limits) there, and the
   calculator shows [fewer](../framework/controls.md#limits).
-- Conversion adds one byte for each number that starts with a point, so the
-  text of a full line of 4,096 characters has at most 5,461 bytes, far within
-  kalyx's default limit of 65,536 input bytes. A template is one item and gives
-  at most seven bytes, its sign and three pairs of brackets, so no line has more
-  than 28,672. The operands of a request count towards the same limit, so twelve
-  lines of characters, or two lines with templates, always fit. kalyx counts exponents and
-  operator chains in its depth limit, which the editing structure does not,
-  so a complete line such as `2` followed by 128 times `^2` is reported by
-  kalyx as a resource limit, at the `^` that opens the level past the limit.
+- Conversion adds one byte for each number that starts with a point, so the text
+  of a full line of 4,096 characters has at most 5,461 bytes, far within kalyx's
+  default limit of 65,536 input bytes. A fraction and a superscript are one item
+  each and give at most seven bytes, their sign and three pairs of brackets. A
+  root and a piecewise value give up to 15 for the name, the brackets and the
+  commas, but a complete one has enough items in its slots that all of them
+  together stay below seven bytes for each. So no line has more than 28,672. The
+  operands of a request count towards the same limit, so twelve lines of
+  characters, or two lines with templates, always fit. kalyx counts exponents
+  and operator chains in its depth limit, which the editing structure does not,
+  so a complete line such as `2` followed by 128 times `^2` is reported by kalyx
+  as a resource limit, at the `^` that opens the level past the limit.
 - kalyx reads display text under the limits of each request like any other
   input, so the text of a value near those limits reads back as a line but is
   read by kalyx only under larger limits.
@@ -643,11 +647,16 @@ are in `xtask/src/layout/tests.rs`.
 21. The text of a line with templates has the operations of the line, and so has
     the line that is read back from that text with templates: for 10,000 random
     complete formulas from a fixed seed, with divisions and powers both as
-    templates and as characters, and at most seven bytes for each item. Test:
+    templates and as characters, and at most seven bytes for each item. Each
+    template of a function, alone, in a fraction, in an exponent and with a
+    fraction in each slot, gives the text that kalyx 0.2.0 reads and evaluates,
+    and that text gives the same templates again. Tests:
     `tests/template_lines.rs`:
-    `random_formulas_keep_their_operations_in_the_converted_text`.
-22. The errors of kalyx 0.2.0 in a numerator, a denominator, an exponent and a
-    base, and those about a whole template, map to the items that this page
+    `random_formulas_keep_their_operations_in_the_converted_text`,
+    `the_templates_of_the_functions_are_converted_and_read_back_the_same`.
+22. The errors of kalyx 0.2.0 in a numerator, a denominator, an exponent, a base
+    and each slot of a root, an absolute value and a piecewise value, and those
+    about a whole template, map to the items that this page
     states, the text of the error counts the characters of the line, and a span
     of the text of a condition is mapped with that start symbol. Tests:
     `linear_text::tests::a_place_is_so_many_characters_of_the_text`,
@@ -656,9 +665,9 @@ are in `xtask/src/layout/tests.rs`.
     `the_errors_of_kalyx_lead_into_the_slots`,
     `a_span_is_one_of_the_text_from_the_same_start_symbol`.
 23. A value is read back with templates into a complete line with the operations
-    of its text, in which no `/` and no `^` is left, or not at all, with the
-    reason. Tests: `tests/template_lines.rs`:
-    `a_value_is_read_back_with_templates`,
+    of its text, in which no `/`, no `^` and no name of a function that has a
+    template is left, or not at all, with the reason. Tests:
+    `tests/template_lines.rs`: `a_value_is_read_back_with_templates`,
     `a_text_that_is_not_complete_is_not_reusable_with_templates`.
 
 The random lines of `tests/random_lines.rs` start from a fixed seed: 1,000

@@ -256,8 +256,10 @@ The control makes the [presentation tree](../math/presentation-tree.md) of the
 line and sets it in one [measured leaf](layout.md#measured-leaves) as the
 [read-only formula control](#the-read-only-formula-control) does:
 
-- Fractions and superscripts are drawn as what they are. Everything else is
-  drawn as it was typed, also what cannot be read. Each hole has its mark in
+- Each [template](../math/two-dimensional-editing.md#the-templates) is drawn as
+  what it is: a fraction, a superscript, a root, bars around a value, or a
+  brace before two lines with the values and their conditions. Everything else
+  is drawn as it was typed, also what cannot be read. Each hole has its mark in
   `ColorToken::TextSecondary`: a frame for a missing operand, argument or
   comparison and for an empty slot or line, a bar for a missing operator, and a
   `)` for a missing right bracket. An invalid line shows its holes like an
@@ -286,7 +288,10 @@ line and sets it in one [measured leaf](layout.md#measured-leaves) as the
   tree or for the layout engine, is drawn as its linear text in Fira Mono, on
   one line that is never broken. It has the same cursor, selection and marks
   of holes, and at most 4,096 characters around the cursor are laid out. A
-  formula of 2,048 empty fractions side by side is just within the bounds.
+  formula of 2,048 empty fractions side by side is just within the bounds, and
+  so are 64 roots or absolute values in one another, as many as a line can
+  hold. Of piecewise values 53 in one another are, because a brace is put
+  together of more parts the higher it is.
   They are larger than those of the read-only control, so a window has to add
   up what else it draws.
 
@@ -1019,9 +1024,12 @@ clock.
     In a box that is smaller than the formula the whole cursor is in the box at
     every position. 2,048 empty fractions and 3,412 plus signs are set in two
     dimensions, and one more of each is a line of text, as is a chain of 256
-    superscripts; such a line keeps its cursor, its selection and the marks of
-    its holes, also where the characters that are laid out change, and the marks
-    are on the baseline, each in its cell. Moving the cursor in a formula of up
+    superscripts. Roots and absolute values as deep as a line holds them are set
+    in two dimensions too, and piecewise values up to 53 in one another. No
+    formula draws more commands than it has nodes and 64 more. A line of text
+    keeps its cursor, its selection and the marks of its holes, also where the
+    characters that are laid out change, and the marks are on the baseline, each
+    in its cell. Moving the cursor in a formula of up
     to 4,096 characters leaves what is laid out as it is. The drawings of the
     eight `formula-edit-<case>` scenes match their goldens. Tests:
     `kosmo-math-controls`
@@ -1035,6 +1043,8 @@ clock.
     `the_marks_of_a_line_of_text_are_on_the_baseline_and_in_their_cells`,
     `the_cursor_is_on_the_surface_at_every_position_of_a_long_formula`,
     `a_formula_beyond_a_bound_is_one_line_of_text`,
+    `templates_in_one_another_are_drawn_up_to_the_bounds`,
+    `a_formula_has_no_more_commands_than_nodes_and_some_for_its_glyphs`,
     `a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes`;
     `tests/golden.rs`:
     `an_empty_fraction_with_the_cursor_in_its_numerator_matches_its_golden`,

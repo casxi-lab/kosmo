@@ -242,14 +242,12 @@ stored in the order of the arguments; the cursor visits them in reading order.
   exponent.
 - The template-kind enum is `#[non_exhaustive]`, and so is each variant with
   fields.
-- The enum has the kinds that are implemented: the fraction and the
-  superscript so far. Each kind has one row in a table of `kosmo-math-model`
-  with its slots, its key, its reading order, its linear form and what taking
-  it apart gives back, and the code reads everything that depends on the kind
-  from there. Conversion, the controls and the copies need no case for a kind:
-  one function writes the [linear
-  text](features/math/two-dimensional-editing.md#linear-text) of a formula for
-  all of them.
+- Each kind has one row in a table of `kosmo-math-model` with its slots, its
+  key, its reading order, its linear form and what taking it apart gives back,
+  and the code reads everything that depends on the kind from there. Conversion,
+  the controls and the copies need no case for a kind: one function writes the
+  [linear text](features/math/two-dimensional-editing.md#linear-text) of a
+  formula for all of them.
 - Brackets in the linear text are written in two cases only, judged from the
   innermost template outwards, once the slots have become characters:
   1. The written content of a slot is not a single operand as

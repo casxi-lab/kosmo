@@ -299,9 +299,14 @@ everything that you type goes there until a key moves the cursor out. So press
   that it stands on. Pressed one after the other they do not always lead back to
   where the cursor was. Behind a fraction, `Up` goes into the numerator, and
   `Down` from there into the denominator.
-- The line is not simplified and not put in another order. A root such as
-  `sqrt(2)` is typed and drawn as characters on the input line, and drawn as a
-  root in the result.
+- The line is not simplified and not put in another order.
+- A root, an absolute value or a function by cases that you type, such as
+  `sqrt(2)`, stays characters on the input line. One that you paste, such as a
+  copied result, is drawn in two dimensions, and you edit it as you edit a
+  fraction. `Right` and `Left` go through the degree of a root before what is
+  under it, and through a value of a function by cases before its condition.
+- As long as a part is empty, or a condition has no comparison, the line is not
+  complete, and Execute moves the cursor there.
 
 ### Refused edits
 
@@ -316,8 +321,8 @@ and deleting, and for `Cut`, `Paste`, `Undo` and `Redo`:
 | A character outside the [character set](../math/one-line-editing.md#the-line) | `This character cannot be typed here` |
 | An edit after which the line would have more than 4,096 items | `The line would be too long` |
 | A text of more than 4,096 bytes, which is more than the clipboard holds | `The text is too long to insert` |
-| An edit after which fractions, exponents, brackets and minus signs would nest more than 64 deep | `The formula is nested too deep` |
-| Taking apart a fraction or an exponent in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
+| An edit after which templates, brackets and minus signs would nest more than 64 deep | `The formula is nested too deep` |
+| Taking apart a template in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
 
 A paste of a text that is no complete formula inserts nothing either, but shows
 no text.
@@ -365,13 +370,16 @@ operations read it as an expression:
   again. Such a copy is offered as mathematics too when it is complete as its
   operation reads it, or as an expression.
 - A text is pasted as the chosen operation reads it, or else as an expression,
-  and [read into fractions and
-  exponents](../math/two-dimensional-editing.md#reading-a-line-into-templates):
-  `1/2` is one fraction once it is pasted. Mathematics and plain text are pasted
-  in the same way. A text that is complete as neither, such as `1+`, or a
-  comparison while the operation is `Evaluate`, is not pasted
-  (`PasteError::ReadBackFailed`). One that is complete but does not fit into the
-  line is a [refused edit](#refused-edits) (`PasteError::Rejected`).
+  and [read into
+  templates](../math/two-dimensional-editing.md#reading-a-line-into-templates):
+  `1/2` is one fraction once it is pasted, and `sqrt(x)` a root. In a part of a
+  formula it is read as that part is: `x > 0` can be pasted into the condition
+  of a function by cases, whatever the operation is, and into no other part.
+  Mathematics and plain text are pasted in the same way. A text that is complete
+  as neither, such as `1+`, or a comparison while the operation is `Evaluate`,
+  is not pasted (`PasteError::ReadBackFailed`). One that is complete but does
+  not fit into the line is a [refused edit](#refused-edits)
+  (`PasteError::Rejected`).
 - An expression stays one operand where it is pasted: with every operation,
   `x+1` pasted behind `2*` gives `2*(x+1)`. A comparison goes in as it
   is, so `x+1 > 0` gives `2*x+1 > 0` there.
@@ -652,11 +660,13 @@ from its own state alone, without the platform, the backend or a time:
   `operation diff x`, as the [table of operations](#operations) writes it;
 - `input <value> cursor <path>`: the value of the input line, with `□`,
   U+25A1, for each hole, and where the cursor is. On the line itself that is its
-  index, such as `cursor 3`. In a fraction or an exponent it is the way there
+  index, such as `cursor 3`. In a part of a template it is the way there
   from the outside, the index of each template and the name of its part, and then
   the index in that part: `cursor 1.exponent.0` is the start of the exponent that
-  is item 1 of the line, and the parts of a fraction are `numerator` and
-  `denominator`;
+  is item 1 of the line. The parts of a fraction are `numerator` and
+  `denominator`, those of a root `radicand` and `degree`, that of an absolute
+  value is `content`, and those of a function by cases are `condition`, `value`
+  and `otherwise`;
 - `result -` for an empty result view, or `result <text>` for each line of
   its text, which is the same when it is drawn in two dimensions;
 - `history <count>` with the number of entries that the list shows, and
@@ -760,7 +770,8 @@ records do not depend on the host that runs the check.
 - It has the seven [operations](#operations) of the table and always takes `x`
   as their variable.
 - Fractions and exponents are the only parts of a formula that you can type in
-  two dimensions; a root or a function by cases is typed as characters.
+  two dimensions; a root, an absolute value or a function by cases is typed as
+  characters.
 - The input line and the result are shown in two dimensions, and the entries of
   the history as text. The input line is not broken into lines. No line of a
   result ends within a fraction, a root or brackets. The parts of a result cannot
@@ -1111,8 +1122,8 @@ subprocess startup and shutdown timeouts.
     pasted as the current operation reads it, or else as an expression. A copy
     that can be pasted in this way is offered as mathematics. A fraction that
     begins with the name `true`, which alone would be a whole condition, is the
-    same fraction after it is copied and pasted. The history of the
-    line-mode terminal is written in the same way. Tests: in `desktop/kosmo`,
+    same fraction after it is copied and pasted. The history of the line-mode
+    terminal is written in the same way. Tests: in `desktop/kosmo`,
     `tests/structured_results.rs`:
     `an_inequality_is_solved_once_its_comparison_is_there`, and
     `output::tests::a_line_in_the_history_is_written_as_its_operation_reads_it`;
@@ -1122,6 +1133,9 @@ subprocess startup and shutdown timeouts.
     `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`,
     `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`,
     `app::clipboard_tests::a_fraction_with_the_name_true_is_the_same_after_copying_and_pasting_it`.
+    What stands in a slot is copied and pasted as the slot is read, so a
+    condition goes from one function by cases to another. Test:
+    `app::clipboard_tests::a_slot_is_copied_and_pasted_as_the_slot_is_read`.
 30. A result that is higher than its place scrolls, by its four keys and by their
     commands, also from the command palette, with a line of the history below it,
     also while a job runs; a held key goes on scrolling, steps beyond an end do

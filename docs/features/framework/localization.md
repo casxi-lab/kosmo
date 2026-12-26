@@ -206,12 +206,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `3,803` bytes |
-| `framework/ui/assets/l10n/de.msg` | `4,157` bytes |
+| `framework/ui/assets/l10n/en.msg` | `4,045` bytes |
+| `framework/ui/assets/l10n/de.msg` | `4,389` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `7,975` bytes |
+| Architecture-independent raw asset + string payload | `8,449` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `8,167` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `8,641` bytes |
 
 ## Requirements
 

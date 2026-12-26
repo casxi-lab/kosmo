@@ -452,22 +452,22 @@ stays marked as stale; a slot with the result of another entry stays as it is.
 
 ## Reuse
 
-`reuse(id, part, items)` inserts a copy of the half-open item range `items`
-of a line of the entry of the group `id` at the cursor of the current line,
-replacing the selection if there is one. `Part::Input` takes the range from
-the entry's input; `Part::Result` takes it from the entry's exact value, whose
-display text is read back into a line of its own when it is reused, with a
-fraction for each division and a superscript for each power, as
-[reading back](../math/formula-conversion.md#reading-back) describes. Each of
-these is one item of the range. The kind of the value comes first: the text of
-an expression or an algebraic number is read back, the roots of a polynomial or
-its factors never are. The text must then read as a complete line. The condition
-and the assumptions of a value are no part of its text and do not come along. Neither do the operands of
-an entry: reusing the input of a substitution takes its expression without the
-bindings, whose lines `Entry::lines` gives. Any range of either line
-can be reused, not only one that forms an operand. The copy gets brackets
-where [fragment insertion](../math/one-line-editing.md#editing-operations)
-gives them.
+`reuse(id, part, items)` inserts a copy of the half-open item range `items` of a
+line of the entry of the group `id` at the cursor of the current line, replacing
+the selection if there is one. `Part::Input` takes the range from the entry's
+input; `Part::Result` takes it from the entry's exact value, whose display text
+is read back into a line of its own when it is reused, with a template for each
+division, power, root, absolute value and piecewise value, as [reading
+back](../math/formula-conversion.md#reading-back) describes. Each template is
+one item of the range. The kind of the value comes first: the text of an
+expression or an algebraic number is read back, the roots of a polynomial or its
+factors never are. The text must then read as a complete line. The condition and
+the assumptions of a value are no part of its text and do not come along.
+Neither do the operands of an entry: reusing the input of a substitution takes
+its expression without the bindings, whose lines `Entry::lines` gives. Any range
+of either line can be reused, not only one that forms an operand. The copy gets
+brackets where [fragment
+insertion](../math/one-line-editing.md#editing-operations) gives them.
 
 | Entry | Reused | Line before | Line after | Linear text |
 | --- | --- | --- | --- | --- |
@@ -644,7 +644,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    `part_of_an_input_fills_the_hole_of_two_times`,
    `a_fragment_need_not_be_an_operand`;
    `reuse::tests::a_copy_replaces_the_selection_and_an_empty_one_without_a_selection_changes_nothing`,
-   `reuse::tests::a_result_comes_with_a_fraction_for_a_division_and_a_superscript_for_a_power`,
+   `reuse::tests::a_part_of_a_result_with_a_root_is_reused`,
+   `reuse::tests::a_result_comes_with_its_templates`,
    `reuse::tests::an_empty_copy_deletes_the_selection`,
    `reuse::tests::the_result_of_a_stale_entry_can_be_reused`.
 8. A reused copy is a copy: editing the line afterwards leaves the entry's
