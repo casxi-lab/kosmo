@@ -18,6 +18,16 @@ and `softbuffer` (`=0.4.8`, `default-features = false`, features
 `unlink_socket_pair`), so `kosmo-server-host` requires neither `files`,
 `local-sockets`, nor `standard-streams`.
 
+The server speaks version 2 of the [display protocol](proto.md). A client of
+version 2 can open popups and dialogs and use the clipboard. It can pace its
+animations by frame credits, which come with the refreshes of the output, and
+learn whether and when each of its commits was presented. The keys Up, Down,
+Page Up and Page Down reach it with their own meanings. A client that knows only
+version 1 still connects and is served in version 1, without all these. No
+option changes this. The function `server_loop_config` in
+[`config.rs`](../../../display/server-host/src/config.rs) gives the
+configuration of the program, and the tests use it too.
+
 The design rules that it follows are in the
 [platform boundary](../../architecture.md#platform-boundary),
 [host backends and device model](../../architecture.md#host-backends-and-device-model),
@@ -226,6 +236,9 @@ single-threaded while satisfying OS main-thread windowing rules:
 - **No native Wayland:** Linux support is X11 (or XWayland) only in this release.
 - **No pointer or touch input:** cursor motion, mouse buttons, scroll wheels,
   pinch gestures, and touch events are silently dropped.
+- **Clipboard of the server only:** what a client copies can be pasted into the
+  clients of the same server. The clipboard of the host system is neither read
+  nor written, so nothing can be copied to or from other programs of the host.
 - **Single-window CLI launcher:** the runnable binary opens a single simulated
   output window from CLI flags, while dynamic multi-window output management is
   exercised in `NestedDisplayDevice<StandInWindow>` tests.
@@ -253,7 +266,15 @@ Tests live in `display/server-host/src/` (unit tests for `window`, `normalize`,
    reconciliation run deterministically against `StandInWindow` with zero OS
    windows opened. Tests:
    [`display/server-host/tests/d2_nested_conformance.rs`](../../../display/server-host/tests/d2_nested_conformance.rs).
-2. **Linux Xvfb presentation smoke test:** opens a real X11 preview window under
+2. **Protocol version of the program:** with the configuration of the program,
+   Up, Down, Page Up and Page Down reach a client of version 2 with their own
+   meanings and a client of version 1 as `Char('\0')`, as they do in version 1
+   of the protocol; and over 64 refreshes, a client that commits once for each
+   frame credit gets exactly one credit in each refresh and has every commit
+   presented, none discarded. Tests, in the same file:
+   `the_program_keeps_the_meaning_of_the_scroll_keys` and
+   `every_refresh_gives_one_frame_credit_and_every_commit_is_presented`.
+3. **Linux Xvfb presentation smoke test:** opens a real X11 preview window under
    `Xvfb`, allocates and writes a non-black `Xrgb8888` scan-out, commits one
    frame through `NestedDisplayDevice`, verifies `softbuffer::Buffer::present()`
    completes and `DisplayEvent::Completed` arrives, and tears down cleanly.

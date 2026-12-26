@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use kosmo_server::{
     DEFAULT_STOP_KEY, DeviceEpoch, HostPartsMut, PixelFormatSet, ServerHost, ServerLoop,
-    ServerLoopConfig, ServerWaitEnd,
+    ServerWaitEnd,
 };
 use kosmo_server_headless::{
     DEFAULT_HOST_MAX_PEERS, DEFAULT_REFRESH_MHZ, FullscreenPolicy, HostServerTransport,
@@ -22,6 +22,7 @@ use kosmo_server_headless::{
 use kosmo_server_host::{
     DEFAULT_HEIGHT, DEFAULT_WIDTH, NestedCommitTiming, NestedDisplayConfig, NestedDisplayDevice,
     NestedInputDevice, NestedServerHost, WindowSpec, WinitWindowHandle, run_winit_session,
+    server_loop_config,
 };
 use kosmo_types::{BufferDesc, Epoch, MonoTime, PixelFormat};
 
@@ -340,11 +341,7 @@ fn run_server_thread(cli: CliConfig, handle: WinitWindowHandle) -> ExitCode {
 
     let mut live_host = LiveNestedServerHost::new(nested_host, Instant::now());
 
-    let mut loop_cfg = ServerLoopConfig::default();
-    loop_cfg.base_config.epoch = Epoch::new(cli.epoch);
-    loop_cfg.base_config.output_width = cli.width;
-    loop_cfg.base_config.output_height = cli.height;
-
+    let loop_cfg = server_loop_config(Epoch::new(cli.epoch), cli.width, cli.height);
     let policy_table = host_policy_table(loop_cfg.base_config.quotas, DEFAULT_HOST_MAX_PEERS);
     let Ok(mut server_loop) = ServerLoop::new(
         loop_cfg,

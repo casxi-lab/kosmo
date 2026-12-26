@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod config;
 pub mod keycode;
 pub mod nested;
 pub mod normalize;
@@ -20,6 +21,7 @@ pub mod scale;
 pub mod window;
 pub mod winit_backend;
 
+pub use config::server_loop_config;
 pub use keycode::keycode_to_hid_usage;
 pub use nested::{
     DEFAULT_HEIGHT, DEFAULT_WIDTH, NestedCommitTiming, NestedDisplayConfig, NestedDisplayDevice,
