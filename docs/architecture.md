@@ -1053,6 +1053,47 @@ written, so that what the screen shows can be typed.
   of a superscript or an operand of a connective. `otherwise` is mathematical
   notation like a function name and is not translated.
 
+### What a long formula leaves out
+
+A formula with many terms, factors, digits or levels is shown with parts of it
+left out, each part that is missing marked by an `Ellipsis` with its number. This
+is no rewriting: what is shown is as it was, and the reader can open the rest.
+
+| What is long | Shown whole up to | Beyond that |
+| --- | --- | --- |
+| A sum: the terms between infix plus and minus signs of one row or of what one pair of brackets or bars holds, up to a relation, a comma or a connective | 20 terms | The first 5 and the last 5 terms |
+| A product: the factors between multiplication signs, in the same way | 20 factors | The first 5 and the last 5 factors |
+| A number without a point | 40 digits | The first 10 and the last 10 digits |
+| Levels: the parts of a fraction, a radicand, a degree, a script, a cell of a table, and what typed brackets or bars hold are each one level deeper than what they stand in | 16 levels | The outer 8 levels |
+
+- What is left out follows from the tree, from the bounds and from what the
+  reader opened. It does not depend on a width, so that a value has the same
+  parts in a wide window, in a narrow one and in a terminal.
+- The mark has the origin of what it stands for. The sign before it is the one
+  that stood before the first part that is missing. The number of levels is how
+  deep the missing part nests itself.
+- Conditions are never shortened. The condition and the assumptions of a result
+  are always whole, and so is each condition of a piecewise value that is shown;
+  its levels do not count towards the 16. When a term or a level with a piecewise
+  value in it is left out, its conditions go with it. States and errors are text
+  and are not shortened either.
+- Each time the reader opens a place, both numbers of the table are doubled there
+  for a sum, a product or a number: one of 30 terms, of which 10 are shown, is
+  then whole. A nested part that is opened is shown as if it were a formula of
+  its own. Closing takes back the last step.
+- The formulas of a result have at most 4,096 nodes together, with two more for
+  the note beside each mark, and the value at most 12,288 characters and 64
+  levels, in which a prefix sign and the levels of the conditions in a piecewise
+  value count too.
+  The condition and the assumptions take their nodes first. When the value is
+  beyond that without anything opened, all limits of the table are halved, up to
+  three times, but not below 4 terms or factors, 8 digits and 2 levels; when that
+  does not help, the result is shown as text. A step that would go beyond the
+  bounds is not taken, and the omission says so. Other places can still be
+  opened.
+- The linear text of a result, its accessibility value and what is copied are
+  those of the whole result.
+
 ### Character grid
 
 `CharacterGrid::draw` draws a presentation tree in rows of characters, each of

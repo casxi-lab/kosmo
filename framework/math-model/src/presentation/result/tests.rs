@@ -279,3 +279,86 @@ fn a_control_character_in_any_part_is_an_error() {
     let long = item(Content::Value(sum(MAX_DISPLAY_BYTES) + "\n"));
     assert_eq!(last(&long).cut_from(), Some(65_537));
 }
+
+#[test]
+fn only_the_value_is_shortened() {
+    let sum = vec!["x"; 30].join(" + ");
+    let conditions = format!("and({sum} > 0, {})", vec!["x > 0"; 29].join(", "));
+    let assumptions = vec!["x: real"; 50].join(", ");
+    let long = answer(&sum, Some(&conditions), Some(&assumptions));
+    let parts = long.parts().unwrap();
+    let shown = shorten_value(&parts, &Opened::new()).unwrap();
+    assert_eq!(shown.omissions()[0].count(), 20);
+    // The conditions and the assumptions have no shorter form.
+    for part in &parts[1..] {
+        let whole = part.tree().shortened(&Opened::new(), Bounds::SHOWN);
+        assert_eq!(whole.unwrap().tree(), part.tree());
+    }
+    let rows = |part: &ResultPart| part.tree().root().children().count();
+    assert_eq!([rows(&parts[1]), rows(&parts[2])], [30, 50]);
+
+    // A single condition could be shortened like a value, but the value is.
+    let single = answer(&sum, Some(&format!("{sum} > 0")), None);
+    let parts = single.parts().unwrap();
+    let shown = shorten_value(&parts, &Opened::new()).unwrap();
+    let value = parts[0].tree().shortened(&Opened::new(), Bounds::SHOWN);
+    assert_eq!(Some(shown), value);
+    assert_ne!(value.unwrap().tree(), parts[0].tree());
+}
+
+#[test]
+fn a_state_and_an_error_have_nothing_to_shorten() {
+    let long = format!("IterationLimit({})", vec!["x"; 1_000].join(" + "));
+    let error = Content::Error {
+        kind: ErrorKind::OutsideDomain,
+        place: Place::Line,
+    };
+    for content in [Content::State(long.clone()), error] {
+        let shown = item(content);
+        let before = shown.lines(Freshness::Current);
+        assert_eq!(shorten_value(&shown.parts().unwrap(), &Opened::new()), None);
+        assert_eq!(shown.lines(Freshness::Current), before);
+    }
+    // The state is written with the whole of its name.
+    let lines = item(Content::State(long.clone())).lines(Freshness::Current);
+    assert!(lines[0].ends_with(&long), "{lines:?}");
+}
+
+#[test]
+fn the_condition_takes_its_nodes_first() {
+    // A condition of `count` comparisons, four nodes each, in a list.
+    let of = |count: usize| {
+        let condition = format!("and({})", vec!["x > 0"; count].join(", "));
+        let result = answer("a + b", Some(&condition), None);
+        shorten_value(&result.parts().unwrap(), &Opened::new())
+    };
+    assert_eq!(of(1_022).unwrap().tree().linear_text(), "a + b");
+    // The sum has four nodes, and 4 * 1,023 + 1 are 4,093.
+    assert_eq!(of(1_023), None);
+    assert_eq!(of(1_024), None);
+
+    // So do the assumptions, each a node: these and the sum are 4,096.
+    let of = |count: usize| {
+        let assumptions = vec!["x: real"; count].join(", ");
+        let result = answer("a + b", None, Some(&assumptions));
+        shorten_value(&result.parts().unwrap(), &Opened::new())
+    };
+    assert_eq!(of(4_091).unwrap().tree().linear_text(), "a + b");
+    assert_eq!(of(4_092), None);
+
+    // More characters or levels than a value may have are no reason: that is
+    // up to whoever draws the condition.
+    let digits = format!("x > {}", "1".repeat(20_000));
+    let brackets = format!("{}x{} > 0", "(".repeat(70), ")".repeat(70));
+    for condition in [digits, brackets] {
+        let result = answer("a + b", Some(&condition), None);
+        let shown = shorten_value(&result.parts().unwrap(), &Opened::new());
+        assert_eq!(shown.unwrap().tree().linear_text(), "a + b");
+    }
+
+    // A value without structure is shown as text, whatever stands beside it.
+    let text = "?".repeat(20_000);
+    let result = answer(&text, Some("x > 0"), None);
+    let shown = shorten_value(&result.parts().unwrap(), &Opened::new()).unwrap();
+    assert_eq!(shown.tree().root().kind(), &NodeKind::Text(text));
+}
