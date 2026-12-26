@@ -15,7 +15,7 @@ key enter
 submitted 0
 checkpoint execute
 submits ineq x (x-1)*(x-2) > 0
-key backspace 3
+key backspace 4
 type (x-1)*(x-2) > 0
 key enter
 submitted 1

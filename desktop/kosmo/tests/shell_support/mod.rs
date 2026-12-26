@@ -6,6 +6,8 @@
     reason = "shared harness helpers are used selectively by each integration test binary"
 )]
 
+pub mod script;
+
 use std::fmt::Write as _;
 use std::fs::remove_file;
 use std::io::{Read, Write};
@@ -15,7 +17,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use kosmo_calc::{CalcAuxSurfaces, Calculator, Jobs, main_surface, resources, step_aux_surfaces};
+use kosmo_calc::{
+    CalcAuxSurfaces, Calculator, Jobs, Part, main_surface, resources, step_aux_surfaces,
+};
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_client::{
     ClientEvent, ClientSession, DamageRectList, HostClientTransport, ObjectId, RawDamageRect,
@@ -73,6 +77,7 @@ pub const HID_KEY_N: u16 = 0x0011;
 pub const HID_KEY_P: u16 = 0x0013;
 pub const HID_KEY_V: u16 = 0x0019;
 pub const HID_KEY_X: u16 = 0x001B;
+pub const HID_KEY_Y: u16 = 0x001C;
 pub const HID_KEY_Z: u16 = 0x001D;
 pub const HID_KEY_1: u16 = 0x001E;
 pub const HID_KEY_2: u16 = 0x001F;
@@ -880,6 +885,10 @@ pub struct CalcClient {
     pub record_lines: Vec<String>,
     keys_received: u64,
     last_main_a11y: Option<TreeUpdate>,
+    /// The nodes of the accessibility trees, those of the pop-ups too, that lack
+    /// a role or a name, but for the pieces of a text, the containers that only
+    /// place others, and separators.
+    pub unnamed: Vec<String>,
     applied_reports: usize,
     sync_mode: Arc<AtomicBool>,
 }
@@ -953,6 +962,7 @@ impl CalcClient {
             record_lines: Vec::new(),
             keys_received: 0,
             last_main_a11y: None,
+            unnamed: Vec::new(),
             applied_reports: 0,
             sync_mode,
         }
@@ -1047,6 +1057,7 @@ impl CalcClient {
             record_lines: Vec::new(),
             keys_received: 0,
             last_main_a11y: None,
+            unnamed: Vec::new(),
             applied_reports: 0,
             sync_mode,
         }
@@ -1073,10 +1084,8 @@ impl CalcClient {
             .filter(|line| line.starts_with("key "))
             .count() as u64;
         self.keys_received = self.keys_received.saturating_add(delivered_keys);
-        for (surf, upd) in &end.output.accessibility {
-            if *surf == self.surface {
-                self.last_main_a11y = Some(upd.clone());
-            }
+        for (surface, update) in &end.output.accessibility {
+            self.take_tree(*surface, update);
         }
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
@@ -1252,6 +1261,10 @@ impl CalcClient {
             .shell
             .run_round(&mut self.backend, deadline)
             .expect("shell.run_round");
+        // The controls of a pop-up are there until the driver closes it.
+        for (surface, update) in &end.output.accessibility {
+            self.take_tree(*surface, update);
+        }
 
         // Delegate all Popup/Dialog auxiliary surface lifecycle handling to
         // the production `kosmo_calc::step_aux_surfaces` driver.
@@ -1273,11 +1286,6 @@ impl CalcClient {
             .filter(|line| line.starts_with("key "))
             .count() as u64;
         self.keys_received = self.keys_received.saturating_add(delivered_keys);
-        for (surf, upd) in &end.output.accessibility {
-            if *surf == self.surface {
-                self.last_main_a11y = Some(upd.clone());
-            }
-        }
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
         let msgs_after = self.messages_sent();
@@ -1286,6 +1294,34 @@ impl CalcClient {
             || !end.output.frames.is_empty()
             || msgs_after != msgs_before
             || self.has_pending_work()
+    }
+
+    /// Checks the nodes of `update` of the accessibility tree of `surface`, and
+    /// keeps it when that is the main surface. A tree has the nodes of the
+    /// updates before it and of its own.
+    fn take_tree(&mut self, surface: SurfaceId, update: &TreeUpdate) {
+        let runtime = self.shell.runtime();
+        let tree = runtime
+            .surface_tree(surface)
+            .unwrap_or_else(|| runtime.tree());
+        let controls = tree.preorder();
+        for (id, node) in &update.nodes {
+            let control = controls.iter().find(|control| control.to_bits() == id.0);
+            // Of the controls only these have no name: a container that places
+            // others, and the line between the groups of a menu.
+            let only_places = control.is_some_and(|&control| {
+                let part = tree.control(control);
+                matches!(part, Some(Part::Flex(_) | Part::Separator(_)))
+            });
+            let is_named = node.label().is_some_and(|name| !name.is_empty());
+            let needs_name = !only_places && node.role() != Role::TextRun;
+            if node.role() == Role::Unknown || needs_name && !is_named {
+                self.unnamed.push(format!("{id:?} {:?}", node.role()));
+            }
+        }
+        if surface == self.surface {
+            self.last_main_a11y = Some(update.clone());
+        }
     }
 
     pub fn operation_record(&self) -> String {

@@ -10,7 +10,7 @@ use kosmo_math_model::display::{Content, DisplayItem, TextPlace, Unreadable};
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Place, Snapshot, Start};
 
-use crate::output::read_line_from;
+use crate::output::{characters_of, read_line_from};
 use crate::span::{SpanOutside, map_span_from};
 use crate::{NotConverted, convert_from};
 
@@ -291,7 +291,10 @@ impl RequestLines {
     ) -> DisplayItem {
         let mut item = read_line_from(line, versions, &self.input, input_start(operation));
         if let Content::ErrorAt {
-            location, place, ..
+            location,
+            place,
+            characters,
+            ..
         } = &mut item.content
             && let TextPlace::Operand(span) = place
         {
@@ -300,7 +303,10 @@ impl RequestLines {
                 None => item.content = Content::Unreadable(Unreadable::Malformed),
                 Some((start, line)) if location.frames.iter().all(|frame| frame.operand == 0) => {
                     match map_span_from(line, start, span.take()) {
-                        Ok(found) => *place = TextPlace::OperandLine(found),
+                        Ok(found) => {
+                            *characters = characters_of(line, start, found);
+                            *place = TextPlace::OperandLine(found);
+                        }
                         Err(SpanOutside { span, len }) => {
                             item.content =
                                 Content::Unreadable(Unreadable::SpanOutside { span, len });

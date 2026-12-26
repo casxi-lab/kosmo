@@ -236,6 +236,8 @@ pub(crate) fn is_blank(items: &[Item]) -> bool {
 /// # Ok::<(), kosmo_math_model::Rejected>(())
 /// ```
 pub fn parse(items: &Items<'_>, start: Start) -> OperationTree {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-model::parse");
     // A block stands before those of the slots in it.
     let mut blocks = vec![(*items, start)];
     let mut read = 0;

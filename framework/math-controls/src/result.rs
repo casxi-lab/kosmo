@@ -222,6 +222,7 @@ impl ResultView {
     ///     content: Content::Error {
     ///         kind: ErrorKind::OutsideDomain,
     ///         place: Place::Line,
+    ///         characters: None,
     ///     },
     /// };
     /// let view = ResultView::new("Result", Shown::Current(&item))

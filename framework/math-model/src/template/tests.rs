@@ -26,6 +26,7 @@ fn the_columns_of_a_row_agree() {
         let mut order = kind.reading_order().to_vec();
         order.sort_unstable();
         assert_eq!(order, (0..slots).collect::<Vec<_>>(), "{kind:?}");
+        assert_eq!(kind.roles().len(), slots, "{kind:?}");
         assert_eq!(kind.row().gives_back.len(), slots, "{kind:?}");
         assert!(!kind.gives_back(slots), "{kind:?} has no such slot");
         let sign = match kind.linear_form() {

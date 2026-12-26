@@ -22,12 +22,21 @@ use crate::math_view::{Drawing, Overhang, typeset_line};
 /// editing control sets in two dimensions. It shows a longer one as a line of
 /// text.
 ///
-/// This bound and [`MAX_INPUT_ITEMS`] leave room in a display list for the
-/// rest of a window: a display list that is too long is refused, and the
-/// window would not be drawn at all. It bounds the commands too: with its
-/// cursor and its selection, a formula draws at most a few more than it has
-/// nodes.
+/// This bound, [`MAX_INPUT_COMMANDS`] and [`MAX_INPUT_ITEMS`] leave room in a
+/// display list for the rest of a window: a display list that is too long is
+/// refused, and the window would not be drawn at all.
 pub const MAX_INPUT_NODES: usize = 8_192;
+
+/// The most commands of a display list that the formula editing control draws,
+/// its cursor and its selection included; a formula that would draw more is
+/// shown as a line of text, which never does. A formula on the input line has a
+/// command for some of its nodes and one for each font, size and ink, so
+/// [`MAX_INPUT_NODES`] keeps it below this bound.
+pub const MAX_INPUT_COMMANDS: usize = MAX_INPUT_NODES + 64;
+
+/// The most commands besides the formula or the line of text: the selection,
+/// the cursor, and the two of the group that moves everything.
+const MARKS: usize = 4;
 
 /// The most items of a display list, glyphs and elements of paths, that the
 /// formula editing control draws for a formula; one that would draw more is
@@ -146,6 +155,9 @@ impl Content {
         let top = line.baseline.checked_sub(boxes.baseline())?;
         let mut drawing = Drawing::default();
         drawing.add(&boxes, Point::new(left, top), MAX_INPUT_ITEMS, cx)?;
+        if drawing.commands() + MARKS > MAX_INPUT_COMMANDS {
+            return None;
+        }
         let width = boxes.size().width().checked_add(left)?;
         let width = width.checked_add(overhang.right.max(after))?;
         Some(Laid {
@@ -321,10 +333,12 @@ impl Laid {
         let Shown::Formula { boxes, .. } = &self.shown else {
             return Vertical::Nowhere;
         };
-        let Some(caret) = boxes.caret(marks.cursor) else {
+        let Some(caret) = caret_in(boxes, marks.cursor) else {
             return Vertical::Unknown;
         };
         let x = goal.unwrap_or(caret.origin().x);
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-layout::vertical");
         match boxes.vertical(marks.cursor, x, up) {
             Some(place) => Vertical::To(place, x),
             None => Vertical::Nowhere,
@@ -334,7 +348,7 @@ impl Laid {
     /// The cursor, `width` wide and one em of its line high.
     fn caret(&self, marks: &Marks, width: Fx) -> Option<Rect> {
         let line = match &self.shown {
-            Shown::Formula { boxes, .. } => boxes.caret(marks.cursor)?,
+            Shown::Formula { boxes, .. } => caret_in(boxes, marks.cursor)?,
             Shown::Line { line, .. } => room_of(line, marks.cell..marks.cell)?,
         };
         let line = self.on_pixels(line)?;
@@ -352,7 +366,11 @@ impl Laid {
             return Vec::new();
         };
         let rects = match &self.shown {
-            Shown::Formula { boxes, .. } => boxes.selection(selection),
+            Shown::Formula { boxes, .. } => {
+                #[cfg(feature = "call-probes")]
+                kosmo_testkit::probe!("kosmo-math-layout::selection");
+                boxes.selection(selection)
+            }
             Shown::Line { line, .. } => room_of(line, marks.cells.clone()).into_iter().collect(),
         };
         rects
@@ -449,6 +467,13 @@ impl Laid {
             }
         }
     }
+}
+
+/// The cursor at `place` of the formula that `boxes` hold.
+fn caret_in(boxes: &MathBoxes, place: Position) -> Option<Rect> {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-layout::caret");
+    boxes.caret(place)
 }
 
 /// The left edge of the cell `index` of `line`, or the end of the line when it

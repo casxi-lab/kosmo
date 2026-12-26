@@ -166,6 +166,49 @@ impl LinearText {
         Some(Place::Fragment(self.around_both(first.items, last.items)))
     }
 
+    /// The characters of the text that `place` is about, from the first up to
+    /// the one after the last, counted from 0. A position gives an empty range
+    /// where it stands. `None` for the whole line, and for a place that the
+    /// formula does not have. The brackets that the text adds around a template
+    /// or a base count when they are around nothing but the items; those around
+    /// more than the items and those around what a slot holds do not.
+    ///
+    /// Items are counted within one block, where a template is one. A reader who
+    /// sees the line as characters counts these.
+    pub fn characters(&self, place: Place) -> Option<Range<usize>> {
+        let count = |byte| Some(self.text.get(..byte)?.chars().count());
+        match place {
+            Place::Line => None,
+            Place::Position(position) => {
+                let at = count(self.offset(position)?)?;
+                Some(at..at)
+            }
+            Place::Fragment(fragment) => {
+                let block = fragment.block();
+                let byte = |index| self.offset(Position { block, index });
+                let (mut start, mut end) = (byte(fragment.start())?, byte(fragment.end())?);
+                let is_around_more = |part: &&TextPart| {
+                    let items = part.items;
+                    let is_within =
+                        fragment.start() <= items.start() && items.end() <= fragment.end();
+                    part.kind == PartKind::Bracket && items.block() == block && !is_within
+                };
+                // Those that open at the start and those that close at the end.
+                for part in self.parts.iter().filter(is_around_more) {
+                    if part.bytes.start == start && part.bytes.end <= end {
+                        start = part.bytes.end;
+                    }
+                }
+                for part in self.parts.iter().rev().filter(is_around_more) {
+                    if part.bytes.end == end && start <= part.bytes.start {
+                        end = part.bytes.start;
+                    }
+                }
+                Some(count(start)?..count(end)?)
+            }
+        }
+    }
+
     /// The items of the innermost block around two fragments that cover both.
     fn around_both(&self, one: Fragment, other: Fragment) -> Fragment {
         let mut outer = Some(one);

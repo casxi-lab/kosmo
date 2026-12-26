@@ -6,12 +6,12 @@ result -
 history 0
 display 1 6
 push-clip 0,0 30720x12800 offset 0,0
-push-clip 512,512 3686x1229 offset 512,512
-glyphs #1a1a1aff font 1 size 1024 899@0,957 1104@614,957 900@1229,957 1104@1843,957 901@2458,957
-fill-rect #1f5fbfff 3008,0 128x1216
+push-clip 512,512 3840x1280 offset 512,538
+glyphs #1a1a1aff font 2 size 1024 18@64,870 12@865,870 19@1605,870 12@2406,870 20@3146,870
+fill-rect #1f5fbfff 3648,102 128x1024
 pop-clip
 pop-clip
-pixels 1 480x200 stride=1920 xrgb8888 sha256=935cd3189c1cddc61922a6c149e20c364798e3d063be94cff74947c4d0c1f203
+pixels 1 480x200 stride=1920 xrgb8888 sha256=d5faefbe7b780c6f25173cedf00f5cfdcb1dfcfd502fb65dcf25b4969c664c6d
 checkpoint 2 at 801000000
 view 4
 operation eval
@@ -20,12 +20,12 @@ result -
 history 0
 display 1 6
 push-clip 0,0 30720x12800 offset 0,0
-push-clip 512,512 2458x1229 offset 512,512
-glyphs #1a1a1aff font 1 size 1024 899@0,957 1104@614,957 900@1229,957
-fill-rect #1f5fbfff 1792,0 128x1216
+push-clip 512,512 2304x1280 offset 512,538
+glyphs #1a1a1aff font 2 size 1024 18@64,870 12@865,870 19@1605,870
+fill-rect #1f5fbfff 2112,102 128x1024
 pop-clip
 pop-clip
-pixels 1 480x200 stride=1920 xrgb8888 sha256=f6984f46a3a022045c6771bf78c143613384333b4063c5a569f44f55b020d08e
+pixels 1 480x200 stride=1920 xrgb8888 sha256=21cdd43caaeee407256de0b7aead29400376e58c79e40f3d83c84e435e568957
 checkpoint 3 at 851000000
 view 4
 operation eval
@@ -34,12 +34,12 @@ result -
 history 0
 display 1 6
 push-clip 0,0 30720x12800 offset 0,0
-push-clip 512,512 1229x1229 offset 512,512
-stroke-path #595959ff width 64 join miter cap butt M 96,416 L 544,416 L 544,928 L 96,928 Z
-fill-rect #1f5fbfff 0,0 128x1216
+push-clip 512,512 768x1280 offset 512,538
+stroke-path #595959ff width 64 join miter cap butt M 153,326 L 601,326 L 601,838 L 153,838 Z
+fill-rect #1f5fbfff 0,102 128x1024
 pop-clip
 pop-clip
-pixels 1 480x200 stride=1920 xrgb8888 sha256=aae254f9d4a1dd7d321cb4f69dba39d5595f026447242be3435f8f0b3dda7a48
+pixels 1 480x200 stride=1920 xrgb8888 sha256=76b5f03444ffdff5829386e0a2334fe8b41e1fe6ef71aab6260892487f9f19dc
 checkpoint 4 at 901000000
 view 4
 operation eval
@@ -48,12 +48,12 @@ result -
 history 0
 display 1 6
 push-clip 0,0 30720x12800 offset 0,0
-push-clip 512,512 2458x1229 offset 512,512
-glyphs #1a1a1aff font 1 size 1024 899@0,957 1104@614,957 900@1229,957
-fill-rect #1f5fbfff 1792,0 128x1216
+push-clip 512,512 2304x1280 offset 512,538
+glyphs #1a1a1aff font 2 size 1024 18@64,870 12@865,870 19@1605,870
+fill-rect #1f5fbfff 2112,102 128x1024
 pop-clip
 pop-clip
-pixels 1 480x200 stride=1920 xrgb8888 sha256=f6984f46a3a022045c6771bf78c143613384333b4063c5a569f44f55b020d08e
+pixels 1 480x200 stride=1920 xrgb8888 sha256=21cdd43caaeee407256de0b7aead29400376e58c79e40f3d83c84e435e568957
 checkpoint 5 at 952000000
 view 4
 operation eval
@@ -62,12 +62,12 @@ result -
 history 0
 display 1 6
 push-clip 0,0 30720x12800 offset 0,0
-push-clip 512,512 3686x1229 offset 512,512
-glyphs #1a1a1aff font 1 size 1024 899@0,957 1104@614,957 900@1229,957 1104@1843,957 901@2458,957
-fill-rect #1f5fbfff 3008,0 128x1216
+push-clip 512,512 3840x1280 offset 512,538
+glyphs #1a1a1aff font 2 size 1024 18@64,870 12@865,870 19@1605,870 12@2406,870 20@3146,870
+fill-rect #1f5fbfff 3648,102 128x1024
 pop-clip
 pop-clip
-pixels 1 480x200 stride=1920 xrgb8888 sha256=935cd3189c1cddc61922a6c149e20c364798e3d063be94cff74947c4d0c1f203
+pixels 1 480x200 stride=1920 xrgb8888 sha256=d5faefbe7b780c6f25173cedf00f5cfdcb1dfcfd502fb65dcf25b4969c664c6d
 checkpoint 6 at 1051000000
 view 5
 operation eval
@@ -77,9 +77,9 @@ history 1
 entry 1 job 1: eval 1+2+3 => value (source 9, settings 0): 6
 display 1 21
 push-clip 0,0 30720x12800 offset 0,0
-push-clip 512,512 3686x1229 offset 512,512
-glyphs #1a1a1aff font 1 size 1024 899@0,957 1104@614,957 900@1229,957 1104@1843,957 901@2458,957
-fill-rect #1f5fbfff 3008,0 128x1216
+push-clip 512,512 3840x1280 offset 512,538
+glyphs #1a1a1aff font 2 size 1024 18@64,870 12@865,870 19@1605,870 12@2406,870 20@3146,870
+fill-rect #1f5fbfff 3648,102 128x1024
 pop-clip
 push-clip 512,1997 13440x1341 offset 512,1997
 push-clip 0,0 13440x1341 offset 0,0
@@ -97,4 +97,4 @@ pop-clip
 pop-clip
 pop-clip
 pop-clip
-pixels 1 480x200 stride=1920 xrgb8888 sha256=891cfc566c9c27778e0d06d7cc8ef41d5efe07e69ef77c01a3d0c26682bd51e2
+pixels 1 480x200 stride=1920 xrgb8888 sha256=d4c844b30500a4b7e1bb335c1aa909c8d705dc4ecd258c4641ba48f24a7d3ff8

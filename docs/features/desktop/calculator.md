@@ -4,14 +4,16 @@ The library `kosmo-calc` in the `desktop/` workspace is the one-line
 calculator of kosmo, the first application of its framework. It shows one
 window with a line of formula input, a result view and a scrollable history
 grid.
-You type a line, undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
-`Ctrl+Shift+Z`), choose the [operation](#operations), submit it as a job and
-cancel what still runs; the result view takes only a result that is
-current for the line when it arrives, and shows it [in two
-dimensions](#results), and the history list shows the newest
-submissions with their outcomes. The calculator holds the line, its versions
-and the history in a [Scratchpad](../framework/scratchpad.md) and runs its
-jobs on the [job layer](../framework/job-layer.md).
+You type a formula on the line [in two
+dimensions](#typing-fractions-and-exponents): `/` makes a fraction and `^` an
+exponent. You undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
+`Ctrl+Shift+Z`), choose the [operation](#operations), submit the line as a job
+and cancel what still runs. The result view takes only a result that is
+current for the line when it arrives, and shows it [in two dimensions
+too](#results), and the history list shows the newest submissions with their
+outcomes as text. The calculator holds the line, its versions and the history in
+a [Scratchpad](../framework/scratchpad.md) and runs its jobs on the [job
+layer](../framework/job-layer.md).
 
 The calculator is built like any application: it reaches the framework only
 through the SDK facade `kosmo-sdk`, which [the SDK
@@ -140,7 +142,9 @@ clean exit on server termination and unreachable sockets. Two more files of
 `menus_dialogs_call_relations.rs`, test the menus of the calculator, their
 submenus and its modal dialog for clearing the input over
 `kosmo-server-headless`, with the call probes of the framework, the controls
-and the shell; they need both features of `kosmo`, so they run only in the
+and the shell; `structured_results.rs` runs whole calculations from scripts, and
+`two_dimensional_input_call_relations.rs` one of them with the call probes of
+the formulas. These four need both features of `kosmo`, so they run only in the
 probe pass below.
 `cargo xtask check` runs all of them: the tests of `desktop/` without
 features, and then its probe pass,
@@ -153,19 +157,21 @@ which [call probes](../../../CONTRIBUTING.md#call-probes) describes.
 
 ## The window and its controls
 
-The view is a vertical flex column (`Flex::column().weights([0, 0, 1])`) at
-the root of the calculator's region: the input line, the result in a vertical
-scroll viewport that is as high as the result while there is room for it, with
-another one in it that scrolls to the side, and a weighted vertical scroll
-viewport over the history grid. [Scrolling](#scrolling) says how
-the vertical viewports share the height. Each control
-has an accessibility node with a role and a name, the names given by constants
-of `kosmo-calc`:
+The view is a vertical flex column at the root of the calculator's region: the
+input line, which is as high as its formula, the result in a vertical scroll
+viewport that is as high as the result, both while there is room for them, with
+another viewport in it that scrolls to the side, and a weighted vertical scroll
+viewport over the history grid. [Scrolling](#scrolling) says how the input line
+and the two vertical viewports share the height. Each control has an
+accessibility node with a role and a name. The names are constants of
+`kosmo-calc`, but for a list item and the reason of a refused edit, which are
+named by their text:
 
 | Control | Role | Name | Value |
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
-| The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
+| The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#the-formula-editing-control) |
+| The reason of an [edit that was refused](#refused-edits), until the next key | `Role::Label` | Its text | None |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
@@ -195,22 +201,30 @@ directory.
 ## Keys
 
 The calculator's binding table adds `Ctrl+D` and the ten keys for the result, all
-with `Alt`, to the [minimal key map](../framework/runtime.md#commands-and-key-bindings):
+with `Alt`, to the [key map of the host or of the
+device](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands),
+and the formula editing control binds `Up` and `Down` while it has the focus.
+Where the two key maps differ, the key of `Host` comes first:
 
 | Key | Command | What it does |
 | --- | --- | --- |
-| A character | `INSERT_TEXT` | Inserts the character at the cursor, as the formula editing control turns it into an edit |
-| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor and closes the active undo group |
-| Delete | `DELETE_BACKWARD` | Deletes before the cursor |
+| A character | `INSERT_TEXT` | Types the character at the cursor. `/` makes [a fraction and `^` an exponent](#typing-fractions-and-exponents) |
+| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor through the line and through each numerator, denominator and exponent in it |
+| `Up`, `Down` | `MOVE_UP`, `MOVE_DOWN` | Moves the cursor to what is above or below it in the formula, such as from the numerator to the denominator, and scrolls the history by a line step where there is nothing. In an open menu they move to another row, by `MENU_NAV_BINDINGS` |
+| `Shift+Left`, `Shift+Right` | `EXTEND_LEFT`, `EXTEND_RIGHT` | Extends the selection, which [takes in a whole fraction or exponent](../math/two-dimensional-editing.md#moving-and-selecting) when it leaves a part of one |
+| `Ctrl+A` (`Alt+A` on `Device`) | `SELECT_ALL` | Selects the whole line |
+| `Ctrl+Left`, `Ctrl+Right`, and on `Host` also `Command+Left`, `Command+Right` | `MOVE_TO_START`, `MOVE_TO_END` | Moves the cursor to the start or the end of the line, also out of a fraction or an exponent |
+| `Ctrl+,`, `Ctrl+.` (`Alt+,`, `Alt+.` on `Device`) | `PREVIOUS_HOLE`, `NEXT_HOLE` | Moves the cursor to the nearest hole before or after it that the line has [for the operation](#operations) |
+| Delete | `DELETE_BACKWARD` | Deletes the selection or what is before the cursor. Behind a fraction or an exponent it moves the cursor into it, and at the start of a numerator, a denominator or an exponent it [takes the template apart](../math/two-dimensional-editing.md#deleting) |
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
 | `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, focused history row, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
-| `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as the operation reads the text](#operations), or into the `CommandPalette` query `TextInput` |
+| `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula with fractions and exponents](#operations), or into the `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Moves focus between the input line and Scratchpad history rows once history entries exist so a focused history row can be copied via `COPY` |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
-| `Up`, `Down`, `PageUp`, `PageDown` | `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history viewport (and navigates menu rows via `MENU_NAV_BINDINGS` while a menu is open) |
+| `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
 | `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
 | `Alt+Shift+Left`, `Alt+Shift+Right` | `calc.ScrollResultLeft`, `calc.ScrollResultRight`; `SCROLL_RESULT_LEFT`, `SCROLL_RESULT_RIGHT` | Scrolls a result that is wider than the window to the side, by a line step |
@@ -227,10 +241,12 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
 
 - An edit goes to the Scratchpad's `*_at(..., time)` method with the round's
   injected clock reading (`Out::time()`), and an edit that the line rejects
-  changes nothing. Consecutive mergeable edits merge within 500 ms; losing
-  window focus (`FocusOut`) or moving the cursor closes the active undo group,
-  but the key of a [disabled command](#disabled-commands) that moves nothing
-  does not. Inserting,
+  changes nothing and [says why](#refused-edits). Consecutive mergeable edits
+  merge within 500 ms; losing window focus (`FocusOut`) or moving the cursor
+  closes the active undo group, but the key of a [disabled
+  command](#disabled-commands) that moves nothing does not. A `/`, a `^` and a
+  bracket that leaves a denominator or an exponent are undo steps [of their
+  own](../math/two-dimensional-editing.md#undo). Inserting,
   deleting, undoing and redoing each increase the source version of the line by
   1 whenever content changes; moving the cursor does not.
 - Execute prepares the line with the operation, kosmo's [default
@@ -243,7 +259,8 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   identity. A line that
   is empty, incomplete or invalid is not submitted; the input line shows its
   holes. [What is missing](#operations) depends on the operation. In an
-  incomplete line Execute moves the cursor to the first hole;
+  incomplete line Execute moves the cursor to the first hole, also into an empty
+  denominator or exponent;
   an invalid line stays as it is, because no hole is what is wrong with it.
   Each accepted submission adds an entry to the history and commits
   (clears) the input line's local undo/redo stack while leaving history
@@ -258,6 +275,52 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   Scratchpad](../framework/scratchpad.md#cancelling-and-free-places).
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
+
+### Typing fractions and exponents
+
+`/` puts the operand before the cursor into the numerator of a fraction, and `^`
+adds an exponent to it. The cursor goes to the part that is still empty, and
+everything that you type goes there until a key moves the cursor out. So press
+`Right` once to go on behind a denominator or an exponent:
+
+| Keys | Line | As text |
+| --- | --- | --- |
+| `1/2+1/3` | $\frac{1}{2+\frac{1}{3}}$ | `1/(2+1/3)` |
+| `1/2`, `Right`, `+1/3` | $\frac{1}{2}+\frac{1}{3}$ | `1/2+1/3` |
+| `x^2`, `Right`, `+1` | $x^2+1$ | `x^2+1` |
+| `(x+1)/2` | $\frac{x+1}{2}$ | `(x+1)/2` |
+| `(1/2)^2` | $(\frac{1}{2})^2$ | `(1/2)^2` |
+
+- In the last line no `Right` is needed: `)` leaves the denominator, because it
+  closes the bracket in front of the fraction. [Typing in two
+  dimensions](../math/two-dimensional-editing.md#typing) has the rules, and which
+  operand `/` takes in.
+- `Up` and `Down` leave a part as well: `Down` goes from an exponent to the line
+  that it stands on. Pressed one after the other they do not always lead back to
+  where the cursor was. Behind a fraction, `Up` goes into the numerator, and
+  `Down` from there into the denominator.
+- The line is not simplified and not put in another order. A root such as
+  `sqrt(2)` is typed and drawn as characters on the input line, and drawn as a
+  root in the result.
+
+### Refused edits
+
+An edit that the line cannot take changes nothing, and a line of text below the
+input says why, in `ColorToken::Error` and in the language of the interface. It
+is a label, so a screen reader finds it too. The next key that does something in
+the calculator removes it, and so does leaving the window. This holds for typing
+and deleting, and for `Cut`, `Paste`, `Undo` and `Redo`:
+
+| What is refused | Text in English |
+| --- | --- |
+| A character outside the [character set](../math/one-line-editing.md#the-line) | `This character cannot be typed here` |
+| An edit after which the line would have more than 4,096 items | `The line would be too long` |
+| A text of more than 4,096 bytes, which is more than the clipboard holds | `The text is too long to insert` |
+| An edit after which fractions, exponents, brackets and minus signs would nest more than 64 deep | `Fractions, exponents and brackets are nested too deep` |
+| Taking apart a fraction or an exponent in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
+
+A paste of a text that is no complete formula inserts nothing either, but shows
+no text.
 
 ## Operations
 
@@ -298,14 +361,19 @@ operations read it as an expression:
   is complete here and is no line for the others. Choosing an operation changes
   what the line misses, and not the line.
 - An entry of the history, and what is copied from it or from the line, is
-  written as its operation reads it, so that the text gives the same line
-  again. A text is pasted as the chosen operation reads it, or else as an
-  expression; one that is neither, such as a comparison while the operation is
-  `Evaluate`, is refused.
-- Such a copy is offered as mathematics too when it is complete as its operation
-  reads it, or as an expression. An expression then stays one operand where it
-  is pasted: with `Solve Inequality in x`, as with the other operations, a
-  copied `x+1` pasted behind `2*` gives `2*(x+1)`. A comparison goes in as it
+  written as its operation reads it, so that the text gives the same formula
+  again. Such a copy is offered as mathematics too when it is complete as its
+  operation reads it, or as an expression.
+- A text is pasted as the chosen operation reads it, or else as an expression,
+  and [read into fractions and
+  exponents](../math/two-dimensional-editing.md#reading-a-line-into-templates):
+  `1/2` is one fraction once it is pasted. Mathematics and plain text are pasted
+  in the same way. A text that is complete as neither, such as `1+`, or a
+  comparison while the operation is `Evaluate`, is not pasted
+  (`PasteError::ReadBackFailed`). One that is complete but does not fit into the
+  line is a [refused edit](#refused-edits) (`PasteError::Rejected`).
+- An expression stays one operand where it is pasted: with every operation,
+  `x+1` pasted behind `2*` gives `2*(x+1)`. A comparison goes in as it
   is, so `x+1 > 0` gives `2*x+1 > 0` there.
 
 ## Results
@@ -420,14 +488,22 @@ escapes its result:
   or a character that changes the direction of text never reaches the list
   item.
 
-The two bounds and those of the result view keep the largest frame within one
-display list, which holds at most 65,536 items and 16,384 commands. Eight
-entries at their bound, made of the characters whose escapes give the most
-glyphs for a byte, and a full input line with its holes draw about 48,300 items.
-A result in two dimensions adds at most [16,384 items and 4,096
-commands](../framework/controls.md#the-result-view), which makes about 64,700,
-and one that is text, with at most 4,096 bytes, about 14,400 items. Without the
-bounds, the drawing pass would refuse the frame of enough long entries.
+The two bounds and those of the two formulas keep the largest frame within one
+display list, which holds at most 65,536 items and 16,384 commands. Without
+them, the drawing pass would refuse a frame that is too long as a whole:
+
+| Part of the window | Items at most | Commands at most |
+| --- | --- | --- |
+| The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 | 8,256 |
+| The result, [in two dimensions](../framework/controls.md#the-result-view), whole or with parts left out, which is more than one that is text can have | 16,384 | 4,096 |
+| Eight entries of the history, made of the characters whose escapes give the most glyphs for a byte | 25,888 | 40 |
+| All else: the reason of a refused edit, the progress bar, what marks the selected place of the result, and the groups around the parts | 128 | 128 |
+| Together | 62,880 | 12,520 |
+
+The build of `kosmo-calc` fails when a sum is more than a display list holds.
+An input line that would have more items than its bound, more than 8,192 nodes or
+too many levels is drawn as one line of text around the cursor. It can still be
+edited and submitted.
 
 ## Scrolling
 
@@ -436,21 +512,29 @@ history each have a vertical `ScrollView`, and scrolling one does not move the
 other. In that of the result is one along `Axis::X`, which is
 [wrapping](../framework/controls.md#scroll-views):
 
+- The input line is as high as its formula while that leaves at least three
+  lines of text to what is below it. A higher one gets the height that remains
+  but these three lines, or half of the height where that is more. It has no
+  scroll view and no keys that scroll it: the formula is moved by whole pixels so
+  that the cursor is in view. A formula that is wider than the window is moved to
+  the left and to the right in the same way and never broken into lines.
 - The result is as high as its content while that leaves at least one line of
   text to the history. A higher one gets the height that remains but that line,
-  or half of the height when less than two lines remain, and scrolls in it. This
-  is the [limit of a flex
-  container](../framework/layout.md#grids-flex-fixed-height-containers-bands-and-frames).
+  or half of the height when less than two lines remain, and scrolls in it. The
+  input line and the result each have a [limit of the flex
+  container](../framework/layout.md#grids-flex-fixed-height-containers-bands-and-frames),
+  that of the input line first, so what it leaves is shared by the others.
 - The history gets the rest: its `ScrollView` has the weight `1` and holds the
   single-column weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`).
-- The keys `Up`, `Down`, `PageUp` and `PageDown` scroll the history, and
-  [the same with `Alt`](#keys) the result, the first two with `Shift` as well.
-  `Alt+Shift+Left` and `Alt+Shift+Right` scroll the result to the side. The
-  command palette has the [ten commands](#keys) of the result too; the context
-  menu does not.
-- The result of a new submission starts at its top, at the left. An edit, which makes the
-  result stale, a change of the contrast and one of the text size leave it where
-  it is, as far as its new height allows.
+- The keys `PageUp` and `PageDown` scroll the history, and so do `Up` and `Down`
+  when the formula has nothing above or below the cursor, as in a line without
+  fractions and exponents. [All four with `Alt`](#keys) scroll the result, the
+  first two with `Shift` as well, and `Alt+Shift+Left` and `Alt+Shift+Right`
+  scroll it to the side. The command palette has the [ten commands](#keys) of the
+  result too; the context menu does not.
+- The result of a new submission starts at its top, at the left. An edit, which
+  makes the result stale, a change of the contrast and one of the text size leave
+  it where it is, as far as its new height allows.
 
 `Part::scrolled` delegates `Control::scrolled`, so the clamped offsets write back
 into the presentation state, and steps beyond an end do not add up.
@@ -537,9 +621,11 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
-  for it. The `Clear Input` dialog and the accessible names of the window's
-  controls and of the palette's query, list and scroll view are in English in
-  every locale.
+  for it. So do the reason of a [refused edit](#refused-edits) and the
+  description of where the cursor is in the formula. The `Clear Input` dialog and
+  the [constant names](#the-window-and-its-controls) of the window's controls
+  and of the palette's query, list and scroll view are in English in every
+  locale.
 
 ### The selected row
 
@@ -564,8 +650,13 @@ from its own state alone, without the platform, the backend or a time:
 
 - `operation <name>`, what Execute submits, such as `operation eval` or
   `operation diff x`, as the [table of operations](#operations) writes it;
-- `input <value> cursor <index>`: the value of the input line, with `□`,
-  U+25A1, for each hole, and the index of the cursor;
+- `input <value> cursor <path>`: the value of the input line, with `□`,
+  U+25A1, for each hole, and where the cursor is. On the line itself that is its
+  index, such as `cursor 3`. In a fraction or an exponent it is the way there
+  from the outside, the index of each template and the name of its part, and then
+  the index in that part: `cursor 1.exponent.0` is the start of the exponent that
+  is item 1 of the line, and the parts of a fraction are `numerator` and
+  `denominator`;
 - `result -` for an empty result view, or `result <text>` for each line of
   its text, which is the same when it is drawn in two dimensions;
 - `history <count>` with the number of entries that the list shows, and
@@ -583,7 +674,8 @@ Two event scripts in `desktop/calc/tests/scripts/` replay the derivative of
 `x^2`, changed to `x^3` and submitted again, which the [first integration
 target](../../scope.md#first-integration-target) describes. Both switch to
 differentiating with `Ctrl+D`, type `x^2` and submit it as job 1, then
-delete the `2`, type `3` and submit `x^3` as job 2. Their jobs run on the
+delete the `2` in the exponent, type `3` and submit `x^3` as job 2. Their jobs
+run on the
 controllable backend of the job layer, whose plan reports, for each job by
 its submission order, the output line of kalyx 0.2.0 that the tests of the
 [resubmitted input](../framework/resubmitted-input.md) record: `2*x` at
@@ -598,14 +690,14 @@ checkpoints:
   shows a result of it.
 - `late.script`: job 1 runs its request at once, but its end is held until
   a press of Shift after job 2 has ended. Job 2 is submitted with the cursor
-  one place left of the end of the line. Its result is current and shown;
+  at the start of the exponent. Its result is current and shown;
   that of job 1 arrives late and goes only into its own entry.
 
 The view model records of `late.script` at its three checkpoints are:
 
 ```text
 operation diff x
-input x^2 cursor 3
+input x^2 cursor 1.exponent.1
 result -
 history 1
 entry 1 job 1: diff x x^2 => pending
@@ -613,7 +705,7 @@ entry 1 job 1: diff x x^2 => pending
 
 ```text
 operation diff x
-input x^3 cursor 2
+input x^3 cursor 1.exponent.0
 result value (source 5, settings 0): 3*x^2
 history 2
 entry 1 job 2: diff x x^3 => value (source 5, settings 0): 3*x^2
@@ -622,7 +714,7 @@ entry 2 job 1: diff x x^2 => pending
 
 ```text
 operation diff x
-input x^3 cursor 2
+input x^3 cursor 1.exponent.0
 result value (source 5, settings 0): 3*x^2
 history 2
 entry 1 job 2: diff x x^3 => value (source 5, settings 0): 3*x^2
@@ -667,14 +759,19 @@ records do not depend on the host that runs the check.
   server (`--display <path>`) or in script-driven tests.
 - It has the seven [operations](#operations) of the table and always takes `x`
   as their variable.
-- Only the result is shown in two dimensions: the input line and the entries of
-  the history are text. No line of a result ends within a fraction, a root or
-  brackets. The parts of a result cannot be selected, only the places where parts
-  are [left out](#long-results).
-- The result and the history [scroll](#scrolling) by keys and commands only,
-  not with a pointer.
-- There is no recall of earlier lines, no reuse of an entry's input or result in
-  the line, no command that deletes an entry and no document-level undo,
+- Fractions and exponents are the only parts of a formula that you can type in
+  two dimensions; a root or a function by cases is typed as characters.
+- The input line and the result are shown in two dimensions, and the entries of
+  the history as text. The input line is not broken into lines. No line of a
+  result ends within a fraction, a root or brackets. The parts of a result cannot
+  be selected, only the places where parts are [left out](#long-results).
+- There is no pointer input: only keys move the cursor and select, and the result
+  and the history [scroll](#scrolling) by keys and commands only.
+- `Ctrl+Left` and `Ctrl+Right`, and `Command+Left` and `Command+Right`, have not
+  been tried on a real keyboard. A host can [keep such a chord for
+  itself](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
+- There is no recall of earlier lines, no command that reuses an entry's input or
+  result in the line, none that deletes an entry and no document-level undo,
   although the Scratchpad can reuse and delete entries and undo a deletion; the
   history is in memory only and is lost when the calculator ends.
 - The place of an error appears only in the text of the result view and of
@@ -736,7 +833,7 @@ subprocess startup and shutdown timeouts.
    `a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result`.
 5. A result that arrives after a later submission has ended goes only into
    its own entry, and the result view keeps the later result; the current
-   line, its items, its cursor one place left of its end and its versions,
+   line, its items, its cursor at the start of the exponent and its versions,
    is the same after each of the two rounds that deliver a result as before
    it. So does a result that arrives after the line was edited, and the result
    view stays empty. The result view follows an entry that was deleted as it
@@ -765,10 +862,15 @@ subprocess startup and shutdown timeouts.
    `app::tests::an_error_is_explained_below_the_result_in_the_language_of_the_interface`,
    `entry::tests::a_long_text_keeps_its_beginning_on_a_character_boundary`,
    `entry::tests::characters_outside_printable_ascii_are_escaped`.
-8. The frame of the largest model, eight entries and the result at their
-   bounds and a full input line, fits one display list, with a result that is
-   text and with one in two dimensions. Test:
-   `app::tests::the_largest_frame_fits_one_display_list`.
+8. The frame of the largest model, eight entries, the result and the input line
+   at their bounds, fits one display list, with a result that is text and with
+   one in two dimensions. So does the frame with an input line of 4,096 empty
+   fractions, as many as it holds, which is drawn as text. Tests:
+   `app::tests::the_largest_frame_fits_one_display_list`,
+   `app::tests::the_other_parts_of_the_window_draw_little`. The sums of the
+   bounds, of items and of commands, are checked when the crate is built, in
+   `src/entry.rs`, and the table of them on this page by `tests/focus_nav.rs`:
+   `the_documentation_has_the_bounds_of_the_largest_frame`.
 9. At the end of each script, the query by role and name finds the window
    at the root of the accessibility tree, the input line with the line and
    the focus, the result view with the result of job 2, the history grid
@@ -891,7 +993,8 @@ subprocess startup and shutdown timeouts.
 20. Context menu (`Popup`), 1-level `Operation` submenu, modal application
     dialog (`Dialog::application` with modal focus trap and focus return),
     disabled-command refusal, focus-generation stale-menu closing, history
-    keyboard scrolling (`Up`/`Down`/`PageUp`/`PageDown`), three-frontend
+    keyboard scrolling (`PageUp`/`PageDown`, and `Up`/`Down` where the formula
+    has no line above or below the cursor), three-frontend
     key-meaning consistency (line-mode terminal, headless backend, display
     server), and end-to-end call probes pass deterministically across
     independent runs. Tests: `desktop/calc/src/run.rs`,
@@ -1006,7 +1109,9 @@ subprocess startup and shutdown timeouts.
     operations. An entry of the history is shown and copied as its own operation
     reads it, a line or a part of it as the current one does, and a text is
     pasted as the current operation reads it, or else as an expression. A copy
-    that can be pasted in this way is offered as mathematics. The history of the
+    that can be pasted in this way is offered as mathematics. A fraction that
+    begins with the name `true`, which alone would be a whole condition, is the
+    same fraction after it is copied and pasted. The history of the
     line-mode terminal is written in the same way. Tests: in `desktop/kosmo`,
     `tests/structured_results.rs`:
     `an_inequality_is_solved_once_its_comparison_is_there`, and
@@ -1015,7 +1120,8 @@ subprocess startup and shutdown timeouts.
     `app::tests::a_paste_is_read_as_the_operation_reads_its_line_and_else_as_an_expression`,
     `app::clipboard_tests::an_entry_is_shown_and_copied_as_its_own_operation_reads_it`,
     `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`,
-    `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`.
+    `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`,
+    `app::clipboard_tests::a_fraction_with_the_name_true_is_the_same_after_copying_and_pasting_it`.
 30. A result that is higher than its place scrolls, by its four keys and by their
     commands, also from the command palette, with a line of the history below it,
     also while a job runs; a held key goes on scrolling, steps beyond an end do
@@ -1038,7 +1144,53 @@ subprocess startup and shutdown timeouts.
     `app::tests::only_the_first_result_of_a_submission_starts_at_its_top`,
     `app::tests::a_result_that_comes_too_late_does_not_move_the_one_that_is_shown`,
     `app::tests::only_the_last_scroll_steps_are_kept`.
-31. A long result is broken into lines, with parts of it left out, the same ones
+31. A formula is typed and edited in two dimensions with keys alone, over the
+    display server: `(1/2`, up into the numerator and down again, a selection in
+    the denominator, `)^2`, three steps that are undone and one that is done
+    again, and the rest of `(1/2)^2+1/3`, whose result is `7/12`. The record
+    names the place of the cursor at each checkpoint, two runs of
+    `two-dimensional-input.script` give the expected record and digests, and
+    every node of every accessibility tree, those of the menus too, has a role
+    and a name, but for the pieces of a text, the containers that only place
+    others, and separators. The script reaches the editing structure, its operation
+    tree, its presentation tree, the layout engine and its questions about the
+    cursor, the selection and the lines above and below, the math font and the
+    measured leaf; typing one digit reaches neither the question about a
+    selection nor the one about a line. Tests: in `desktop/kosmo`,
+    `tests/structured_results.rs`:
+    `a_formula_is_typed_and_edited_in_two_dimensions`;
+    `tests/two_dimensional_input_call_relations.rs`:
+    `a_formula_typed_in_two_dimensions_reaches_the_engine_and_its_questions`.
+32. Every edit that the formula editing control makes of a key of either key map
+    reaches the line. `Up` and `Down` move the cursor between the numerator and
+    the denominator, and scroll the history below the denominator, above the
+    numerator and in a line without a fraction. Tests:
+    `app::tests::every_edit_of_the_control_reaches_the_input_line`;
+    `tests/focus_nav.rs`:
+    `up_and_down_move_in_the_formula_and_scroll_the_history_where_it_has_no_line`,
+    `calculator_history_scrolls_on_four_scroll_commands`.
+33. With a formula that is higher or wider than its place the whole cursor is in
+    view, and a line of the result and one of the history show below it, also
+    while a job runs, at every font size; the reason of a refused edit, each in
+    English and in German, shows with its whole height then. A formula
+    that is higher than its place leaves three lines below it, but no more than
+    half of the room. Tests:
+    `app::tests::the_cursor_the_result_and_the_history_show_beside_a_high_and_a_wide_formula`,
+    `app::tests::a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines`.
+34. A character that the line does not take, one too many, a bracket that would
+    nest too deep and a deletion that would leave a bracket without its partner
+    change nothing, and a label says why, in English and in German, until the
+    next key. A cut and a paste that the line refuses are explained at once too,
+    and the place of the cursor is described in the same language. Tests:
+    `app::tests::a_rejected_edit_is_explained_below_the_input_until_the_next_key`,
+    `app::tests::the_place_of_the_cursor_is_described_in_the_language_of_the_interface`,
+    `app::clipboard_tests::a_refused_paste_or_cut_is_explained_before_the_next_key`.
+35. A pasted `1/2` is one fraction, also as plain text, and `x+1` pasted behind
+    `2*` gets brackets. A text that is no complete formula is not pasted, and one
+    that is too long for the line is refused with a reason; the line stays as it
+    was. Test:
+    `app::clipboard_tests::a_pasted_text_has_a_fraction_for_a_division_and_brackets_where_it_needs_them`.
+36. A long result is broken into lines, with parts of it left out, the same ones
     as in the terminal. Its keys select a place, open and close it without a new
     job, and scroll to it and to the side; the copied text, the accessibility
     value and their bounds do not depend on what is open. Another result begins
@@ -1058,7 +1210,7 @@ subprocess startup and shutdown timeouts.
     `what_is_left_out_is_said_in_the_language_of_the_interface`,
     `a_wide_result_scrolls_to_both_sides_and_the_next_one_starts_at_its_left`;
     `app::tests::what_was_opened_is_forgotten_when_the_slot_shows_another_value`.
-32. A change of the text size drops the masks of glyphs and the layouts, and the
+37. A change of the text size drops the masks of glyphs and the layouts, and the
     window then looks like one that never had another size; a change of the
     contrast drops no masks. What the calculator [keeps between
     rounds](../framework/runtime.md#what-is-kept-between-rounds) is the same after

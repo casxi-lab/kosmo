@@ -16,7 +16,7 @@ use kosmo_ui::{
     Appearance, Catalog, ColorToken, ContrastMode, FontSize, FontTier, Locale, Output, TOKENS,
     Tokens,
 };
-use support::{Calc, Checked, Ran, SMALLER, SURFACE, Shows, failed, font_set, typed};
+use support::{Calc, Checked, Ran, SMALLER, SURFACE, Shows, failed, font_set, keyed};
 
 /// The value `text` of the versions (0, 0, 0).
 fn value(text: impl Into<String>) -> DisplayItem {
@@ -507,7 +507,7 @@ fn a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula() -> Chec
         digit + 1
     );
     // The editing control keeps a cell of its line of text.
-    let line = |text| Ok(Calc::editing(typed(text)?));
+    let line = |text| Ok(Calc::over(keyed(text)?));
     assert_eq!(bytes(line("1234"))? - bytes(line("123"))?, digit + 8);
     Ok(())
 }

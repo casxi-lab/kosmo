@@ -46,6 +46,7 @@ pub fn division_by_zero() -> Checked<DisplayItem> {
         content: Content::Error {
             kind: ErrorKind::DivisionByZero,
             place: Place::Fragment(fragment),
+            characters: None,
         },
     })
 }
@@ -71,6 +72,7 @@ pub fn error(kind: ErrorKind) -> DisplayItem {
         content: Content::Error {
             kind,
             place: Place::Line,
+            characters: None,
         },
     }
 }
@@ -98,6 +100,7 @@ pub fn control_characters() -> DisplayItem {
                 amount: LimitAmount::Required(2),
             }),
             place: Place::Line,
+            characters: None,
         },
     }
 }

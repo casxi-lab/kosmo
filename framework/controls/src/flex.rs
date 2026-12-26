@@ -31,7 +31,7 @@ use crate::State;
 pub struct Flex {
     axis: Axis,
     weights: Vec<u16>,
-    limit: Option<(usize, HeightSpec)>,
+    limits: Vec<(usize, HeightSpec)>,
     spacing: Option<Space>,
     padding: Option<Space>,
     align: Align,
@@ -43,7 +43,7 @@ impl Flex {
         Flex {
             axis,
             weights: Vec::new(),
-            limit: None,
+            limits: Vec::new(),
             spacing: None,
             padding: None,
             align: Align::Start,
@@ -71,12 +71,12 @@ impl Flex {
 
     /// Limits the length of the fixed child `child`, so that the weighted
     /// children keep the length `rest`, as
-    /// [`kosmo_ui::Flex::limit`](FlexNode::limit) describes.
-    pub fn limit(self, child: usize, rest: HeightSpec) -> Flex {
-        Flex {
-            limit: Some((child, rest)),
-            ..self
-        }
+    /// [`kosmo_ui::Flex::limits`](FlexNode::limits) describes. Each further call
+    /// limits one more child, for which the limited ones before it leave room in
+    /// their own `rest`.
+    pub fn limit(mut self, child: usize, rest: HeightSpec) -> Flex {
+        self.limits.push((child, rest));
+        self
     }
 
     /// Sets the spacing token between adjacent children.
@@ -121,10 +121,8 @@ impl<A: App> Control<A> for Flex {
     fn layout(&self, _: &State) -> Node<'_> {
         let mut node = FlexNode::new(self.axis)
             .weights(&self.weights)
+            .limits(&self.limits)
             .align(self.align);
-        if let Some((child, rest)) = self.limit {
-            node = node.limit(child, rest);
-        }
         if let Some(spacing) = self.spacing {
             node = node.spacing(spacing);
         }

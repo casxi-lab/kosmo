@@ -1264,7 +1264,7 @@ fn stale_generation_input_after_focus_change_leaves_edit_buffer_unchanged() {
             .app()
             .record()
             .iter()
-            .any(|l| l == "input x^2 cursor 3")
+            .any(|l| l == "input x^2 cursor 1.exponent.1")
     );
 
     // Connect client 2 -> focus moves to client 2 (g2 > g1) and client 1 loses focus.
@@ -1423,7 +1423,7 @@ fn client_disconnect_leaves_zero_child_objects_and_other_client_unaffected() {
             .app()
             .record()
             .iter()
-            .any(|l| l == "input x^2 cursor 3")
+            .any(|l| l == "input x^2 cursor 1.exponent.1")
     );
     assert!(
         c2.shell

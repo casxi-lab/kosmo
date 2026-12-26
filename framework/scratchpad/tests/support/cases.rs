@@ -130,8 +130,8 @@ pub fn part_of_a_result() -> Checked {
     let (mut pad, c) = with_entry(Operation::Expand, "x", "(x+1)^2", EXPANDED)?;
     assert_eq!(value_of(&pad, c)?, "1 + 2*x + x^2");
     let before = pad.versions().source.get();
-    pad.reuse(c, Part::Result, 10..13)?;
-    assert_eq!(text(&pad), "x^2");
+    pad.reuse(c, Part::Result, 10..12)?;
+    assert_eq!(pad.line().items().len(), 2);
     assert_eq!(linear(&pad)?, "x^2");
     assert_eq!(pad.versions().source.get(), before + 1);
     Ok(())

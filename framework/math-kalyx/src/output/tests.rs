@@ -95,6 +95,7 @@ fn an_error_line_gives_its_kind_and_place() {
         Content::Error {
             kind: ErrorKind::DivisionByZero,
             place: Place::Fragment(fragment),
+            characters: None,
         }
     );
     assert_eq!(
@@ -102,6 +103,7 @@ fn an_error_line_gives_its_kind_and_place() {
         Content::Error {
             kind: ErrorKind::UnknownSymbol,
             place: Place::Line,
+            characters: None,
         }
     );
 }
@@ -139,6 +141,7 @@ fn each_kind_without_a_limit_is_read_as_its_own_not_as_a_later_kind() {
             Content::Error {
                 kind,
                 place: Place::Line,
+                characters: None,
             },
             "{line:?}"
         );
@@ -197,6 +200,7 @@ fn a_resource_limit_gives_its_limit_scope_allowed_value_and_amount() {
                     amount,
                 }),
                 place: Place::Line,
+                characters: None,
             },
             "{line:?}"
         );
@@ -216,6 +220,7 @@ fn a_parameter_limit_preserves_nested_closing_parentheses() {
                 amount: LimitAmount::Required(2),
             }),
             place: Place::Line,
+            characters: None,
         }
     );
 }
@@ -233,6 +238,7 @@ fn a_later_kind_is_kept_by_name_without_reading_its_limit_fields() {
             Content::Error {
                 kind: ErrorKind::Other("Later".to_string()),
                 place: Place::Line,
+                characters: None,
             }
         );
     }

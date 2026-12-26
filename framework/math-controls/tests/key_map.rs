@@ -9,7 +9,7 @@ mod support;
 use kosmo_math_controls::Edit;
 use kosmo_math_model::EditBuffer;
 use support::script::{LineDriver, run};
-use support::{Checked, failed, typed};
+use support::{Checked, failed, keyed};
 
 /// Runs the script `name` over `line` and checks that the one key press
 /// of the script was handled by the formula editing control as `command`,
@@ -41,12 +41,12 @@ fn presses_to(
 
 #[test]
 fn left_moves_the_cursor_from_the_end_of_12_to_1() -> Checked {
-    let mut expected = typed("12")?;
+    let mut expected = keyed("12")?;
     expected.move_left();
     assert_eq!(expected.cursor().index, 1);
     presses_to(
         "left",
-        typed("12")?,
+        keyed("12")?,
         "kosmo.MoveLeft",
         Edit::MoveLeft,
         &expected,
@@ -55,7 +55,7 @@ fn left_moves_the_cursor_from_the_end_of_12_to_1() -> Checked {
 
 #[test]
 fn right_moves_the_cursor_from_the_start_of_12_to_1() -> Checked {
-    let mut line = typed("12")?;
+    let mut line = keyed("12")?;
     line.move_to_start();
     let mut expected = line.clone();
     expected.move_right();
@@ -65,12 +65,12 @@ fn right_moves_the_cursor_from_the_start_of_12_to_1() -> Checked {
 
 #[test]
 fn delete_at_the_end_of_12_leaves_1() -> Checked {
-    let mut expected = typed("12")?;
+    let mut expected = keyed("12")?;
     expected.delete_backward().map_err(failed)?;
-    assert_eq!(support::text_of(expected.items()), "1");
+    assert_eq!(support::text_of(&expected), "1");
     presses_to(
         "delete",
-        typed("12")?,
+        keyed("12")?,
         "kosmo.DeleteBackward",
         Edit::DeleteBackward,
         &expected,
@@ -79,14 +79,14 @@ fn delete_at_the_end_of_12_leaves_1() -> Checked {
 
 #[test]
 fn a_character_at_the_end_of_1_plus_inserts_one_character() -> Checked {
-    let mut expected = typed("1+")?;
-    expected.insert_char('7').map_err(failed)?;
-    assert_eq!(support::text_of(expected.items()), "1+7");
+    let mut expected = keyed("1+")?;
+    expected.type_char('7').map_err(failed)?;
+    assert_eq!(support::text_of(&expected), "1+7");
     presses_to(
         "character",
-        typed("1+")?,
+        keyed("1+")?,
         "kosmo.InsertText '7'",
-        Edit::InsertChar('7'),
+        Edit::TypeChar('7'),
         &expected,
     )
 }

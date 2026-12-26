@@ -1,8 +1,10 @@
 # The real roots of x^2-2, in the terminal and in the calculator.
 terminal :roots x x^2-2
 terminal :history
+type x^2
+key right
 submits roots x x^2-2
-type x^2-2
+type -2
 key ctrl+m
 key down 5
 key right

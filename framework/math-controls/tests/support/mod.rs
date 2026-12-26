@@ -28,7 +28,7 @@ use kosmo_math_controls::{Edit, Formula, MathView, Omissions, ResultView};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
-use kosmo_math_model::{EditBuffer, Item, Rejected, Start};
+use kosmo_math_model::{EditBuffer, Rejected, Start, Writing, linear_text};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_text::FontSet;
 use kosmo_types::{
@@ -265,9 +265,8 @@ impl Default for Names {
 #[derive(Debug, Default)]
 pub struct Calc {
     pub line: EditBuffer,
-    /// The start symbol of the line when the formula editing control shows it
-    /// in two dimensions.
-    pub in_two_dimensions: Option<Start>,
+    /// The start symbol of the line, `Start::Input` without one.
+    pub start: Option<Start>,
     pub edits: Vec<(Edit, Result<(), Rejected>)>,
     pub commands: Vec<CommandId>,
     pub results: ResultSlot<DisplayItem, u64>,
@@ -290,14 +289,6 @@ impl Calc {
         Calc {
             line,
             ..Calc::default()
-        }
-    }
-
-    /// The application over `line`, shown in two dimensions.
-    pub fn editing(line: EditBuffer) -> Calc {
-        Calc {
-            in_two_dimensions: Some(Start::Input),
-            ..Calc::over(line)
         }
     }
 
@@ -358,11 +349,9 @@ impl App for Calc {
 
     fn view(&self) -> View<Part> {
         let unfocused = || {
-            let (name, line) = (self.names.formula, &self.line);
-            let formula = match self.in_two_dimensions {
-                Some(start) => Formula::two_dimensional(name, line, start, Msg::Edit),
-                None => Formula::new(name, line, Msg::Edit),
-            };
+            let start = self.start.unwrap_or(Start::Input);
+            let formula = Formula::new(self.names.formula, &self.line, start, Msg::Edit);
+            let formula = formula.described(|id| id.key().to_string());
             View::new(Key::new(0), Part::Formula(formula))
         };
         let formula = || unfocused().focused();
@@ -450,21 +439,9 @@ fn placed(math: &Placed) -> View<Part> {
         .child(column)
 }
 
-/// The line of `text` typed one character at a time, each with
-/// `EditBuffer::insert_char`, so the source version is the number of
-/// characters.
-pub fn typed(text: &str) -> Checked<EditBuffer> {
-    let mut line = EditBuffer::new();
-    for c in text.chars() {
-        line.insert_char(c).map_err(failed)?;
-    }
-    Ok(line)
-}
-
-/// The line in which `keys` were pressed in two dimensions: `←` and `→` move
-/// the cursor by one position, `⇐` and `⇒` extend the selection by one, `⇔`
-/// selects everything, and any other character is typed with
-/// `EditBuffer::type_char`.
+/// The line in which `keys` were pressed: `←` and `→` move the cursor by one
+/// position, `⇐` and `⇒` extend the selection by one, `⇔` selects everything,
+/// `⌫` deletes, and any other character is typed with `EditBuffer::type_char`.
 pub fn keyed(keys: &str) -> Checked<EditBuffer> {
     let mut line = EditBuffer::new();
     for key in keys.chars() {
@@ -474,6 +451,7 @@ pub fn keyed(keys: &str) -> Checked<EditBuffer> {
             '⇐' => line.extend_left(),
             '⇒' => line.extend_right(),
             '⇔' => line.select_all(),
+            '⌫' => line.delete_backward().map_err(failed)?,
             c => line
                 .type_char(c)
                 .map_err(|error| format!("{keys}: {error}"))?,
@@ -482,19 +460,9 @@ pub fn keyed(keys: &str) -> Checked<EditBuffer> {
     Ok(line)
 }
 
-/// The characters of `items`, none of which is a template.
-#[allow(
-    clippy::panic,
-    reason = "a template where a test expects a character fails the test"
-)]
-pub fn text_of(items: &[Item]) -> String {
-    items
-        .iter()
-        .map(|item| match item {
-            Item::Char(c) => *c,
-            other => panic!("{other:?} is no character"),
-        })
-        .collect()
+/// The linear text of `line`, with U+25A1 for each hole.
+pub fn text_of(line: &EditBuffer) -> String {
+    linear_text(&line.snapshot().content(), Start::Input, Writing::Shown).into_text()
 }
 
 /// The stamp of the focus of the rounds.

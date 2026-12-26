@@ -96,11 +96,13 @@ fn what_is_no_value_has_no_parts() {
         Content::Error {
             kind: ErrorKind::DivisionByZero,
             place: Place::Line,
+            characters: None,
         },
         Content::ErrorAt {
             kind: ErrorKind::Syntax,
             location,
             place: TextPlace::Input(Place::Line),
+            characters: None,
         },
         Content::Unreadable(Unreadable::Malformed),
     ] {
@@ -312,6 +314,7 @@ fn a_state_and_an_error_have_nothing_to_shorten() {
     let error = Content::Error {
         kind: ErrorKind::OutsideDomain,
         place: Place::Line,
+        characters: None,
     };
     for content in [Content::State(long.clone()), error] {
         let shown = item(content);

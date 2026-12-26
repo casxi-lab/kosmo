@@ -1,4 +1,4 @@
-//! What the formula editing control draws in two dimensions: the selection
+//! What the formula editing control draws: the selection
 //! behind the formula and the cursor in front of it, in their colour tokens;
 //! the cursor at every position, as high as the characters there, and always
 //! on the surface, however long the formula is; a line that is as high empty
@@ -9,10 +9,10 @@
 
 mod support;
 
-use kosmo_math_controls::{Edit, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+use kosmo_math_controls::{Edit, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::{EditBuffer, Start, TemplateKind, Writing, linear_text};
-use kosmo_render::{Command, FontId, PathElement};
+use kosmo_render::{Command, PathElement};
 use kosmo_text::{FontSet, MATH, MONO};
 use kosmo_types::{Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect};
 use kosmo_ui::{
@@ -156,7 +156,7 @@ impl Drawn {
 
 /// What the first frame over `line` draws on a surface of `size` pixels.
 fn drawn_on(line: &EditBuffer, size: (u32, u32), fonts: &mut FontSet) -> Checked<Drawn> {
-    let app = Calc::editing(line.clone());
+    let app = Calc::over(line.clone());
     let (_, output) = Ran::first_on(app, size.0, size.1, fonts)?;
     Drawn::of(&output)
 }
@@ -259,7 +259,7 @@ fn the_first_characters_of_a_line_move_nothing() -> Checked {
     for tier in TIERS {
         let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
         let mut place = |keys: &str| -> Checked<_> {
-            let mut app = Calc::editing(keyed(keys)?);
+            let mut app = Calc::over(keyed(keys)?);
             app.shows = Shows::Both;
             let (ran, _) = Ran::first_with_tokens(app, ROOM.0, ROOM.1, tokens, &mut fonts)?;
             let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
@@ -315,7 +315,7 @@ fn the_holes_are_those_of_the_start_symbol() -> Checked {
     // As a condition the line also misses a comparison.
     for (start, holes) in [(Start::Input, 0), (Start::Condition, 1)] {
         let app = Calc {
-            in_two_dimensions: Some(start),
+            start: Some(start),
             ..Calc::over(keyed("x^2→")?)
         };
         let (_, output) = Ran::first_on(app, ROOM.0, ROOM.1, &mut fonts)?;
@@ -369,6 +369,9 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
         assert!(beyond_drawn.is_a_line_of_text(), "{what}");
         assert!(beyond_drawn.items() <= MAX_INPUT_ITEMS, "{what}");
         beyond_drawn.cursor()?;
+        for drawn in [&last_drawn, &beyond_drawn] {
+            assert!(drawn.commands.len() <= MAX_INPUT_COMMANDS, "{what}");
+        }
         if what == "nodes" {
             assert_eq!(nodes_of(&last)?, MAX_INPUT_NODES);
             assert_eq!(last_drawn.items(), MAX_INPUT_ITEMS);
@@ -478,14 +481,28 @@ fn the_marks_of_a_line_of_text_are_on_the_baseline_and_in_their_cells() -> Check
 
 #[test]
 fn a_formula_is_set_in_the_font_of_formulas() -> Checked {
+    /// The 77 characters of the character set of a line.
+    const CHARACTERS: &str =
+        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.,+-*/^=<>!() ";
     let mut fonts = font_set()?;
-    let drawn = drawn_on(&keyed("x+1/2")?, ROOM, &mut fonts)?;
-    let fonts = drawn.commands.iter().filter_map(|command| match command {
-        Command::Glyphs { font, .. } => Some(*font),
-        _ => None,
-    });
-    let fonts: Vec<FontId> = fonts.collect();
-    assert!(!fonts.is_empty() && fonts.iter().all(|&font| font == MATH));
+    let mut characters = EditBuffer::new();
+    characters.insert_text(CHARACTERS).map_err(failed)?;
+    // All of the first but its rule, and all of the second but the space.
+    for (line, drawn) in [(keyed("x+1/2")?, 4), (characters, 76)] {
+        let mut glyphs = 0;
+        for command in drawn_on(&line, (1_280, 80), &mut fonts)?.commands {
+            if let Command::Glyphs {
+                font, glyphs: run, ..
+            } = command
+            {
+                assert_eq!(font, MATH);
+                // The glyph 0 is the one for a character that a font lacks.
+                assert!(run.iter().all(|glyph| glyph.id.get() != 0));
+                glyphs += run.len();
+            }
+        }
+        assert_eq!(glyphs, drawn);
+    }
     Ok(())
 }
 
@@ -513,7 +530,7 @@ fn pressed(c: char) -> Event {
 /// first round.
 fn editing(keys: &str, start: Start, fonts: &mut FontSet) -> Checked<Ran> {
     let app = Calc {
-        in_two_dimensions: Some(start),
+        start: Some(start),
         ..Calc::over(keyed(keys)?)
     };
     Ok(Ran::first(app, fonts)?.0)
@@ -607,7 +624,7 @@ fn another_key_ends_the_place_that_the_cursor_aims_at() -> Checked {
     let version = ran.app.line.version();
     ran.app.line.move_left();
     assert_eq!(ran.app.line.version(), version);
-    let (mut new, _) = Ran::first(Calc::editing(ran.app.line.clone()), &mut fonts)?;
+    let (mut new, _) = Ran::first(Calc::over(ran.app.line.clone()), &mut fonts)?;
     ran.runtime.mark_view_dirty();
     ran.round(Vec::new(), &mut fonts)?;
     for ran in [&mut ran, &mut new] {
@@ -623,7 +640,7 @@ fn a_key_with_no_line_above_or_below_goes_on_to_the_application() -> Checked {
     let mut fonts = font_set()?;
     let mut goes_on = |line: EditBuffer, keys: &str, expected: &[CommandId]| -> Checked {
         let before = line.clone();
-        let (mut ran, _) = Ran::first(Calc::editing(line), &mut fonts)?;
+        let (mut ran, _) = Ran::first(Calc::over(line), &mut fonts)?;
         press_all(&mut ran, keys, &mut fonts)?;
         assert!(ran.app.edits.is_empty());
         assert_eq!(ran.app.line, before);

@@ -1,6 +1,6 @@
 checkpoint choose
 calculator operation eval
-calculator input x^2 cursor 3
+calculator input x^2 cursor 1.exponent.1
 calculator result -
 calculator history 0
 submenu Evaluate, Differentiate x, Find Roots in x, Factor in x, Expand in x, Show Condition, [Solve Inequality in x]
@@ -11,7 +11,7 @@ calculator result -
 calculator history 0
 checkpoint execute
 calculator operation ineq x
-calculator input x^2□ cursor 3
+calculator input x^2□ cursor 2
 calculator result -
 calculator history 0
 checkpoint solved

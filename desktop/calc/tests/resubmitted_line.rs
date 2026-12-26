@@ -77,14 +77,14 @@ const SHIFT_PRESSED: usize = 23;
 const CANCEL_VIEWS: [&[&str]; 2] = [
     &[
         "operation diff x",
-        "input x^3 cursor 3",
+        "input x^3 cursor 1.exponent.1",
         "result -",
         "history 1",
         "entry 1 job 1: diff x x^2 => internal error (source 3, settings 0): the job was cancelled",
     ],
     &[
         "operation diff x",
-        "input x^3 cursor 3",
+        "input x^3 cursor 1.exponent.1",
         "result value (source 5, settings 0): 3*x^2",
         "history 2",
         "entry 1 job 2: diff x x^3 => value (source 5, settings 0): 3*x^2",
@@ -98,14 +98,14 @@ const CANCEL_VIEWS: [&[&str]; 2] = [
 const LATE_VIEWS: [&[&str]; 3] = [
     &[
         "operation diff x",
-        "input x^2 cursor 3",
+        "input x^2 cursor 1.exponent.1",
         "result -",
         "history 1",
         "entry 1 job 1: diff x x^2 => pending",
     ],
     &[
         "operation diff x",
-        "input x^3 cursor 2",
+        "input x^3 cursor 1.exponent.0",
         "result value (source 5, settings 0): 3*x^2",
         "history 2",
         "entry 1 job 2: diff x x^3 => value (source 5, settings 0): 3*x^2",
@@ -113,7 +113,7 @@ const LATE_VIEWS: [&[&str]; 3] = [
     ],
     &[
         "operation diff x",
-        "input x^3 cursor 2",
+        "input x^3 cursor 1.exponent.0",
         "result value (source 5, settings 0): 3*x^2",
         "history 2",
         "entry 1 job 2: diff x x^3 => value (source 5, settings 0): 3*x^2",
@@ -384,8 +384,9 @@ fn a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line() {
         assert_eq!(delivered, [[two], [one]]);
         for delivery in deliveries {
             assert!(delivery.kept_the_line(), "{delivery:?}");
-            assert_eq!(delivery.before.items().len(), 3);
-            assert_eq!(delivery.before.cursor().index, 2);
+            // The base and the exponent, in which the cursor is.
+            assert_eq!(delivery.before.items().len(), 2);
+            assert_eq!(delivery.before.cursor_path(), "1.exponent.0");
         }
     }
 }

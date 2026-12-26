@@ -65,6 +65,8 @@ impl PresentationTree {
     /// # Ok::<(), kosmo_math_model::Rejected>(())
     /// ```
     pub fn of_structure(items: &Items<'_>, start: Start) -> Option<PresentationTree> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::of_structure");
         let tree = parse(items, start);
         let root = Transform::of(&tree).formula(*items)?;
         Some(PresentationTree::new(root))

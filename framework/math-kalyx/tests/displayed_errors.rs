@@ -308,6 +308,7 @@ fn each_kind_of_error_is_placed_in_the_line_and_rendered() -> Checked {
         let Content::Error {
             kind: read,
             place: placed,
+            ..
         } = &item.content
         else {
             panic!("{kind}: not an error: {:?}", item.content);
@@ -398,6 +399,7 @@ fn a_stale_error_keeps_its_place_in_the_submitted_line() -> Checked {
         Content::Error {
             kind: kosmo_math_model::display::ErrorKind::DivisionByZero,
             place: Place::Fragment(fragment),
+            characters: None,
         }
     );
     assert_eq!(

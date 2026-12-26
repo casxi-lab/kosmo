@@ -1,16 +1,18 @@
 # Scratchpad
 
 The library `kosmo-scratchpad` in the `framework/` workspace is the
-Scratchpad of the first release: one line of formula input that you edit,
-the submission of that line as a versioned group of one or two jobs, a bounded
-history of what you submitted with the results, whose entries you can delete and
-bring back, and the reuse of inputs and results of the history in the line. Its
-state is only in memory: it reads and writes no file and refers to no document.
+Scratchpad of the first release: a line of formula input that you edit, as
+characters or in two dimensions, the submission of that line as a versioned
+group of one or two jobs, a bounded history of what you submitted with the
+results, whose entries you can delete and bring back, and the reuse of inputs
+and results of the history in the line. Its state is only in memory: it reads and
+writes no file and refers to no document.
 
-It builds on the [one-line editing](../math/one-line-editing.md) structure
-of `kosmo-math-model`, on [formula conversion](../math/formula-conversion.md)
-and the reading of output lines in `kosmo-math-kalyx`, and on the
-[job layer](job-layer.md) `kosmo-jobs`. It holds no job layer itself:
+It builds on the editing structure of `kosmo-math-model`, on [one
+line](../math/one-line-editing.md) and in [two
+dimensions](../math/two-dimensional-editing.md), on [formula
+conversion](../math/formula-conversion.md) and the reading of output lines in
+`kosmo-math-kalyx`, and on the [job layer](job-layer.md) `kosmo-jobs`. It holds no job layer itself:
 whoever holds the job layer submits each group, takes the terminal states of its
 jobs and hands them to the Scratchpad. The
 [line-mode terminal](../desktop/line-mode-terminal.md) of the `kosmo`
@@ -89,18 +91,19 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
 - The current line is an `EditBuffer` paired with a per-instance local
   `kosmo_ui::UndoStack<EditState>`. `line()` shows the buffer, and the
   Scratchpad's content-mutating operations (`insert_char`, `insert_text`,
-  `delete_backward`, `delete_forward` and `clear`, plus their `*_at(..., time)`
-  variants taking an injected `MonoTime`) and cursor/selection moves
-  (`move_left`, `move_right`, `move_to_start`, `move_to_end`, `move_to` a
+  `delete_backward`, `delete_forward` and `clear`, with their `*_at(..., time)`
+  variants taking an injected `MonoTime`, and `type_char_at`, which types [in two
+  dimensions](../math/two-dimensional-editing.md#typing)) and cursor/selection
+  moves (`move_left`, `move_right`, `move_to_start`, `move_to_end`, `move_to` a
   position, `move_to_first_hole`, `move_to_next_hole` and
   `move_to_previous_hole` with the start symbol that the line is read from,
   `extend_left`, `extend_right` and `select_all`) pass each edit on to it
   unchanged, with the results that [one-line
-  editing](../math/one-line-editing.md#editing-operations) describes. A fragment
-  of another line, such as a pasted one, comes in through `insert_fragment_at`,
-  and a part of an entry through reuse (`reuse`, `reuse_at`, `reuse_whole_at`
-  and `reuse_last_result_at`). Cursor and selection moves, `close_undo_group()`,
-  selection replacements and atomic edits close the active undo grouping window;
+  editing](../math/one-line-editing.md#editing-operations) and two-dimensional
+  editing describe. A fragment of another line, such as a pasted one, comes in
+  through `insert_fragment_at`, and a part of an entry through reuse (`reuse`,
+  `reuse_at`, `reuse_whole_at` and `reuse_last_result_at`). Cursor and selection
+  moves, `close_undo_group()`, selection replacements and atomic edits close the active undo grouping window;
   `move_to` and the moves to a hole do so only when something moves. An edit that
   adds a template, takes one apart or leaves its slot closes it too, and so does
   a Backspace or Delete that only moves the cursor into a template.
@@ -453,12 +456,13 @@ stays marked as stale; a slot with the result of another entry stays as it is.
 of a line of the entry of the group `id` at the cursor of the current line,
 replacing the selection if there is one. `Part::Input` takes the range from
 the entry's input; `Part::Result` takes it from the entry's exact value, whose
-display text is read back into a line of its own when it is reused, as
-[reading back](../math/formula-conversion.md#reading-back) describes. The
-kind of the value comes first: the text of an expression or an algebraic
-number is read back, the roots of a polynomial or its factors never are. The
-text must then read as a complete line. The condition and the assumptions of a
-value are no part of its text and do not come along. Neither do the operands of
+display text is read back into a line of its own when it is reused, with a
+fraction for each division and a superscript for each power, as
+[reading back](../math/formula-conversion.md#reading-back) describes. Each of
+these is one item of the range. The kind of the value comes first: the text of
+an expression or an algebraic number is read back, the roots of a polynomial or
+its factors never are. The text must then read as a complete line. The condition
+and the assumptions of a value are no part of its text and do not come along. Neither do the operands of
 an entry: reusing the input of a substitution takes its expression without the
 bindings, whose lines `Entry::lines` gives. Any range of either line
 can be reused, not only one that forms an operand. The copy gets brackets
@@ -468,7 +472,7 @@ gives them.
 | Entry | Reused | Line before | Line after | Linear text |
 | --- | --- | --- | --- | --- |
 | `eval` of `1/3+1/6` | Input, items 0..7, `1/3+1/6` | Empty | `1/3+1/6` | `1/3+1/6` |
-| `expand` of `(x+1)^2` in `x`, value `1 + 2*x + x^2` | Result, items 10..13, `x^2` | Empty | `x^2` | `x^2` |
+| `expand` of `(x+1)^2` in `x`, value `1 + 2*x + x^2` | Result, items 10..12, $x^2$ | Empty | $x^2$, with a superscript | `x^2` |
 | `diff` of `x^2` in `x`, value `2*x` | Result, items 0..3, `2*x` | `1/` | `1/(2*x)` | `1/(2*x)` |
 | `expand` of `(x+1)^2` in `x` | Input, items 1..4, `x+1` | `2*` | `2*(x+1)` | `2*(x+1)` |
 | `expand` of `(x+1)^2` in `x`, value `1 + 2*x + x^2` | Result, items 0..3, `1 +` | `1/` | `1/(1 +)` | None: the line misses an operand |
@@ -553,14 +557,12 @@ history and of reuse, and finds them unchanged.
 - The terminal of the `kosmo` program lists the history but has no command
   that reuses or deletes an entry, and the one-line calculator `kosmo-calc`
   shows the history but has no key that does either.
-- It holds one-line input only; two-dimensional templates come with
-  two-dimensional editing.
 - The variable of a submission holds at most 4,096 bytes.
 - Only a value can be reused as a result, and only when its display text
-  fits one insertion of 4,096 bytes and its brackets and unary minus signs
-  nest at most 64 deep. The value of an expression that kalyx 0.2.0 computed
-  then reads back as the same term. A later kalyx version is checked again
-  when kosmo moves to it, as [formula
+  fits one insertion of 4,096 bytes and its brackets, unary minus signs,
+  fractions and exponents nest at most 64 deep. The value of an expression that
+  kalyx 0.2.0 computed then reads back as the same term. A later kalyx version is
+  checked again when kosmo moves to it, as [formula
   conversion](../math/formula-conversion.md#limits) describes.
 - The [history](#history) keeps at most the last 32 submissions, and at most
   4 MiB of them, deleted ones included, and evicts older ones without asking. It
@@ -642,6 +644,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
    `part_of_an_input_fills_the_hole_of_two_times`,
    `a_fragment_need_not_be_an_operand`;
    `reuse::tests::a_copy_replaces_the_selection_and_an_empty_one_without_a_selection_changes_nothing`,
+   `reuse::tests::a_result_comes_with_a_fraction_for_a_division_and_a_superscript_for_a_power`,
    `reuse::tests::an_empty_copy_deletes_the_selection`,
    `reuse::tests::the_result_of_a_stale_entry_can_be_reused`.
 8. A reused copy is a copy: editing the line afterwards leaves the entry's
@@ -692,11 +695,13 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
     `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`;
     `scratchpad::tests::going_to_a_hole_or_a_position_ends_the_undo_group_only_when_the_cursor_moves`.
-13. Taking a template apart is an undo step of its own among the deletions
+13. Typing a template, leaving its slot with a bracket and taking a template
+    apart are undo steps of their own, the last one among the deletions
     around it, and a Backspace that only moves into a template ends the step
     before it; an edit that changes nothing does not. A full line keeps the 31
     steps that fit in 4 MiB, also with another limit of the number of steps.
     Tests:
+    `scratchpad::tests::typing_a_template_and_leaving_its_slot_are_steps_of_their_own`,
     `scratchpad::tests::taking_a_template_apart_is_a_step_of_its_own`,
     `scratchpad::tests::an_edit_that_changes_nothing_does_not_end_the_undo_group`,
     `scratchpad::tests::a_full_line_keeps_the_steps_that_the_byte_limit_leaves`.

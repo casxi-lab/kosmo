@@ -103,15 +103,15 @@ On a host computer, the `kosmo` program also computes one line at a time in a
 terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
 reads expressions and a few commands from standard input and writes exact
 results, such as `2*x` for the derivative of `x^2`, to standard output, with
-fractions, powers and roots in two dimensions above their line. The calculator
-shows its results in two dimensions too, typeset with a math font. The
-calculator and the terminal both find roots, factor, expand, differentiate and
+fractions, powers and roots in two dimensions above their line. In the
+calculator you type fractions and exponents in two dimensions, and it shows its
+results in the same way, typeset with a math font. The calculator and the
+terminal both find roots, factor, expand, differentiate and
 solve inequalities; the terminal also simplifies, replaces names by values,
 evaluates a quotient of polynomials at a number, narrows the intervals of roots
 and answers whether an expression is real, positive or nonzero.
 Of the features above, the parts that it builds on work, as libraries: the
-editing structure of one-line formula input with local undo/redo, its
-conversion into the text that kalyx reads, the job layer that runs that text
+editing structure of formulas with local undo/redo, its conversion into the text that kalyx reads, the job layer that runs that text
 with kalyx, the display model that gives its exact results as lines of text and
 as formulas, each value with the condition under which it holds, and the
 Scratchpad's
@@ -189,7 +189,7 @@ The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
 snapshot capture and restore for local undo/redo, the [editing of fractions and
 superscripts](docs/features/math/two-dimensional-editing.md) in two dimensions,
-which no program offers yet, and the [presentation
+which the calculator offers, and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
 characters and typeset, `kosmo-math-layout`, which places the glyphs and
 lines of [formulas](docs/features/math/typesetting.md) with fractions, roots,
@@ -239,9 +239,9 @@ scroll views, stacks, grids, flex, fixed-height boxes, buttons, separators,
 group boxes, progress indicators, menus, submenus, menu rows, modal
 application and system dialogs, single-line `TextInput`, and `CommandPalette`
 with `PaletteList` and `PaletteOption`, verified with 40 goldens and 8 call
-probes), `kosmo-math-controls`, the math controls (the formula editing control,
-the result view, which sets values in two dimensions, and a read-only control
-for one formula, which no program uses yet), the headless backend
+probes), `kosmo-math-controls`, the math controls (the formula editing control
+and the result view, which set formulas in two dimensions, and a read-only
+control for one formula, which no program uses yet), the headless backend
 `kosmo-backend-headless`, which
 implements all ten traits of the platform interface without threads or a
 display, the
@@ -367,8 +367,9 @@ version `0.3.0-dev.1` (`kosmo --version` prints `kosmo 0.3.0-dev.1`), the
 version under development. Releases remain tagged commits only, so `main` is
 not itself a release until it is tagged.
 
-What kosmo on a host cannot do yet: there is no two-dimensional formula
-editing, no approximate result display, and no running on the target device.
+What kosmo on a host cannot do yet: only fractions and exponents can be typed in
+two dimensions, there is no approximate result display, and no running on the
+target device.
 
 kosmo is written in Rust: its programs use the standard library, and its
 pure-core crates use only `core` and `alloc`. So far, kosmo runs only on a

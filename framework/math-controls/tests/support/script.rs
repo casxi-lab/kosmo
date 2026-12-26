@@ -92,8 +92,8 @@ impl Driver<HeadlessBackend> for LineDriver {
     fn view(&self, out: &mut Vec<String>) {
         let app = self.shell.app();
         out.extend([
-            format!("line {:?}", text_of(app.line.items())),
-            format!("cursor {}", app.line.cursor().index),
+            format!("line {:?}", text_of(&app.line)),
+            format!("cursor {}", app.line.cursor_path()),
             format!("version {}", app.line.version().get()),
             format!("edits {}", app.edits.len()),
         ]);

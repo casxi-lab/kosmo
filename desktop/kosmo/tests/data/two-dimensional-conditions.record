@@ -1,6 +1,6 @@
 checkpoint quotient
 calculator operation fexpr
-calculator input x^2/(x+1) cursor 9
+calculator input x^2/(x+1) cursor 0.denominator.5
 calculator result function-value (source 9, settings 0): x^2*(1 + x)^(-1)
 calculator history 1
 calculator entry 1 job 1: fexpr x^2/(x+1) => function-value (source 9, settings 0): x^2*(1 + x)^(-1)
