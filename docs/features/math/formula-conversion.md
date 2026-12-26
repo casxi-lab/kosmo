@@ -32,9 +32,10 @@ and `map_span_from` does so for the snapshot and the start symbol of
 `convert_from`. `read_back` takes the display text of a value and gives a
 snapshot of a separate line, or the reason why the value cannot be reused.
 `read_back_as` does so for a value of any kind, from the start symbol of that
-kind, and `read_back_in_templates` with a template for each of its
-divisions and powers. `RequestLines` converts the lines of a request, reads its
-output line and maps the errors in them. A request that has
+kind, and `read_back_in_templates` with a template for each of its divisions,
+powers, roots, absolute values and piecewise values. `RequestLines` converts
+the lines of a request, reads its output line and maps the errors in them. A
+request that has
 [operands](#operands-of-a-request) beside its input needs it, and so does one
 whose input is a condition. The crate documentation has an example, which
 `cargo test` runs.
@@ -55,9 +56,10 @@ The linear text of a complete line is its characters as you typed them,
 spaces included, with two changes to numbers, because kalyx 0.2.0 reads only
 numbers of the forms `1` and `1.5`: a number that starts with a point gets a
 `0` before it, and a number that ends with a point loses the point. A fraction
-is written with `/` and a superscript with `^`, with brackets where the text
-would otherwise read differently: [two-dimensional
-editing](two-dimensional-editing.md#linear-text) states the rules.
+is written with `/`, a superscript with `^` and every other template as the call
+of its function, with brackets where the text would otherwise read differently:
+[two-dimensional editing](two-dimensional-editing.md#linear-text) states the
+rules.
 
 | Line | Text |
 | --- | --- |
@@ -93,7 +95,7 @@ editing](two-dimensional-editing.md#linear-text) states the rules.
 | Calls and reserved names | A line can hold every function and operator of an expression: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `sqrt`, `abs`, `rootn`, `root`, `croot`, `piecewise`, `derivative` and `substitute`, and in a condition also `not`, `and`, `or`, `defined` and the nine predicates such as `is_real`, with the arguments that [one-line editing](one-line-editing.md#what-can-stand-where) lists. kosmo itself finds a wrong number of arguments, a condition in the place of a value and a variable that is no bare name, and does not submit such a line. It does not know the names of all functions: a call of any other name, a reserved name included, is submitted, and kalyx reports it as a syntax error with the range of the name alone. `pi` and `i` are constants. `undefined` has no value: evaluating it is an error outside the domain, with the range of the name | `tests/typed_lines.rs`: `no_submitted_line_is_a_syntax_error`, `each_head_takes_the_arguments_that_kalyx_takes`, `a_head_stands_only_where_kalyx_takes_it`, `a_call_of_an_unknown_name_is_a_syntax_error_at_the_name`, `a_line_that_is_held_back_is_a_syntax_error`, `an_invalid_part_is_where_kalyx_reports_the_error`; `tests/complete_inputs.rs`: `reserved_names_and_calls_are_passed_on_unchanged` |
 | Operand table and start symbols | A request has its input and an ordered table of operands, each with the name of its role. `subs` has one or more with the role `binding`, one for each name; `at` has one with the role `point`, `ask` one with the role `property` and `refine` one with the role `width`; the other operations that kosmo submits have none. For `fexpr` and `ask` kalyx also takes assumptions with the role `scope`, which kosmo does not submit. The input of `ineq` is read from `Start::Condition` and every other input from `Start::Input`, a `binding` such as `x = 2` from `Start::Binding` and an operand of the other three roles from `Start::Input`. kalyx takes the bindings of a `subs` at once, so `x = y` and `y = x` exchange the two names, and it reports as an invalid binding, at the name, a name that an earlier one binds already and the names `pi`, `i` and `undefined` | `tests/job_requests.rs`: `an_operation_computes_with_its_operands`; `request_lines::tests::each_line_is_converted_from_the_start_symbol_of_its_role`, `request_lines::tests::the_input_is_read_from_the_start_symbol_of_its_operation`, `request_lines::tests::a_property_and_a_width_are_operands_that_are_read_as_values`; `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `a_reserved_name_is_not_bound_by_an_operand` |
 | Base of positions | An error names an operand, 0 for the input and $k$ for the $k$-th entry of the table, and a half-open range of bytes of the text of that operand, counted from 0, or no range. It maps back into the line of that operand by the rules of [error ranges](#error-ranges). An error line that names no operand has its range in the text of the input; without a range the error can also be about the request as a whole: an operand that is missing, the variable, or the bytes of all texts together | `tests/error_spans.rs`: `an_error_in_any_line_of_a_request_maps_back_into_that_line`, `an_error_about_a_whole_operand_maps_to_its_line` |
-| Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range, or, when the request has no operands, with the range of the whole input. kalyx checks this, not kosmo. An item of a line gives at most seven bytes, so one line always fits: [limits](#limits) | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together`; `tests/template_lines.rs`: `random_formulas_keep_their_operations_in_the_converted_text` |
+| Limits | The texts of the input and of all operands together have at most 65,536 bytes under the default limits; the names of the roles, the operation and the variable do not count. One byte more is a resource limit without a range, or, when the request has no operands, with the range of the whole input. kalyx checks this, not kosmo. A complete line has at most seven bytes for each of its items, so one line always fits: [limits](#limits) | `tests/job_requests.rs`: `the_texts_of_a_request_have_the_limit_of_its_input_together`; `tests/template_lines.rs`: `random_formulas_keep_their_operations_in_the_converted_text` |
 | Generated writing | The characters as typed, spaces included, with `0` before a number that starts with a point and without the point that ends a number. In a line of characters nothing else is added, left out or put in another order; a [template](two-dimensional-editing.md#linear-text) adds its sign and the brackets that it needs | `conversion::tests::numbers_with_a_point_at_either_end_are_normalized`, `conversion::tests::everything_but_numbers_is_written_as_typed` |
 | Reading back by kind of value | The text of a value is read back from the start symbol of its kind: `term`, `function-value`, `real-algebraic` and `complex-algebraic` from `Start::Input`, so that a copy can go into a line, and `real-set`, `number-field` and `field-element` from the start symbol of the same name. The other 16 kinds are not read back, also when their text happens to be an expression. The condition and the assumptions of a value are not part of its text | `tests/read_back.rs`: `a_value_is_read_back_from_the_start_symbol_of_its_kind`, `a_value_of_the_other_kinds_is_not_read_back_whatever_its_text_is`; `read_back::tests::the_text_of_a_value_is_read_from_the_start_symbol_of_its_kind_only` |
 | Linear targets of templates | Each of the six [two-dimensional templates](../../architecture.md#two-dimensional-templates) has one writing, with its parts in the order of the arguments: `(numerator)/(denominator)`, `(base)^(exponent)`, `sqrt(radicand)`, `rootn(radicand, degree)`, `abs(content)` and `piecewise(condition, value, otherwise)`. The brackets of the first two are written only where they are needed, and the whole template gets brackets where the text would otherwise read differently, as in `2*(1/3)`. `x^(1/2)` is not turned into a root. A derivative has no template and is typed as `derivative(u, x, 1)`, which kalyx keeps as it is; `:diff` computes one | `conversion::tests::templates_are_written_with_brackets_where_they_need_them`; `tests/template_lines.rs`: `the_templates_of_the_functions_are_converted_and_read_back_the_same`, `random_formulas_keep_their_operations_in_the_converted_text`; requirements 6 and 9 of [two-dimensional editing](two-dimensional-editing.md#requirements) |
@@ -491,7 +493,7 @@ are in `xtask/src/layout/tests.rs`.
    `span::tests::a_span_over_a_normalized_number_covers_all_its_items`,
    `span::tests::a_span_that_starts_or_ends_inside_a_part_grows_to_its_edges`,
    `span::tests::spaces_are_parts_of_their_own`; in `kosmo-math-model`,
-   `linear_text::tests::the_parts_cover_the_text_and_every_item_once`.
+   `linear_text::tests::the_parts_cover_the_text_and_every_item`.
 7. An error without a span maps to the whole line, an empty span always to
    a position, also inside a part, and a span outside the text is rejected.
    Tests: `tests/error_spans.rs`:

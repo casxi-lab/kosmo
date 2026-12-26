@@ -559,8 +559,8 @@ history and of reuse, and finds them unchanged.
   shows the history but has no key that does either.
 - The variable of a submission holds at most 4,096 bytes.
 - Only a value can be reused as a result, and only when its display text
-  fits one insertion of 4,096 bytes and its brackets, unary minus signs,
-  fractions and exponents nest at most 64 deep. The value of an expression that
+  fits one insertion of 4,096 bytes and its brackets, unary minus signs and
+  templates nest at most 64 deep. The value of an expression that
   kalyx 0.2.0 computed then reads back as the same term. A later kalyx version is
   checked again when kosmo moves to it, as [formula
   conversion](../math/formula-conversion.md#limits) describes.
