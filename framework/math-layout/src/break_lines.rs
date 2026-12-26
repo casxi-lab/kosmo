@@ -48,7 +48,8 @@ pub struct Fitted {
 /// Each formula has the limits of [`layout`](crate::layout()). One that has to be
 /// broken is also too large when it reaches 2^18 pixels, in one line to the right
 /// or in its lines down: every length is cut there, so the parts beyond it would
-/// be drawn over each other.
+/// be drawn over each other. This goes by the sizes that are asked for, also when
+/// the formula would be set smaller and is not cut then.
 ///
 /// `previous` holds an earlier layout for each of the first formulas, in one line
 /// or in several and in any sizes, for which the same holds as there.
