@@ -6,7 +6,7 @@
 use core::ops::Range;
 
 use kosmo_controls::State;
-use kosmo_math_layout::MathBoxes;
+use kosmo_math_layout::{Ink, MathBoxes};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::{Fragment, HoleKind, LinearText, PartKind, Place, Position};
 use kosmo_render::{Command, Glyph};
@@ -473,27 +473,29 @@ impl Laid {
         error: ColorToken,
         cx: &mut DrawContext<'_, State>,
     ) {
-        let is_wrong = |index| wrong.contains(&index);
-        let inks: [(ColorToken, &dyn Fn(usize, Cell) -> bool); 3] = [
-            (ColorToken::Text, &|index, cell| {
-                cell == Cell::Char && !is_wrong(index)
-            }),
-            (error, &|index, cell| cell == Cell::Char && is_wrong(index)),
-            (ColorToken::TextSecondary, &|_, cell| cell == Cell::Bracket),
-        ];
-        for (ink, has) in inks {
+        let ink_of = |index, cell| match cell {
+            Cell::Char if wrong.contains(&index) => Some(Ink::Error),
+            Cell::Char => Some(Ink::Text),
+            Cell::Bracket => Some(Ink::Secondary),
+            Cell::Bar | Cell::Frame => None,
+        };
+        for (ink, token) in [
+            (Ink::Text, ColorToken::Text),
+            (Ink::Error, error),
+            (Ink::Secondary, ColorToken::TextSecondary),
+        ] {
             let Ok(Command::Glyphs {
                 font,
                 size,
                 color,
                 glyphs,
-            }) = line.run(self.origin, cx.color(ink))
+            }) = line.run(self.origin, cx.color(token))
             else {
                 return;
             };
             let glyphs = glyphs.into_iter().zip(cells).enumerate();
             let glyphs: Vec<Glyph> = glyphs
-                .filter(|&(index, (_, cell))| has(index, *cell))
+                .filter(|&(index, (_, cell))| ink_of(index, *cell) == Some(ink))
                 .map(|(_, (glyph, _))| glyph)
                 .collect();
             if !glyphs.is_empty() {
