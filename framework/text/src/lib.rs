@@ -8,8 +8,8 @@
 //! - `firasans/FiraSans-Regular.ttf`, Fira Sans 4.203, the proportional
 //!   interface font for labels, results and the status area;
 //! - `firamono/FiraMono-Regular.ttf`, Fira Mono 3.206, the monospaced font
-//!   for the optional style of the one-line input and for aligned columns of
-//!   numbers;
+//!   for a formula that is written as a line of text while it is edited and for
+//!   aligned columns of numbers;
 //! - `firamath/FiraMath-Regular.otf`, Fira Math 0.3.4, the math font.
 //!
 //! All are unmodified OFL-1.1 files, without subsetting, and keep their own

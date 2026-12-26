@@ -1,0 +1,21 @@
+checkpoint numerator
+calculator operation eval
+calculator input (1/2□ cursor 1.numerator.1
+calculator result -
+calculator history 0
+checkpoint selected
+calculator operation eval
+calculator input (1/2□ cursor 1.denominator.0
+calculator result -
+calculator history 0
+checkpoint undone
+calculator operation eval
+calculator input (1/2□ cursor 1.denominator.1
+calculator result -
+calculator history 0
+checkpoint result
+calculator operation eval
+calculator input (1/2)^2+1/3 cursor 5.denominator.1
+calculator result value (source 17, settings 0): 7/12
+calculator history 1
+calculator entry 1 job 1: eval (1/2)^2+1/3 => value (source 17, settings 0): 7/12

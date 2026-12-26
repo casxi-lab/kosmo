@@ -10,11 +10,11 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
-use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start, read_back};
+use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
 use kosmo_sdk::kosmo_math_model::{
-    EditBuffer, Fragment, Items, Position, Snapshot, Start, Writing, linear_text,
+    Fragment, Items, Position, Rejected, Snapshot, Start, Writing, linear_text,
 };
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
@@ -26,12 +26,12 @@ use kosmo_sdk::kosmo_ui::{
     ClipboardOfferState, ColorToken, Command, CommandId, CommandPaletteModel, CommandState,
     ContrastMode, CopyError, DIALOG_ACTIVATE, DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen,
     FontSize, HeightSpec, Key, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT,
-    MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MenuExecError, MenuItem,
-    MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU,
-    OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome, PasteError, REDO, ResultSlot,
-    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shown, Space, SurfaceId,
-    TOGGLE_HIGH_CONTRAST, Tagged, TextModel, TextSelection, TextVersion, Tokens, UNDO, View,
-    commit_text_model_cut, negotiate_paste_type, text_model_copy_snapshot,
+    MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MOVE_DOWN, MOVE_UP,
+    MenuExecError, MenuItem, MenuModel, MenuNavOutcome, MenuTarget, MessageId,
+    OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome,
+    PasteError, REDO, ResultSlot, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shown,
+    Space, SurfaceId, TOGGLE_HIGH_CONTRAST, Tagged, TextModel, TextSelection, TextVersion, Tokens,
+    UNDO, View, commit_text_model_cut, negotiate_paste_type, text_model_copy_snapshot,
 };
 
 use crate::entry::{shown_entries, shown_item};
@@ -237,7 +237,7 @@ pub enum Action {
 /// Control participating in a calculator clipboard operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClipboardTarget {
-    /// Main-surface one-line formula input control.
+    /// The formula input control of the main surface.
     Formula,
     /// Active command palette query single-line `TextInput`.
     PaletteQuery,
@@ -597,7 +597,8 @@ impl ScrollSteps {
 ///
 /// - an edit of the formula editing control goes to the Scratchpad's
 ///   method of the same operation with the round's injected clock time; a
-///   rejected edit changes nothing;
+///   rejected edit changes nothing, and a line below the input says why until
+///   the next key;
 /// - Undo and Redo step the Scratchpad's local undo/redo stack for the
 ///   input line, leaving submitted history entries untouched; losing focus
 ///   closes the active undo grouping window;
@@ -686,6 +687,8 @@ pub struct Calculator<B> {
     last_paste_error: Option<PasteError>,
     /// Most recently negotiated clipboard media type used on paste.
     last_clipboard_media_type: Option<String>,
+    /// Why the line rejected the last edit, until the next key.
+    refusal: Option<Rejected>,
     backend: PhantomData<fn() -> B>,
 }
 
@@ -729,6 +732,7 @@ impl<B: JobBackend> Calculator<B> {
             last_copy_error: None,
             last_paste_error: None,
             last_clipboard_media_type: None,
+            refusal: None,
             backend: PhantomData,
         }
     }
@@ -1512,7 +1516,8 @@ impl<B: JobBackend> Calculator<B> {
     /// single atomic undoable edit ONLY when `result` is `Ok(())` and `guard`
     /// still matches the source buffer/selection captured when `Cut` was
     /// queued. Any error or mismatch records `last_copy_error` and leaves source
-    /// text intact. Returns `true` when the calculator model was mutated.
+    /// text intact. Returns `true` when the window shows something else then:
+    /// the source range is gone, or the line refused to lose it.
     pub fn commit_clipboard_write(
         &mut self,
         target: ClipboardTarget,
@@ -1537,12 +1542,13 @@ impl<B: JobBackend> Calculator<B> {
         match target {
             ClipboardTarget::Formula => {
                 let before = self.pad.line().version();
-                if self.pad.line().selection().is_some() {
-                    let _ = self.pad.delete_backward_at(time);
+                let done = if self.pad.line().selection().is_some() {
+                    self.pad.delete_backward_at(time)
                 } else {
-                    let _ = self.pad.clear_at(time);
-                }
-                self.pad.line().version() != before
+                    self.pad.clear_at(time)
+                };
+                self.refusal = done.err();
+                self.pad.line().version() != before || self.refusal.is_some()
             }
             ClipboardTarget::PaletteQuery => {
                 let Some(palette) = self.active_palette.as_mut() else {
@@ -1645,20 +1651,21 @@ impl<B: JobBackend> Calculator<B> {
             ClipboardTarget::Formula
             | ClipboardTarget::ResultView
             | ClipboardTarget::HistoryEntry(_) => {
-                let Some(snapshot) = read_line(text, self.operation.start()) else {
-                    self.last_paste_error = Some(PasteError::ReadBackFailed);
-                    return Err(PasteError::ReadBackFailed);
-                };
                 let before = self.pad.line().version();
-                let inserted = if wanted_type == MIME_KOSMO_MATH_V1 {
-                    self.pad
-                        .insert_fragment_at(&snapshot, snapshot.line(), time)
-                } else {
-                    self.pad.insert_text_at(text, time)
-                };
-                if inserted.is_err() {
-                    self.last_paste_error = Some(PasteError::Rejected);
-                    return Err(PasteError::Rejected);
+                let inserted = read_line(text, self.operation.start()).and_then(|line| {
+                    let inserted = self.pad.insert_fragment_at(&line, line.line(), time);
+                    inserted.map_err(NotPasted::Rejected)
+                });
+                if let Err(reason) = inserted {
+                    let error = match reason {
+                        NotPasted::Incomplete => PasteError::ReadBackFailed,
+                        NotPasted::Rejected(rejected) => {
+                            self.refusal = Some(rejected);
+                            PasteError::Rejected
+                        }
+                    };
+                    self.last_paste_error = Some(error);
+                    return Err(error);
                 }
                 self.last_paste_error = None;
                 self.last_clipboard_media_type = Some(wanted_type.to_owned());
@@ -1712,8 +1719,8 @@ impl<B: JobBackend> Calculator<B> {
             .is_some_and(|entry| !entry.input().items().is_empty())
     }
 
-    /// Whether the result of history entry `id` is a value that
-    /// [`kosmo_math_kalyx::read_back`](read_back) accepts for reuse.
+    /// Whether the result of history entry `id` is a value whose text can be
+    /// read back into a line for reuse.
     pub fn can_reuse_result(&self, id: GroupId) -> bool {
         let Some(entry) = self.pad.entry(id) else {
             return false;
@@ -1723,7 +1730,7 @@ impl<B: JobBackend> Calculator<B> {
         };
         item.content
             .input_text()
-            .is_some_and(|text| read_back(text).is_ok())
+            .is_some_and(|text| read_line(text, Start::Input).is_ok())
     }
 
     /// Derives the live [`CommandState`] table of the calculator for `profile`
@@ -1925,7 +1932,7 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Builds the history-entry context [`MenuModel`] for `entry_id`, deriving
-    /// `ReuseInput` and `ReuseResult` (via [`read_back`]) from the real history
+    /// `ReuseInput` and `ReuseResult` (via `read_line`) from the real history
     /// entry alongside the `Scroll` submenu sourced from [`Self::command_states`].
     pub fn history_entry_menu_model(&self, entry_id: GroupId, profile: KeyMapProfile) -> MenuModel {
         let text = texts(self.locale);
@@ -2003,7 +2010,7 @@ impl<B: JobBackend> Calculator<B> {
             format!(
                 "input {} cursor {}",
                 input.value(),
-                self.pad.line().cursor().index
+                self.pad.line().cursor_path()
             ),
         ];
         // One line for each line that a result or an entry shows.
@@ -2020,7 +2027,14 @@ impl<B: JobBackend> Calculator<B> {
     /// The formula editing control over the input line.
     fn input(&self) -> Formula<Action> {
         let start = self.operation.start();
-        Formula::with_start(INPUT_NAME, self.pad.line(), start, Action::Edit)
+        Formula::new(INPUT_NAME, self.pad.line(), start, Action::Edit)
+            .described(|id| texts(self.locale)(id, ""))
+    }
+
+    /// The line below the input that says why the last edit was rejected.
+    fn refusal(&self) -> Option<Label> {
+        let text = texts(self.locale)(refusal_message(self.refusal?), "");
+        Some(Label::new(text).color(ColorToken::Error))
     }
 
     /// The result view of the slot's display value.
@@ -2033,21 +2047,30 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Applies `edit` to the input line at the round's injected clock `time`.
     fn edit(&mut self, edit: Edit, time: MonoTime) {
+        let pad = &mut self.pad;
         // A rejected edit changes nothing, as the Scratchpad states.
-        let _ = match edit {
-            Edit::InsertChar(c) => self.pad.insert_char_at(c, time),
-            Edit::DeleteBackward => self.pad.delete_backward_at(time),
-            Edit::MoveLeft => {
-                self.pad.move_left();
+        let done = match edit {
+            Edit::TypeChar(c) => pad.type_char_at(c, time),
+            Edit::DeleteBackward => pad.delete_backward_at(time),
+            moving => {
+                match moving {
+                    Edit::MoveLeft => pad.move_left(),
+                    Edit::MoveRight => pad.move_right(),
+                    Edit::MoveTo(place) => _ = pad.move_to(place),
+                    Edit::MoveToStart => pad.move_to_start(),
+                    Edit::MoveToEnd => pad.move_to_end(),
+                    Edit::ExtendLeft => pad.extend_left(),
+                    Edit::ExtendRight => pad.extend_right(),
+                    Edit::SelectAll => pad.select_all(),
+                    Edit::MoveToPreviousHole(start) => _ = pad.move_to_previous_hole(start),
+                    Edit::MoveToNextHole(start) => _ = pad.move_to_next_hole(start),
+                    // An operation that a later release adds.
+                    _ => {}
+                }
                 Ok(())
             }
-            Edit::MoveRight => {
-                self.pad.move_right();
-                Ok(())
-            }
-            // An operation that a later release adds.
-            _ => Ok(()),
         };
+        self.refusal = done.err();
     }
 
     /// The submission of the line with the operation, which waits for its
@@ -2135,6 +2158,9 @@ impl<B: JobBackend> App for Calculator<B> {
 
     fn update(&mut self, message: kosmo_ui::Message<Self>, out: &mut Out<Self>) {
         let time = out.time();
+        if let kosmo_ui::Message::Own(_) = &message {
+            self.refusal = None;
+        }
         match message {
             kosmo_ui::Message::Own(Action::Edit(edit)) => {
                 self.focused_history_entry = None;
@@ -2413,45 +2439,43 @@ impl<B: JobBackend> App for Calculator<B> {
             Part::HistoryScroll(self.history_scroll.view(HISTORY_SCROLL_NAME)),
         )
         .child(grid);
-        // The result is as high as it needs, and beyond that scrolls, so that at
-        // least one line of the history shows.
+        // The input is as high as its formula, and beyond that follows its cursor,
+        // so that three lines are left for what is below it. The result is as high
+        // as it needs too, and beyond that scrolls, so that at least one line of
+        // the history shows.
         let result = View::new(
             Key::new(1),
             Part::ResultScroll(self.result_scroll.view(RESULT_SCROLL_NAME)),
         )
         .child(View::new(Key::new(0), Part::Result(self.result())));
-        let one_line = HeightSpec::Lines {
+        let lines = |count| HeightSpec::Lines {
             size: FontSize::Body,
-            count: 1,
+            count,
         };
+        let input = View::new(Key::new(0), Part::Input(self.input())).focused();
+        let mut children = vec![input];
+        if let Some(refusal) = self.refusal() {
+            children.push(View::new(Key::new(4), Part::Label(refusal)));
+        }
+        let result_at = children.len();
+        children.push(result);
         if self.has_running_job()
             && let Some(phase) = self.progress_phase
         {
-            let column = Flex::column()
-                .weights([0, 0, 0, 1])
-                .limit(1, one_line)
-                .spacing(Space::S)
-                .padding(Space::M);
-            return View::new(Key::new(0), Part::Window(column))
-                .child(View::new(Key::new(0), Part::Input(self.input())).focused())
-                .child(result)
-                .child(View::new(
-                    Key::new(3),
-                    Part::Progress(ProgressIndicator::indeterminate(PROGRESS_NAME, phase)),
-                ))
-                .child(scroll)
-                .region();
+            let progress = ProgressIndicator::indeterminate(PROGRESS_NAME, phase);
+            children.push(View::new(Key::new(3), Part::Progress(progress)));
         }
+        let mut weights = vec![0; children.len()];
+        weights.push(1);
+        children.push(scroll);
         let column = Flex::column()
-            .weights([0, 0, 1])
-            .limit(1, one_line)
+            .weights(weights)
+            .limit(0, lines(3))
+            .limit(result_at, lines(1))
             .spacing(Space::S)
             .padding(Space::M);
-        View::new(Key::new(0), Part::Window(column))
-            .child(View::new(Key::new(0), Part::Input(self.input())).focused())
-            .child(result)
-            .child(scroll)
-            .region()
+        let window = View::new(Key::new(0), Part::Window(column));
+        children.into_iter().fold(window, View::child).region()
     }
 
     fn surface_view(&self, surface: SurfaceId) -> Option<View<Part>> {
@@ -2484,8 +2508,10 @@ impl<B: JobBackend> App for Calculator<B> {
             UNDO => Some(Action::Undo),
             REDO => Some(Action::Redo),
             SWITCH_OPERATION => Some(Action::SwitchOperation),
-            SCROLL_UP => Some(Action::ScrollHistoryUp),
-            SCROLL_DOWN => Some(Action::ScrollHistoryDown),
+            // The input line leaves the last two to the history when its cursor
+            // has no line above or below it.
+            SCROLL_UP | MOVE_UP => Some(Action::ScrollHistoryUp),
+            SCROLL_DOWN | MOVE_DOWN => Some(Action::ScrollHistoryDown),
             SCROLL_PAGE_UP => Some(Action::ScrollHistoryPageUp),
             SCROLL_PAGE_DOWN => Some(Action::ScrollHistoryPageDown),
             OPEN_CONTEXT_MENU => Some(Action::OpenContextMenu),
@@ -2537,12 +2563,8 @@ impl<B: JobBackend> Calculator<B> {
             CANCEL_JOB => {
                 self.pad.cancel();
             }
-            UNDO => {
-                let _ = self.pad.undo();
-            }
-            REDO => {
-                let _ = self.pad.redo();
-            }
+            UNDO => self.refusal = self.pad.undo().err(),
+            REDO => self.refusal = self.pad.redo().err(),
             SWITCH_OPERATION => {
                 self.operation = self.operation.switched();
             }
@@ -2932,23 +2954,47 @@ fn formula_items_text(items: &Items<'_>, start: Start) -> String {
     linear_text(items, start, Writing::Copied).into_text()
 }
 
-/// The line that `text` is, read from `start` or else as an expression, which
-/// can be a part of every line, or `None` when it is complete as neither.
-fn read_line(text: &str, start: Start) -> Option<Snapshot> {
-    let mut line = EditBuffer::new();
-    line.insert_text(text).ok()?;
-    let line = line.snapshot();
-    let mut starts = [start, Start::Input].into_iter();
-    starts
-        .any(|start| convert_from(&line, start).is_ok())
-        .then_some(line)
+/// Why a text does not go into the line.
+enum NotPasted {
+    /// It is no complete formula.
+    Incomplete,
+    /// It is more than a line holds.
+    Rejected(Rejected),
+}
+
+/// The line that `text` is, with a fraction for each division and a superscript
+/// for each power, read from `start` or else as an expression, which can be a
+/// part of every line.
+fn read_line(text: &str, start: Start) -> Result<Snapshot, NotPasted> {
+    let mut reason = NotPasted::Incomplete;
+    for start in [start, Start::Input] {
+        match Snapshot::read_templates(text, start) {
+            Ok(Some(line)) => return Ok(line),
+            // Nothing with such a character is a formula.
+            Ok(None) | Err(Rejected::Character(_)) => {}
+            Err(rejected) => reason = NotPasted::Rejected(rejected),
+        }
+    }
+    Err(reason)
+}
+
+/// The message that says why the line rejected an edit.
+fn refusal_message(rejected: Rejected) -> MessageId {
+    match rejected {
+        Rejected::Character(_) => MessageId::RefusedCharacter,
+        Rejected::InsertTooLong => MessageId::RefusedTextTooLong,
+        Rejected::TooManyItems => MessageId::RefusedLineTooLong,
+        Rejected::TooDeep => MessageId::RefusedTooDeep,
+        Rejected::UnpairedBracket => MessageId::RefusedUnpairedBracket,
+        _ => MessageId::RefusedOther,
+    }
 }
 
 /// The media types that offer `text`, which was written from `start`: also
 /// as mathematics when a paste where a line is read from there reads it.
 fn formula_types(text: &str, start: Start) -> Vec<String> {
     let plain = MIME_TEXT_PLAIN.to_owned();
-    if read_line(text, start).is_some() {
+    if read_line(text, start).is_ok() {
         vec![MIME_KOSMO_MATH_V1.to_owned(), plain]
     } else {
         vec![plain]
@@ -2988,7 +3034,7 @@ fn build_formula_write_request(
 /// whose text can go into a line of input is offered as mathematics too.
 fn value_copy(content: &Content) -> Option<(String, Vec<String>)> {
     let text = content.copied_text().filter(|text| !text.is_empty())?;
-    let types = if content.input_text() == Some(&*text) && read_back(&text).is_ok() {
+    let types = if content.input_text() == Some(&*text) && read_line(&text, Start::Input).is_ok() {
         vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
     } else {
         vec![MIME_TEXT_PLAIN.to_owned()]

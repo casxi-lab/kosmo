@@ -1,7 +1,8 @@
 //! Reachability of the calculator's own command (`calc.SwitchOperation`) and
 //! conflict-freedom of the combined framework + navigation + calculator
 //! binding table. The scrolling of the history, and that of the result by its
-//! own keys at each font size.
+//! own keys at each font size. The table of the bounds of a frame in the page of
+//! the calculator, which only a test outside the crate may read.
 
 #![allow(
     clippy::unwrap_used,
@@ -9,9 +10,9 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CalcAuxSurfaces, Calculator, Jobs, SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN,
-    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT, SWITCH_OPERATION, headless_backend,
-    main_surface, resources, run_to_idle,
+    BINDINGS, CalcAuxSurfaces, Calculator, Jobs, LARGEST_FRAME, LARGEST_PARTS, SCROLL_RESULT_DOWN,
+    SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT,
+    SWITCH_OPERATION, headless_backend, main_surface, resources, run_to_idle,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
@@ -30,10 +31,10 @@ use kosmo_sdk::kosmo_types::{
 use kosmo_sdk::kosmo_ui::{
     App, Appearance, Binding, Command, CommandId, ContrastMode, Control, DEFAULT_SCROLL_LINE_STEP,
     DEVICE_KEY_MAP, DrawContext, Event, FOCUS_NAV_BINDINGS, FontSize, FontTier, HOST_KEY_MAP,
-    Input, JobPort, Key, Kind, LayoutInput, MENU_ACTIVATE, MENU_NEXT, MINIMAL_KEY_MAP, MenuItem,
-    Message, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, Out, Runtime, SCROLL_BINDINGS, SCROLL_DOWN,
-    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId, TOKENS, Tokens, View,
-    WidgetId, check_table,
+    Input, JobPort, Key, Kind, LayoutInput, MENU_ACTIVATE, MENU_NEXT, MINIMAL_KEY_MAP, MOVE_DOWN,
+    MOVE_UP, MenuItem, Message, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, Out, Runtime,
+    SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp,
+    SurfaceId, TOKENS, Tokens, View, WidgetId, check_table,
 };
 
 #[derive(Default)]
@@ -309,10 +310,10 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
         rt.tree().state(scroll_widget).unwrap().offset()
     };
 
-    assert_eq!(send(NamedKey::DOWN, SCROLL_DOWN), DEFAULT_SCROLL_LINE_STEP);
+    assert_eq!(send(NamedKey::DOWN, MOVE_DOWN), DEFAULT_SCROLL_LINE_STEP);
     let after_pgdn = DEFAULT_SCROLL_LINE_STEP.checked_add(viewport).unwrap();
     assert_eq!(send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN), after_pgdn);
-    assert_eq!(send(NamedKey::UP, SCROLL_UP), viewport);
+    assert_eq!(send(NamedKey::UP, MOVE_UP), viewport);
     assert_eq!(send(NamedKey::PAGE_UP, SCROLL_PAGE_UP), Fx::ZERO);
 
     // Press PageDown 25 times past the end: offset must clamp at `max_offset`
@@ -325,7 +326,7 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
     }
     assert_eq!(at_end, max_offset);
     assert_eq!(
-        send(NamedKey::UP, SCROLL_UP),
+        send(NamedKey::UP, MOVE_UP),
         max_offset.checked_sub(DEFAULT_SCROLL_LINE_STEP).unwrap()
     );
     for _ in 0..25 {
@@ -337,8 +338,9 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
         max_offset.checked_sub(viewport).unwrap()
     );
 
-    // Same-round burst (5 PageDown + 1 Up in a single round) must clamp at
-    // `max_offset` per step so a single Up steps directly to `max_offset - line_step`.
+    // A burst (5 PageDown + 1 Up in a single round) must clamp at `max_offset`
+    // per step so a single Up steps directly to `max_offset - line_step`. The Up
+    // waits for the layout of the input line, which the next round has.
     t += 1;
     let mut burst = Input::new(MonoTime::from_nanos(t));
     for _ in 0..5 {
@@ -355,10 +357,13 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
         stamp,
         event: press_key(0x52, KeyMeaning::Named(NamedKey::UP), t),
     });
-    rt.round(&mut app, burst).finish_with(
-        &app,
-        LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
-    );
+    t += 1;
+    for input in [burst, Input::new(MonoTime::from_nanos(t))] {
+        rt.round(&mut app, input).finish_with(
+            &app,
+            LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
+        );
+    }
     assert_eq!(
         rt.tree().state(scroll_widget).unwrap().offset(),
         max_offset.checked_sub(DEFAULT_SCROLL_LINE_STEP).unwrap()
@@ -417,9 +422,10 @@ struct Window {
 const RESULT: usize = 1;
 const HISTORY: usize = 2;
 
-/// Alt, and Alt with Shift, in the modifiers of a key.
+/// Alt, Alt with Shift, and Ctrl, in the modifiers of a key.
 const ALT: u16 = 0x04;
 const ALT_SHIFT: u16 = 0x06;
+const CTRL: u16 = 0x01;
 
 /// A result with a condition of twelve parts, each of them on a line, which is
 /// higher than the window at every font size.
@@ -698,6 +704,41 @@ fn the_result_and_the_history_scroll_each_on_its_own_at_each_font_size() {
 }
 
 #[test]
+fn up_and_down_move_in_the_formula_and_scroll_the_history_where_it_has_no_line() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(TWELVE);
+    window.submit(TWELVE);
+    let line = DEFAULT_SCROLL_LINE_STEP.units();
+    let shown = |window: &Window| window.shell.app().record()[1].clone();
+
+    // The two digits that were submitted are the numerator.
+    window.press(KeyMeaning::Char('/'), 0);
+    window.press(KeyMeaning::Char('2'), 0);
+    for (key, path, offset) in [
+        (NamedKey::UP, "0.numerator.1", 0),
+        (NamedKey::DOWN, "0.denominator.1", 0),
+        // Below the denominator there is no line, and above the numerator none.
+        (NamedKey::DOWN, "0.denominator.1", line),
+        (NamedKey::UP, "0.numerator.1", line),
+        (NamedKey::UP, "0.numerator.1", 0),
+    ] {
+        window.scroll(key, 0);
+        assert_eq!(shown(&window), format!("input 11/2 cursor {path}"));
+        assert_eq!(window.offset(HISTORY), offset, "{key:?} to {path}");
+    }
+
+    // A formula of one line leaves both keys to the history.
+    window.press(KeyMeaning::Char('a'), CTRL);
+    window.press(KeyMeaning::Char('3'), 0);
+    for (key, offset) in [(NamedKey::DOWN, line), (NamedKey::UP, 0)] {
+        window.scroll(key, 0);
+        assert_eq!(shown(&window), "input 3 cursor 1");
+        assert_eq!(window.offset(HISTORY), offset, "{key:?}");
+    }
+    assert_eq!(window.offset(RESULT), 0);
+}
+
+#[test]
 fn the_context_menu_scrolls_the_history_and_not_the_result() {
     let mut window = Window::new(FontTier::Standard);
     window.submit(TWELVE);
@@ -812,4 +853,26 @@ fn every_line_of_a_result_with_three_conditions_has_been_in_view_at_each_font_si
     }
     // It is as high as its content while there is room for it.
     assert!(!scrolled[0] && scrolled[7], "{scrolled:?}");
+}
+
+/// The table of the documentation has the bounds that the crate is built with.
+#[test]
+fn the_documentation_has_the_bounds_of_the_largest_frame() {
+    let page = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/features/desktop/calculator.md"
+    );
+    let page = std::fs::read_to_string(page).unwrap();
+    let head = "| Part of the window | Items at most | Commands at most |";
+    let rows = page.lines().skip_while(|line| *line != head).skip(2);
+    let rows = rows.take_while(|line| line.starts_with('|'));
+    let numbers: Vec<[usize; 2]> = rows
+        .map(|row| {
+            let mut cells = row.trim_matches('|').rsplit('|');
+            let mut number = || cells.next().unwrap().trim().replace(',', "").parse();
+            let commands = number().unwrap();
+            [number().unwrap(), commands]
+        })
+        .collect();
+    assert_eq!(numbers, [&LARGEST_PARTS[..], &[LARGEST_FRAME]].concat());
 }

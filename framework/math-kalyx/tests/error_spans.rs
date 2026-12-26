@@ -370,7 +370,9 @@ fn read(lines: &RequestLines, operation: Operation, line: &str) -> Checked<(Stri
     };
     let item = lines.read_output_line(operation, format!("{line}\n").as_bytes(), versions);
     match item.content {
-        Content::Error { kind, place } => Ok((kind.name().to_string(), TextPlace::Input(place))),
+        Content::Error { kind, place, .. } => {
+            Ok((kind.name().to_string(), TextPlace::Input(place)))
+        }
         Content::ErrorAt { kind, place, .. } => Ok((kind.name().to_string(), place)),
         other => Err(format!("{line}: {other:?}").into()),
     }

@@ -3,13 +3,14 @@
 //! any application does.
 //!
 //! The calculator shows one window, a vertical flex column whose lower two
-//! regions scroll the result and the history grid, each on its own, with six
+//! regions scroll the result and the history grid, each on its own, with these
 //! controls from top to bottom:
 //!
 //! | Control | Accessibility node |
 //! | --- | --- |
 //! | The flex column, the region's root | `Role::Window`, named [`WINDOW_NAME`] |
-//! | The input line, the formula editing control and the focused control | `Role::TextInput`, named [`INPUT_NAME`], with the line as its value |
+//! | The input line, the formula editing control and the focused control | `Role::TextInput`, named [`INPUT_NAME`], with the line as its value and the place of the cursor as its description |
+//! | After an edit that the line rejected, until the next key: why | `Role::Label`, named by its text |
 //! | The result scroll viewport | `Role::ScrollView`, named [`RESULT_SCROLL_NAME`] |
 //! | The result view inside the scroll viewport | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
 //! | The history scroll viewport | `Role::ScrollView`, named [`HISTORY_SCROLL_NAME`] |
@@ -19,7 +20,9 @@
 //! which holds the line, its versions, its local undo/redo stack and the
 //! history, the result slot of `kosmo-ui` beside it, and the operation that
 //! Execute submits. The keys of the minimal key map edit the line, undo and
-//! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), Execute submits it
+//! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`); the line is a formula
+//! in two dimensions, in which `/` makes a fraction and `^` a superscript, and
+//! `Up` and `Down` move through it before they scroll the history. Execute submits it
 //! and Cancel cancels the latest submission while a job of it runs, or else the
 //! newest of the older ones that still run; the application's binding table
 //! adds `Ctrl+D`, which switches from evaluating the line to differentiating it
@@ -71,8 +74,10 @@
 //!
 //! - `operation <name>`, what Execute submits, with the
 //!   [name](Operation::name) of the operation, such as `eval` or `diff x`;
-//! - `input <value> cursor <index>`, the value of the formula editing
-//!   control, with U+25A1 for each hole, and the index of the cursor;
+//! - `input <value> cursor <path>`, the value of the formula editing
+//!   control, with U+25A1 for each hole, and the place of the cursor: its index
+//!   in the line, or in a fraction or a superscript a path to it, such as
+//!   `1.exponent.0`;
 //! - `result -` for an empty result view, or `result <text>` for each line
 //!   of the text that it shows;
 //! - `history <count>` with the number of entries that the history list
@@ -120,7 +125,7 @@ pub use app::{
     Action, ActiveDialog, ActiveMenu, ActivePalette, Calculator, ClipboardPasteRequest,
     ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget, ClipboardWriteRequest, Operation,
 };
-pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+pub use entry::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 pub use part::Part;
 pub use port::{JobReport, Jobs};
 pub use run::{

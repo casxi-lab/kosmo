@@ -394,14 +394,14 @@ impl Grid {
 /// proportionally among weighted children (`weight > 0`).
 ///
 /// Children beyond `weights.len()` default to weight `0`. Spacing and
-/// padding are [`Space`] tokens, or none. One fixed child can have a
-/// [limit](Flex::limit), so that the weighted children keep some room
-/// whatever its own length is.
+/// padding are [`Space`] tokens, or none. Fixed children can have
+/// [limits](Flex::limits), so that the other children keep some room whatever
+/// their own lengths are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Flex<'a> {
     axis: Axis,
     weights: &'a [u16],
-    limit: Option<(usize, HeightSpec)>,
+    limits: &'a [(usize, HeightSpec)],
     spacing: Option<Space>,
     padding: Option<Space>,
     align: Align,
@@ -413,7 +413,7 @@ impl<'a> Flex<'a> {
         Flex {
             axis,
             weights: &[],
-            limit: None,
+            limits: &[],
             spacing: None,
             padding: None,
             align: Align::Start,
@@ -432,34 +432,28 @@ impl<'a> Flex<'a> {
 
     /// Sets per-child flex weights (`0` for fixed intrinsic sizing, `> 0`
     /// for proportional share of remaining main-axis space).
-    pub const fn weights<'b>(self, weights: &'b [u16]) -> Flex<'b> {
-        Flex {
-            axis: self.axis,
-            weights,
-            limit: self.limit,
-            spacing: self.spacing,
-            padding: self.padding,
-            align: self.align,
-        }
+    pub const fn weights(self, weights: &'a [u16]) -> Flex<'a> {
+        Flex { weights, ..self }
     }
 
-    /// The flex container that limits the length of its fixed child `child`,
-    /// so that the weighted children keep the length `rest`.
+    /// The flex container that limits the lengths of fixed children, each named
+    /// by its index with the length that it leaves for the weighted children
+    /// and for the children that `limits` names after it.
     ///
-    /// The child gets at most the room that the other fixed children, the
-    /// spacing and the padding leave, less `rest`. Where that would be less
-    /// than half of this room, it gets at most the half. A child with a weight
-    /// has no limit, nor has any in a container without weighted children.
+    /// They get their lengths in the order of `limits`. Each gets at most the
+    /// room that is left, less the length that it leaves. Where that would be
+    /// less than half of this room, it gets at most the half. The room for the
+    /// first is what the fixed children without a limit, the spacing and the
+    /// padding leave. A child with a weight has no limit, nor has any in a
+    /// container without weighted children. Of two limits of one child the
+    /// first counts.
     ///
-    /// A [`Scroll`] container as this child shows its content whole as long
+    /// A [`Scroll`] container as such a child shows its content whole as long
     /// as there is room for it, and scrolls it beyond that. A child that fills
     /// the length that it is given, as a [`Band`] along the axis does, fills its
     /// limit.
-    pub const fn limit(self, child: usize, rest: HeightSpec) -> Flex<'a> {
-        Flex {
-            limit: Some((child, rest)),
-            ..self
-        }
+    pub const fn limits(self, limits: &'a [(usize, HeightSpec)]) -> Flex<'a> {
+        Flex { limits, ..self }
     }
 
     /// The flex container with `spacing` between adjacent children.
@@ -946,7 +940,7 @@ enum Shape {
     Flex {
         axis: Axis,
         weights: Vec<u16>,
-        limit: Option<(usize, HeightSpec)>,
+        limits: Vec<(usize, HeightSpec)>,
         spacing: Option<Space>,
         padding: Option<Space>,
         align: Align,
@@ -984,7 +978,7 @@ impl Shape {
                 Shape::Flex {
                     axis: flex.axis,
                     weights: flex.weights.to_vec(),
-                    limit: flex.limit,
+                    limits: flex.limits.to_vec(),
                     spacing: flex.spacing,
                     padding: flex.padding,
                     align: flex.align,
@@ -1391,12 +1385,12 @@ impl<A: App> Pass<'_, '_, A> {
             Shape::Flex {
                 axis,
                 weights,
-                limit,
+                limits,
                 spacing,
                 padding,
                 ..
             } => self.lay_flex(
-                index, children, constraint, *axis, weights, *limit, *spacing, *padding,
+                index, children, constraint, *axis, weights, limits, *spacing, *padding,
             )?,
             Shape::FixedHeight(fixed) => {
                 self.lay_fixed_height(index, children, constraint, *fixed)?
@@ -1987,7 +1981,7 @@ impl<A: App> Pass<'_, '_, A> {
         constraint: Constraint,
         axis: Axis,
         weights: &[u16],
-        limit: Option<(usize, HeightSpec)>,
+        limits: &[(usize, HeightSpec)],
         spacing: Option<Space>,
         padding: Option<Space>,
     ) -> Result<Vec<usize>, LayoutError> {
@@ -2005,19 +1999,18 @@ impl<A: App> Pass<'_, '_, A> {
             }
             return Ok(laid);
         }
-        let limit = limit.filter(|(child, _)| child_weight(*child) == 0);
-        let limited = limit.map(|(child, _)| child);
+        let is_limited = |i: usize| limits.iter().any(|&(child, _)| child == i);
         let saved = std::mem::take(&mut self.boxes);
         let mut subtrees: Vec<Vec<TreeBox>> = vec![Vec::new(); children.len()];
         let mut fixed_used: i64 = 0;
         let mut weight_sum: i64 = 0;
-        // Pass 1: lay out fixed children (weight == 0), the one with a limit
-        // when the lengths of the others are known.
+        // Pass 1: lay out fixed children (weight == 0), those with a limit when
+        // the lengths of the others are known.
         for (i, &child) in children.iter().enumerate() {
             let w = child_weight(i);
             if w > 0 {
                 weight_sum += i64::from(w);
-            } else if limited != Some(i) {
+            } else if !is_limited(i) {
                 subtrees[i] = self.lay_apart(child, fixed_inner)?;
                 fixed_used += main_length(&subtrees[i], axis)?;
             }
@@ -2034,9 +2027,13 @@ impl<A: App> Pass<'_, '_, A> {
             .and_then(|v| v.checked_add(fixed_used))
             .ok_or(LayoutError::Overflow)?;
         let mut remaining = (i64::from(main(constraint.max, axis).units()) - occupied).max(0);
-        if let Some((i, rest)) = limit
-            && let Some(&child) = children.get(i)
-        {
+        for &(i, rest) in limits {
+            let Some(&child) = children.get(i) else {
+                continue;
+            };
+            if child_weight(i) > 0 || !subtrees[i].is_empty() {
+                continue;
+            }
             let rest = i64::from(self.resolve_height(rest)?.units());
             let most = (remaining - rest).max(remaining / 2);
             let most = Fx::from_units(i32::try_from(most).map_err(|_| LayoutError::Overflow)?);

@@ -8,9 +8,10 @@ use std::ops::Range;
 
 use kosmo_math_kalyx::{
     NotConverted, NotReusable, Place, convert, convert_from, map_span, map_span_from, read_back_as,
-    read_back_in_templates,
+    read_back_in_templates, read_output_line,
 };
-use kosmo_math_model::display::ValueKind;
+use kosmo_math_model::display::{Freshness, ValueKind};
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{
     Completeness, EditBuffer, Fragment, Item, Items, NodeId, OperationTree, Rejected, Snapshot,
     Start, TemplateKind, parse,
@@ -58,20 +59,30 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
         Range<usize>,
         &'a [(usize, usize)],
         Range<usize>,
+        &'static str,
     );
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         // In a numerator, a denominator and an exponent.
-        ("(1/0)>/2", "(1/0)/2", 1..4, &[(0, 0)], 0..1),
-        ("1/2/0", "1/(2/0)", 3..6, &[(0, 1)], 0..1),
-        ("2^1/0", "2^(1/0)", 3..6, &[(1, 0)], 0..1),
+        ("(1/0)>/2", "(1/0)/2", 1..4, &[(0, 0)], 0..1, "1/0"),
+        ("1/2/0", "1/(2/0)", 3..6, &[(0, 1)], 0..1, "2/0"),
+        ("2^1/0", "2^(1/0)", 3..6, &[(1, 0)], 0..1, "1/0"),
         // A division by zero in the denominator is about the whole fraction.
-        ("3+(1+1)/x-x", "3+(1+1)/(x-x)", 2..13, &[], 2..3),
-        ("1/1-1>+2", "1/(1-1)+2", 0..7, &[], 0..1),
+        (
+            "3+(1+1)/x-x",
+            "3+(1+1)/(x-x)",
+            2..13,
+            &[],
+            2..3,
+            "(1+1)/(x-x)",
+        ),
+        ("1/1-1>+2", "1/(1-1)+2", 0..7, &[], 0..1, "1/(1-1)"),
         // A power is about its base too, and the error can lie in the base.
-        ("0^-1>+1", "0^(-1)+1", 0..6, &[], 0..2),
-        ("1/0>^2", "(1/0)^2", 1..4, &[], 0..1),
+        ("0^-1>+1", "0^(-1)+1", 0..6, &[], 0..2, "0^(-1)"),
+        ("1/0>^2", "(1/0)^2", 1..4, &[], 0..1, "(1/0)"),
+        // The brackets are around the inner power, not around its base alone.
+        ("log(0)^2>^3", "(log(0)^2)^3", 1..7, &[], 0..6, "log(0)"),
     ];
-    for (keys, text, span, path, items) in cases {
+    for (keys, text, span, path, items, shown) in cases {
         let snapshot = typed(keys)?;
         assert_eq!(convert(&snapshot)?, text, "{keys}");
         let error = eval_line(text)?;
@@ -82,6 +93,13 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
             Place::Fragment(expected),
             "{keys}"
         );
+        // What the error says counts the characters of the line, not its items.
+        let start = text.find(shown).ok_or("a part of the text")?;
+        let line = format!("{error}\n");
+        let item = read_output_line(line.as_bytes(), Versions::default(), &snapshot);
+        let said = item.render(Freshness::Current);
+        let place = format!(" at items {start}..{}", start + shown.len());
+        assert!(said.ends_with(&place), "{keys}: {said}");
     }
     Ok(())
 }

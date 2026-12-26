@@ -95,6 +95,11 @@ pub enum Content {
         kind: ErrorKind,
         /// Where in the submitted snapshot it went wrong.
         place: Place,
+        /// The characters of the line that the place is about, as
+        /// [`LinearText::characters`](crate::LinearText::characters) counts
+        /// them, or `None` when the line has no template: its items are its
+        /// characters then.
+        characters: Option<Range<usize>>,
     },
     /// An error in an operand of the request or in a calculation that the
     /// request ran inside itself.
@@ -105,6 +110,9 @@ pub enum Content {
         location: Location,
         /// Where in that text it went wrong.
         place: TextPlace,
+        /// The characters of the line that the place is about, as in
+        /// [`Content::Error`].
+        characters: Option<Range<usize>>,
     },
     /// An output line that could not be read, which is shown as an internal
     /// error.
@@ -636,28 +644,34 @@ impl Content {
         match self {
             Content::Value(text) | Content::State(text) => Cow::Borrowed(text),
             Content::Answer(answer) => Cow::Borrowed(&answer.text),
-            Content::Error { kind, place } => Cow::Owned(format!(
+            Content::Error {
+                kind,
+                place,
+                characters,
+            } => Cow::Owned(format!(
                 "{}{}{}",
                 kind.name(),
                 limit_of(kind),
-                place_of(*place)
+                place_of(*place, characters.as_ref())
             )),
             Content::ErrorAt {
                 kind,
                 location,
                 place,
+                characters,
             } => {
                 // The operand alone is named with its place.
                 let named =
                     matches!(place, TextPlace::OperandLine(_)) && location.frames.is_empty();
                 let place = match place {
-                    TextPlace::Input(place) => place_of(*place),
+                    TextPlace::Input(place) => place_of(*place, characters.as_ref()),
                     TextPlace::Operand(Some(span)) => {
                         format!(" at bytes {}..{}", span.start, span.end)
                     }
                     TextPlace::Operand(None) => String::new(),
                     TextPlace::OperandLine(place) => {
-                        format!("{} of operand {}", place_of(*place), location.operand)
+                        let place = place_of(*place, characters.as_ref());
+                        format!("{place} of operand {}", location.operand)
                     }
                 };
                 let location = if named {
@@ -702,14 +716,18 @@ fn limit_of(kind: &ErrorKind) -> String {
     )
 }
 
-/// The place of an error, after a space.
-fn place_of(place: Place) -> String {
+/// The place of an error, after a space: the characters `characters` of the
+/// line, or else the items of the place.
+fn place_of(place: Place, characters: Option<&Range<usize>>) -> String {
+    let items = match place {
+        Place::Line => return " on the whole line".to_string(),
+        Place::Fragment(fragment) => fragment.range(),
+        Place::Position(position) => position.index..position.index,
+    };
+    let Range { start, end } = characters.unwrap_or(&items);
     match place {
-        Place::Line => " on the whole line".to_string(),
-        Place::Fragment(fragment) => {
-            format!(" at items {}..{}", fragment.start(), fragment.end())
-        }
-        Place::Position(position) => format!(" at position {}", position.index),
+        Place::Position(_) => format!(" at position {start}"),
+        _ => format!(" at items {start}..{end}"),
     }
 }
 

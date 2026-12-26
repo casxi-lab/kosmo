@@ -4,17 +4,21 @@
 use std::fmt::Write as _;
 
 use kosmo_sdk::kosmo_jobs::{StopReason, TerminalState};
+use kosmo_sdk::kosmo_math_controls::{
+    MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_VIEW_BYTES,
+};
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::{Place, Writing, linear_text};
+use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
 use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 
 /// The most entries that the history list shows: the newest of the
 /// Scratchpad's history, which holds up to 32.
 ///
 /// With [`MAX_ENTRY_BYTES`] it bounds what the list draws, so that the
-/// list, the result view at its bound and a full input line fit the items
-/// of one display list together.
+/// list, the result view at its bound and the input line at its own fit the
+/// items of one display list together.
 pub const MAX_SHOWN_ENTRIES: usize = 8;
 
 /// The most bytes of the text of an entry before it is escaped. The texts
@@ -26,11 +30,58 @@ pub const MAX_SHOWN_ENTRIES: usize = 8;
 ///
 /// The bound is 896 bytes so that the largest frame fits one display
 /// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
-/// that the escape writes with the most glyphs for a byte, a full input line
-/// with its holes, and the result view at the bounds of a result in two
-/// dimensions draw about 64,700 of the 65,536 items of a display list, as the
-/// unit test `the_largest_frame_fits_one_display_list` checks.
+/// that the escape writes with the most glyphs for a byte, an input line at
+/// the bound of a formula that is edited, and the result view at that of a
+/// result in two dimensions draw no more than a display list holds. The build
+/// of this crate checks it.
 pub const MAX_ENTRY_BYTES: usize = 896;
+
+/// The most glyphs of `bytes` bytes of an escaped text: a character of two
+/// bytes that is escaped, such as U+07FF, is seven.
+const fn escaped(bytes: usize) -> usize {
+    bytes * 7 / 2
+}
+
+/// The most items and the most commands of a display list that each part of the
+/// window draws, whatever it shows. The page of the calculator has them in a
+/// table, which a test compares with these.
+pub const LARGEST_PARTS: [[usize; 2]; 4] = [
+    // The input line, in two dimensions or as text.
+    [MAX_INPUT_ITEMS, MAX_INPUT_COMMANDS],
+    // The result, in two dimensions or as text.
+    [
+        if MAX_MATH_ITEMS > escaped(MAX_VIEW_BYTES) {
+            MAX_MATH_ITEMS
+        } else {
+            escaped(MAX_VIEW_BYTES)
+        },
+        MAX_MATH_COMMANDS,
+    ],
+    // The history. The lines that are cut in an entry have at most 100 glyphs
+    // more to say so. An entry has at most three lines and a group around them.
+    [
+        MAX_SHOWN_ENTRIES * (escaped(MAX_ENTRY_BYTES) + 100),
+        MAX_SHOWN_ENTRIES * 5,
+    ],
+    // The reason of a refused edit, the progress bar and all other groups.
+    [REST, REST],
+];
+
+/// More than all other parts of the window draw together, of each.
+const REST: usize = 128;
+
+/// The most items and the most commands of the frame of the window, which are
+/// the sums of [`LARGEST_PARTS`]. The build of this crate checks that a display
+/// list holds as many.
+pub const LARGEST_FRAME: [usize; 2] = {
+    let [input, result, history, rest] = LARGEST_PARTS;
+    [
+        input[0] + result[0] + history[0] + rest[0],
+        input[1] + result[1] + history[1] + rest[1],
+    ]
+};
+
+const _: () = assert!(LARGEST_FRAME[0] <= MAX_ITEMS && LARGEST_FRAME[1] <= MAX_COMMANDS);
 
 /// The entries that the history list shows, newest first, each with the
 /// identity of its group and its text.
@@ -118,6 +169,7 @@ pub(crate) fn shown_item(entry: &Entry) -> Option<DisplayItem> {
         content: Content::Error {
             kind: ErrorKind::DeadlineExceeded,
             place: Place::Line,
+            characters: None,
         },
     })
 }

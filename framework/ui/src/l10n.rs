@@ -127,6 +127,18 @@ pub enum MessageId {
     CmdReuseInput,
     /// Reuse history entry result command label (`cmd.reuse_result`).
     CmdReuseResult,
+    /// Where the cursor is: at a place where something is missing
+    /// (`cursor.at_hole`).
+    CursorAtHole,
+    /// Where the cursor is: in a denominator (`cursor.in_denominator`).
+    CursorInDenominator,
+    /// Where the cursor is: in an exponent (`cursor.in_exponent`).
+    CursorInExponent,
+    /// Where the cursor is: in the line, outside every fraction and exponent
+    /// (`cursor.in_line`).
+    CursorInLine,
+    /// Where the cursor is: in a numerator (`cursor.in_numerator`).
+    CursorInNumerator,
     /// Modal dialog default OK button label (`dialog.ok`).
     DialogOk,
     /// Modal dialog close button label (`dialog.close`).
@@ -190,6 +202,23 @@ pub enum MessageId {
     ReasonNothingToUndo,
     /// Disabled reason: there is no undone edit to redo (`reason.nothing_to_redo`).
     ReasonNothingToRedo,
+    /// Why an edit changed nothing: the line does not take the character
+    /// (`refused.character`).
+    RefusedCharacter,
+    /// Why an edit changed nothing: the line would be too long
+    /// (`refused.line_too_long`).
+    RefusedLineTooLong,
+    /// Why an edit changed nothing, for any other reason (`refused.other`).
+    RefusedOther,
+    /// Why an edit changed nothing: the text to insert is too long
+    /// (`refused.text_too_long`).
+    RefusedTextTooLong,
+    /// Why an edit changed nothing: too much would stand inside one another
+    /// (`refused.too_deep`).
+    RefusedTooDeep,
+    /// Why a template was not taken apart: a bracket in it has no partner
+    /// (`refused.unpaired_bracket`).
+    RefusedUnpairedBracket,
     /// Shell stop action label (`shell.stop`).
     ShellStop,
     /// Shell switch action label (`shell.switch`).
@@ -198,7 +227,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 66] = [
+    pub const ALL: [MessageId; 77] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -235,6 +264,11 @@ impl MessageId {
         MessageId::CmdScrollResultPageDown,
         MessageId::CmdReuseInput,
         MessageId::CmdReuseResult,
+        MessageId::CursorAtHole,
+        MessageId::CursorInDenominator,
+        MessageId::CursorInExponent,
+        MessageId::CursorInLine,
+        MessageId::CursorInNumerator,
         MessageId::DialogOk,
         MessageId::DialogClose,
         MessageId::ErrorOutsideDomain,
@@ -263,6 +297,12 @@ impl MessageId {
         MessageId::ReasonNoRoom,
         MessageId::ReasonNothingToUndo,
         MessageId::ReasonNothingToRedo,
+        MessageId::RefusedCharacter,
+        MessageId::RefusedLineTooLong,
+        MessageId::RefusedOther,
+        MessageId::RefusedTextTooLong,
+        MessageId::RefusedTooDeep,
+        MessageId::RefusedUnpairedBracket,
         MessageId::ShellStop,
         MessageId::ShellSwitch,
     ];
@@ -306,6 +346,11 @@ impl MessageId {
             MessageId::CmdScrollResultPageDown => "cmd.scroll_result_page_down",
             MessageId::CmdReuseInput => "cmd.reuse_input",
             MessageId::CmdReuseResult => "cmd.reuse_result",
+            MessageId::CursorAtHole => "cursor.at_hole",
+            MessageId::CursorInDenominator => "cursor.in_denominator",
+            MessageId::CursorInExponent => "cursor.in_exponent",
+            MessageId::CursorInLine => "cursor.in_line",
+            MessageId::CursorInNumerator => "cursor.in_numerator",
             MessageId::DialogOk => "dialog.ok",
             MessageId::DialogClose => "dialog.close",
             MessageId::ErrorOutsideDomain => "error.outside_domain",
@@ -334,6 +379,12 @@ impl MessageId {
             MessageId::ReasonNoRoom => "reason.no_room",
             MessageId::ReasonNothingToUndo => "reason.nothing_to_undo",
             MessageId::ReasonNothingToRedo => "reason.nothing_to_redo",
+            MessageId::RefusedCharacter => "refused.character",
+            MessageId::RefusedLineTooLong => "refused.line_too_long",
+            MessageId::RefusedOther => "refused.other",
+            MessageId::RefusedTextTooLong => "refused.text_too_long",
+            MessageId::RefusedTooDeep => "refused.too_deep",
+            MessageId::RefusedUnpairedBracket => "refused.unpaired_bracket",
             MessageId::ShellStop => "shell.stop",
             MessageId::ShellSwitch => "shell.switch",
         }
@@ -1037,7 +1088,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 59] = [
+        let simple_expected: [(MessageId, &str, &str); 70] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1214,6 +1265,57 @@ mod tests {
                 MessageId::ReasonNothingToRedo,
                 "Nothing to redo",
                 "Nichts zu wiederholen",
+            ),
+            (
+                MessageId::CursorAtHole,
+                "Something is missing here",
+                "Hier fehlt etwas",
+            ),
+            (
+                MessageId::CursorInDenominator,
+                "In the denominator",
+                "Im Nenner",
+            ),
+            (
+                MessageId::CursorInExponent,
+                "In the exponent",
+                "Im Exponenten",
+            ),
+            (MessageId::CursorInLine, "In the line", "In der Zeile"),
+            (
+                MessageId::CursorInNumerator,
+                "In the numerator",
+                "Im Zähler",
+            ),
+            (
+                MessageId::RefusedCharacter,
+                "This character cannot be typed here",
+                "Dieses Zeichen kann hier nicht eingegeben werden",
+            ),
+            (
+                MessageId::RefusedLineTooLong,
+                "The line would be too long",
+                "Die Zeile würde zu lang",
+            ),
+            (
+                MessageId::RefusedOther,
+                "The line cannot be changed in this way",
+                "Die Zeile kann so nicht geändert werden",
+            ),
+            (
+                MessageId::RefusedTextTooLong,
+                "The text is too long to insert",
+                "Der Text ist zum Einfügen zu lang",
+            ),
+            (
+                MessageId::RefusedTooDeep,
+                "Fractions, exponents and brackets are nested too deep",
+                "Zu tief verschachtelt: Brüche, Exponenten, Klammern",
+            ),
+            (
+                MessageId::RefusedUnpairedBracket,
+                "Bracket without a partner: add one or delete it first",
+                "Klammer ohne Gegenstück: erst ergänzen oder löschen",
             ),
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),

@@ -153,11 +153,15 @@ fn random_flex(rng: &mut SplitMix64) -> Part {
             (1 + rng.below(4)) as u16
         });
     }
-    let limit = (rng.below(2) == 0).then(|| (rng.below(4), random_fixed_height(rng).spec()));
+    // None, one, or more, of which some name the same child or none.
+    let limits = [0, 0, 1, 2, 3][rng.below(5)];
+    let limits = (0..limits)
+        .map(|_| (rng.below(4), random_fixed_height(rng).spec()))
+        .collect();
     Part::Flex {
         axis,
         weights,
-        limit,
+        limits,
         spacing: space(rng),
         padding: space(rng),
         align: [Align::Start, Align::Center, Align::End][rng.below(3)],
@@ -538,7 +542,6 @@ fn check_flex(
     let &Part::Flex {
         axis,
         ref weights,
-        limit,
         spacing,
         padding,
         ..
@@ -575,24 +578,57 @@ fn check_flex(
                 "flex children sum {flex_used} exceeds remaining {remaining}"
             ));
         }
-        if let Some((child, rest)) = limit
-            && weights.get(child).copied().unwrap_or(0) == 0
-            && let Some(kid) = kids.get(child)
-        {
-            let length = lengths(kid.size, axis).0;
-            let room = (max_main - 2 * padding - gaps - (fixed_used - length)).max(0);
-            let most = (room - height_of(rest, tokens)).max(room / 2);
-            let (given, across) = lengths(kid.constraint.max, axis);
-            if given != most {
-                return Err(format!("the limit is {given} and not {most}"));
-            }
-            let lane = (lengths(laid.constraint.max, axis).1 - 2 * padding).max(0);
-            if across != lane {
-                return Err(format!(
-                    "the limited child gets {across} across, not {lane}"
-                ));
-            }
+        check_limits(laid, kids, part, max_main - 2 * padding - gaps, tokens)?;
+    }
+    Ok(())
+}
+
+/// Checks what the limited children of the flex container `part` were given
+/// when all fixed children together have the length `room`.
+fn check_limits(
+    laid: &TreeBox,
+    kids: &[&TreeBox],
+    part: &Part,
+    room: i64,
+    tokens: &Tokens,
+) -> Result<(), String> {
+    let &Part::Flex {
+        axis,
+        ref weights,
+        ref limits,
+        padding,
+        ..
+    } = part
+    else {
+        return Err("not a flex container".to_string());
+    };
+    let padding = padding.map_or(0, |s| i64::from(tokens.space(s).units()));
+    let lane = (lengths(laid.constraint.max, axis).1 - 2 * padding).max(0);
+    let is_fixed = |child: usize| weights.get(child).copied().unwrap_or(0) == 0;
+    let length = |child: usize| lengths(kids[child].size, axis).0;
+    // Each limited child once, in the order of the limits.
+    let mut limited: Vec<(usize, HeightSpec)> = Vec::new();
+    for &(child, rest) in limits {
+        let is_first = limited.iter().all(|&(before, _)| before != child);
+        if child < kids.len() && is_fixed(child) && is_first {
+            limited.push((child, rest));
         }
+    }
+    let others = (0..kids.len())
+        .filter(|&child| is_fixed(child) && limited.iter().all(|&(named, _)| named != child));
+    let mut room = (room - others.map(length).sum::<i64>()).max(0);
+    for (child, rest) in limited {
+        let most = (room - height_of(rest, tokens)).max(room / 2);
+        let (given, across) = lengths(kids[child].constraint.max, axis);
+        if given != most {
+            return Err(format!("the limit of {child} is {given} and not {most}"));
+        }
+        if across != lane {
+            return Err(format!(
+                "the limited child gets {across} across, not {lane}"
+            ));
+        }
+        room = (room - length(child)).max(0);
     }
     Ok(())
 }

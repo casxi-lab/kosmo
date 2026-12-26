@@ -1,44 +1,42 @@
 //! The math controls of kosmo's framework, on the editing structure, the
 //! versions and the display model of `kosmo-math-model` and the control
-//! interface of `kosmo-ui`: the formula editing control [`Formula`], on one
-//! line or in two dimensions, with the messages [`Edit`] of its editing
-//! operations, the result view [`ResultView`] and the read-only formula control
-//! [`MathView`], which sets a formula in two dimensions with the engine
-//! `kosmo-math-layout`.
+//! interface of `kosmo-ui`: the formula editing control [`Formula`] with the
+//! messages [`Edit`] of its editing operations, the result view [`ResultView`]
+//! and the read-only formula control [`MathView`]. They set formulas in two
+//! dimensions with the engine `kosmo-math-layout`.
 //!
 //! The formula editing control shows the line that the application's model
-//! holds, an `EditBuffer`, with its holes and its cursor, and turns the
-//! commands that the minimal key map gives the keys `Left`, `Right`, `Delete`
-//! and a character, and in two dimensions [more of them](Formula#keys), into
-//! messages of editing operations, keeping no copy of the line: the
-//! application applies each [`Edit`] to its line in `update`, and the next
-//! view gives the control the edited line. The result view shows the display
-//! value that a region's result slot gives: nothing for an empty slot, or the
-//! current or the stale result, with its condition and its assumptions, in
-//! the colour token of its kind. It sets them in two dimensions behind the
-//! heads of their lines, and what it cannot set is text, bounded by
-//! [`MAX_VIEW_BYTES`] and escaped. Below an error that [`explanation_of`]
-//! explains it can show the explanation in the language of the interface. It
-//! takes only that value, so it reads neither the line nor the region's
-//! versions. The read-only formula control shows a presentation tree.
-//! [`note_of`] says how many terms, factors, digits or levels a long formula
-//! leaves out. Like the basic controls of `kosmo-controls`, all of them
-//! implement `kosmo_ui::Control` for every application with the presentation
-//! state `kosmo_controls::State`, so an application puts them and the basic
-//! controls into one control enum, as the example below does with the formula
-//! editing control.
+//! holds, an `EditBuffer`, with its holes, its cursor and its selection, and
+//! turns the [commands of keys](Formula#keys) into messages of editing
+//! operations, keeping no copy of the line: the application applies each
+//! [`Edit`] to its line in `update`, and the next view gives the control the
+//! edited line. The result view shows the display value that a region's
+//! result slot gives: nothing for an empty slot, or the current or the stale
+//! result, with its condition and its assumptions, in the colour token of its
+//! kind. It sets them in two dimensions behind the heads of their lines, and
+//! what it cannot set is text, bounded by [`MAX_VIEW_BYTES`] and escaped.
+//! Below an error that [`explanation_of`] explains it can show the
+//! explanation in the language of the interface. It takes only that value, so
+//! it reads neither the line nor the region's versions. The read-only formula
+//! control shows a presentation tree. [`note_of`] says how many terms,
+//! factors, digits or levels a long formula leaves out. Like the basic
+//! controls of `kosmo-controls`, all of them implement `kosmo_ui::Control`
+//! for every application with the presentation state `kosmo_controls::State`,
+//! so an application puts them and the basic controls into one control enum,
+//! as the example below does with the formula editing control.
 //!
 //! ```
 //! use kosmo_controls::{Label, Stack, State};
 //! use kosmo_math_controls::{Edit, Formula};
-//! use kosmo_math_model::{EditBuffer, Item};
-//! use kosmo_platform::accesskit;
+//! use kosmo_math_model::{EditBuffer, Start, Writing, linear_text};
+//! use kosmo_platform::{PixelSize, accesskit};
+//! use kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 //! use kosmo_types::{
-//!     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+//!     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
 //! };
 //! use kosmo_ui::{
-//!     App, Command, Context, Control, DrawContext, Event, Handling, Input, JobPort, Key, Kind,
-//!     Message, Node, Out, Phase, Runtime, Stamp, SurfaceId, View,
+//!     App, Binding, Command, Context, Control, DrawContext, Event, Handling, Input, JobPort, Key,
+//!     Kind, LayoutInput, Message, Node, Out, Phase, Runtime, Stamp, SurfaceId, TOKENS, View,
 //! };
 //!
 //! // A port that takes no request.
@@ -77,6 +75,10 @@
 //!     fn kind(&self) -> Kind {
 //!         each!(self, c => Control::<Calc>::kind(c))
 //!     }
+//!     // The formula has keys of its own: `Up` and `Down` move in it.
+//!     fn bindings(&self) -> &'static [Binding] {
+//!         each!(self, c => Control::<Calc>::bindings(c))
+//!     }
 //!     fn handle(&self, phase: Phase, command: &Command, cx: &mut Context<'_, Calc, State>) -> Handling {
 //!         each!(self, c => Control::<Calc>::handle(c, phase, command, cx))
 //!     }
@@ -106,7 +108,7 @@
 //!         }
 //!     }
 //!     fn view(&self) -> View<Part> {
-//!         let formula = Formula::new("Input", &self.line, |edit| edit);
+//!         let formula = Formula::new("Input", &self.line, Start::Input, |edit| edit);
 //!         View::new(Key::new(0), Part::Stack(Stack::row()))
 //!             .child(View::new(Key::new(0), Part::Label(Label::new("x ="))))
 //!             .child(View::new(Key::new(1), Part::Formula(formula)).focused())
@@ -116,26 +118,43 @@
 //!
 //! let mut app = Calc { line: EditBuffer::new() };
 //! let mut runtime = Runtime::new();
-//! runtime.round(&mut app, Input::new(MonoTime::ZERO)).finish(&app);
-//!
-//! // The surface gains focus, and the key `1` is pressed.
+//! let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
+//! let size = PixelSize::new(200, 100).unwrap();
 //! let surface = SurfaceId::new(1);
-//! let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
-//! let one = KeyEvent {
-//!     usage: HidUsage::new(0x07, 0x1e),
-//!     meaning: KeyMeaning::Char('1'),
-//!     mods: ModSet::EMPTY,
-//!     action: KeyAction::Press,
-//!     time: MonoTime::ZERO,
-//!     synthetic: false,
+//! let mut round = |app: &mut Calc, input| {
+//!     let layout = LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size);
+//!     runtime.round(app, input).finish_with(app, layout);
 //! };
-//! let mut input = Input::new(MonoTime::ZERO);
-//! input.events = vec![
-//!     Event::FocusIn { surface, stamp },
-//!     Event::Key { surface, stamp, event: one },
-//! ];
-//! runtime.round(&mut app, input).finish(&app);
-//! assert_eq!(app.line.items(), [Item::Char('1')]);
+//! round(&mut app, Input::new(MonoTime::ZERO));
+//!
+//! // The surface gains focus, and `1/2` is typed, which is a fraction. `Up` goes
+//! // from the denominator to the numerator, where a `3` is typed.
+//! let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+//! let mut events = vec![Event::FocusIn { surface, stamp }];
+//! for meaning in [
+//!     KeyMeaning::Char('1'),
+//!     KeyMeaning::Char('/'),
+//!     KeyMeaning::Char('2'),
+//!     KeyMeaning::Named(NamedKey::UP),
+//!     KeyMeaning::Char('3'),
+//! ] {
+//!     let event = KeyEvent {
+//!         usage: HidUsage::new(0x07, 0x1e),
+//!         meaning,
+//!         mods: ModSet::EMPTY,
+//!         action: KeyAction::Press,
+//!         time: MonoTime::ZERO,
+//!         synthetic: false,
+//!     };
+//!     let mut input = Input::new(MonoTime::ZERO);
+//!     input.events = std::mem::take(&mut events);
+//!     input.events.push(Event::Key { surface, stamp, event });
+//!     round(&mut app, input);
+//! }
+//! assert_eq!(app.line.items().len(), 1);
+//! let line = app.line.snapshot();
+//! let text = linear_text(&line.content(), Start::Input, Writing::Shown);
+//! assert_eq!(text.text(), "13/2");
 //! ```
 //!
 //! Rounds lay the controls out and draw them like any other. The crate
@@ -151,7 +170,7 @@ mod metrics;
 mod omissions;
 mod result;
 
-pub use formula::{Edit, Formula, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+pub use formula::{Edit, Formula, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
 pub use omissions::note_of;
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

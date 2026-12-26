@@ -19,7 +19,8 @@ use crate::metrics::{FontMetrics, font_of, in_font};
 /// read-only formula control sets in two dimensions, all trees of the control
 /// together. A control that would set more shows a line of text. The formula
 /// editing control has bounds of its own, which are larger:
-/// [`MAX_INPUT_NODES`](crate::MAX_INPUT_NODES) and
+/// [`MAX_INPUT_NODES`](crate::MAX_INPUT_NODES),
+/// [`MAX_INPUT_COMMANDS`](crate::MAX_INPUT_COMMANDS) and
 /// [`MAX_INPUT_ITEMS`](crate::MAX_INPUT_ITEMS).
 ///
 /// The three bounds, with [`MAX_MATH_COMMANDS`] and [`MAX_MATH_ITEMS`], leave

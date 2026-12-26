@@ -28,7 +28,7 @@ use support::results::{
     after_one_insertion, conditioned, control_characters, division_by_zero, error, iteration_limit,
     long_value, long_value_shown, one_half,
 };
-use support::{Calc, Checked, Names, Ran, Shows, font_set, golden, typed};
+use support::{Calc, Checked, Names, Ran, Shows, font_set, golden, keyed};
 
 /// The width of the surface of the rounds, in pixels: wide enough for each
 /// result but the long ones on one line.
@@ -174,6 +174,7 @@ fn each_result_is_shown_in_the_colour_token_of_its_kind() -> Checked {
                         frames: Vec::new(),
                     },
                     place: TextPlace::Operand(Some(0..1)),
+                    characters: None,
                 },
             },
             Versions::default(),
@@ -865,7 +866,7 @@ fn an_empty_slot_draws_nothing_and_its_node_has_no_value() -> Checked {
 fn a_stale_error_is_shown_only_in_the_result_view() -> Checked {
     // The line `0*(1/0)` changed since the error of its items 3..6 was
     // computed at the source version 0.
-    let line = typed("0*(1/0)")?;
+    let line = keyed("0*(1/0)")?;
     let current = Versions {
         source: line.version(),
         ..Versions::default()

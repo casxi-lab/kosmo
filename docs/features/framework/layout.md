@@ -78,7 +78,7 @@ are:
 | `Node::Row(Row)` | The control's children from left to right |
 | `Node::Column(Column)` | The control's children from top to bottom |
 | `Node::Grid(Grid)` | The control's children into up to 8 weighted columns with row and column gaps |
-| `Node::Flex(Flex)` | Fixed (`weight = 0`) and proportional (`weight > 0`) children along `Axis::X` or `Axis::Y`; one fixed child can have a limit |
+| `Node::Flex(Flex)` | Fixed (`weight = 0`) and proportional (`weight > 0`) children along `Axis::X` or `Axis::Y`; fixed children can have limits |
 | `Node::FixedHeight(FixedHeight)` | The control's first child bounded to a height derived from a `FontSize` line multiple or `SizeToken` |
 | `Node::Scroll(Scroll)` | The control's first child, its content, moved by the scroll offset along one axis |
 | `Node::Frame(Frame)` | A padded painted container with an optional laid-out title header above vertically stacked children |
@@ -326,13 +326,15 @@ nothing out.
   main-axis room proportionally among positive-weight children. A vertical
   `Flex` passes its weighted child a bounded maximum height, enabling a nested
   vertical `Scroll` container to scroll independently below fixed headers.
-  `Flex::limit(child, rest)` limits one fixed child, so that the weighted
-  children keep the length `rest`, a `HeightSpec`, however long its content
-  is: it gets at most the room that the other fixed children, the spacing and
-  the padding leave, less `rest`, or half of this room where that is more. A
-  `Scroll` container as this child is as long as its content while that fits,
-  and scrolls it beyond that. The limit does nothing for a child with a weight
-  and in a container without weighted children.
+  `Flex::limits` limits fixed children, each given as its index with a length
+  `rest`, a `HeightSpec`, that it leaves for the others however long its content
+  is: it gets at most the room that is left, less `rest`, or half of this room
+  where that is more. They get their lengths in the order in which they are
+  given, after the fixed children without a limit, the spacing and the padding,
+  so the `rest` of one is for the limited children after it and for the weighted
+  ones. A `Scroll` container as such a child is as long as its content while
+  that fits, and scrolls it beyond that. A limit does nothing for a child with a
+  weight and in a container without weighted children.
 - **Fixed-height containers (`Node::FixedHeight`)**: resolve target height
   from `HeightSpec::Lines { size: FontSize, lines: u16 }` (multiples of
   `Tokens::line_height(size)`) or `HeightSpec::Token(SizeToken)` and pass that
@@ -565,9 +567,8 @@ errors.
 - The drawing pass does not compare the size of a glyph run with the font size
   token of its measured leaf: a leaf at `Body` can also draw at the reduced
   sizes of `Small` and `Large`.
-- Only the formula editing control draws `ColorToken::Selection`, in two
-  dimensions. `TextInput` marks its selection with `Accent` and draws the text in
-  it in `AccentText`.
+- Only the formula editing control draws `ColorToken::Selection`. `TextInput`
+  marks its selection with `Accent` and draws the text in it in `AccentText`.
 - A leaf's children, and the children of a scroll or fixed-height container
   after its first, are laid out under the tight constraint of size zero and
   placed at the origin of their parent: they take no room, and the layout
@@ -802,7 +803,8 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `layout::tests::containers::container_incremental_relayout_matches_whole_layout`,
     `layout::tests::single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_position`,
     `layout::tests::band_and_frame_layout_geometry_and_incremental_relayout`,
-    `layout::tests::a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_the_rest`;
+    `layout::tests::a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_the_rest`,
+    `layout::tests::limited_children_get_their_lengths_in_the_order_of_the_limits`;
     `tests/golden.rs`: `a_weighted_grid_matches_its_golden`,
     `a_vertical_flex_with_scroll_matches_its_golden`,
     `a_fixed_height_container_with_scroll_matches_its_golden`.

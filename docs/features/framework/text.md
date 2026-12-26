@@ -81,7 +81,7 @@ directory of its own beside its original license file:
 | File | Font | Role |
 | --- | --- | --- |
 | `firasans/FiraSans-Regular.ttf` | Fira Sans 4.203 | The proportional interface font, for labels, results and the status area |
-| `firamono/FiraMono-Regular.ttf` | Fira Mono 3.206 | The monospaced font, for the optional style of the one-line input and for aligned columns of numbers |
+| `firamono/FiraMono-Regular.ttf` | Fira Mono 3.206 | The monospaced font, for a formula that is too large to be edited in two dimensions and for aligned columns of numbers |
 | `firamath/FiraMath-Regular.otf` | Fira Math 0.3.4 | The math font, for the characters, the stretched glyphs and the constants of formulas |
 
 The interface fonts are the static Regular styles from google/fonts at commit
@@ -414,22 +414,23 @@ string, its font and its code point, such as
 | `operators-and-arrows` | `−∕√∞∑∫∂∆≈≠≤≥⋅←↑→↓` | `−∕√∞∑∫∂≈≠≤≥←↑→↓` |
 
 The Fira Sans group also holds the names of the kinds of errors that a job
-reports, the annotation of a stale result, and the lifecycle states of an
-application with the stop and switch entries of the graphical shell, whose
-wording the planned crate `kosmo-shell` fixes. The Fira Sans group holds 257
+reports, the annotation of a stale result, the reasons why the calculator
+refuses an edit, and the lifecycle states of an application with the stop and
+switch entries of the graphical shell, whose wording the planned crate
+`kosmo-shell` fixes. The Fira Sans group holds 257
 distinct characters and the Fira Mono group 255. The test also fails when the
 group of a font lacks one of the four strings by Unicode block or holds fewer
 distinct characters than these, so one of the four strings that is removed or
 cut short is reported. The other strings of the Fira Sans group hold only
-characters of its `ascii` string, so removing one of them, or cutting it
-short, is not reported.
+characters of its `ascii` and `latin-1` strings, so removing one of them, or
+cutting it short, is not reported.
 
 A change that adds a string to the interface, or a character to a string,
 also adds the string to the group of the font that shows it in this file,
 in the same change. Text has no fallback, so a character that the font
 lacks would be drawn as the font's `.notdef` glyph. Fira Sans has no `□`
 (U+25A1), so no interface string contains `□`; the formula editing control
-lays its line out in Fira Mono and draws its own mark for each hole, never
+draws its own mark for each hole, never
 the glyph of U+25A1. Fira Mono has no `∆` (U+2206) and no `⋅` (U+22C5), so
 monospaced strings do not use them. A string that needs a character that
 its font lacks is worded without that character. Adding or replacing a font

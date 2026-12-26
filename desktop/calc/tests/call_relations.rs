@@ -47,7 +47,7 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// The controllable backend runs no kalyx, the output line is a value and
 /// so has no span to map, and the job layer is still in use when the record
 /// is read, so the runner, `map_span` and `shutdown` are not among them.
-const ENTRIES: [&str; 31] = [
+const ENTRIES: [&str; 35] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
@@ -56,11 +56,14 @@ const ENTRIES: [&str; 31] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::caret",
     "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
     "kosmo-math-model::linear_text",
     "kosmo-math-model::of_line",
+    "kosmo-math-model::of_structure",
+    "kosmo-math-model::parse",
     "kosmo-math-model::parts",
     "kosmo-math-model::render",
     "kosmo-render::finish",
@@ -77,6 +80,7 @@ const ENTRIES: [&str; 31] = [
     "kosmo-ui::finish_with",
     "kosmo-ui::focus_check",
     "kosmo-ui::grid",
+    "kosmo-ui::l10n_format",
     "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
 ];
@@ -85,7 +89,7 @@ const ENTRIES: [&str; 31] = [
 /// in the result view and in the entry of the submission.
 const VIEW: [&str; 5] = [
     "operation diff x",
-    "input x^2 cursor 3",
+    "input x^2 cursor 1.exponent.1",
     "result value (source 3, settings 0): 2*x",
     "history 1",
     "entry 1 job 1: diff x x^2 => value (source 3, settings 0): 2*x",

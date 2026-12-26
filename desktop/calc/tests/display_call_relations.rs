@@ -88,7 +88,7 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
 
 /// The framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 33] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
@@ -97,11 +97,14 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::caret",
     "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
     "kosmo-math-model::linear_text",
     "kosmo-math-model::of_line",
+    "kosmo-math-model::of_structure",
+    "kosmo-math-model::parse",
     "kosmo-math-model::parts",
     "kosmo-math-model::render",
     "kosmo-render::finish",
@@ -116,13 +119,14 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
     "kosmo-ui::finish_with",
     "kosmo-ui::focus_check",
     "kosmo-ui::grid",
+    "kosmo-ui::l10n_format",
     "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
 ];
 
 /// All client-side call probes, those of the display stack and of the
 /// framework, in lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 31] = [
+const ALL_CLIENT_ENTRIES: [&str; 35] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
     "kosmo-jobs::open_session",
@@ -133,11 +137,14 @@ const ALL_CLIENT_ENTRIES: [&str; 31] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::caret",
     "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
     "kosmo-math-model::linear_text",
     "kosmo-math-model::of_line",
+    "kosmo-math-model::of_structure",
+    "kosmo-math-model::parse",
     "kosmo-math-model::parts",
     "kosmo-math-model::render",
     "kosmo-render::finish",
@@ -152,6 +159,7 @@ const ALL_CLIENT_ENTRIES: [&str; 31] = [
     "kosmo-ui::finish_with",
     "kosmo-ui::focus_check",
     "kosmo-ui::grid",
+    "kosmo-ui::l10n_format",
     "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
 ];
@@ -160,7 +168,7 @@ const ALL_CLIENT_ENTRIES: [&str; 31] = [
 /// in the result view and in the entry of the submission.
 const VIEW: [&str; 5] = [
     "operation diff x",
-    "input x^2 cursor 3",
+    "input x^2 cursor 1.exponent.1",
     "result value (source 3, settings 0): 2*x",
     "history 1",
     "entry 1 job 1: diff x x^2 => value (source 3, settings 0): 2*x",

@@ -8,27 +8,24 @@
 //! files in `tests/golden/MANIFEST`; the other tests only read the
 //! goldens.
 //!
-//! The scenes of the formula editing control, each the application over a
-//! line built directly, on a surface of [`WIDTH`](super::WIDTH) ×
-//! [`HEIGHT`](super::HEIGHT) pixels: the five scenes with holes over the
-//! line in which the event script of their incomplete input ends, and
-//! `formula-cursor` over `1+2` after the cursor moved left twice:
+//! The scenes of the formula editing control, each over the line in which keys
+//! were pressed. In the first six, five of which are over the line in which the
+//! event script of an incomplete input ends, the surface is
+//! [`WIDTH`](super::WIDTH) pixels wide:
 //!
-//! - `formula-operand-hole`: `1/` with the cursor in front of its missing
-//!   operand, at 2;
-//! - `formula-two-holes`: `+` with a missing operand on each side and the
-//!   cursor at 1, in front of the second;
-//! - `formula-bracket-hole`: `(` with a missing operand and a missing right
-//!   bracket at 1, and the cursor in front of both;
-//! - `formula-operator-hole`: `2x` with a missing operator at 1 and the
+//! - `formula-operand-hole`: `1/`, a fraction with a missing operand and the
 //!   cursor in front of it;
-//! - `formula-empty-line`: the empty line with the cursor at 0;
-//! - `formula-cursor`: `1+2` without a hole and the cursor at 1, after
-//!   `1+2` was typed and the cursor moved left twice.
+//! - `formula-two-holes`: `+` with a missing operand on each side and the
+//!   cursor in front of the second;
+//! - `formula-bracket-hole`: `(` with a missing operand and a missing right
+//!   bracket, and the cursor in front of both;
+//! - `formula-operator-hole`: `2x` with a missing operator and the cursor in
+//!   front of it;
+//! - `formula-empty-line`: the empty line;
+//! - `formula-cursor`: `1+2` without a hole and the cursor behind the `1`.
 //!
-//! The scenes of the same control in two dimensions, each over the line in
-//! which keys were pressed and in an appearance, on a surface with a little
-//! room around the formula, but for the last one:
+//! The others are in an appearance, on a surface with a little room around the
+//! formula, but for the last one:
 //!
 //! - `formula-edit-empty-fraction`: a fraction of two holes with the cursor
 //!   in its numerator;
@@ -83,9 +80,9 @@
 
 use std::fs;
 
+use kosmo_math_model::Origin;
 use kosmo_math_model::presentation::{Node, NodeKind, Operator, PresentationTree, Symbol};
 use kosmo_math_model::version::Versions;
-use kosmo_math_model::{EditBuffer, Origin, Rejected};
 use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
 use kosmo_text::FontSet;
 use kosmo_types::{BufferDesc, Fx, PixelFormat, Point, Rect, Size};
@@ -137,14 +134,14 @@ pub const SCENES: [Case; 29] = [
         width: WIDTH,
         height: HEIGHT,
         appearance: Appearance::STANDARD,
-        app: bracket_hole,
+        app: || edited("("),
     },
     Case {
         name: "formula-cursor",
         width: WIDTH,
         height: HEIGHT,
         appearance: Appearance::STANDARD,
-        app: cursor,
+        app: || edited("1+2←←"),
     },
     Case {
         name: "formula-edit-denominator",
@@ -207,28 +204,28 @@ pub const SCENES: [Case; 29] = [
         width: WIDTH,
         height: HEIGHT,
         appearance: Appearance::STANDARD,
-        app: empty_line,
+        app: || edited("1⌫"),
     },
     Case {
         name: "formula-operand-hole",
         width: WIDTH,
-        height: HEIGHT,
+        height: 44,
         appearance: Appearance::STANDARD,
-        app: operand_hole,
+        app: || edited("1/"),
     },
     Case {
         name: "formula-operator-hole",
         width: WIDTH,
         height: HEIGHT,
         appearance: Appearance::STANDARD,
-        app: operator_hole,
+        app: || edited("x←2"),
     },
     Case {
         name: "formula-two-holes",
         width: WIDTH,
         height: HEIGHT,
         appearance: Appearance::STANDARD,
-        app: two_holes,
+        app: || edited("+"),
     },
     Case {
         name: "math-absolute",
@@ -337,58 +334,10 @@ pub const SCENES: [Case; 29] = [
     },
 ];
 
-/// The line of `keys`, each typed at the cursor, after `before` was typed
-/// and the cursor moved to the start of the line, when `before` is not
-/// empty.
-fn line(before: &str, keys: &str) -> Result<EditBuffer, Rejected> {
-    let mut line = EditBuffer::new();
-    before.chars().try_for_each(|c| line.insert_char(c))?;
-    if !before.is_empty() {
-        line.move_to_start();
-    }
-    keys.chars().try_for_each(|c| line.insert_char(c))?;
-    Ok(line)
-}
-
-/// The application of the scene `formula-operand-hole`.
-fn operand_hole() -> Checked<Calc> {
-    Ok(Calc::over(line("", "1/").map_err(failed)?))
-}
-
-/// The application of the scene `formula-two-holes`.
-fn two_holes() -> Checked<Calc> {
-    Ok(Calc::over(line("", "+").map_err(failed)?))
-}
-
-/// The application of the scene `formula-bracket-hole`.
-fn bracket_hole() -> Checked<Calc> {
-    Ok(Calc::over(line("", "(").map_err(failed)?))
-}
-
-/// The application of the scene `formula-operator-hole`.
-fn operator_hole() -> Checked<Calc> {
-    Ok(Calc::over(line("x", "2").map_err(failed)?))
-}
-
-/// The application of the scene `formula-empty-line`.
-fn empty_line() -> Checked<Calc> {
-    let mut line = line("", "1").map_err(failed)?;
-    line.delete_backward().map_err(failed)?;
-    Ok(Calc::over(line))
-}
-
-/// The application of the scene `formula-cursor`.
-fn cursor() -> Checked<Calc> {
-    let mut line = line("", "1+2").map_err(failed)?;
-    line.move_left();
-    line.move_left();
-    Ok(Calc::over(line))
-}
-
-/// The application of a scene in two dimensions, over the line in which
-/// `keys` were pressed, as [`keyed`] reads them.
+/// The application of a scene of the formula editing control, over the line in
+/// which `keys` were pressed, as [`keyed`] reads them.
 fn edited(keys: &str) -> Checked<Calc> {
-    Ok(Calc::editing(keyed(keys)?))
+    Ok(Calc::over(keyed(keys)?))
 }
 
 /// The application of the scene `result-value`.

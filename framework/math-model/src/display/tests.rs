@@ -19,7 +19,11 @@ fn item(content: Content) -> DisplayItem {
 }
 
 fn error(kind: ErrorKind, place: Place) -> DisplayItem {
-    item(Content::Error { kind, place })
+    item(Content::Error {
+        kind,
+        place,
+        characters: None,
+    })
 }
 
 fn limit(limit: LimitId, scope: Option<&str>, allowed: u64, amount: LimitAmount) -> ErrorKind {
@@ -97,6 +101,42 @@ fn rendering_twice_gives_the_same_text() {
     for freshness in [Freshness::Current, Freshness::Stale] {
         assert_eq!(value.render(freshness), value.render(freshness));
     }
+}
+
+#[test]
+fn an_error_names_the_characters_of_a_line_with_templates() {
+    // The fraction of `1/0` is one item, and the line has three characters.
+    let error = |place, characters| {
+        item(Content::Error {
+            kind: ErrorKind::DivisionByZero,
+            place,
+            characters,
+        })
+        .render(Freshness::Current)
+    };
+    let head = "error (source 1, settings 3): DivisionByZero";
+    assert_eq!(
+        error(items(0..1), Some(0..3)),
+        format!("{head} at items 0..3")
+    );
+    let end = Place::Position(Position {
+        block: NodeId::ROOT,
+        index: 1,
+    });
+    assert_eq!(error(end, Some(3..3)), format!("{head} at position 3"));
+    let operand = Content::ErrorAt {
+        kind: ErrorKind::DivisionByZero,
+        location: Location {
+            operand: 2,
+            frames: Vec::new(),
+        },
+        place: TextPlace::OperandLine(items(5..6)),
+        characters: Some(5..8),
+    };
+    assert_eq!(
+        item(operand).render(Freshness::Current),
+        format!("{head} at items 5..8 of operand 2")
+    );
 }
 
 #[test]
@@ -513,6 +553,7 @@ fn an_error_in_an_operand_ends_with_its_location() {
             kind: ErrorKind::OutsideDomain,
             location: location.clone(),
             place,
+            characters: None,
         })
         .render(Freshness::Current)
     };
@@ -542,6 +583,7 @@ fn an_error_in_the_line_of_an_operand_names_the_operand() {
             kind: ErrorKind::DivisionByZero,
             location: Location { operand: 2, frames },
             place: TextPlace::OperandLine(place),
+            characters: None,
         })
         .render(Freshness::Current)
     };

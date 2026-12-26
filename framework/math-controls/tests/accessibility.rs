@@ -1,6 +1,7 @@
 //! The accessibility node of the formula editing control in a round's
 //! accessibility pass: a text input named by the name that the view gives
-//! it, whose value is the text of the line with U+25A1 for each hole; that
+//! it, whose value is the text of the line with U+25A1 for each hole and whose
+//! description says where the cursor is; that
 //! of the result view, a status whose value is the lines of the result; and
 //! that of the read-only formula control, a formula named by its text.
 
@@ -16,12 +17,12 @@ use kosmo_text::MATH;
 use kosmo_types::Point;
 use support::golden::tree;
 use support::results::conditioned;
-use support::{Calc, Checked, HEIGHT, Names, Ran, Shows, WIDTH, failed, font_set, keyed, typed};
+use support::{Calc, Checked, HEIGHT, Names, Ran, Shows, WIDTH, failed, font_set, keyed};
 
 /// The role, the name and the value of the control's node in the first
 /// round over the line `text`.
 fn node_over(text: &str) -> Checked<(Role, Option<String>, Option<String>)> {
-    node_of(Calc::over(typed(text)?))
+    node_of(Calc::over(keyed(text)?))
 }
 
 /// The role, the name and the value of the control's node in the first
@@ -75,7 +76,7 @@ fn the_node_takes_the_name_that_the_view_gives_the_control() -> Checked {
             formula: "Expression",
             ..Names::default()
         },
-        ..Calc::over(typed("1+2")?)
+        ..Calc::over(keyed("1+2")?)
     };
     let (_, name, _) = node_of(app)?;
     assert_eq!(name.as_deref(), Some("Expression"));
@@ -106,28 +107,50 @@ fn a_template_is_written_as_the_characters_that_it_stands_for() -> Checked {
     let fraction = Snapshot::read_templates("(x+1)/2", Start::Input)
         .map_err(failed)?
         .ok_or("the text is complete")?;
-    let mut line = typed("2")?;
+    let mut line = keyed("2")?;
     line.insert_fragment(&fraction, fraction.line())
         .map_err(failed)?;
     let (_, _, value) = node_of(Calc::over(line))?;
     // The operator between 2 and the fraction is missing.
     assert_eq!(value.as_deref(), Some("2\u{25a1}((x+1)/2)"));
+    // Read as a condition, a value misses a comparison.
+    let condition = Calc {
+        start: Some(Start::Condition),
+        ..Calc::over(keyed("x^2")?)
+    };
+    assert_eq!(node_of(condition)?.2.as_deref(), Some("x^2\u{25a1}"));
     Ok(())
 }
 
 #[test]
-fn a_formula_in_two_dimensions_is_the_same_node() -> Checked {
-    for keys in ["", "(1/2x", "x^2→+1/3⇐"] {
-        let line = keyed(keys)?;
-        let set = node_of(Calc::editing(line.clone()))?;
-        assert_eq!(set, node_of(Calc::over(line))?, "{keys}");
+fn the_description_says_where_the_cursor_is() -> Checked {
+    for (keys, place) in [
+        ("x+1", "cursor.in_line"),
+        ("1←/2", "cursor.in_numerator"),
+        ("1/2", "cursor.in_denominator"),
+        ("1/2←←", "cursor.in_numerator"),
+        ("x^2", "cursor.in_exponent"),
+        ("x^2→", "cursor.in_line"),
+        // The innermost slot, and before that a hole.
+        ("1/x^2", "cursor.in_exponent"),
+        ("1/x^2→", "cursor.in_denominator"),
+        ("1/", "cursor.at_hole"),
+        ("1/←", "cursor.in_numerator"),
+        ("x^", "cursor.at_hole"),
+        ("2x←", "cursor.at_hole"),
+        ("", "cursor.at_hole"),
+    ] {
+        let mut fonts = font_set()?;
+        let (ran, output) = Ran::first(Calc::over(keyed(keys)?), &mut fonts)?;
+        let id = NodeId(ran.formula()?.to_bits());
+        let [(_, update)] = output.accessibility.as_slice() else {
+            return Err(format!("not one update: {:?}", output.accessibility));
+        };
+        let node = update.nodes.iter().find(|(node, _)| *node == id);
+        let (_, node) = node.ok_or("no node of the control")?;
+        assert_eq!(node.description(), Some(place), "{keys}");
+        assert_eq!(node.role(), Role::TextInput);
     }
-    // Read as a condition, the line misses a comparison too.
-    let condition = Calc {
-        in_two_dimensions: Some(Start::Condition),
-        ..Calc::over(keyed("x^2")?)
-    };
-    assert_eq!(node_of(condition)?.2.as_deref(), Some("x^2\u{25a1}"));
     Ok(())
 }
 

@@ -333,7 +333,8 @@ pub struct Outcome {
     state: TerminalState,
     stop: Option<StopReason>,
     internal_error: bool,
-    item: Option<DisplayItem>,
+    /// In a box, so that a column without an outcome is small.
+    item: Option<Box<DisplayItem>>,
     /// The bytes of the output line, or 0 without one.
     bytes: usize,
 }
@@ -354,7 +355,7 @@ impl Outcome {
             state: record.state(),
             stop: record.stop(),
             internal_error: record.internal_error(),
-            item: line.map(|line| lines.read_output_line(operation, line, versions)),
+            item: line.map(|line| Box::new(lines.read_output_line(operation, line, versions))),
             bytes: line.map_or(0, Vec::len),
         }
     }
@@ -380,7 +381,10 @@ impl Outcome {
     /// without a line, such as a cancelled one, one that failed with an
     /// internal error, or one whose deadline passed before its request ran.
     pub const fn item(&self) -> Option<&DisplayItem> {
-        self.item.as_ref()
+        match &self.item {
+            Some(item) => Some(item),
+            None => None,
+        }
     }
 
     /// Whether the job gave a value.

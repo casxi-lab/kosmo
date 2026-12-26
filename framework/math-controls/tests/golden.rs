@@ -1,11 +1,11 @@
 //! The drawing of the scene of each golden matches its golden byte for
 //! byte, and drawing a scene again gives the same bytes: the holes, the
-//! cursor and the selection of the formula editing control, on one line and in
-//! two dimensions, the value, the error and the stale result of the result
-//! view, and formulas in two dimensions in the read-only formula control, each
-//! of which has room on its surface. The line of each scene with holes on one
-//! line is the line that the event script of its incomplete input builds. The
-//! ignored tests write the goldens; `cargo xtask golden` runs them.
+//! cursor and the selection of the formula editing control, the value, the
+//! error and the stale result of the result view, and formulas in two
+//! dimensions in the read-only formula control, each of which has room on its
+//! surface. The line of each of five scenes with holes is the line that the
+//! event script of its incomplete input builds. The ignored tests write the
+//! goldens; `cargo xtask golden` runs them.
 
 mod support;
 

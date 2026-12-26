@@ -49,14 +49,9 @@ const SOURCE: &str = "xtask/src/layout/tokens.rs";
 /// since they convert between pixels and units and are no size: the file and
 /// the call, with `Fx` for an alias of it. Each entry permits one use, and an
 /// entry whose file does not have that use is a problem.
-const CONVERSIONS: [(&str, &str); 2] = [
+const CONVERSIONS: [(&str, &str); 1] = [
     // The units of one pixel, by which lengths are rounded up to pixels.
     ("desktop/calc/src/app.rs", "Fx::from_pixels(1)"),
-    // Half a pixel, from the edge of a pixel to its centre.
-    (
-        "framework/math-controls/src/formula.rs",
-        "Fx::from_units(32)",
-    ),
 ];
 
 /// A use that the strict rule refuses, found in a source file.

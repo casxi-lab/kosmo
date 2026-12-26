@@ -24,7 +24,9 @@ use crate::{
     CalcAuxSurfaces, ClipboardOfferSource, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
     main_surface, resources, run_to_idle, step_aux_surfaces,
 };
-use kosmo_sdk::kosmo_math_model::{Completeness, parse};
+use kosmo_sdk::kosmo_math_model::{
+    Completeness, EditBuffer, Item, MAX_ITEMS, MAX_PARSE_DEPTH, parse,
+};
 
 struct StillClock;
 
@@ -1275,7 +1277,9 @@ fn an_entry_is_shown_and_copied_as_its_own_operation_reads_it() {
 fn a_line_is_copied_and_pasted_as_the_current_operation_reads_it() {
     let mut h = CalcHarness::new();
     h.shell.app_mut().operation = Operation::IneqX;
-    h.type_text(h.main, "x^2 > 2");
+    h.type_text(h.main, "x^2");
+    h.press_named(h.main, NamedKey::RIGHT, 0);
+    h.type_text(h.main, " > 2");
     assert_eq!(copied(&mut h), "x^2 > 2");
     assert_eq!(
         h.platform.clipboard_offer_types(),
@@ -1316,6 +1320,142 @@ fn a_line_is_copied_and_pasted_as_the_current_operation_reads_it() {
     h.type_text(h.main, "x+");
     assert_eq!(copied(&mut h), "x+");
     assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
+}
+
+#[test]
+fn a_fraction_with_the_name_true_is_the_same_after_copying_and_pasting_it() {
+    const WHOLE: &str = "(true/(x+1)) > 0";
+    // Once the whole line is copied and pasted, and once the fraction alone,
+    // which has brackets around it too: at the start of a condition the word
+    // would be the whole condition.
+    for (alone, text) in [(false, WHOLE), (true, "(true/(x+1))")] {
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().operation = Operation::IneqX;
+        h.type_text(h.main, "true/(x+1)");
+        h.press_named(h.main, NamedKey::RIGHT, 0);
+        h.type_text(h.main, " > 0");
+        let line = h.shell.app().scratchpad().line().snapshot();
+        let typed = parse(&line.content(), Start::Condition);
+        let pad = &mut h.shell.app_mut().pad;
+        if alone {
+            pad.move_to_start();
+            pad.extend_right();
+        } else {
+            pad.select_all();
+        }
+        assert_eq!(copied(&mut h), text);
+        h.press_char(h.main, 'v', 0x01);
+        assert_eq!(h.shell.app().last_paste_error(), None);
+
+        let line = h.shell.app().scratchpad().line().snapshot();
+        let pasted = parse(&line.content(), Start::Condition);
+        assert_eq!(pasted.completeness(), Completeness::Complete);
+        assert!(pasted.same_operations(&typed), "{text}");
+        let is_template = |item: &Item| matches!(item, Item::Template(..));
+        assert_eq!(
+            line.items().iter().filter(|item| is_template(item)).count(),
+            1
+        );
+        h.shell.app_mut().pad.select_all();
+        assert_eq!(copied(&mut h), WHOLE);
+    }
+}
+
+#[test]
+fn a_pasted_text_has_a_fraction_for_a_division_and_brackets_where_it_needs_them() {
+    fn paste(h: &mut CalcHarness, text: &str) {
+        let types = vec![MIME_TEXT_PLAIN.to_owned()];
+        let snapshot = ClipboardSnapshot::new(types, text.as_bytes().to_vec());
+        h.platform.set_clipboard(h.main, snapshot).unwrap();
+        h.press_char(h.main, 'v', 0x01);
+    }
+    let mut h = CalcHarness::new();
+    for (text, before, value, items) in [
+        ("1/2", "", "1/2", 1),
+        // As a factor the sum is one operand.
+        ("x+1", "2*", "2*(x+1)", 7),
+    ] {
+        h.shell.app_mut().pad.clear().unwrap();
+        h.type_text(h.main, before);
+        paste(&mut h, text);
+        assert_eq!(h.shell.app().last_paste_error(), None);
+        assert_eq!(h.shell.app().input().value(), value);
+        assert_eq!(h.shell.app().scratchpad().line().items().len(), items);
+    }
+
+    // A text that is a formula but too long for the line is another error than
+    // one that is none.
+    let long = "1".repeat(MAX_ITEMS);
+    for (text, error) in [
+        (long.as_str(), PasteError::Rejected),
+        ("1+", PasteError::ReadBackFailed),
+        ("1;2", PasteError::ReadBackFailed),
+    ] {
+        paste(&mut h, text);
+        assert_eq!(h.shell.app().last_paste_error(), Some(error));
+        assert_eq!(h.shell.app().input().value(), "2*(x+1)");
+        let explained = error == PasteError::Rejected;
+        assert_eq!(h.shell.app().refusal.is_some(), explained);
+    }
+}
+
+/// The text of the line below the input that says why an edit was refused, as
+/// the last round of the window has it.
+fn explained(h: &CalcHarness) -> Option<&str> {
+    let tree = h.shell.runtime().tree();
+    let parts = tree.children(tree.root()?).iter();
+    let mut labels = parts.filter_map(|&id| match tree.control(id) {
+        Some(Part::Label(label)) => Some(label.text()),
+        _ => None,
+    });
+    labels.next()
+}
+
+#[test]
+fn a_refused_paste_or_cut_is_explained_before_the_next_key() {
+    let brackets = MAX_PARSE_DEPTH + 1;
+    let deep = format!("{}1{}", "(".repeat(brackets), ")".repeat(brackets));
+    for (text, reason) in [
+        // One item more than there is room for beside the first 1.
+        ("1".repeat(MAX_ITEMS), "The line would be too long"),
+        (
+            deep,
+            "Fractions, exponents and brackets are nested too deep",
+        ),
+    ] {
+        let mut h = CalcHarness::new();
+        h.type_text(h.main, "1");
+        assert_eq!(explained(&h), None);
+        let types = vec![MIME_TEXT_PLAIN.to_owned()];
+        let snapshot = ClipboardSnapshot::new(types, text.into_bytes());
+        h.platform.set_clipboard(h.main, snapshot).unwrap();
+        h.press_char(h.main, 'v', 0x01);
+        assert_eq!(h.shell.app().input().value(), "1");
+        assert_eq!(explained(&h), Some(reason));
+        h.press_named(h.main, NamedKey::LEFT, 0);
+        assert_eq!(explained(&h), None);
+    }
+
+    // No clipboard holds a text that is too long for one insertion.
+    let long = "1".repeat(MAX_CLIPBOARD_BYTES + 1);
+    let Err(NotPasted::Rejected(rejected)) = read_line(&long, Start::Input) else {
+        panic!("a text of {} bytes is read", long.len());
+    };
+    let reason = texts(Locale::En)(refusal_message(rejected), "");
+    assert_eq!(reason, "The text is too long to insert");
+
+    // Without the first 1 the line has one more minus sign that nests.
+    let line = format!("1{}1", "-".repeat(MAX_PARSE_DEPTH + 1));
+    let mut h = CalcHarness::new();
+    let pad = &mut h.shell.app_mut().pad;
+    pad.insert_text(&line).unwrap();
+    pad.move_to_start();
+    pad.extend_right();
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), None);
+    assert_eq!(h.shell.app().input().value(), line);
+    let reason = "Fractions, exponents and brackets are nested too deep";
+    assert_eq!(explained(&h), Some(reason));
 }
 
 #[test]
