@@ -1,7 +1,8 @@
 //! What the boxes of a formula answer about cursor positions, selections and
-//! points: over every formula with up to three levels, 2,906 of them, in one
-//! line and broken at every sign that it can be broken at, and over formulas
-//! with holes, typed spaces, roots and an absolute value.
+//! points: over every formula with up to three levels, 9,182 of them with the
+//! roots, the absolute value and the piecewise value, in one line, over the
+//! 2,906 without these broken at every sign that they can be broken at, and over
+//! formulas with holes and typed spaces.
 
 #![allow(
     clippy::unwrap_used,
@@ -25,9 +26,11 @@ use kosmo_math_layout::{MAX_DEPTH, MathBoxes, MathSizes, TooLarge, fit, layout};
 use kosmo_math_model::presentation::{
     Elided, Ellipsis, Node, NodeKind, Operator, PresentationTree, Symbol, Table,
 };
-use kosmo_math_model::{EditBuffer, Fragment, HoleKind, NodeId, Origin, Position, Start};
+use kosmo_math_model::{
+    EditBuffer, Fragment, HoleKind, NodeId, Origin, Position, Start, TemplateKind,
+};
 use kosmo_types::{Fx, Point, Rect};
-use trees::{Binary, Expr, Written, binary, negate, up_to, write};
+use trees::{Binary, Expr, Written, binary, negate, up_to, up_to_with_functions, write};
 
 /// The size of the formulas, at which a design unit of the font is 1/64
 /// pixel. The scripts have 700 and 550.
@@ -99,8 +102,11 @@ fn nodes_of(root: &Node) -> Vec<Node> {
     nodes
 }
 
-/// The positions of all blocks of the 2,906 formulas together.
-const POSITIONS: usize = 28_762;
+/// The formulas with up to three levels, with those of the functions.
+const FORMULAS_WITH_FUNCTIONS: usize = 9_182;
+
+/// The positions of all blocks of these formulas together.
+const POSITIONS: usize = 110_338;
 
 /// What the checks of a formula counted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -114,6 +120,18 @@ struct Counted {
     /// By kind, the nodes of which no point is their own: nodes with a source
     /// cover all of their box, or it has no area.
     covered: BTreeMap<&'static str, usize>,
+}
+
+impl Counted {
+    fn add(&mut self, other: Counted) {
+        self.positions += other.positions;
+        self.shared += other.shared;
+        self.moves += other.moves;
+        self.nodes += other.nodes;
+        for (name, covered) in other.covered {
+            *self.covered.entry(name).or_default() += covered;
+        }
+    }
 }
 
 impl Case {
@@ -404,29 +422,45 @@ fn cases(value: Expr, condition: Expr, other: Expr) -> Expr {
     Expr::Cases(Box::new([value, condition, other]))
 }
 
-/// The counts of the checks of all `formulas` in `font`.
-fn count(formulas: &[Expr], font: Font) -> Counted {
-    let mut counted = Counted::default();
-    for formula in formulas {
-        case_in(formula, font).check(&mut counted);
-    }
-    counted
+/// The counts of the checks of all `formulas` in `font`, or `None` when one
+/// failed. Four threads share the work.
+fn count(formulas: &[Expr], font: Font) -> Option<Counted> {
+    thread::scope(|scope| {
+        let parts = formulas.chunks(formulas.len().div_ceil(4));
+        let parts: Vec<_> = parts
+            .map(|part| {
+                scope.spawn(move || {
+                    let mut counted = Counted::default();
+                    for formula in part {
+                        case_in(formula, font).check(&mut counted);
+                    }
+                    counted
+                })
+            })
+            .collect();
+        let mut counted = Counted::default();
+        for part in parts {
+            counted.add(part.join().ok()?);
+        }
+        Some(counted)
+    })
 }
 
 #[test]
 fn every_formula_with_three_levels_answers() {
-    let formulas = up_to(3);
-    assert_eq!(formulas.len(), 2906);
+    let formulas = up_to_with_functions(3);
+    assert_eq!(formulas.len(), FORMULAS_WITH_FUNCTIONS);
     let counted = count(&formulas, Font::default());
     let expected = Counted {
-        positions: 29_142,
+        positions: 110_910,
         shared: 0,
-        moves: 24_246,
-        nodes: 30_064,
-        // The rows of a single template, whose box they share.
-        covered: BTreeMap::from([("Row", 1728)]),
+        moves: 130_922,
+        nodes: 100_248,
+        // The rows of a single template, whose box they share: 5,256 are whole
+        // formulas and 5,080 are in a slot.
+        covered: BTreeMap::from([("Row", 10_336)]),
     };
-    assert_eq!(counted, expected);
+    assert_eq!(counted, Some(expected));
 }
 
 #[test]
@@ -464,7 +498,7 @@ fn every_formula_answers_where_a_superscript_covers_its_base() {
         nodes: 30_064,
         covered: BTreeMap::from([("Row", 1728)]),
     };
-    assert_eq!(count(&up_to(3), font), expected);
+    assert_eq!(count(&up_to(3), font), Some(expected));
     // The x ends at 540, and its superscript starts 270 before that and the
     // lean of 30.
     let own = case_in(&binary(Binary::Power, &Expr::X, &Expr::One), font);
@@ -490,9 +524,10 @@ enum Binds {
     One,
 }
 
-/// The keys that type `expr` in two dimensions, where `>` is the right arrow
-/// key, and how tightly they bind. A division is a fraction, which takes in the
-/// brackets of its numerator, and a power a superscript.
+/// The keys that type `expr` in two dimensions, and how tightly they bind. A
+/// division is a fraction, which takes in the brackets of its numerator, and a
+/// power a superscript. `←` and `→` are the arrow keys, and `S`, `N`, `A` and `P`
+/// insert a square root, an nth root, an absolute value and a piecewise value.
 fn keys_of(expr: &Expr) -> (String, Binds) {
     let beside = |expr: &Expr, least: Binds| {
         let (keys, binds) = keys_of(expr);
@@ -511,18 +546,32 @@ fn keys_of(expr: &Expr) -> (String, Binds) {
         }
         Expr::Binary(Binary::Divide, left, right) => {
             let (left, right) = (keys_of(left).0, keys_of(right).0);
-            return (format!("({left})/{right}>"), Binds::One);
+            return (format!("({left})/{right}→"), Binds::One);
         }
         Expr::Binary(Binary::Power, left, right) => {
             let (left, right) = (beside(left, Binds::One), keys_of(right).0);
-            return (format!("{left}^{right}>"), Binds::One);
+            return (format!("{left}^{right}→"), Binds::One);
+        }
+        Expr::Root(inside) => return (format!("S{}→", keys_of(inside).0), Binds::One),
+        Expr::Absolute(inside) => return (format!("A{}→", keys_of(inside).0), Binds::One),
+        // The cursor starts in the radicand and in the condition, before which
+        // are the degree and the value.
+        Expr::RootOf(radicand, degree) => {
+            let (radicand, degree) = (keys_of(radicand).0, keys_of(degree).0);
+            return (format!("N←{degree}→{radicand}→"), Binds::One);
+        }
+        Expr::Cases(parts) => {
+            let [value, _, otherwise] = parts.each_ref();
+            let (value, otherwise) = (keys_of(value).0, keys_of(otherwise).0);
+            return (format!("P←{value}→x>1→{otherwise}→"), Binds::One);
         }
         Expr::Binary(Binary::Plus, left, right) => (left, '+', right, Binds::Sum, Binds::Product),
         Expr::Binary(Binary::Minus, left, right) => (left, '-', right, Binds::Sum, Binds::Product),
         Expr::Binary(Binary::Times, left, right) => {
             (left, '*', right, Binds::Product, Binds::Negation)
         }
-        _ => panic!("no formula of `up_to`: {expr:?}"),
+        // `up_to_with_functions` has no other, and no key types this one.
+        _ => return ("?".into(), Binds::One),
     };
     let (left, right) = (beside(left, binds), beside(right, right_needs));
     (format!("{left}{sign}{right}"), binds)
@@ -533,13 +582,18 @@ fn keys_of(expr: &Expr) -> (String, Binds) {
 #[test]
 fn the_positions_of_typed_formulas_are_those_of_their_cursors() {
     let mut passed = 0;
-    let formulas = up_to(3);
-    assert_eq!(formulas.len(), 2_906);
+    let formulas = up_to_with_functions(3);
+    assert_eq!(formulas.len(), FORMULAS_WITH_FUNCTIONS);
     for (keys, _) in formulas.iter().map(keys_of) {
         let mut line = EditBuffer::new();
         for key in keys.chars() {
             match key {
-                '>' => line.move_right(),
+                '←' => line.move_left(),
+                '→' => line.move_right(),
+                'S' => line.insert_template(TemplateKind::SquareRoot).unwrap(),
+                'N' => line.insert_template(TemplateKind::NthRoot).unwrap(),
+                'A' => line.insert_template(TemplateKind::Absolute).unwrap(),
+                'P' => line.insert_template(TemplateKind::Piecewise).unwrap(),
                 key => line.type_char(key).unwrap(),
             }
         }
@@ -582,7 +636,7 @@ fn holes_spaces_roots_and_tables_answer() {
         nodes: 113,
         covered: BTreeMap::from([("Row", 20), ("Text", 5)]),
     };
-    assert_eq!(count(&others(), Font::default()), expected);
+    assert_eq!(count(&others(), Font::default()), Some(expected));
 }
 
 /// The items `range` of the block `block`.

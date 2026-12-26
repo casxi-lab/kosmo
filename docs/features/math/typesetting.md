@@ -138,9 +138,10 @@ to add up.
    `src/tests/heights.rs`.
 4. Every position has one cursor, every point a closest one, and every node leads
    from its origin to its box and back. Tests: `tests/math_queries.rs`, over
-   the 2,906 formulas of `1`, `x`, a minus sign and five operations that nest up
-   to three deep. `the_positions_of_typed_formulas_are_those_of_their_cursors`
-   does so for the 28,762 positions of as many formulas typed with their keys.
+   the 9,182 formulas of `1`, `x`, a minus sign, five operations, two roots, an
+   absolute value and a piecewise value that nest up to three deep.
+   `the_positions_of_typed_formulas_are_those_of_their_cursors` does so for the
+   110,338 positions of as many formulas typed with their keys.
 5. The limits hold and nothing beyond them fails in another way; a formula of the
    greatest depth is laid out, asked and compared on a stack of 256 KB. Tests:
    `src/tests/limits.rs`; `the_deepest_formula_needs_little_stack`,
@@ -151,7 +152,8 @@ to add up.
    This does not count what comes with a row: the signs in it that grow, and the
    rows and error marks in it that give way to their nodes.
    Tests: `tests/math_relayout.rs`, after each of the 10,606 changes of one leaf
-   of the 2,906 formulas, after nodes are put in and taken out, and after each of
+   of the 2,906 formulas of these without roots, absolute values and piecewise
+   values, after nodes are put in and taken out, and after each of
    the 48 formulas for each other one.
 7. A formula in a width is broken only at the signs that the tree gives, each line
    takes the last one up to which it fits, and only what cannot be broken is too
@@ -166,7 +168,7 @@ to add up.
    `each_width_shows_what_it_is_for` among them.
 9. The questions of an editor are answered in a broken formula as in one line, by
    the line that the position is on. Tests: `tests/math_queries.rs`:
-   `every_formula_that_is_broken_answers`, over the 2,906 formulas with a break at
+   `every_formula_that_is_broken_answers`, over the same 2,906 with a break at
    every sign, and `the_lines_of_a_broken_condition_are_next_to_each_other`.
 10. An earlier layout in another width changes nothing but the work. Tests:
     `tests/math_relayout.rs`:

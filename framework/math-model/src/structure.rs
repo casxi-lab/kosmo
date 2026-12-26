@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::template::{SlotRole, TemplateKind};
+use crate::tree::Start;
 
 /// The identity of a block or a template.
 ///
@@ -224,6 +225,15 @@ impl Content {
                 role: *kind.roles().get(number)?,
                 template,
             }),
+            Item::Char(_) => None,
+        }
+    }
+
+    /// The start symbol that `slot` is read from, or `None` for the root.
+    pub(crate) fn start(&self, slot: NodeId) -> Option<Start> {
+        let (template, number) = self.around(slot)?;
+        match self.block(template.block)?.get(template.index)? {
+            Item::Template(_, kind) => kind.slots().get(number).copied(),
             Item::Char(_) => None,
         }
     }
@@ -490,6 +500,25 @@ mod tests {
         assert_eq!(structure.content().slots(NodeId(4)), [NodeId(5)]);
         assert_eq!(structure.content().count(), 5);
         assert_eq!(structure.content().all_items().count(), 5);
+    }
+
+    /// An nth root is read degree first, although its radicand is kept first.
+    #[test]
+    fn a_copied_root_takes_the_identities_of_its_degree_first() {
+        let source = crate::test_notation::read("{rootn:x[2]|y[3]}").structure;
+        let mut structure = Structure::new();
+        let root = structure.copy(source.content(), source.content().root_items());
+        assert_eq!(root, [Item::Template(NodeId(1), TemplateKind::NthRoot)]);
+        let content = structure.content();
+        let [radicand, degree] = *content.slots(NodeId(1)) else {
+            panic!("an nth root has two slots");
+        };
+        assert_eq!((radicand, degree), (NodeId(2), NodeId(3)));
+        let power = |id| Item::Template(NodeId(id), TemplateKind::Superscript);
+        let expected = [Item::Char('y'), power(4)];
+        assert_eq!(content.block(degree), Some(&expected[..]));
+        let expected = [Item::Char('x'), power(6)];
+        assert_eq!(content.block(radicand), Some(&expected[..]));
     }
 
     #[test]

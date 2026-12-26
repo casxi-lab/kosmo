@@ -65,6 +65,17 @@ pub struct Written {
 /// Every formula with up to `levels` levels: the two leaves alone, and then
 /// each operation over all formulas with one level less.
 pub fn up_to(levels: usize) -> Vec<Expr> {
+    formulas(levels, false)
+}
+
+/// Those of [`up_to`] with the roots, the absolute value and the piecewise value
+/// with the condition x > 1 among the operations.
+#[allow(dead_code, reason = "not every test with this module uses it")]
+pub fn up_to_with_functions(levels: usize) -> Vec<Expr> {
+    formulas(levels, true)
+}
+
+fn formulas(levels: usize, with_functions: bool) -> Vec<Expr> {
     let leaves = [Expr::One, Expr::X];
     let mut all = leaves.to_vec();
     for _ in 1..levels {
@@ -79,6 +90,19 @@ pub fn up_to(levels: usize) -> Vec<Expr> {
         ] {
             for left in &all {
                 next.extend(all.iter().map(|right| binary(operation, left, right)));
+            }
+        }
+        if with_functions {
+            let one = |inside: &Expr| Box::new(inside.clone());
+            next.extend(all.iter().map(|inside| Expr::Root(one(inside))));
+            next.extend(all.iter().map(|inside| Expr::Absolute(one(inside))));
+            for left in &all {
+                next.extend(all.iter().map(|right| Expr::RootOf(one(left), one(right))));
+                next.extend(all.iter().map(|right| {
+                    let condition = vec![Expr::X, Expr::Sign(Symbol::Greater), Expr::One];
+                    let parts = [left.clone(), Expr::Line(condition), right.clone()];
+                    Expr::Cases(Box::new(parts))
+                }));
             }
         }
         all = next;
@@ -288,10 +312,14 @@ impl Writer {
         node(NodeKind::Row(vec![left, inside, right]), origin)
     }
 
-    /// The base of a superscript. A fraction and another superscript are in
-    /// brackets that only show where the base ends and are no items.
+    /// The base of a superscript. A fraction, a piecewise value and another
+    /// superscript are in brackets that only show where the base ends and are no
+    /// items.
     fn base(&mut self, expr: &Expr, block: &mut Block) -> Node {
-        if !matches!(expr, Expr::Binary(Binary::Divide | Binary::Power, ..)) {
+        if !matches!(
+            expr,
+            Expr::Cases(_) | Expr::Binary(Binary::Divide | Binary::Power, ..)
+        ) {
             let is_low = is_sum(expr) || is_product(expr);
             return self.operand(expr, is_low, block);
         }

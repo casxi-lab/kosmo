@@ -402,6 +402,24 @@ fn the_items_of_every_slot_count_toward_the_limit() {
 
 #[test]
 fn slots_nest_up_to_the_depth_limit() {
+    let nest = |[before, behind]: [&str; 2], depth: usize| {
+        let formula = format!("{}1{}", before.repeat(depth), behind.repeat(depth));
+        Snapshot::read_templates(&formula, Start::Input)
+    };
+    for around in [
+        ["sqrt(", ")"],
+        ["rootn(", ", 3)"],
+        ["rootn(8, ", ")"],
+        ["abs(", ")"],
+        ["piecewise(", " > 0, 1, 2)"],
+        ["piecewise(x > 0, ", ", 2)"],
+        ["piecewise(x > 0, 1, ", ")"],
+    ] {
+        let deepest = nest(around, MAX_PARSE_DEPTH).unwrap();
+        assert!(deepest.is_some(), "{around:?}");
+        let deeper = nest(around, MAX_PARSE_DEPTH + 1);
+        assert_eq!(deeper, Err(Rejected::TooDeep), "{around:?}");
+    }
     let nested = |depth: usize| {
         let inside = "1/(".repeat(depth - 1);
         Snapshot::read_templates(

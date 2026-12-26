@@ -19,9 +19,9 @@ pub enum Part {
     /// do not come along.
     Input,
     /// The display text of the entry's exact value, read back into a line of
-    /// its own with a fraction for each division and a superscript for each
-    /// power, each of them one item. A condition or assumptions of the value do
-    /// not come along: they are no part of the text.
+    /// its own with a template for each division, power, root, absolute value
+    /// and piecewise value, each of them one item. A condition or assumptions
+    /// of the value do not come along: they are no part of the text.
     Result,
 }
 

@@ -11,7 +11,9 @@ mod support;
 
 use kosmo_math_controls::{Edit, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 use kosmo_math_model::presentation::PresentationTree;
-use kosmo_math_model::{EditBuffer, Start, TemplateKind, Writing, linear_text};
+use kosmo_math_model::{
+    EditBuffer, MAX_PARSE_DEPTH, Snapshot, Start, TemplateKind, Writing, linear_text,
+};
 use kosmo_render::{Command, PathElement};
 use kosmo_text::{FontSet, MATH, MONO};
 use kosmo_types::{Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect};
@@ -19,7 +21,7 @@ use kosmo_ui::{
     Appearance, ColorToken, CommandId, ContrastMode, Event, FontSize, FontTier, MOVE_DOWN, MOVE_UP,
     Output, Space, TOKENS, Tokens,
 };
-use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, press};
+use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, press, text_of};
 
 /// The font sizes of a table of design tokens.
 const TIERS: [FontTier; 4] = [
@@ -329,6 +331,11 @@ fn empty_fractions(count: usize) -> Checked<EditBuffer> {
     let mut one = EditBuffer::new();
     one.insert_template(TemplateKind::Fraction)
         .map_err(failed)?;
+    side_by_side(&one, count)
+}
+
+/// A line of `count` copies of `one`, which is one item.
+fn side_by_side(one: &EditBuffer, count: usize) -> Checked<EditBuffer> {
     let mut line = EditBuffer::new();
     // The line doubles for each binary digit of the count.
     for digit in (0..usize::BITS - count.leading_zeros()).rev() {
@@ -384,6 +391,69 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
     let deep = keyed(&format!("x{}", "^2→".repeat(256)))?;
     assert!(nodes_of(&deep).is_err());
     assert!(drawn_on(&deep, ROOM, &mut fonts)?.is_a_line_of_text());
+    Ok(())
+}
+
+/// Roots and absolute values nested as deep as a line can be are still drawn in
+/// two dimensions. The brace of a piecewise value is put together of more parts
+/// the higher it is, so piecewise values in one another reach the bound of the
+/// items first.
+#[test]
+fn templates_in_one_another_are_drawn_up_to_the_bounds() -> Checked {
+    let mut fonts = font_set()?;
+    for ([before, behind], levels) in [
+        (["sqrt(", ")"], MAX_PARSE_DEPTH),
+        (["rootn(", ", 3)"], MAX_PARSE_DEPTH),
+        (["abs(", ")"], MAX_PARSE_DEPTH),
+        (["piecewise(x > 0, ", ", 2)"], 53),
+    ] {
+        for (levels, is_text) in [(levels, false), (levels + 1, true)] {
+            if levels > MAX_PARSE_DEPTH {
+                break;
+            }
+            let formula = format!("{}1{}", before.repeat(levels), behind.repeat(levels));
+            let read = Snapshot::read_templates(&formula, Start::Input).map_err(failed)?;
+            let read = read.ok_or("no formula")?;
+            let mut line = EditBuffer::new();
+            line.insert_fragment(&read, read.line()).map_err(failed)?;
+            let drawn = drawn_on(&line, ROOM, &mut fonts)?;
+            assert_eq!(drawn.is_a_line_of_text(), is_text, "{levels} of {before}");
+            assert!(drawn.items() <= MAX_INPUT_ITEMS, "{levels} of {before}");
+            drawn.cursor()?;
+        }
+    }
+    Ok(())
+}
+
+/// A root draws a line and, when it is high, a sign that is put together, so it
+/// is the one node with two commands of its own. The others that such formulas
+/// have draw none for each root, and the bound of the nodes keeps the commands
+/// below theirs.
+#[test]
+fn a_formula_has_no_more_commands_than_nodes_and_some_for_its_glyphs() -> Checked {
+    let mut fonts = font_set()?;
+    let high = format!("{}1/1/1/1", "S".repeat(12));
+    for one in ["S", "N", "A", "P", &high] {
+        let one = keyed(one)?;
+        let mut measure = |count: usize| -> Checked<[usize; 3]> {
+            let line = side_by_side(&one, count)?;
+            let drawn = drawn_on(&line, ROOM, &mut fonts)?;
+            assert!(!drawn.is_a_line_of_text(), "{count} of {}", text_of(&one));
+            Ok([nodes_of(&line)?, drawn.items(), drawn.commands.len()])
+        };
+        let ([nodes, items, _], [more_nodes, more_items, _]) = (measure(1)?, measure(2)?);
+        // As many as both bounds have room for.
+        let count = 1
+            + ((MAX_INPUT_NODES - nodes) / (more_nodes - nodes))
+                .min((MAX_INPUT_ITEMS - items) / (more_items - items));
+        let [nodes, items, commands] = measure(count)?;
+        let what = format!("{count} of {}: {nodes} {items} {commands}", text_of(&one));
+        assert!(commands <= nodes + 64, "{what}");
+        assert!(
+            nodes <= MAX_INPUT_NODES && items <= MAX_INPUT_ITEMS,
+            "{what}"
+        );
+    }
     Ok(())
 }
 

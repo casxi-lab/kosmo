@@ -393,11 +393,14 @@ mod tests {
 
     #[test]
     fn a_line_with_templates_is_written_as_characters() {
-        let line = Snapshot::read_templates("2*((x+1)/3)^2", Start::Input);
-        assert_eq!(
-            characters(&line.unwrap().unwrap(), Start::Input),
-            "2*((x+1)/3)^2"
-        );
+        for text in [
+            "2*((x+1)/3)^2",
+            "sqrt(1/2)+rootn(8, 3)",
+            "piecewise(x > 0, abs(x), x^2)",
+        ] {
+            let line = Snapshot::read_templates(text, Start::Input);
+            assert_eq!(characters(&line.unwrap().unwrap(), Start::Input), text);
+        }
     }
 
     #[test]

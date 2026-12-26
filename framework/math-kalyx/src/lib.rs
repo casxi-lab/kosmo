@@ -24,8 +24,8 @@
 //!   separate line, from which a copy can be inserted into the line being
 //!   edited, or says why the value cannot be reused; [`read_back_as`] does so
 //!   for a value of any kind, from the start symbol of that kind, and
-//!   [`read_back_in_templates`] with fractions and superscripts for its
-//!   divisions and powers.
+//!   [`read_back_in_templates`] with a template for each division, power, root,
+//!   absolute value and piecewise value.
 //! - [`read_output_line`] reads an output line of kalyx, a value with its
 //!   condition, a state or an error, into the display item of a result, with
 //!   the versions of its request and its error placed in the submitted

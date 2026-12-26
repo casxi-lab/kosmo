@@ -20,9 +20,10 @@
 //! history, the result slot of `kosmo-ui` beside it, and the operation that
 //! Execute submits. The keys of the minimal key map edit the line, undo and
 //! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`); the line is a formula
-//! in two dimensions, in which `/` makes a fraction and `^` a superscript, and
-//! `Up` and `Down` move through it before `Down` selects an entry of the history.
-//! Execute submits it and Cancel cancels the latest submission while a job of it runs, or else the
+//! in two dimensions, in which `/` makes a fraction and `^` a superscript and a
+//! pasted formula has roots, bars and lists of cases too, and `Up` and `Down`
+//! move through it before `Down` selects an entry of the history. Execute submits it
+//! and Cancel cancels the latest submission while a job of it runs, or else the
 //! newest of the older ones that still run; the application's binding table
 //! adds `Ctrl+D`, which switches from evaluating the line to differentiating it
 //! with respect to `x`, and from any other operation back to evaluating, and
@@ -75,7 +76,7 @@
 //!   [name](Operation::name) of the operation, such as `eval` or `diff x`;
 //! - `input <value> cursor <path>`, the value of the formula editing
 //!   control, with U+25A1 for each hole, and the place of the cursor: its index
-//!   in the line, or in a fraction or a superscript a path to it, such as
+//!   in the line, or in a part of a template a path to it, such as
 //!   `1.exponent.0`;
 //! - `result -` for an empty result view, or `result <text>` for each line
 //!   of the text that it shows;

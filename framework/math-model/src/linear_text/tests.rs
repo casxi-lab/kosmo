@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::Completeness;
+use crate::structure::Content;
 use crate::test_notation::{expand, formulas, read, results, rows};
 
 const WRITINGS: [Writing; 3] = [Writing::Shown, Writing::Copied, Writing::Converted];
@@ -24,7 +25,7 @@ fn assert_reads_back(items: &Items<'_>, text: &str) {
 #[test]
 fn the_shown_texts_of_the_table() {
     let rows = rows("display");
-    assert_eq!(rows.len(), 11);
+    assert_eq!(rows.len(), 35);
     for [case, before, _, after, _] in rows {
         let formula = read(before);
         let text = linear_text(&formula.items(), Start::Input, Writing::Shown);
@@ -35,7 +36,7 @@ fn the_shown_texts_of_the_table() {
 #[test]
 fn the_converted_texts_of_the_table_read_back() {
     let rows = rows("convert");
-    assert_eq!(rows.len(), 27);
+    assert_eq!(rows.len(), 79);
     for [case, before, _, after, outcome] in rows {
         let formula = read(before);
         let complete = parse(&formula.items(), Start::Input).completeness();
@@ -70,15 +71,18 @@ fn a_text_is_read_into_templates_as_the_table_says() {
             continue;
         }
         read_rows += 1;
+        // Only a complete text is read. The others go in as they are.
+        let written = characters(text);
+        let written = Items::of_characters(NodeId::ROOT, &written);
+        let complete = parse(&written, Start::Input).completeness() == Completeness::Complete;
         let line = with_templates(&characters(text), Start::Input);
-        if after == format!("{text}@") {
-            assert_eq!(line, None, "{case}: {text}");
-        } else {
-            let line = line.unwrap();
-            assert_eq!(line, read(after).structure, "{case}: {text}");
+        assert_eq!(line.is_some(), complete, "{case}: {text}");
+        match line {
+            Some(line) => assert_eq!(line, read(after).structure, "{case}: {text}"),
+            None => assert_eq!(after, format!("{text}@"), "{case}"),
         }
     }
-    assert_eq!(read_rows, 9);
+    assert_eq!(read_rows, 24);
 }
 
 #[test]
@@ -90,6 +94,7 @@ fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
         ("{1|x}(2)", "(1/x)(2)"),
         ("{1|x} (2)", "(1/x) (2)"),
         ("{1|f(x)}(2)", "1/f(x)(2)"),
+        ("{1|{sqrt:x}}(2)", "1/sqrt(x)(2)"),
         ("{1|2}{3|4}", "1/2(3/4)"),
         ("{1|x}{3|4}", "(1/x)(3/4)"),
         ("{1|}3", "(1/)3"),
@@ -114,6 +119,8 @@ fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
         ("x[2 ]3", "x^2 3"),
         ("{1|x }2", "1/x 2"),
         ("{1|x }(2)", "(1/x )(2)"),
+        // The name of a function is no bracket.
+        ("{1|x} {sqrt:3}", "1/x sqrt(3)"),
         // A comma and an equals sign keep operands apart.
         ("x = {1|2}", "x = 1/2"),
         ("1,!{1|2}", "1,!1/2"),
@@ -171,6 +178,7 @@ fn a_slot_whose_brackets_do_not_pair_gets_no_brackets_around_its_template() {
         ("2{1|(2}3", "21/((2)3"),
         ("-{{1|2)}|3}", "-(1/(2)))/3"),
         ("x[(2]3", "x^((2)3"),
+        ("x{sqrt:(3}", "xsqrt((3)"),
     ] {
         let formula = read(formula);
         let written = linear_text(&formula.items(), Start::Input, Writing::Copied);
@@ -256,7 +264,7 @@ fn a_line_of_characters_is_its_own_text() {
 }
 
 /// Formulas in every state.
-const FORMULAS: [&str; 15] = [
+const FORMULAS: [&str; 20] = [
     "",
     "  ",
     " .5 +f(1.)",
@@ -272,34 +280,47 @@ const FORMULAS: [&str; 15] = [
     "piecewise({true|2} == x, 1, 2)",
     "(x+1)[{-1|2}](3)",
     "{.5|1.}2",
+    "2{sqrt:x+1}[2]",
+    "{rootn: 8 |{abs:3}}",
+    "{sqrt:}{rootn:|}{abs:}",
+    "{piecewise:x > 0|.5|{sqrt:x}}",
+    "{piecewise:||4,1}",
 ];
 
 #[test]
-fn the_parts_cover_the_text_and_every_item_once() {
+fn the_parts_cover_the_text_and_every_item() {
     for formula in FORMULAS {
         let read = read(formula);
         for writing in WRITINGS {
             let text = linear_text(&read.items(), Start::Input, writing);
             let mut end = 0;
             let mut items = BTreeSet::new();
+            let mut signs = BTreeSet::new();
             for part in text.parts() {
                 assert_eq!(part.bytes.start, end, "{formula}: {part:?}");
                 assert!(part.bytes.end > end, "{formula}: {part:?}");
                 end = part.bytes.end;
                 match part.kind {
-                    PartKind::Token(_) | PartKind::Space | PartKind::Sign => {
+                    PartKind::Token(_) | PartKind::Space => {
                         for index in part.items.range() {
                             let new = items.insert((part.items.block(), index));
                             assert!(new, "{formula}: {part:?}");
                         }
+                    }
+                    // Each part of the writing of a template stands for it.
+                    PartKind::Sign => {
+                        assert_eq!(part.items.len(), 1, "{formula}: {part:?}");
+                        signs.insert((part.items.block(), part.items.start()));
                     }
                     PartKind::Hole(_) => assert!(part.items.is_empty()),
                     PartKind::Bracket => {}
                 }
             }
             assert_eq!(end, text.text().len(), "{formula}");
-            let count = read.structure.content().count();
-            assert_eq!(items.len(), count, "{formula}");
+            assert!(items.is_disjoint(&signs), "{formula}");
+            let content = read.structure.content();
+            assert_eq!(signs.len(), content.count_templates(), "{formula}");
+            assert_eq!(items.len() + signs.len(), content.count(), "{formula}");
         }
     }
 }
@@ -399,15 +420,37 @@ fn a_place_is_so_many_characters_of_the_text() {
     }
 }
 
+/// The positions of a block and of the slots in it, those of a template in the
+/// order of the arguments.
+fn positions_as_written(content: &Content, block: NodeId) -> Vec<Position> {
+    let mut positions = Vec::new();
+    let items = content.block(block).unwrap();
+    for (index, item) in items.iter().enumerate() {
+        positions.push(Position { block, index });
+        if let Item::Template(template, _) = *item {
+            for &slot in content.slots(template) {
+                positions.extend(positions_as_written(content, slot));
+            }
+        }
+    }
+    let index = items.len();
+    positions.push(Position { block, index });
+    positions
+}
+
 #[test]
 fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
     let mut states = [0; 3];
     for formula in formulas().chain(results()) {
         let read = read(&expand(formula));
         let text = linear_text(&read.items(), Start::Input, Writing::Shown);
-        // The text goes through the positions in reading order.
-        let positions = read.structure.content().positions().into_iter();
-        let places: Option<Vec<usize>> = positions.map(|at| text.offset(at)).collect();
+        // The text goes through every position, the slots of a template in the
+        // order of the arguments.
+        let content = read.structure.content();
+        let positions = positions_as_written(content, NodeId::ROOT);
+        assert_eq!(positions.len(), content.positions().len(), "{formula}");
+        let places = positions.into_iter().map(|at| text.offset(at));
+        let places: Option<Vec<usize>> = places.collect();
         assert!(places.unwrap().is_sorted(), "{formula}");
         let hole = |part: &&TextPart| matches!(part.kind, PartKind::Hole(_));
         let written = text.parts().iter().filter(hole).count();
@@ -423,13 +466,13 @@ fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
             Completeness::Invalid(_) => states[2] += 1,
         }
     }
-    assert_eq!(states, [240, 168, 11]);
+    assert_eq!(states, [599, 494, 24]);
 }
 
 #[test]
 fn bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them() {
-    // The blocks take their numbers in reading order, the root 0, and a
-    // template one before its slots.
+    // The root has the number 0. A template takes one first, its slots the next
+    // ones in the order of the arguments, and then the templates in them.
     let fragment = |block, items: Range<usize>| {
         Some(Place::Fragment(
             Fragment::new(NodeId::new(block), items).unwrap(),
@@ -467,6 +510,11 @@ fn bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them() {
         ("{1|{2|3}}", "1/(2/3)", 3..6, fragment(3, 0..1)),
         ("{1|{2|3}}", "1/(2/3)", 0..4, fragment(0, 0..1)),
         ("{1|2}[x]", "(1/2)^x", 0..5, fragment(0, 0..1)),
+        // The name, a comma and the bracket at the end stand for the template.
+        ("{rootn:8|3}", "rootn(8, 3)", 0..6, fragment(0, 0..1)),
+        ("{rootn:8|3}", "rootn(8, 3)", 7..9, fragment(0, 0..1)),
+        ("{rootn:8|3}", "rootn(8, 3)", 10..11, fragment(0, 0..1)),
+        ("{rootn:8|3}", "rootn(8, 3)", 9..10, fragment(3, 0..1)),
     ] {
         let read = read(formula);
         let written = linear_text(&read.items(), Start::Input, Writing::Copied);

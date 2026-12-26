@@ -911,7 +911,7 @@ fn a_rejected_edit_is_explained_below_the_input_until_the_next_key() {
             Locale::En,
             &*deep,
             KeyMeaning::Char('('),
-            "Fractions, exponents and brackets are nested too deep",
+            "The formula is nested too deep",
         ),
         (
             Locale::En,
@@ -1282,6 +1282,7 @@ fn execute_goes_to_the_first_hole_of_an_unfinished_line() {
         ("1+*2/", 2),
         ("2x", 1),
         ("sin(x", 5),
+        ("piecewise(x, 1, 2)", 11),
         // What is wrong is no hole, so the cursor stays at the end.
         ("1+*2)", 5),
     ] {
@@ -1975,6 +1976,63 @@ fn a_line_is_complete_or_not_as_the_chosen_operation_reads_it() {
     let shown = ["operation eval", "input x^2>2 cursor 4"];
     assert_eq!(calc.app.record()[..2], shown);
     assert_eq!(calc.jobs.layer().backend().received(), 1);
+}
+
+/// An empty slot is a hole. The first one is that of the slot that is read
+/// first: the degree of a root and the value of a piecewise value. A condition
+/// misses its comparison.
+#[test]
+fn execute_goes_to_the_first_hole_in_the_templates() {
+    // `<` is the left arrow key, with which the cursor goes into the last slot
+    // and from the start of a slot to the end of the one before, and `-` is
+    // Backspace.
+    for (text, keys, value, path) in [
+        ("sqrt(1)", "<-", "sqrt(\u{25a1})", "0.radicand.0"),
+        ("abs(1)", "<-", "abs(\u{25a1})", "0.content.0"),
+        ("rootn(8, 3)", "<-", "rootn(\u{25a1}, 3)", "0.radicand.0"),
+        (
+            "rootn(8, 3)",
+            "<-<-",
+            "rootn(\u{25a1}, \u{25a1})",
+            "0.degree.0",
+        ),
+        (
+            "piecewise(x>0, 1, 2)",
+            "<-",
+            "piecewise(x>0, 1, \u{25a1})",
+            "0.otherwise.0",
+        ),
+        (
+            "piecewise(x>0, 1, 2)",
+            "<-<--",
+            "piecewise(x\u{25a1}, 1, \u{25a1})",
+            "0.condition.1",
+        ),
+    ] {
+        let (mut app, _jobs) = calculator();
+        let line = Snapshot::read_templates(text, Start::Input).unwrap();
+        let line = line.unwrap();
+        let read = app
+            .pad
+            .insert_fragment_at(&line, line.line(), MonoTime::ZERO);
+        read.unwrap();
+        for key in keys.chars() {
+            match key {
+                '<' => app.pad.move_left(),
+                _ => app.pad.delete_backward().unwrap(),
+            }
+        }
+        app.pad.move_to_end();
+        assert_eq!(app.input().value(), value, "{text}");
+        let execute = Command {
+            id: EVALUATE_SELECTION,
+            text: None,
+        };
+        let mut runtime = Runtime::new();
+        let effects = runtime.dispatch_command(&mut app, &execute, MonoTime::from_nanos(1));
+        assert!(effects.unwrap().is_empty(), "{text}");
+        assert_eq!(app.pad.line().cursor_path(), path, "{text}");
+    }
 }
 
 /// An inequality can be pasted into the line of the operation that solves it,

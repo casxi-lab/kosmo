@@ -80,6 +80,10 @@ impl PresentationTree {
     }
 }
 
+/// What stands beside the last value of a piecewise value, in the place of a
+/// condition.
+pub(super) const OTHERWISE: &str = "otherwise";
+
 /// All of `items`, which the root of their tree shows.
 fn line_of(items: &Items<'_>) -> Origin {
     Origin::Fragment(Fragment::between(items.block(), 0, items.items().len()))
@@ -370,7 +374,7 @@ impl<'a> Transform<'a> {
                     self.one_node(value)?,
                     self.one_node(condition)?,
                     self.one_node(otherwise)?,
-                    self.node(NodeKind::Text("otherwise".into()), Origin::Frame)?,
+                    self.node(NodeKind::Text(OTHERWISE.into()), Origin::Frame)?,
                 ];
                 let table = NodeKind::Table(Table::new(2, cells)?);
                 let nodes = vec![

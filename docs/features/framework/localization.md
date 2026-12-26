@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 90
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 96
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -84,10 +84,16 @@ edits](../desktop/calculator.md#refused-edits) describes:
 | `CmdReuseInput` | `cmd.reuse_input` | — | `Reuse Input` | `Eingabe übernehmen` |
 | `CmdReuseResult` | `cmd.reuse_result` | — | `Reuse Result` | `Ergebnis übernehmen` |
 | `CursorAtHole` | `cursor.at_hole` | — | `Something is missing here` | `Hier fehlt etwas` |
+| `CursorInAbsolute` | `cursor.in_absolute` | — | `In the absolute value` | `Im Betrag` |
+| `CursorInCondition` | `cursor.in_condition` | — | `In the condition` | `In der Bedingung` |
+| `CursorInDegree` | `cursor.in_degree` | — | `In the degree of the root` | `Im Wurzelexponenten` |
 | `CursorInDenominator` | `cursor.in_denominator` | — | `In the denominator` | `Im Nenner` |
 | `CursorInExponent` | `cursor.in_exponent` | — | `In the exponent` | `Im Exponenten` |
 | `CursorInLine` | `cursor.in_line` | — | `In the line` | `In der Zeile` |
 | `CursorInNumerator` | `cursor.in_numerator` | — | `In the numerator` | `Im Zähler` |
+| `CursorInOtherwise` | `cursor.in_otherwise` | — | `In the value otherwise` | `Im Wert für den Sonst-Fall` |
+| `CursorInRadicand` | `cursor.in_radicand` | — | `Under the root` | `Unter der Wurzel` |
+| `CursorInValue` | `cursor.in_value` | — | `In the value where the condition holds` | `Im Wert, wenn die Bedingung gilt` |
 | `DialogOk` | `dialog.ok` | — | `OK` | `OK` |
 | `DialogClose` | `dialog.close` | — | `Close` | `Schließen` |
 | `ErrorOutsideDomain` | `error.outside_domain` | — | `A function or the operation is not defined for this input` | `Eine Funktion oder die Operation ist für diese Eingabe nicht definiert` |
@@ -124,7 +130,7 @@ edits](../desktop/calculator.md#refused-edits) describes:
 | `RefusedLineTooLong` | `refused.line_too_long` | — | `The line would be too long` | `Die Zeile würde zu lang` |
 | `RefusedOther` | `refused.other` | — | `The line cannot be changed in this way` | `Die Zeile kann so nicht geändert werden` |
 | `RefusedTextTooLong` | `refused.text_too_long` | — | `The text is too long to insert` | `Der Text ist zum Einfügen zu lang` |
-| `RefusedTooDeep` | `refused.too_deep` | — | `Fractions, exponents and brackets are nested too deep` | `Zu tief verschachtelt: Brüche, Exponenten, Klammern` |
+| `RefusedTooDeep` | `refused.too_deep` | — | `The formula is nested too deep` | `Die Formel ist zu tief verschachtelt` |
 | `RefusedUnpairedBracket` | `refused.unpaired_bracket` | — | `Bracket without a partner: add one or delete it first` | `Klammer ohne Gegenstück: erst ergänzen oder löschen` |
 | `ShellStop` | `shell.stop` | — | `Stop` | `Stopp` |
 | `ShellSwitch` | `shell.switch` | — | `Switch` | `Wechseln` |
@@ -166,7 +172,7 @@ edits](../desktop/calculator.md#refused-edits) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-90 pseudo-localized messages inside a `640 × 360` viewport across all four font
+96 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -200,12 +206,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `3,803` bytes |
-| `framework/ui/assets/l10n/de.msg` | `4,157` bytes |
+| `framework/ui/assets/l10n/en.msg` | `4,045` bytes |
+| `framework/ui/assets/l10n/de.msg` | `4,389` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `7,975` bytes |
+| Architecture-independent raw asset + string payload | `8,449` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `8,167` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `8,641` bytes |
 
 ## Requirements
 
@@ -213,7 +219,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 90 messages (including cardinal plural counts `0`,
+   other, and format all 96 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -227,9 +233,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 90 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 96 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 90 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 96 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

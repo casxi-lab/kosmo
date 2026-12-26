@@ -127,6 +127,27 @@ impl EditBuffer {
         self.structure.content().slot(block)
     }
 
+    /// The start symbol from which what stands at the cursor is read: that of
+    /// the slot around it, or `line`, that of the line, outside every slot.
+    ///
+    /// ```
+    /// use kosmo_math_model::{EditBuffer, Start, TemplateKind};
+    ///
+    /// let mut line = EditBuffer::new();
+    /// line.insert_template(TemplateKind::Piecewise)?;
+    /// // In the condition, and before it in the value.
+    /// assert_eq!(line.start_at_cursor(Start::Input), Start::Condition);
+    /// line.move_left();
+    /// assert_eq!(line.start_at_cursor(Start::Condition), Start::Input);
+    /// line.move_left();
+    /// assert_eq!(line.start_at_cursor(Start::Condition), Start::Condition);
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    pub fn start_at_cursor(&self, line: Start) -> Start {
+        let content = self.structure.content();
+        content.start(self.cursor.block).unwrap_or(line)
+    }
+
     /// Where the cursor is, for a record: its index in the root block, or in a
     /// slot the way to it from the outside, as the index of each template with
     /// the name of the slot, and then the index in the innermost one.
@@ -325,7 +346,8 @@ impl EditBuffer {
     ///
     /// - without content in any slot it is removed;
     /// - the content of its only slot that has any goes back to the block
-    ///   around it, except that of an exponent;
+    ///   around it, except that of an exponent and of the condition of a
+    ///   piecewise value;
     /// - otherwise it becomes the characters of its linear text.
     ///
     /// What takes the place of the template is put in brackets where the line
@@ -582,9 +604,11 @@ fn line_tree(content: &Content, start: Start) -> OperationTree {
     parse(&line, start)
 }
 
-/// The tree of `items`, which stand in `block`.
+/// The tree of `items`, which are all that stands in `block`. A slot is read
+/// from its start symbol.
 fn tree_of(content: &Content, block: NodeId, items: &[Item]) -> OperationTree {
-    parse(&Items::of(content, block, items), Start::Input)
+    let start = content.start(block).unwrap_or(Start::Input);
+    parse(&Items::of(content, block, items), start)
 }
 
 /// Whether `content` is within the limits of a line, which count the items of
@@ -763,13 +787,15 @@ impl Snapshot {
         self.content.items_of(fragment)
     }
 
-    /// The line that `text` is when each division in it is a fraction and each
-    /// power a superscript, or `None` when `text` is not complete from the
-    /// start symbol `start`.
+    /// The line that `text` is when each division in it is a fraction, each
+    /// power a superscript and each call of `sqrt`, `rootn`, `abs` and
+    /// `piecewise` the template of that function, or `None` when `text` is not
+    /// complete from the start symbol `start`.
     ///
-    /// The slots hold what the operations work on, without the pair of
-    /// brackets around the whole of it and without the spaces beside the sign.
-    /// The base of a power keeps its brackets. The line has the same
+    /// The slots of a fraction and a superscript hold what the operations work
+    /// on, without the pair of brackets around the whole of it and without the
+    /// spaces beside the sign. The base of a power keeps its brackets, and so
+    /// does an argument, but not the spaces around it. The line has the same
     /// operations as `text`, as
     /// [`same_operations`](OperationTree::same_operations) compares them.
     ///

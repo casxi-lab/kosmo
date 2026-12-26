@@ -257,8 +257,10 @@ The control makes the [presentation tree](../math/presentation-tree.md) of the
 line and sets it in one [measured leaf](layout.md#measured-leaves) as the
 [read-only formula control](#the-read-only-formula-control) does:
 
-- Fractions and superscripts are drawn as what they are. Everything else is
-  drawn as it was typed, also what cannot be read. Each hole has its mark in
+- Each [template](../math/two-dimensional-editing.md#the-templates) is drawn as
+  what it is: a fraction, a superscript, a root, bars around a value, or a
+  brace before two lines with the values and their conditions. Everything else
+  is drawn as it was typed, also what cannot be read. Each hole has its mark in
   `ColorToken::TextSecondary`: a frame for a missing operand, argument or
   comparison and for an empty slot or line, a bar for a missing operator, and a
   `)` for a missing right bracket. An invalid line shows its holes like an
@@ -287,7 +289,10 @@ line and sets it in one [measured leaf](layout.md#measured-leaves) as the
   tree or for the layout engine, is drawn as its linear text in Fira Mono, on
   one line that is never broken. It has the same cursor, selection and marks
   of holes, and at most 4,096 characters around the cursor are laid out. A
-  formula of 2,048 empty fractions side by side is just within the bounds.
+  formula of 2,048 empty fractions side by side is just within the bounds, and
+  so are 64 roots or absolute values in one another, as many as a line can
+  hold. Of piecewise values 53 in one another are, because a brace is put
+  together of more parts the higher it is.
   They are larger than those of the read-only control, so a window has to add
   up what else it draws.
 
@@ -324,8 +329,9 @@ the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
   A character outside the character set of the line still becomes an edit, which
   the line rejects without a change.
 - `Up` and `Down` go to the place above or below that `MathBoxes::vertical` of
-  the layout engine gives: into a fraction or an exponent right beside the
-  cursor, to the next slot of the same template, or out to the line around it.
+  the layout engine gives: into a template right beside the cursor that has a
+  slot on that side, to the next slot of the same template, or out to the line
+  around it.
   Where there is none, and in a formula that is drawn as a line of text, the
   command goes on to the application, which can move elsewhere with it, as the
   calculator does to [select an entry](../desktop/calculator.md#selecting-an-entry)
@@ -363,6 +369,12 @@ language of the interface; without the call the node has no description:
 | In a numerator | `CursorInNumerator` | `In the numerator` |
 | In a denominator | `CursorInDenominator` | `In the denominator` |
 | In an exponent | `CursorInExponent` | `In the exponent` |
+| Under a root | `CursorInRadicand` | `Under the root` |
+| In the degree of a root | `CursorInDegree` | `In the degree of the root` |
+| In an absolute value | `CursorInAbsolute` | `In the absolute value` |
+| In the value of a piecewise value where its condition holds | `CursorInValue` | `In the value where the condition holds` |
+| In the condition of a piecewise value | `CursorInCondition` | `In the condition` |
+| In the value of a piecewise value where its condition does not hold | `CursorInOtherwise` | `In the value otherwise` |
 | On the line outside every template | `CursorInLine` | `In the line` |
 
 In a slot inside another one the description names the innermost.
@@ -629,9 +641,9 @@ describes the files and the commands that write and verify them.
   fits.
 - The formula editing control has no key to delete forwards and does not react
   to a pointer. It breaks no formula into lines, and its cursor does not blink.
-- Only the kinds of templates that the [editing
-  structure](../math/two-dimensional-editing.md#the-templates) has are drawn in
-  two dimensions while a formula is edited, so `sqrt(2)` is drawn as characters.
+- Only the [templates](../math/two-dimensional-editing.md#the-templates) of the
+  line are drawn in two dimensions while a formula is edited. `sqrt(2)` that is
+  typed is no template, so it is drawn as characters.
 - A vertical scroll view directly inside an unbounded `Stack::column()` (or
   a horizontal one directly inside an unbounded `Stack::row()`) stays at
   offset 0 because `Stack` does not bound its children's main-axis length;
@@ -771,9 +783,9 @@ clock.
 10. The formula editing control is a `Role::TextInput` named by the name
     that the view gives it, such as `Input` or `Expression`, whose value
     writes each hole as U+25A1 and each template as the characters that it
-    stands for. Its description names the place of the cursor: the line, a
-    numerator, a denominator or an exponent, the innermost of several, and
-    before these a hole. Tests: `kosmo-math-controls`
+    stands for. Its description names the place of the cursor: the line or a
+    slot of a template, the innermost of several, and before these a hole.
+    Tests: `kosmo-math-controls`
     `tests/accessibility.rs`:
     `the_control_is_a_text_input_named_by_its_name`,
     `the_node_takes_the_name_that_the_view_gives_the_control`,
@@ -1023,9 +1035,12 @@ clock.
     In a box that is smaller than the formula the whole cursor is in the box at
     every position. 2,048 empty fractions and 3,412 plus signs are set in two
     dimensions, and one more of each is a line of text, as is a chain of 256
-    superscripts; such a line keeps its cursor, its selection and the marks of
-    its holes, also where the characters that are laid out change, and the marks
-    are on the baseline, each in its cell. Moving the cursor in a formula of up
+    superscripts. Roots and absolute values as deep as a line holds them are set
+    in two dimensions too, and piecewise values up to 53 in one another. No
+    formula draws more commands than it has nodes and 64 more. A line of text
+    keeps its cursor, its selection and the marks of its holes, also where the
+    characters that are laid out change, and the marks are on the baseline, each
+    in its cell. Moving the cursor in a formula of up
     to 4,096 characters leaves what is laid out as it is. The drawings of the
     eight `formula-edit-<case>` scenes match their goldens. Tests:
     `kosmo-math-controls`
@@ -1039,6 +1054,8 @@ clock.
     `the_marks_of_a_line_of_text_are_on_the_baseline_and_in_their_cells`,
     `the_cursor_is_on_the_surface_at_every_position_of_a_long_formula`,
     `a_formula_beyond_a_bound_is_one_line_of_text`,
+    `templates_in_one_another_are_drawn_up_to_the_bounds`,
+    `a_formula_has_no_more_commands_than_nodes_and_some_for_its_glyphs`,
     `a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes`;
     `tests/golden.rs`:
     `an_empty_fraction_with_the_cursor_in_its_numerator_matches_its_golden`,

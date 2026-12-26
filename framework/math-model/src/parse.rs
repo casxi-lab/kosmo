@@ -13,7 +13,7 @@
 //! term      = unary , { ( "*" | "/" ) , unary } ;
 //! unary     = "-" , unary | power ;
 //! power     = primary , [ "^" , unary ] ;
-//! primary   = number | name | call | "(" , value , ")" | fraction
+//! primary   = number | name | call | "(" , value , ")" | template
 //!           | [ primary ] , superscript ;
 //! condition = value , comparison , value | "true" | "false" | call ;
 //! binding   = name , "=" , value ;
@@ -22,7 +22,8 @@
 //! Where a value, a condition, a binding or a bare name stands follows from
 //! the start symbol and, inside a call, from the table. A two-dimensional
 //! template is one token of its block, and each of its slots is read from the
-//! start symbol that the table of templates gives. A superscript binds
+//! start symbol that the table of templates gives; `template` above is each
+//! kind but the superscript. A superscript binds
 //! tightest: its base is the operand directly before it, so `2^x` followed by
 //! a superscript is 2 to the power of that power of `x`.
 //!
