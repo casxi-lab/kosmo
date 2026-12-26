@@ -180,10 +180,10 @@ formula. At the start and the end of a slot they take the template apart:
   which stand under [linear text](#linear-text), why some lines that are not
   complete read differently even so.
 - The line itself keeps its meaning both as a value and as a condition, because
-  the operation decides which of the two it is read as. So $\sqrt{\mathrm{true}}
-  > x$ becomes `(true) > x`: `true > x` is no condition. A line that was invalid
-  as a condition is not compared as one, since it has no meaning there that
-  brackets could keep: $\sqrt{x > 0}$ becomes `x > 0`.
+  the operation decides which of the two it is read as. So
+  $\sqrt{\mathrm{true}} > x$ becomes `(true) > x`: `true > x` is no condition. A
+  line that was invalid as a condition is not compared as one, since it has no
+  meaning there that brackets could keep: $\sqrt{x > 0}$ becomes `x > 0`.
 - A `,` that moved the cursor into a slot is no character that could be deleted.
   After `rootn(8,` the cursor stands at the start of the empty degree, so
   `delete_backward` takes the root apart and leaves `8`.
