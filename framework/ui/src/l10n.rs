@@ -1064,7 +1064,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 59] = [
+        let simple_expected: [(MessageId, &str, &str); 70] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1241,6 +1241,57 @@ mod tests {
                 MessageId::ReasonNothingToRedo,
                 "Nothing to redo",
                 "Nichts zu wiederholen",
+            ),
+            (
+                MessageId::CursorAtHole,
+                "Something is missing here",
+                "Hier fehlt etwas",
+            ),
+            (
+                MessageId::CursorInDenominator,
+                "In the denominator",
+                "Im Nenner",
+            ),
+            (
+                MessageId::CursorInExponent,
+                "In the exponent",
+                "Im Exponenten",
+            ),
+            (MessageId::CursorInLine, "In the line", "In der Zeile"),
+            (
+                MessageId::CursorInNumerator,
+                "In the numerator",
+                "Im Zähler",
+            ),
+            (
+                MessageId::RefusedCharacter,
+                "This character cannot be typed here",
+                "Dieses Zeichen kann hier nicht eingegeben werden",
+            ),
+            (
+                MessageId::RefusedLineTooLong,
+                "The line would be too long",
+                "Die Zeile würde zu lang",
+            ),
+            (
+                MessageId::RefusedOther,
+                "The line cannot be changed in this way",
+                "Die Zeile kann so nicht geändert werden",
+            ),
+            (
+                MessageId::RefusedTextTooLong,
+                "The text is too long to insert",
+                "Der Text ist zum Einfügen zu lang",
+            ),
+            (
+                MessageId::RefusedTooDeep,
+                "Fractions, exponents and brackets are nested too deep",
+                "Brüche, Exponenten und Klammern sind zu tief verschachtelt",
+            ),
+            (
+                MessageId::RefusedUnpairedBracket,
+                "Bracket without a partner: add one or delete it first",
+                "Klammer ohne Gegenstück: erst ergänzen oder löschen",
             ),
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
