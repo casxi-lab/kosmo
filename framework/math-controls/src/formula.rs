@@ -3,24 +3,28 @@
 
 use std::fmt;
 
-use kosmo_controls::State;
+use kosmo_controls::{Goal, State};
 use kosmo_math_model::presentation::PresentationTree;
+use kosmo_math_model::version::SourceVersion;
 use kosmo_math_model::{
-    EditBuffer, HoleKind, LinearText, PartKind, Rejected, Selection, Start, Writing, linear_text,
+    EditBuffer, HoleKind, LinearText, PartKind, Position, Rejected, Selection, Start, Writing,
+    linear_text,
 };
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_render::{Cap, Command, Glyph, Join, Path};
 use kosmo_types::{Fx, Point, Rect, Size, round};
 use kosmo_ui::{
-    App, ColorToken, Context, Control, DELETE_BACKWARD, DrawContext, Font, FontSize, Handling,
-    INSERT_TEXT, Kind, LaidText, Leaf, MOVE_LEFT, MOVE_RIGHT, Node, Phase, Space, TOKENS, Text,
+    App, Binding, CURSOR_LINE_BINDINGS, ColorToken, Context, Control, DELETE_BACKWARD, DrawContext,
+    EXTEND_LEFT, EXTEND_RIGHT, Font, FontSize, Handling, INSERT_TEXT, Kind, LaidText, Leaf,
+    MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_TO_END, MOVE_TO_START, MOVE_UP, NEXT_HOLE, Node,
+    PREVIOUS_HOLE, Phase, SELECT_ALL, Space, TOKENS, Text,
 };
 
 mod leaf;
 
 pub use leaf::{MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 
-use leaf::{Content, Marks};
+use leaf::{Content, Marks, Vertical};
 
 /// An editing operation of one line, the message that the formula editing
 /// control outputs for a command.
@@ -48,6 +52,10 @@ use leaf::{Content, Marks};
 pub enum Edit {
     /// Inserts the character at the cursor: `EditBuffer::insert_char`.
     InsertChar(char),
+    /// Types the character at the cursor as a formula in two dimensions is
+    /// typed, where `/` makes a fraction and `^` a superscript:
+    /// `EditBuffer::type_char`.
+    TypeChar(char),
     /// Deletes the selection or the item before the cursor:
     /// `EditBuffer::delete_backward`.
     DeleteBackward,
@@ -55,6 +63,29 @@ pub enum Edit {
     MoveLeft,
     /// Moves the cursor one item to the right: `EditBuffer::move_right`.
     MoveRight,
+    /// Moves the cursor to the position, which moving up and down gives:
+    /// `EditBuffer::move_to`. Without such a position nothing changes.
+    MoveTo(Position),
+    /// Moves the cursor to the start of the line: `EditBuffer::move_to_start`.
+    MoveToStart,
+    /// Moves the cursor to the end of the line: `EditBuffer::move_to_end`.
+    MoveToEnd,
+    /// Moves the active end of the selection to the left:
+    /// `EditBuffer::extend_left`.
+    ExtendLeft,
+    /// Moves the active end of the selection to the right:
+    /// `EditBuffer::extend_right`.
+    ExtendRight,
+    /// Selects the whole line: `EditBuffer::select_all`.
+    SelectAll,
+    /// Moves the cursor to the nearest hole before it that the line has when
+    /// it is read from the start symbol: `EditBuffer::move_to_previous_hole`.
+    /// Without such a hole nothing changes.
+    MoveToPreviousHole(Start),
+    /// Moves the cursor to the nearest hole after it, as
+    /// [`MoveToPreviousHole`](Edit::MoveToPreviousHole) does to the one before
+    /// it: `EditBuffer::move_to_next_hole`.
+    MoveToNextHole(Start),
 }
 
 impl Edit {
@@ -72,22 +103,43 @@ impl Edit {
         }
     }
 
+    /// The operation of `command` for a control in two dimensions that reads
+    /// the line from `start`. `MOVE_UP` and `MOVE_DOWN` have none here, since
+    /// where they lead is a matter of the layout.
+    fn in_two_dimensions(command: &kosmo_ui::Command, start: Start) -> Option<Edit> {
+        match command.id {
+            INSERT_TEXT => command.text.map(Edit::TypeChar),
+            MOVE_TO_START => Some(Edit::MoveToStart),
+            MOVE_TO_END => Some(Edit::MoveToEnd),
+            EXTEND_LEFT => Some(Edit::ExtendLeft),
+            EXTEND_RIGHT => Some(Edit::ExtendRight),
+            SELECT_ALL => Some(Edit::SelectAll),
+            PREVIOUS_HOLE => Some(Edit::MoveToPreviousHole(start)),
+            NEXT_HOLE => Some(Edit::MoveToNextHole(start)),
+            _ => Edit::of(command),
+        }
+    }
+
     /// Applies the operation to `line` by calling the one method of
     /// `EditBuffer` that it names. A rejected edit changes nothing, as
     /// `EditBuffer` states; moving the cursor cannot fail.
     pub fn apply(self, line: &mut EditBuffer) -> Result<(), Rejected> {
         match self {
-            Edit::InsertChar(c) => line.insert_char(c),
-            Edit::DeleteBackward => line.delete_backward(),
-            Edit::MoveLeft => {
-                line.move_left();
-                Ok(())
-            }
-            Edit::MoveRight => {
-                line.move_right();
-                Ok(())
-            }
+            Edit::InsertChar(c) => return line.insert_char(c),
+            Edit::TypeChar(c) => return line.type_char(c),
+            Edit::DeleteBackward => return line.delete_backward(),
+            Edit::MoveLeft => line.move_left(),
+            Edit::MoveRight => line.move_right(),
+            Edit::MoveTo(place) => _ = line.move_to(place),
+            Edit::MoveToStart => line.move_to_start(),
+            Edit::MoveToEnd => line.move_to_end(),
+            Edit::ExtendLeft => line.extend_left(),
+            Edit::ExtendRight => line.extend_right(),
+            Edit::SelectAll => line.select_all(),
+            Edit::MoveToPreviousHole(start) => _ = line.move_to_previous_hole(start),
+            Edit::MoveToNextHole(start) => _ = line.move_to_next_hole(start),
         }
+        Ok(())
     }
 }
 
@@ -133,10 +185,10 @@ enum Mark {
 /// its character, which the minimal key map gives the keys `Left`,
 /// `Right`, `Delete` and a character: for each it outputs the [`Edit`]
 /// given to the function `message`, which turns it into a message of the
-/// application. It has no binding table of its own and handles no other
-/// command, so `EVALUATE_SELECTION` and `CANCEL_JOB` go on to its
-/// ancestors and the application. It keeps nothing in its presentation
-/// state, `kosmo_controls::State`, which it shares with the basic
+/// application. In two dimensions it handles [more](Formula#keys). Any other
+/// command, such as `EVALUATE_SELECTION` and `CANCEL_JOB`, goes on to its
+/// ancestors and the application. Its presentation state is
+/// `kosmo_controls::State`, which it shares with the basic
 /// controls so that one control enum of an application holds both.
 ///
 /// On one line the laid-out text is the linear text of the line, which
@@ -178,6 +230,25 @@ enum Mark {
 ///   is drawn as its linear text instead, in Fira Mono on one line that is never
 ///   broken, with the same cursor, selection and marks. At most 4,096
 ///   characters around the cursor are laid out.
+///
+/// ## Keys
+///
+/// In two dimensions a typed character is [`Edit::TypeChar`], and the control
+/// also handles the commands that move the cursor to an end of the line or to a
+/// hole and those that select. Its own table, `CURSOR_LINE_BINDINGS`, gives it
+/// `MOVE_UP` and `MOVE_DOWN` for the keys `Up` and `Down`:
+///
+/// - The cursor goes to the closest place above or below it that the layout has,
+///   as [`MathBoxes::vertical`](kosmo_math_layout::MathBoxes::vertical) says,
+///   with [`Edit::MoveTo`]. Where there is none, and in a formula that is drawn
+///   as its linear text, the command goes on to the ancestors and the
+///   application.
+/// - Pressed again, they keep to the place across the line at which the first
+///   one started. Any other command ends that, handled or not, and so does a
+///   change of the line or of its cursor from elsewhere. The control keeps the
+///   place in its presentation state.
+/// - A key that comes before the formula it is meant for is laid out waits for
+///   the next round.
 ///
 /// # Accessibility
 ///
@@ -224,9 +295,33 @@ pub struct Formula<M> {
     cursor: usize,
     value: String,
     /// What the control shows instead of the text when it shows the line in
-    /// two dimensions, with the cursor and the selection.
-    formula: Option<(Leaf, Marks)>,
+    /// two dimensions.
+    formula: Option<TwoDimensional>,
     message: fn(Edit) -> M,
+}
+
+/// A line in two dimensions, with what its keys need to know of it.
+#[derive(Clone, Debug)]
+struct TwoDimensional {
+    leaf: Leaf,
+    marks: Marks,
+    start: Start,
+    cursor: Position,
+    version: SourceVersion,
+}
+
+impl TwoDimensional {
+    /// A cursor at `place` of this very line, as [`Goal::at`] has it.
+    const fn at(&self, place: Position) -> [u64; 3] {
+        [place.block.get(), place.index as u64, self.version.get()]
+    }
+
+    /// Where the goal that `state` keeps for the cursor is. None that is for
+    /// another line or for another place.
+    fn goal(&self, state: &State) -> Option<Fx> {
+        let goal = state.goal()?;
+        (goal.at == self.at(self.cursor)).then_some(goal.x)
+    }
 }
 
 impl<M> Formula<M> {
@@ -264,7 +359,13 @@ impl<M> Formula<M> {
         let selection = line.selection().map(Selection::fragment);
         let (content, marks) = Content::new(tree, &written, line.cursor(), selection);
         Formula {
-            formula: Some((Leaf::new(content), marks)),
+            formula: Some(TwoDimensional {
+                leaf: Leaf::new(content),
+                marks,
+                start,
+                cursor: line.cursor(),
+                version: line.version(),
+            }),
             ..Formula::of(name, line, written, message)
         }
     }
@@ -363,11 +464,51 @@ impl<M> fmt::Debug for Formula<M> {
     }
 }
 
+impl<M> Formula<M> {
+    /// Moves the cursor one line up or down.
+    fn move_vertically<A: App<Message = M>>(
+        &self,
+        up: bool,
+        cx: &mut Context<'_, A, State>,
+    ) -> Handling {
+        let Some(formula) = &self.formula else {
+            return Handling::Unhandled;
+        };
+        let goal = formula.goal(cx.state());
+        let vertical = match cx.measured::<Content>() {
+            Some((_, Some(laid))) => laid.vertical(&formula.marks, goal, up),
+            // Nothing is drawn.
+            Some((_, None)) => Vertical::Nowhere,
+            None => Vertical::Unknown,
+        };
+        match vertical {
+            Vertical::To(place, x) => {
+                let at = formula.at(place);
+                cx.state_mut().set_goal(Some(Goal { x, at }));
+                cx.message((self.message)(Edit::MoveTo(place)));
+                Handling::Handled
+            }
+            Vertical::Nowhere => Handling::Unhandled,
+            Vertical::Unknown => {
+                cx.defer();
+                Handling::Unhandled
+            }
+        }
+    }
+}
+
 impl<A: App> Control<A> for Formula<A::Message> {
     type State = State;
 
     fn kind(&self) -> Kind {
         Kind::new("formula")
+    }
+
+    fn bindings(&self) -> &'static [Binding] {
+        match self.formula {
+            Some(_) => CURSOR_LINE_BINDINGS,
+            None => &[],
+        }
     }
 
     fn handle(
@@ -379,7 +520,17 @@ impl<A: App> Control<A> for Formula<A::Message> {
         if phase != Phase::Target {
             return Handling::Unhandled;
         }
-        let Some(edit) = Edit::of(command) else {
+        if let MOVE_UP | MOVE_DOWN = command.id {
+            return self.move_vertically(command.id == MOVE_UP, cx);
+        }
+        if cx.state().goal().is_some() {
+            cx.state_mut().set_goal(None);
+        }
+        let edit = match &self.formula {
+            Some(formula) => Edit::in_two_dimensions(command, formula.start),
+            None => Edit::of(command),
+        };
+        let Some(edit) = edit else {
             return Handling::Unhandled;
         };
         cx.message((self.message)(edit));
@@ -388,8 +539,8 @@ impl<A: App> Control<A> for Formula<A::Message> {
 
     fn layout(&self, _: &State) -> Node<'_> {
         match &self.formula {
-            Some((leaf, _)) => Node::Measured {
-                leaf,
+            Some(formula) => Node::Measured {
+                leaf: &formula.leaf,
                 size: FontSize::Body,
             },
             None => Node::Text(Text::new(&self.text, Font::Mono, FontSize::Body)),
@@ -405,9 +556,9 @@ impl<A: App> Control<A> for Formula<A::Message> {
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-controls::formula");
-        if let Some((_, marks)) = &self.formula {
+        if let Some(formula) = &self.formula {
             if let Some(Some(laid)) = cx.measured::<Content>() {
-                laid.draw(marks, cx);
+                laid.draw(&formula.marks, cx);
             }
             return;
         }

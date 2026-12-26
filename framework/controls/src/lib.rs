@@ -181,11 +181,25 @@ pub use text_input::{CARET_BLINK_PERIOD_NS, TextEdit, TextInput, TextInputMetric
 use kosmo_types::{Fx, Point};
 use kosmo_ui::{ColorToken, DrawContext, FontSize};
 
+/// Where a control aims whose cursor moves up and down: it stays as close as it
+/// can to the place across the line at which it started, also behind a line that
+/// ends before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Goal {
+    /// How far to the right that place is, in the coordinates of what the
+    /// control shows.
+    pub x: Fx,
+    /// Where the cursor went with this goal, in numbers that the control
+    /// chooses. The goal holds while the cursor is still there.
+    pub at: [u64; 3],
+}
+
 /// The presentation state of the controls of this crate.
 ///
 /// A scroll view keeps in it the offset that the latest layout pass of a
 /// round gave its container, which a round writes back through
-/// `Control::scrolled`; the other controls keep nothing in it. The controls
+/// `Control::scrolled`, and the controls that take input keep what their next
+/// key or their next frame needs; the others keep nothing in it. The controls
 /// share this one type so that an application's control enum, whose
 /// presentation state is this type, can delegate every entry to them,
 /// the drawing entry with its `DrawContext` included.
@@ -202,6 +216,7 @@ pub struct State {
     caret_hidden: bool,
     blink_suppressed: bool,
     blink_gen: u64,
+    goal: Option<Goal>,
 }
 
 impl State {
@@ -234,6 +249,18 @@ impl State {
     /// Number of overlay/dialog dismissals recorded on a [`Dialog`] control.
     pub const fn dismissals(self) -> u32 {
         self.dismissals
+    }
+
+    /// Where a cursor that moves up and down aims, as
+    /// [`set_goal`](State::set_goal) wrote it last.
+    pub const fn goal(self) -> Option<Goal> {
+        self.goal
+    }
+
+    /// Keeps `goal` for the next key that moves the cursor up or down, or
+    /// forgets the one that is there.
+    pub const fn set_goal(&mut self, goal: Option<Goal>) {
+        self.goal = goal;
     }
 
     /// Pending scroll request written by [`ScrollView`] command handling

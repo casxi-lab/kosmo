@@ -250,17 +250,16 @@ edit names, and the next view builds the control over the edited line.
 | `Delete` | `DELETE_BACKWARD` | `Edit::DeleteBackward` | `delete_backward` |
 | A character `c` | `INSERT_TEXT` with `c` | `Edit::InsertChar(c)` | `insert_char` |
 
-- The control has no binding table of its own: the commands come from the
-  framework's minimal key map, and `Edit::of` gives the edit of each. When
-  the control is the focused control, it handles these four commands in
-  the target phase and no other, so `EVALUATE_SELECTION` and `CANCEL_JOB`,
-  from `Execute` and `Cancel`, go on to the application.
+- The commands come from the framework's minimal key map, and `Edit::of` gives
+  the edit of each. When the control is the focused control, it handles these
+  four commands in the target phase and, on one line, no other, so
+  `EVALUATE_SELECTION` and `CANCEL_JOB`, from `Execute` and `Cancel`, go on to
+  the application.
 - The four commands repeat, so a held key edits again on each repeat; a
   release does nothing. A character outside the character set of the line
   still becomes an edit, which the line rejects without a change.
-- The control keeps nothing in its presentation state, and an edit changes
-  the model, so the round that applies it builds the view again and draws
-  a frame. A key without a binding, such as `k` with Ctrl, gives no
+- An edit changes the model, so the round that applies it builds the view again
+  and draws a frame. A key without a binding, such as `k` with Ctrl, gives no
   command, and that round draws no frame.
 
 On one line the control lays its line out as one text leaf in Fira Mono at
@@ -303,9 +302,8 @@ of the glyphs that the layout pass gives:
 in two dimensions. It makes the [presentation
 tree](../math/presentation-tree.md) of the line, read from the start symbol
 `start`, and sets it in one [measured leaf](layout.md#measured-leaves) as the
-[read-only formula control](#the-read-only-formula-control) does. Its commands,
-its edits and its accessibility node are those of the control on one line. No
-program uses it yet.
+[read-only formula control](#the-read-only-formula-control) does. Its
+accessibility node is that of the control on one line. No program uses it yet.
 
 - Fractions and superscripts are drawn as what they are. Everything else is
   drawn as it was typed, also what cannot be read, and each hole has its mark in
@@ -334,6 +332,37 @@ program uses it yet.
   most 4,096 characters around the cursor are laid out. A formula of 2,048 empty
   fractions side by side is just within the bounds. They are larger than those
   of the read-only control, so a window has to add up what else it draws.
+
+A typed character is `Edit::TypeChar(c)` here, which calls `type_char`, so `/`
+makes a fraction and `^` a superscript. The control also handles these commands:
+
+| Key on the host | Key on the device | Command | Edit |
+| --- | --- | --- | --- |
+| `Up`, `Down` | The same | `MOVE_UP`, `MOVE_DOWN` | `Edit::MoveTo(position)` |
+| `Shift+Left`, `Shift+Right` | The same | `EXTEND_LEFT`, `EXTEND_RIGHT` | `Edit::ExtendLeft`, `Edit::ExtendRight` |
+| `Ctrl+A` | `Alt+A` | `SELECT_ALL` | `Edit::SelectAll` |
+| `Ctrl+Left`, `Ctrl+Right`, or with the GUI key instead of `Ctrl` | `Ctrl+Left`, `Ctrl+Right` | `MOVE_TO_START`, `MOVE_TO_END` | `Edit::MoveToStart`, `Edit::MoveToEnd` |
+| `Ctrl+,`, `Ctrl+.` | `Alt+,`, `Alt+.` | `PREVIOUS_HOLE`, `NEXT_HOLE` | `Edit::MoveToPreviousHole(start)`, `Edit::MoveToNextHole(start)` |
+
+- `Up` and `Down` are in the control's own table, `CURSOR_LINE_BINDINGS`, which
+  shadows the scrolling of the [outer key
+  maps](runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
+- They go to the place above or below that `MathBoxes::vertical` of the layout
+  engine gives: into a fraction or an exponent right beside the cursor, to the
+  next slot of the same template, or out to the line around it. Where there is
+  none, and in a formula that is a line of text, the command goes on to the
+  application, which can scroll with it.
+- Pressed again, they keep aiming at the place across the line where the first
+  one started, also behind a slot that ends before it. Any other command ends
+  that, whether the control handles it or not, and so does a change of the line
+  or of its cursor from elsewhere. The control keeps that place in its
+  presentation state, as `State::goal`.
+- When the formula has changed since it was laid out, as when a key comes in the
+  same round as a character before it, `Up` and `Down` [wait for the next
+  round](runtime.md#keys-that-wait).
+- The keys for the holes go to the nearest
+  [hole](../math/one-line-editing.md#holes) that the line has when it is read
+  from `start`. At the last one the cursor stays.
 
 ## The result view
 
@@ -663,13 +692,15 @@ clock.
    the character set is an edit that the line rejects; `k` with Ctrl has
    no binding and gives no frame; and `Left`, pressed while a child below
    the control is the focused control, reaches the control only in the
-   bubble phase and gives no edit. Tests: `kosmo-math-controls`
+   bubble phase and gives no edit. In two dimensions each key of both key maps
+   that moves or selects becomes its edit. Tests: `kosmo-math-controls`
    `tests/commands.rs`:
    `the_four_keys_of_the_minimal_key_map_become_edits_of_the_line`,
    `submitting_and_cancelling_go_on_to_the_application`,
    `a_repeat_moves_again_and_a_release_does_nothing`,
    `a_character_outside_the_character_set_is_an_edit_that_the_line_rejects`,
    `a_character_with_ctrl_has_no_binding_and_gives_no_frame`,
+   `the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions`,
    `a_command_that_bubbles_up_from_a_focused_child_is_no_edit`.
 9. Every character of the character set of a line is one glyph of Fira
    Mono, the glyphs of a line on one line are one advance apart, the marks
@@ -954,6 +985,21 @@ clock.
     `a_selected_formula_in_high_contrast_matches_its_golden`,
     `the_cursor_in_the_third_fraction_in_a_fraction_matches_its_golden`,
     `a_formula_that_is_larger_than_its_surface_matches_its_golden`.
+28. In two dimensions `Up` and `Down` go from a numerator to its denominator and
+    back, out of an exponent, into a fraction beside the cursor and from one
+    fraction to the next. Over a short slot they keep aiming at the place where
+    they started, until another key or an edit from elsewhere. Without a line on
+    that side, and in a line of text, they reach the application. One that is
+    pressed in the round of the character before it waits for the layout and
+    does not reach the application. The keys for the holes go by the start
+    symbol. `1/2+1/3` stays in the denominator behind the 2, and leaves it with
+    `Right`. Tests: `kosmo-math-controls` `tests/two_dimensional_input.rs`:
+    `up_and_down_go_to_what_is_above_and_below`,
+    `another_key_ends_the_place_that_the_cursor_aims_at`,
+    `a_key_with_no_line_above_or_below_goes_on_to_the_application`,
+    `a_key_waits_for_the_layout_of_what_was_typed_before_it`,
+    `the_keys_for_the_holes_go_by_what_the_line_is_read_as`,
+    `only_a_key_that_moves_the_cursor_leaves_the_denominator`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

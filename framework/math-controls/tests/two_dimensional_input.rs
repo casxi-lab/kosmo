@@ -3,20 +3,23 @@
 //! the cursor at every position, as high as the characters there, and always
 //! on the surface, however long the formula is; a line that is as high empty
 //! as with one digit in it; and one line of text for a formula beyond a bound,
-//! with the same marks.
+//! with the same marks. And how its keys move the cursor there: up and down by
+//! what is above and below, from hole to hole, and out of a slot only when a
+//! key asks for it.
 
 mod support;
 
-use kosmo_math_controls::{MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+use kosmo_math_controls::{Edit, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 use kosmo_math_model::presentation::PresentationTree;
-use kosmo_math_model::{EditBuffer, Start, TemplateKind};
+use kosmo_math_model::{EditBuffer, Start, TemplateKind, Writing, linear_text};
 use kosmo_render::{Command, FontId};
 use kosmo_text::{FontSet, MATH, MONO};
-use kosmo_types::{Fx, Point, Rect};
+use kosmo_types::{Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect};
 use kosmo_ui::{
-    Appearance, ColorToken, ContrastMode, FontSize, FontTier, Output, Space, TOKENS, Tokens,
+    Appearance, ColorToken, CommandId, ContrastMode, Event, FontSize, FontTier, MOVE_DOWN, MOVE_UP,
+    Output, Space, TOKENS, Tokens,
 };
-use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, keyed};
+use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, press};
 
 /// The font sizes of a table of design tokens.
 const TIERS: [FontTier; 4] = [
@@ -379,5 +382,196 @@ fn a_formula_is_set_in_the_font_of_formulas() -> Checked {
     });
     let fonts: Vec<FontId> = fonts.collect();
     assert!(!fonts.is_empty() && fonts.iter().all(|&font| font == MATH));
+    Ok(())
+}
+
+/// A key that is pressed: `↑`, `↓`, `←`, `→` and `⌫`, `>` and `<` for the next
+/// and the previous hole, and any other character for itself.
+fn pressed(c: char) -> Event {
+    // Bit 0 of the HID modifiers is the left Ctrl key.
+    let with_ctrl = |c| key(KeyMeaning::Char(c), 0x0001, KeyAction::Press);
+    let named = |named| press(KeyMeaning::Named(named));
+    match c {
+        '↑' => named(NamedKey::UP),
+        '↓' => named(NamedKey::DOWN),
+        '←' => named(NamedKey::LEFT),
+        '→' => named(NamedKey::RIGHT),
+        '⌫' => named(NamedKey::DELETE),
+        '>' => with_ctrl('.'),
+        '<' => with_ctrl(','),
+        c => press(KeyMeaning::Char(c)),
+    }
+}
+
+/// The control over what `keys` of [`keyed`] type, read from `start`, after its
+/// first round.
+fn editing(keys: &str, start: Start, fonts: &mut FontSet) -> Checked<Ran> {
+    let app = Calc {
+        in_two_dimensions: Some(start),
+        ..Calc::over(keyed(keys)?)
+    };
+    Ok(Ran::first(app, fonts)?.0)
+}
+
+/// Presses `keys`, each in a round of its own.
+fn press_all(ran: &mut Ran, keys: &str, fonts: &mut FontSet) -> Checked {
+    for c in keys.chars() {
+        ran.round(vec![pressed(c)], fonts)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn up_and_down_go_to_what_is_above_and_below() -> Checked {
+    let mut fonts = font_set()?;
+    for (typed, keys, expected) in [
+        // From the numerator to the denominator, and back.
+        ("1/2←←", "↓", "1/2"),
+        ("1/2", "↑", "1/2←←"),
+        // Out of an exponent to the line that it belongs to.
+        ("x^2", "↓", "x^2→"),
+        // Beside a fraction into it.
+        ("1/2→", "↑", "1/2←←"),
+        ("1/2→", "↓", "1/2"),
+        // From one fraction to the next over the sign between them.
+        ("1/2→+3/4", "↑", "1/2→+3/4←←"),
+        // The cursor aims at the place where it started, over a slot that ends
+        // before it.
+        (
+            &format!("{LAYERS}{TO_THE_TOP}"),
+            "↓↓",
+            &format!("{LAYERS}←"),
+        ),
+        (LAYERS, "↑↑", &format!("{LAYERS}{TO_THE_TOP}")),
+    ] {
+        let mut ran = editing(typed, Start::Input, &mut fonts)?;
+        press_all(&mut ran, keys, &mut fonts)?;
+        let cursor = ran.app.line.cursor();
+        assert_eq!(cursor, keyed(expected)?.cursor(), "{typed} {keys}");
+        assert!(ran.app.commands.is_empty());
+        let moves = ran.app.edits();
+        assert_eq!(moves.last(), Some(&Edit::MoveTo(cursor)));
+        assert_eq!(moves.len(), keys.chars().count());
+    }
+    Ok(())
+}
+
+/// A long numerator at the top, a short denominator below it and a long one at
+/// the bottom.
+const LAYERS: &str = "123456/7→/123456";
+
+/// From the end of it to the end of the numerator at the top.
+const TO_THE_TOP: &str = "←←←←←←←←←←";
+
+#[test]
+fn another_key_ends_the_place_that_the_cursor_aims_at() -> Checked {
+    let mut fonts = font_set()?;
+    let from = format!("{LAYERS}{TO_THE_TOP}");
+    let bottom = |keys: &str, fonts: &mut FontSet| -> Checked<usize> {
+        let mut ran = editing(&from, Start::Input, fonts)?;
+        press_all(&mut ran, keys, fonts)?;
+        assert_eq!(ran.app.line.cursor().block, keyed(LAYERS)?.cursor().block);
+        Ok(ran.app.line.cursor().index)
+    };
+    assert_eq!(bottom("↓↓", &mut fonts)?, 5);
+    // Between the two the cursor comes back to behind the 7, but now it aims at
+    // that place, which is close to the middle.
+    for keys in ["↓←→↓", "↓8⌫↓", "↓>↓"] {
+        assert_eq!(bottom(keys, &mut fonts)?, 3, "{keys}");
+    }
+
+    // An edit that comes from elsewhere ends it too, wherever it leaves the
+    // cursor.
+    let mut ran = editing(&from, Start::Input, &mut fonts)?;
+    press_all(&mut ran, "↓", &mut fonts)?;
+    let place = ran.app.line.cursor();
+    ran.app.line.type_char('8').map_err(failed)?;
+    ran.app.line.delete_backward().map_err(failed)?;
+    assert_eq!(ran.app.line.cursor(), place);
+    ran.runtime.mark_view_dirty();
+    ran.round(Vec::new(), &mut fonts)?;
+    press_all(&mut ran, "↓", &mut fonts)?;
+    assert_eq!(ran.app.line.cursor().index, 3);
+    Ok(())
+}
+
+#[test]
+fn a_key_with_no_line_above_or_below_goes_on_to_the_application() -> Checked {
+    let mut fonts = font_set()?;
+    let mut goes_on = |line: EditBuffer, keys: &str, expected: &[CommandId]| -> Checked {
+        let before = line.clone();
+        let (mut ran, _) = Ran::first(Calc::editing(line), &mut fonts)?;
+        press_all(&mut ran, keys, &mut fonts)?;
+        assert!(ran.app.edits.is_empty());
+        assert_eq!(ran.app.line, before);
+        assert_eq!(ran.app.commands, expected);
+        Ok(())
+    };
+    goes_on(keyed("1/2")?, "↓", &[MOVE_DOWN])?;
+    goes_on(keyed("1/2←←")?, "↑", &[MOVE_UP])?;
+    goes_on(keyed("1+2")?, "↑↓", &[MOVE_UP, MOVE_DOWN])?;
+    // The cursor is not beside the superscript.
+    goes_on(keyed("x^2←←←")?, "↑", &[MOVE_UP])?;
+    goes_on(EditBuffer::new(), "↑↓", &[MOVE_UP, MOVE_DOWN])?;
+    // One line of text, although the cursor is in a denominator.
+    let mut beyond = empty_fractions(MAX_INPUT_NODES / 4 + 1)?;
+    assert!(nodes_of(&beyond)? > MAX_INPUT_NODES);
+    beyond.move_left();
+    assert_ne!(beyond.cursor().block, beyond.root());
+    goes_on(beyond, "↑↓", &[MOVE_UP, MOVE_DOWN])
+}
+
+#[test]
+fn a_key_waits_for_the_layout_of_what_was_typed_before_it() -> Checked {
+    let mut fonts = font_set()?;
+    let mut ran = editing("", Start::Input, &mut fonts)?;
+    ran.round(vec![pressed('/'), pressed('↓')], &mut fonts)?;
+    assert_eq!(ran.app.edits(), [Edit::TypeChar('/')]);
+    ran.round(Vec::new(), &mut fonts)?;
+    let denominator = keyed("/→")?.cursor();
+    assert_eq!(ran.app.line.cursor(), denominator);
+    assert_eq!(ran.app.edits().last(), Some(&Edit::MoveTo(denominator)));
+    // The application, which would scroll, has not seen the key.
+    assert!(ran.app.commands.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_keys_for_the_holes_go_by_what_the_line_is_read_as() -> Checked {
+    let mut fonts = font_set()?;
+    for (typed, start, keys, expected) in [
+        // A condition needs a comparison, an input does not.
+        ("x^2←←←", Start::Condition, ">", "x^2→"),
+        ("x^2←←←", Start::Input, ">", "x^2←←←"),
+        // From the hole of one slot to that of the next, and back. There is
+        // none after the last, nor before the first.
+        ("/", Start::Input, ">", "/→"),
+        ("/", Start::Input, "><", "/"),
+        ("/", Start::Input, ">>", "/→"),
+        ("/", Start::Input, "<", "/"),
+    ] {
+        let mut ran = editing(typed, start, &mut fonts)?;
+        press_all(&mut ran, keys, &mut fonts)?;
+        let cursor = ran.app.line.cursor();
+        assert_eq!(cursor, keyed(expected)?.cursor(), "{typed} {keys}");
+        let edits = keys.chars().map(|key| match key {
+            '>' => Edit::MoveToNextHole(start),
+            _ => Edit::MoveToPreviousHole(start),
+        });
+        assert_eq!(ran.app.edits(), edits.collect::<Vec<Edit>>());
+    }
+    Ok(())
+}
+
+#[test]
+fn only_a_key_that_moves_the_cursor_leaves_the_denominator() -> Checked {
+    let mut fonts = font_set()?;
+    for (keys, expected) in [("1/2+1/3", "1/(2+1/3)"), ("1/2→+1/3", "1/2+1/3")] {
+        let mut ran = editing("", Start::Input, &mut fonts)?;
+        press_all(&mut ran, keys, &mut fonts)?;
+        let line = ran.app.line.snapshot();
+        let text = linear_text(&line.content(), Start::Input, Writing::Shown);
+        assert_eq!(text.text(), expected, "{keys}");
+    }
     Ok(())
 }
