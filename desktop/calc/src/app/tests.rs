@@ -19,8 +19,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use super::*;
-use crate::entry::{LARGEST_FRAME, PARTS};
-use crate::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 
 /// The clock of the job layer, which the calculator's submissions, without
 /// a time limit, never make it read.
@@ -1061,7 +1060,7 @@ fn the_largest_frame_fits_one_display_list() {
 /// result and an entry of one character.
 #[test]
 fn the_other_parts_of_the_window_draw_little() {
-    let [.., [most_items, most_commands]] = PARTS;
+    let [.., [most_items, most_commands]] = LARGEST_PARTS;
     for locale in [Locale::En, Locale::De] {
         for refusal in REFUSALS {
             let (mut app, mut jobs) = calculator();
@@ -1076,24 +1075,6 @@ fn the_other_parts_of_the_window_draw_little() {
             assert!(commands <= most_commands, "{what}: {commands} commands");
         }
     }
-}
-
-/// The table of the documentation has the bounds that the crate is built with.
-#[test]
-fn the_documentation_has_the_bounds_of_the_largest_frame() {
-    let page = include_str!("../../../../docs/features/desktop/calculator.md");
-    let head = "| Part of the window | Items at most | Commands at most |";
-    let rows = page.lines().skip_while(|line| *line != head).skip(2);
-    let rows = rows.take_while(|line| line.starts_with('|'));
-    let numbers: Vec<[usize; 2]> = rows
-        .map(|row| {
-            let mut cells = row.trim_matches('|').rsplit('|');
-            let mut number = || cells.next().unwrap().trim().replace(',', "").parse();
-            let commands = number().unwrap();
-            [number().unwrap(), commands]
-        })
-        .collect();
-    assert_eq!(numbers, [&PARTS[..], &[LARGEST_FRAME]].concat());
 }
 
 /// The text size and the contrast belong to the drawing alone: the result is

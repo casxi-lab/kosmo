@@ -125,7 +125,7 @@ pub use app::{
     Action, ActiveDialog, ActiveMenu, ActivePalette, Calculator, ClipboardPasteRequest,
     ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget, ClipboardWriteRequest, Operation,
 };
-pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+pub use entry::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 pub use part::Part;
 pub use port::{JobReport, Jobs};
 pub use run::{

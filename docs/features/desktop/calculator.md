@@ -838,8 +838,8 @@ subprocess startup and shutdown timeouts.
    `app::tests::the_largest_frame_fits_one_display_list`,
    `app::tests::the_other_parts_of_the_window_draw_little`. The sums of the
    bounds, of items and of commands, are checked when the crate is built, in
-   `src/entry.rs`, and the table of them on this page by
-   `app::tests::the_documentation_has_the_bounds_of_the_largest_frame`.
+   `src/entry.rs`, and the table of them on this page by `tests/focus_nav.rs`:
+   `the_documentation_has_the_bounds_of_the_largest_frame`.
 9. At the end of each script, the query by role and name finds the window
    at the root of the accessibility tree, the input line with the line and
    the focus, the result view with the result of job 2, the history grid

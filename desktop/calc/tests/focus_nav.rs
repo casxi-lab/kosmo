@@ -1,7 +1,8 @@
 //! Reachability of the calculator's own command (`calc.SwitchOperation`) and
 //! conflict-freedom of the combined framework + navigation + calculator
 //! binding table. The scrolling of the history, and that of the result by its
-//! own keys at each font size.
+//! own keys at each font size. The table of the bounds of a frame in the page of
+//! the calculator, which only a test outside the crate may read.
 
 #![allow(
     clippy::unwrap_used,
@@ -9,9 +10,9 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CalcAuxSurfaces, Calculator, Jobs, SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN,
-    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT, SWITCH_OPERATION, headless_backend,
-    main_surface, resources, run_to_idle,
+    BINDINGS, CalcAuxSurfaces, Calculator, Jobs, LARGEST_FRAME, LARGEST_PARTS, SCROLL_RESULT_DOWN,
+    SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT,
+    SWITCH_OPERATION, headless_backend, main_surface, resources, run_to_idle,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
@@ -852,4 +853,26 @@ fn every_line_of_a_result_with_three_conditions_has_been_in_view_at_each_font_si
     }
     // It is as high as its content while there is room for it.
     assert!(!scrolled[0] && scrolled[7], "{scrolled:?}");
+}
+
+/// The table of the documentation has the bounds that the crate is built with.
+#[test]
+fn the_documentation_has_the_bounds_of_the_largest_frame() {
+    let page = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/features/desktop/calculator.md"
+    );
+    let page = std::fs::read_to_string(page).unwrap();
+    let head = "| Part of the window | Items at most | Commands at most |";
+    let rows = page.lines().skip_while(|line| *line != head).skip(2);
+    let rows = rows.take_while(|line| line.starts_with('|'));
+    let numbers: Vec<[usize; 2]> = rows
+        .map(|row| {
+            let mut cells = row.trim_matches('|').rsplit('|');
+            let mut number = || cells.next().unwrap().trim().replace(',', "").parse();
+            let commands = number().unwrap();
+            [number().unwrap(), commands]
+        })
+        .collect();
+    assert_eq!(numbers, [&LARGEST_PARTS[..], &[LARGEST_FRAME]].concat());
 }

@@ -45,7 +45,7 @@ const fn escaped(bytes: usize) -> usize {
 /// The most items and the most commands of a display list that each part of the
 /// window draws, whatever it shows. The page of the calculator has them in a
 /// table, which a test compares with these.
-pub(crate) const PARTS: [[usize; 2]; 4] = [
+pub const LARGEST_PARTS: [[usize; 2]; 4] = [
     // The input line, in two dimensions or as text.
     [MAX_INPUT_ITEMS, MAX_INPUT_COMMANDS],
     // The result, in two dimensions or as text.
@@ -70,9 +70,11 @@ pub(crate) const PARTS: [[usize; 2]; 4] = [
 /// More than all other parts of the window draw together, of each.
 const REST: usize = 128;
 
-/// The most items and the most commands of the frame of the window.
-pub(crate) const LARGEST_FRAME: [usize; 2] = {
-    let [input, result, history, rest] = PARTS;
+/// The most items and the most commands of the frame of the window, which are
+/// the sums of [`LARGEST_PARTS`]. The build of this crate checks that a display
+/// list holds as many.
+pub const LARGEST_FRAME: [usize; 2] = {
+    let [input, result, history, rest] = LARGEST_PARTS;
     [
         input[0] + result[0] + history[0] + rest[0],
         input[1] + result[1] + history[1] + rest[1],
