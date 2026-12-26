@@ -11,6 +11,7 @@ use kosmo_math_kalyx::{
     read_back_in_templates, read_output_line,
 };
 use kosmo_math_model::display::{Freshness, ValueKind};
+use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree};
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{
     Completeness, EditBuffer, Fragment, Item, Items, NodeId, OperationTree, Rejected, Snapshot,
@@ -27,6 +28,65 @@ mod formulas;
 /// [`formulas::typed`].
 fn typed(keys: &str) -> Checked<Snapshot> {
     Ok(formulas::typed(keys)?.snapshot())
+}
+
+/// The node in the subtree of `node` that has an error mark around it.
+fn marked(node: &Node) -> Option<&Node> {
+    match node.kind() {
+        NodeKind::ErrorMark(inside) => Some(inside),
+        _ => node.children().find_map(marked),
+    }
+}
+
+#[test]
+fn the_errors_of_kalyx_are_marked_on_the_smallest_part_around_them() -> Checked {
+    // `^` that is pasted is a character, and the brackets behind it are around
+    // the whole fraction.
+    let mut character = EditBuffer::new();
+    character.insert_text("2^")?;
+    character.insert_template(TemplateKind::Fraction)?;
+    character.insert_char('1')?;
+    character.move_right();
+    character.insert_char('2')?;
+    // The line, the span of the error, and the name of the node that is marked
+    // with its text.
+    let cases = [
+        // In a denominator, under a root, in a condition and in a second
+        // argument.
+        (typed("x/1/0")?, Some(3..6), "Fraction", "1/0"),
+        (typed("S1/0")?, Some(5..8), "Fraction", "1/0"),
+        (typed("P←1→1/0→>1→2")?, Some(10..13), "Fraction", "1/0"),
+        (typed("N←1/0→→8")?, Some(9..12), "Fraction", "1/0"),
+        // Without a place it is about the whole line.
+        (typed("Sx")?, None, "Row", "sqrt(x)"),
+        // Brackets that only the text has are those of the slot in them, or of
+        // the template.
+        (typed("2^1/2")?, Some(2..7), "Fraction", "1/2"),
+        (character.snapshot(), Some(2..7), "Fraction", "1/2"),
+        (typed("1/0→^2")?, Some(1..4), "Fraction", "1/0"),
+        // The name and the brackets of a function are those of its template.
+        (typed("2+N←0→8")?, Some(2..13), "NthRoot", "rootn(8, 0)"),
+        (
+            typed("1+Aundefined")?,
+            Some(6..15),
+            "Identifier",
+            "undefined",
+        ),
+        // A power is marked with its base.
+        (typed("0^-1→+1")?, Some(0..6), "Superscript", "0^(-1)"),
+    ];
+    for (line, span, name, text) in cases {
+        let converted = convert(&line)?;
+        let error = eval_line(&converted)?;
+        assert_eq!(span_field(&error)?, span, "{converted}: {error}");
+        let tree = PresentationTree::of_structure(&line.content(), Start::Input);
+        let tree = tree.ok_or("a tree")?.marked(map_span(&line, span)?);
+        let tree = tree.ok_or("a tree with a mark")?;
+        let marked = marked(tree.root()).ok_or("a mark")?;
+        assert_eq!(marked.kind().name(), name, "{converted}");
+        assert_eq!(marked.linear_text(), text, "{converted}");
+    }
+    Ok(())
 }
 
 /// The kinds of the templates of a line, each with its slots in the order of
