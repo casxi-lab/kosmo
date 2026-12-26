@@ -1306,29 +1306,36 @@ subprocess startup and shutdown timeouts.
     `what_is_kept_does_not_grow_when_the_same_is_done_again`; `app::tests::`
     `the_steps_of_the_line_and_of_the_query_of_the_palette_are_counted_together`.
 38. The arrow keys select every entry of a full history, one after the other, and
-    lead back to the input line as it was, at each font size. In every round only
-    the entries in view are laid out and drawn, and the selected one is among them
-    with its whole height or fills the list, and is the only one with the ground of
+    lead back to the input line as it was. In every round only the entries in view
+    are laid out and drawn, and the selected one is among them with its whole
+    height or fills the list, and is the only one with the ground and the frame of
     a selection; it stays in view when another entry gets its value and when the
     text grows. A step lays out no more entries than it brings into view. An entry
     that is higher than the list is scrolled through before the next one is
-    selected. A new entry shows at the top of a list that shows its beginning and
-    moves nothing in one that does not. Tests: `tests/history.rs`:
+    selected, at each font size. After a page no entry is selected, and `Down`
+    selects the first one in view. A new entry shows at the top of a list that
+    shows its beginning and moves nothing in one that does not, and an entry that
+    leaves the history is no longer selected. Tests: `tests/history.rs`:
     `every_entry_can_be_selected_and_up_goes_back_to_the_line_as_it_was`,
     `a_step_lays_out_no_more_entries_than_it_shows`,
     `an_entry_higher_than_the_list_scrolls_to_its_end_before_the_next_one`,
+    `a_page_leaves_the_selection_and_down_selects_the_first_entry_in_view`,
     `a_new_entry_shows_at_the_top_and_leaves_the_others_in_place_when_scrolled`,
-    `the_selected_entry_stays_in_view_when_others_grow_and_when_the_text_does`.
+    `the_selected_entry_stays_in_view_when_others_grow_and_when_the_text_does`,
+    `an_entry_that_leaves_the_history_is_no_longer_selected`.
 39. An entry shows its operation, its formula and what became of it: for each of
     the seven operations, and for a value with conditions and assumptions, an
     error, a state and a job that still runs. Its formulas are set in two
-    dimensions. Tests:
-    `tests/history.rs`:
+    dimensions. It follows the language, and an error has the color of the other
+    text while the entry is selected. Tests: `tests/history.rs`:
     `an_entry_shows_its_operation_its_formula_and_what_became_of_it`,
-    `the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text`.
+    `the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text`,
+    `what_an_entry_shows_follows_the_selection_and_the_language`.
 40. What is typed or pasted while an entry is selected goes into the input line,
     and no character is lost. Three keys in one round select, scroll and type what
-    they do in rounds of their own. Tests: `tests/history.rs`:
+    they do in rounds of their own, and so does a key after one that moves the
+    focus. Tests: `tests/history.rs`:
     `what_is_typed_with_an_entry_selected_goes_on_in_the_line`,
-    `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`;
+    `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`,
+    `a_key_counts_where_the_focus_went_in_the_same_round`;
     `app::clipboard_tests::pair_05_history_entry_to_formula`.

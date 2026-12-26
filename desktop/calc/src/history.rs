@@ -427,9 +427,10 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
         command: &Command,
         cx: &mut Context<'_, Calculator<B>, State>,
     ) -> Handling {
-        if cx.is_outdated() {
+        if cx.is_outdated() || !self.is_selected {
             // An earlier key may have moved the selection, and the focus follows
-            // it only after the round.
+            // it only after the round. Or it has moved the focus here, and the
+            // entry is selected and in view only after the round.
             cx.defer();
             return Handling::Unhandled;
         }
@@ -571,22 +572,17 @@ impl Selection {
     }
 
     /// The step that shows more of the entry `id` before the selection moves on
-    /// to the entry that is `to` of it, or `None` when it shows its end there.
-    pub(crate) fn step_inside(&mut self, id: GroupId, to: HistoryMove) -> Option<ScrollStep> {
-        let (known, [above, below]) = self.beyond.as_mut()?;
-        let (from, other, step) = match to {
-            HistoryMove::Newer => (above, below, ScrollStep::LineUp),
-            HistoryMove::Older => (below, above, ScrollStep::LineDown),
+    /// to the entry that is `to` of it, or `None` when it shows its end there. The
+    /// next key in the entry comes after the next layout, because the entry puts
+    /// off a key that comes after another one.
+    pub(crate) fn step_inside(&self, id: GroupId, to: HistoryMove) -> Option<ScrollStep> {
+        let (known, [above, below]) = self.beyond?;
+        let (beyond, step) = match to {
+            HistoryMove::Newer => (above, ScrollStep::LineUp),
+            HistoryMove::Older => (below, ScrollStep::LineDown),
             HistoryMove::Scroll(_) | HistoryMove::Leave => return None,
         };
-        if *known != id || *from <= Fx::ZERO {
-            return None;
-        }
-        // Another key can come before the next layout.
-        let length = DEFAULT_SCROLL_LINE_STEP.min(*from);
-        *from = from.checked_sub(length)?;
-        *other = other.checked_add(length)?;
-        Some(step)
+        (known == id && beyond > Fx::ZERO).then_some(step)
     }
 }
 

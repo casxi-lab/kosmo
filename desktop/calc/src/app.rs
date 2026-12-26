@@ -1288,7 +1288,6 @@ impl<B: JobBackend> Calculator<B> {
         let inside = at.and_then(|id| self.selection.step_inside(id, to));
         if let Some(step) = inside {
             self.history_scroll.push(step);
-            self.selection.go(at, at);
             return;
         }
         let next = match (at, to) {

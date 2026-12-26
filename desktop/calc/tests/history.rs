@@ -26,7 +26,7 @@ use kosmo_sdk::kosmo_platform::accesskit::Role;
 use kosmo_sdk::kosmo_platform::{
     Capabilities, PlatformCaps, PlatformEvent, PlatformTestHooks, SurfacePort, WaitEnd,
 };
-use kosmo_sdk::kosmo_render::{Command as Drawn, DisplayList};
+use kosmo_sdk::kosmo_render::{Color, Command as Drawn, DisplayList};
 use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
 use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_types::{
@@ -34,8 +34,9 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat, Rect,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, ColorToken, Command, CommandId, ContrastMode, FontTier, RoundEnd, SCROLL_DOWN,
-    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId, Tokens,
+    Appearance, ColorToken, Command, CommandId, ContrastMode, FontTier, Locale, RoundEnd,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Space, Stamp, SurfaceId,
+    Tokens,
 };
 
 /// A clock that always reads 0.
@@ -64,6 +65,8 @@ const UP: Press = (KeyMeaning::Named(NamedKey::UP), 0);
 const DOWN: Press = (KeyMeaning::Named(NamedKey::DOWN), 0);
 const PAGE_UP: Press = (KeyMeaning::Named(NamedKey::PAGE_UP), 0);
 const PAGE_DOWN: Press = (KeyMeaning::Named(NamedKey::PAGE_DOWN), 0);
+const NEXT: Press = (KeyMeaning::Char(']'), CTRL);
+const PREVIOUS: Press = (KeyMeaning::Char('['), CTRL);
 const EXECUTE: Press = (KeyMeaning::Named(NamedKey::EXECUTE), 0);
 
 /// An entry in view: its number, that of the first job of its group, and its top
@@ -176,6 +179,14 @@ impl Window {
         } else {
             assert_eq!((focused.role(), selected.len()), (Role::TextInput, 0));
         }
+        // It learns the place of every entry too, whether it is in view or not.
+        let list = tree.node(find(tree, Role::List, HISTORY_NAME).unwrap());
+        let entries = list.unwrap().children();
+        for (position, entry) in (1..).zip(entries) {
+            let entry = tree.node(*entry).unwrap();
+            let place = (entry.position_in_set(), entry.size_of_set());
+            assert_eq!(place, (Some(position), Some(entries.len())));
+        }
     }
 
     /// Checks the window as the round `end` left it: only entries in view are
@@ -228,15 +239,21 @@ impl Window {
             line.split(' ').nth(3)?.parse().ok()
         });
         seen.laid = laid.unwrap_or(0);
+        // An entry takes whole pixels, and the list moves by them.
+        let whole = |length: i32| (length + PIXEL - 1).div_euclid(PIXEL) * PIXEL;
+        let tokens = Tokens::for_appearance(self.shell.app().appearance());
+        for pair in seen.in_view.windows(2) {
+            let below = pair[1].top - pair[0].top - whole(pair[0].height);
+            assert_eq!(below, whole(tokens.space(Space::Xs).units()), "{seen:?}");
+        }
         // A selected entry is whole in the list, or it fills the list.
         if let Some(selected) = seen.selected {
             let entry = seen.entry(selected);
             let entry =
                 entry.unwrap_or_else(|| panic!("the selected entry is not in view: {seen:?}"));
             let is_whole = entry.top >= 0 && entry.bottom() <= viewport;
-            // An entry takes whole pixels, and the list moves by them.
-            let taken = (entry.height + PIXEL - 1).div_euclid(PIXEL) * PIXEL;
-            let fills = entry.top <= 0 && entry.top + taken > viewport - PIXEL;
+            let end = entry.top + whole(entry.height);
+            let fills = entry.top <= 0 && end > viewport - PIXEL;
             assert!(is_whole || fills, "{seen:?}");
         }
         // The list draws a group for an entry in view, unless only the margin of
@@ -245,9 +262,9 @@ impl Window {
             self.frame = Some(frame.clone());
             let place = Rect::new(boxes[list].position, boxes[list].size);
             let mut depth = None;
-            let tokens = Tokens::for_appearance(self.shell.app().appearance());
             let mut groups = Vec::new();
             let mut grounds = Vec::new();
+            let mut frames = Vec::new();
             for command in frame.commands() {
                 match (command, &mut depth) {
                     (Drawn::PushClip { rect, .. }, None) if *rect == place => depth = Some(0),
@@ -262,6 +279,10 @@ impl Window {
                         assert_eq!(rect.size(), groups.last().unwrap().size());
                         grounds.push(*groups.last().unwrap());
                     }
+                    (Drawn::StrokePath { color, .. }, Some(1)) => {
+                        assert_eq!(*color, tokens.color(ColorToken::FocusRing));
+                        frames.push(*groups.last().unwrap());
+                    }
                     (Drawn::PopClip, Some(0)) => break,
                     (Drawn::PopClip, Some(depth)) => *depth -= 1,
                     (_, Some(0)) => panic!("the list itself draws {command:?}"),
@@ -272,7 +293,7 @@ impl Window {
             let entries = groups.len() - grounds.len();
             assert!(entries <= seen.in_view.len(), "{groups:?} for {seen:?}");
             // The selected entry has the ground of what is selected, all of it, and
-            // no other entry has one.
+            // a frame, and no other entry has them.
             let selected = boxes
                 .iter()
                 .filter(|laid| laid.parent == Some(list) && Some(laid.key.get()) == seen.selected);
@@ -280,6 +301,7 @@ impl Window {
                 .map(|laid| Rect::new(laid.position, laid.size))
                 .collect();
             assert_eq!(grounds, selected);
+            assert_eq!(frames, selected);
         }
         // An entry is as high as its lines with a margin around them.
         for (at, laid) in boxes.iter().enumerate() {
@@ -341,7 +363,13 @@ impl Window {
     }
 
     /// The same, but the job waits at `gate` until it is released.
-    fn submit_gated(&mut self, (line, head, rest): Case, gate: Option<Gate>) {
+    fn submit_gated(&mut self, case: Case, gate: Option<Gate>) {
+        self.enter(case, gate);
+        self.press(EXECUTE);
+    }
+
+    /// Types what [`submit_gated`](Window::submit_gated) submits.
+    fn enter(&mut self, (line, head, rest): Case, gate: Option<Gate>) {
         self.press((KeyMeaning::Char('a'), CTRL));
         for char in line.chars() {
             self.press((KeyMeaning::Char(char), 0));
@@ -360,13 +388,21 @@ impl Window {
             plan = plan.gate(gate, Release::Manual);
         }
         jobs.plan(jobs.received(), plan);
-        self.press(EXECUTE);
     }
 
-    /// What the list of the history drew in the last frame: the size of the font
-    /// of each run of glyphs in it, in 1/64 pixel, with how many glyphs it has,
-    /// and the lines of fractions.
-    fn drawn(&self) -> (Vec<(i32, usize)>, usize) {
+    /// The color of each run of glyphs that the list of the history drew in the
+    /// last frame.
+    fn colors(&self) -> Vec<Color> {
+        let commands = self.list_commands();
+        let colors = commands.filter_map(|command| match command {
+            Drawn::Glyphs { color, .. } => Some(*color),
+            _ => None,
+        });
+        colors.collect()
+    }
+
+    /// What was drawn in the last frame from the list of the history on.
+    fn list_commands(&self) -> impl Iterator<Item = &Drawn> {
         let tree = self.shell.runtime().layout(self.main).unwrap();
         let list = tree
             .boxes()
@@ -375,11 +411,17 @@ impl Window {
         let list = list.unwrap();
         let place = Rect::new(list.position, list.size);
         let commands = self.frame.as_ref().unwrap().commands().iter();
-        let commands = commands.skip_while(
-            |command| !matches!(command, Drawn::PushClip { rect, .. } if *rect == place),
-        );
+        commands.skip_while(
+            move |command| !matches!(command, Drawn::PushClip { rect, .. } if *rect == place),
+        )
+    }
+
+    /// What the list of the history drew in the last frame: the size of the font
+    /// of each run of glyphs in it, in 1/64 pixel, with how many glyphs it has,
+    /// and the lines of fractions.
+    fn drawn(&self) -> (Vec<(i32, usize)>, usize) {
         let (mut runs, mut bars) = (Vec::new(), 0);
-        for command in commands {
+        for command in self.list_commands() {
             match command {
                 Drawn::Glyphs { size, glyphs, .. } => runs.push((size.units(), glyphs.len())),
                 Drawn::FillRect { rect, .. } if rect.size().height().units() < 2 * PIXEL => {
@@ -822,6 +864,76 @@ const TWENTY: &str = "1/a + 1/b + 1/c + 1/d + 1/f + 1/g + 1/h + 1/k + 1/m + 1/n 
 
 /// All sequences of three of `keys`.
 #[test]
+fn what_an_entry_shows_follows_the_selection_and_the_language() {
+    let mut window = Window::new(FontTier::Standard);
+    let [text, error] = {
+        let tokens = Tokens::for_appearance(window.shell.app().appearance());
+        [ColorToken::Text, ColorToken::Error].map(|token| tokens.color(token))
+    };
+    window.submit(MIXED[4]);
+    let colors = window.colors();
+    assert!(colors.contains(&text) && colors.contains(&error));
+    // The color of an error cannot be read on the ground of what is selected.
+    window.press(DOWN);
+    assert!(window.selected().is_some());
+    assert_eq!(window.colors(), vec![text; colors.len()]);
+    window.press(UP);
+    assert_eq!(window.colors(), colors);
+
+    window.submit(MIXED[2]);
+    for (locale, condition) in [(Locale::De, "wenn x != 0"), (Locale::En, "if x != 0")] {
+        window.shell.app_mut().set_locale(locale);
+        window.shell.runtime_mut().mark_view_dirty();
+        window.settle();
+        let (_, lines) = described(&window);
+        assert_eq!(lines.last().unwrap().1, condition);
+    }
+}
+
+#[test]
+fn a_page_leaves_the_selection_and_down_selects_the_first_entry_in_view() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in MIXED {
+        window.submit(case);
+    }
+    for pages in 0.. {
+        window.together(&[PAGE_UP; 8]);
+        (0..pages).for_each(|_| window.press(PAGE_DOWN));
+        let Seen {
+            in_view, viewport, ..
+        } = window.last();
+        // The first one can be in view in part, and comes into view as a whole.
+        window.press(DOWN);
+        assert_eq!(window.selected(), Some(in_view[0].entry));
+        window.press(PAGE_DOWN);
+        assert_eq!(window.selected(), None);
+        let first = window.last().in_view[0].entry;
+        window.press(DOWN);
+        assert_eq!(window.selected(), Some(first));
+        let last = in_view.last().unwrap();
+        if last.entry == 1 && last.bottom() <= viewport {
+            assert!(pages > 2 && in_view[0].entry < 6, "{pages} {in_view:?}");
+            break;
+        }
+    }
+}
+
+#[test]
+fn an_entry_that_leaves_the_history_is_no_longer_selected() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in MIXED.iter().cycle().take(MAX_HISTORY_ENTRIES) {
+        window.submit(*case);
+    }
+    // The oldest entry makes room for a new one in the round after the key that
+    // submits it.
+    window.enter(MIXED[0], None);
+    window.together(&[EXECUTE, PREVIOUS]);
+    assert_eq!(window.selected(), None);
+    window.press(PREVIOUS);
+    assert_eq!(window.selected(), Some(2));
+}
+
+#[test]
 fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
     let mut window = Window::new(FontTier::Standard);
     window.submit(MIXED[0]);
@@ -886,4 +998,36 @@ fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
         }
     }
     assert!(elsewhere <= 6, "{elsewhere}");
+}
+
+/// The keys that move the focus do that at once, and the calculator learns where
+/// it went only after all keys of the round.
+#[test]
+fn a_key_counts_where_the_focus_went_in_the_same_round() {
+    let one = (KeyMeaning::Char('1'), 0);
+    let mut window = Window::new(FontTier::Standard);
+    for case in &MIXED[..4] {
+        window.submit(*case);
+    }
+    // Every time from the same line and the start of the history.
+    let mut anew = vec![one, (KeyMeaning::Char('a'), CTRL), one];
+    anew.extend([PAGE_UP; 4]);
+    for from in [&[][..], &[DOWN], &[DOWN, DOWN]] {
+        for focus in [NEXT, PREVIOUS] {
+            for key in [one, UP, DOWN, NEXT, PREVIOUS] {
+                let [together, apart] = [true, false].map(|is_together| {
+                    window.together(&anew);
+                    window.together(from);
+                    if is_together {
+                        window.together(&[focus, key]);
+                    } else {
+                        window.press(focus);
+                        window.press(key);
+                    }
+                    (window.selected(), window.line())
+                });
+                assert_eq!(together, apart, "{from:?} {focus:?} {key:?}");
+            }
+        }
+    }
 }
