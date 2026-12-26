@@ -9,7 +9,7 @@ fn content(line: &EditBuffer) -> (Content, Marks) {
     let written = linear_text(&items, Start::Input, Writing::Shown);
     let tree = PresentationTree::of_structure(&items, Start::Input);
     let selection = line.selection().map(|selection| selection.fragment());
-    Content::new(tree, &written, line.cursor(), selection)
+    Content::new(tree, &written, line.cursor(), selection, None)
 }
 
 #[test]
