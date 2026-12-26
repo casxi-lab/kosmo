@@ -104,8 +104,9 @@ terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
 reads expressions and a few commands from standard input and writes exact
 results, such as `2*x` for the derivative of `x^2`, to standard output, with
 fractions, powers and roots in two dimensions above their line. In the
-calculator you type fractions and exponents in two dimensions, and it shows its
-results in the same way, typeset with a math font. The calculator and the
+calculator you type fractions, exponents, roots, absolute values and functions
+by cases in two dimensions, and it shows its results in the same way, typeset
+with a math font. The calculator and the
 terminal both find roots, factor, expand, differentiate and
 solve inequalities; the terminal also simplifies, replaces names by values,
 evaluates a quotient of polynomials at a number, narrows the intervals of roots
@@ -187,8 +188,8 @@ display backend that presents composited frames across dynamic host preview
 windows and routes keyboard input over `winit` and `softbuffer`.
 The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
-snapshot capture and restore for local undo/redo, the [editing of fractions and
-superscripts](docs/features/math/two-dimensional-editing.md) in two dimensions,
+snapshot capture and restore for local undo/redo, the [editing of
+formulas in two dimensions](docs/features/math/two-dimensional-editing.md),
 which the calculator offers, and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
 characters and typeset, `kosmo-math-layout`, which places the glyphs and
@@ -367,9 +368,9 @@ version `0.3.0-dev.1` (`kosmo --version` prints `kosmo 0.3.0-dev.1`), the
 version under development. Releases remain tagged commits only, so `main` is
 not itself a release until it is tagged.
 
-What kosmo on a host cannot do yet: only fractions and exponents can be typed in
-two dimensions, there is no approximate result display, and no running on the
-target device.
+What kosmo on a host cannot do yet: derivatives, integrals, sums and matrices
+cannot be typed in two dimensions, there is no approximate result display, and
+no running on the target device.
 
 kosmo is written in Rust: its programs use the standard library, and its
 pure-core crates use only `core` and `alloc`. So far, kosmo runs only on a

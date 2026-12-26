@@ -10,7 +10,7 @@ This page covers what the library does with a formula that has templates: how
 it is stored and read, how it is typed and taken apart, how the cursor and the
 selection move in it, how edits are undone, how it is written as a line of
 characters, and how such a line is read back into templates. In the
-[calculator](../desktop/calculator.md#typing-fractions-and-exponents) you type,
+[calculator](../desktop/calculator.md#typing-in-two-dimensions) you type,
 paste and see a formula in this way, while a screen reader, a copy and the
 history have its [linear text](#linear-text). What you type in the line-mode
 terminal stays characters.
@@ -45,7 +45,8 @@ with a row for each `TemplateKind`:
   `EditBuffer::slot` gives the role of a block and where its template stands, and
   `EditBuffer::cursor_path` where the cursor is, such as `1.exponent.0` for the
   start of the exponent of item 1.
-- `/` and `^` are the keys of the first two. The other four come from
+- `/` and `^` are the keys of the first two, and the other four are
+  [typed](#typing) as their name and a `(`. Every kind also comes from
   `insert_template` and from a text that is [read into
   templates](#reading-a-line-into-templates).
 - [Deleting](#deleting) uses the last column.
@@ -100,11 +101,12 @@ on its own.
 ## Typing
 
 `EditBuffer::type_char` types a character as a formula is edited in two
-dimensions, which the [formula editing
-control](../framework/controls.md#the-formula-editing-control) does.
-`insert_char` inserts `/` and `^` as characters, as the line-mode terminal needs
-it. The cursor can stand in the line or in any slot, and all operations work
-there.
+dimensions, and after a `(` `EditBuffer::complete_function` makes the template
+of a function whose name stands before it. The [formula editing
+control](../framework/controls.md#the-formula-editing-control) calls both.
+`insert_char` inserts `/`, `^` and `(` as characters, as the line-mode terminal
+needs it. The cursor can stand in the line or in any slot, and all operations
+work there.
 
 | Typed | Result |
 | --- | --- |
@@ -115,6 +117,9 @@ there.
 | `^` after `x` | $x^□$ |
 | `/` with `x+1` selected | $\frac{x+1}{□}$ |
 | `^` with `x+1` selected | $(x+1)^□$, with brackets that you can see |
+| `sqrt(` | $\sqrt{□}$, with the cursor under the root |
+| `sqrt(x)` | $\sqrt{x}$, with the cursor behind the root |
+| `rootn(8,3` | $\sqrt[3]{8}$, with the cursor behind the 3 |
 
 - `/` takes in one operand: a number, a name, a pair of brackets, a call or a
   template, together with its exponent, but without a minus sign before it. The
@@ -131,14 +136,28 @@ there.
   value. What is selected becomes the content of that slot, without brackets.
   The cursor goes to the next slot then, or stays at the end of the content when
   the template has only one.
+- `sqrt(`, `rootn(`, `abs(` and `piecewise(` become their templates. The name is
+  the whole name before the bracket, so `absx(` and `x_abs(` stay characters,
+  and `2abs(` becomes a number beside an absolute value. What stands behind the
+  cursor is not taken in. These are two edits, the character and the template,
+  and [undoing](#undo) the second gives `sqrt(` back. It stays characters then,
+  and can be completed and submitted as such. `EditBuffer::typed_function` says
+  whether such a name and its `(` stand before the cursor.
 - An operator never leaves a slot: `1/2+1/3` typed without the arrow keys is
   $\frac{1}{2+\frac{1}{3}}$. Only `)` and `,` do. At the end of a slot without an
-  open bracket they would be invalid, so they go behind the nearest template
-  around the cursor that has an open bracket to its left: `(1/2)^x` is
-  $(\frac{1}{2})^x$. The search goes on outwards only while each template is the
-  last item of the slot around it. When it finds no place, the character stays
-  in the slot: `1/2)` has the denominator `2)`. With a selection the character
-  replaces it and stays in the slot too.
+  open bracket they would be invalid, so the templates around the cursor are
+  asked from the inside outwards:
+  - One that is written as a function has these signs already, so they add no
+    character: `)` moves the cursor behind the template, and `,` to the start of
+    its next slot in the order of the arguments, also when that has content.
+  - A fraction or a superscript takes them when an open bracket stands to its
+    left, and they go behind it: `(1/2)^x` is $(\frac{1}{2})^x$.
+
+  The search goes on outwards only while each template is the last item of the
+  slot around it, and never past a function. When it finds no place, or the
+  function has no slot after the comma, the character stays where it is typed:
+  `1/2)` has the denominator `2)`. With a selection the character replaces it
+  and stays in the slot too.
 
 ## Deleting
 
@@ -220,9 +239,12 @@ after an undo.
   as in the line, and so are characters deleted there. Of the edits by one
   character, `EditState::only_types_to` tells these from the others: nothing was
   selected, the templates are the same, and the cursor stays in its block. A `)`
-  that leaves its slot is a step of its own.
+  that goes behind a fraction is a step of its own.
+- A function that is typed makes two steps: its `(` belongs to the step of the
+  characters before it, and the template is the next one.
 - Moving the cursor ends the step, also when `delete_backward` or
-  `delete_forward` moves it into a template.
+  `delete_forward` moves it into a template and when a `)` or a `,` moves it out
+  of the slot of a function.
 - `EditState::bytes` counts 64 bytes for a state, 16 for each item in any block
   and 64 more for each template. The [Scratchpad](../framework/scratchpad.md#local-undo-and-isolation)
   uses it for the byte limit of its undo history.
@@ -419,18 +441,20 @@ formula at each place, which its
     `a_history_entry_with_templates_is_shown_and_copied_as_its_characters`;
     `desktop/kosmo/src/output.rs`:
     `a_line_with_templates_is_written_as_characters`.
-11. Typing, inserting and deleting do what the 393 rows of the table for them
+11. Typing, inserting and deleting do what the 458 rows of the table for them
     say. An edit increases the source version by 1, and restoring the state from
     before it brings back the formula, the cursor and the selection, with the
     same identities. What only moves the cursor keeps the version, and a
     rejected edit changes nothing. Tests:
     `buffer::templates::tests::the_keys_of_the_table`,
+    `buffer::templates::tests::the_names_of_functions_of_the_table`,
     `buffer::templates::tests::the_insertions_of_the_table`,
     `buffer::templates::tests::the_deletions_of_the_table`,
     `buffer::templates::tests::a_rejected_template_says_why`.
 12. `/` takes in one operand, a selection becomes the base itself or gets
-    brackets, and `)` and `,` leave a slot only for an open bracket to its left.
-    Tests:
+    brackets, the names of the four functions become their templates with their
+    `(`, and `)` and `,` leave a slot only for an open bracket to its left or
+    where a function has them. Tests:
     `buffer::templates::tests::formulas_are_typed_key_by_key`,
     `buffer::templates::tests::a_fraction_takes_in_the_operand_before_the_cursor`,
     `buffer::templates::tests::a_selection_is_the_base_itself_or_in_brackets`,
@@ -467,14 +491,17 @@ formula at each place, which its
     in one block share a step. A state counts its items and templates. Tests:
     `buffer::templates::tests::an_edit_that_only_types_stays_in_its_block_and_keeps_the_templates`,
     `buffer::templates::tests::a_state_counts_its_items_and_its_templates`;
+    `framework/scratchpad/src/scratchpad/tests.rs`:
+    `a_function_is_typed_in_two_steps`;
     `framework/ui/tests/template_undo.rs`:
     `only_characters_beside_each_other_become_one_step`,
     `every_edit_at_every_position_of_a_small_formula_is_undone`.
 17. Undoing an edit brings back the formula, the cursor, the selection and the
-    identities, and redoing it does what it did. This holds for twelve edits at
-    each of the 110,338 positions of requirement 14, of which 1,274,900 change
-    the formula and make one step each and 49,156 only move the cursor or do
-    nothing; six moves there change neither the formula nor its version. New
+    identities, and redoing it does what it did. This holds for thirteen edits
+    at each of the 110,338 positions of requirement 14, of which 1,353,930
+    change the formula and 80,464 only move the cursor or do nothing; six moves
+    there change neither the formula nor its version. An edit makes one step,
+    but `abs(`, which is one of them, two where it becomes a template. New
     templates never take an identity that was used. Tests:
     `framework/ui/tests/template_undo.rs`:
     `every_edit_at_every_position_of_a_small_formula_is_undone`,
