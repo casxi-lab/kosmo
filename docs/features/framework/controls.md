@@ -457,9 +457,9 @@ it on the same baseline:
 
 What a long formula leaves out, where a line of it ends and what happens when a
 line is too wide follow the rules for [what a long formula leaves
-out](../../architecture.md#what-a-long-formula-leaves-out) and for [breaking a
-formula into lines](../../architecture.md#breaking-a-formula-into-lines). In the
-view they look like this:
+out](../../architecture.md#what-a-long-formula-leaves-out) and for the [lines of a
+long formula](../../architecture.md#lines-of-a-long-formula). In the view they
+look like this:
 
 - A mark `⋯` stands where parts are missing, with their number behind it in the
   language of the interface, such as `31 terms`. `note_of` gives this note. At a
