@@ -48,6 +48,15 @@ program uses yet.
   states what each answers.
 - `text` writes everything as text with integers alone, for goldens.
 
+`fit` does the same for the formulas of a result in a width, such as a value and
+its condition. It breaks each formula that is wider [into
+lines](../../architecture.md#lines-of-a-long-formula), before the signs of
+relations, sums and products in its outermost row. When a line is still too wide,
+it sets all of them one step smaller. `Fitted` says whether they are smaller and
+whether a line is too wide even then, so that the program scrolls to the side.
+`caret`, `hit` and the other questions answer for the lines as they are drawn,
+and `MathBoxes::breaks` counts how often a formula is broken.
+
 `MathSizes::scaled` makes the three sizes from one with the percentages of the
 font, and `MathSizes::new` takes three. Whoever has a font implements
 `MathMetrics` for it, in the design units of the font; the documentation of the
@@ -78,6 +87,7 @@ result is the same with and without `previous`.
 - In a row, nodes are compared from both ends, so what is put in or taken out in
   the middle does not touch the rest. [Laying out
   again](../../architecture.md#laying-out-again) states the rules.
+- After a change of the width alone, `fit` computes no shape again.
 - `previous` can be the layout of any formula, also in other sizes; then less is
   the same, or nothing. It has to have the same metrics: after a change of the
   font, give none.
@@ -95,9 +105,12 @@ and the questions for a glyph.
   program shows the formula as a line of text.
 - No length is larger than $2^{18}$ pixels. What would be is cut there, so
   metrics without sense do no harm.
-- A formula is not broken into lines, and large operators such as ∑ and accents
-  are not drawn yet. The [table of the rules](../../architecture.md#rules) says
-  how they will be.
+- Nothing is broken inside a fraction, a root, brackets or bars, a script or a
+  table, nor a long number or name.
+- No program breaks formulas with the engine yet: the calculator shows a formula
+  that is wider than its window as text.
+- Large operators such as ∑ and accents are not drawn yet. The [table of the
+  rules](../../architecture.md#rules) says how they will be.
 - Letters are set as they are typed. There are no ligatures, and a character
   that the font lacks is drawn as the glyph for missing ones, which
   `missing_glyphs` counts.
@@ -111,7 +124,7 @@ to add up.
 1. Each rule of the table in the architecture is kept, one unit test for each,
    with its name. Tests: `src/tests/rules.rs`, and
    `each_rule_of_the_page_has_a_unit_test_with_its_name` in `tests/golden.rs`,
-   which also names the three rules without one.
+   which also names the two rules without one.
 2. 48 formulas, with each kind of node that kosmo makes in two of them, have the
    same boxes as another implementation of the rules gave them, byte for byte.
    Tests: `tests/golden.rs`, `each_kind_of_node_is_in_two_formulas` among them.
@@ -134,3 +147,21 @@ to add up.
    Tests: `tests/math_relayout.rs`, after each of the 10,606 changes of one leaf
    of the 2,906 formulas, after nodes are put in and taken out, and after each of
    the 48 formulas for each other one.
+7. A formula in a width is broken only at the signs that the tree gives, each line
+   takes the last one up to which it fits, and only what cannot be broken is too
+   wide, after all formulas are set smaller. In the same sizes more width never
+   needs more lines, checked for the 48 formulas in every width in whole pixels.
+   Tests: `src/tests/break_lines.rs`, `line_breaking` in `src/tests/rules.rs`.
+8. Eight formulas in a width have the boxes of their goldens: a sum of twelve
+   terms in 2,400, 1,080 and 480 pixels, where it just fits, in one pixel less
+   and in less than one number, a fraction that is set smaller, and a root that is
+   too wide also then. Tests: `tests/golden.rs`,
+   `each_width_shows_what_it_is_for` among them.
+9. The questions of an editor are answered in a broken formula as in one line, by
+   the line that the position is on. Tests: `tests/math_queries.rs`:
+   `every_formula_that_is_broken_answers`, over the 2,906 formulas with a break at
+   every sign, and `the_lines_of_a_broken_condition_are_next_to_each_other`.
+10. An earlier layout in another width changes nothing but the work. Tests:
+    `tests/math_relayout.rs`:
+    `an_earlier_layout_in_another_width_changes_nothing`,
+    `another_width_lays_nothing_out_again`.

@@ -70,9 +70,11 @@ impl Ended {
 /// the current line is cleared when it is not empty, which is an edit of its
 /// own.
 ///
-/// A formula with more than one row stands above the line that writes it, in
-/// the characters of `charset`, unless it needs more than 80 columns or 40
-/// rows. Every line written ends with a line feed and is flushed before the
+/// A formula with more than one row, or whose line is wider than 80 columns,
+/// stands above the line that writes it, in the characters of `charset`. What is
+/// long in a value is left out there, and what is wider than 80 columns is
+/// broken into lines. It is not drawn when it does not fit into 80 columns and
+/// 40 rows also then. Every line written ends with a line feed and is flushed before the
 /// next line is read. With [`Charset::Ascii`] the output holds only the bytes
 /// 0x20 to 0x7E and line feeds, and with [`Charset::Unicode`] the rows of the
 /// formulas also have the signs of that set.

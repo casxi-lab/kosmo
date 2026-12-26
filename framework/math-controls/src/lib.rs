@@ -20,7 +20,8 @@
 //! error that [`explanation_of`] explains it can show the explanation in the
 //! language of the interface. It takes only that value, so it reads neither
 //! the line nor the region's versions. The read-only formula control shows a
-//! presentation tree. Like the basic controls of `kosmo-controls`, all of
+//! presentation tree. [`note_of`] says how many terms, factors, digits or
+//! levels a long formula leaves out. Like the basic controls of `kosmo-controls`, all of
 //! them implement `kosmo_ui::Control` for every application with the
 //! presentation state `kosmo_controls::State`, so an application puts them
 //! and the basic controls into one control enum, as the example below
@@ -146,8 +147,10 @@
 mod formula;
 mod math_view;
 mod metrics;
+mod omissions;
 mod result;
 
 pub use formula::{Edit, Formula};
 pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
+pub use omissions::note_of;
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

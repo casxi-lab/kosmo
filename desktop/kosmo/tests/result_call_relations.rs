@@ -1,6 +1,7 @@
 //! Call relations of a result in the terminal: a line that gives a value
-//! reaches the entry that makes the pieces of a result and the one that draws
-//! them in characters, and a line that is not submitted reaches neither.
+//! reaches the entry that makes the pieces of a result, the one that leaves out
+//! parts of a long value and the one that draws them in characters, and a line
+//! that is not submitted reaches none of them.
 //!
 //! Because probe records are process-wide, this test owns its test binary:
 //! it is the only test in this file.
@@ -18,8 +19,12 @@ use kosmo_sdk::kosmo_testkit::probes;
 
 type Checked<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// The pieces of a result, and their characters.
-const ENTRIES: [&str; 2] = ["kosmo-math-model::draw", "kosmo-math-model::parts"];
+/// The pieces of a result, what is left out of them, and their characters.
+const ENTRIES: [&str; 3] = [
+    "kosmo-math-model::draw",
+    "kosmo-math-model::parts",
+    "kosmo-math-model::shorten",
+];
 
 /// A clock that always reads 0.
 struct Still;
