@@ -28,7 +28,7 @@ assumptions.
 | Source | Tree |
 | --- | --- |
 | The typed keys `1/`, a fraction without a denominator | A fraction with a hole below its line |
-| The typed characters `sqrt(2)` | A name, two brackets and a number: only templates are drawn in two dimensions while you type |
+| The characters `sqrt(2)`, as they stay when the template is undone after the `(` | A name, two brackets and a number: only templates are drawn in two dimensions while you type |
 | The template of a square root that holds `2` | A root |
 | The line `(x + 1)/2` | A fraction, without the brackets, whose numerator still names them as its source |
 | The line `1/`, which is not complete | One text |

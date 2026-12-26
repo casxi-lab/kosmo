@@ -177,7 +177,9 @@ formula. At the start and the end of a slot they take the template apart:
   takes the place of the template gets brackets, together with the base of a
   superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. The line itself keeps its
   meaning both as a value and as a condition, so $\sqrt{\mathrm{true}} > x$
-  becomes `(true) > x`, because `true > x` is no condition. Some lines that are
+  becomes `(true) > x`, because `true > x` is no condition. A line that was
+  invalid as a condition has no such meaning to keep: $\sqrt{x > 0}$ becomes
+  `x > 0`. Some lines that are
   not complete read differently even so, for the reasons that stand under
   [linear text](#linear-text): with a name directly before the template, for
   example, the brackets make a call.
@@ -242,7 +244,7 @@ after an undo.
   as in the line, and so are characters deleted there. Of the edits by one
   character, `EditState::only_types_to` tells these from the others: nothing was
   selected, the templates are the same, and the cursor stays in its block. A `)`
-  that goes behind a fraction is a step of its own.
+  or a `,` that goes behind a fraction or an exponent is a step of its own.
 - A function that is typed makes two steps: its `(` belongs to the step of the
   characters before it, and the template is the next one.
 - Moving the cursor ends the step, also when `delete_backward` or
@@ -494,9 +496,9 @@ formula at each place, which its
     `buffer::templates::tests::the_first_hole_is_that_of_the_start_symbol`;
     `tests/templates.rs`:
     `a_selection_from_every_position_of_a_small_formula_can_be_copied_alone`.
-16. An edit that adds a template, takes one apart, leaves a slot or replaces a
-    selection is an undo step of its own, and only characters beside each other
-    in one block share a step. A state counts its items and templates. Tests:
+16. An edit that adds a template, takes one apart, puts a character behind the
+    template that the cursor was in or replaces a selection is an undo step of
+    its own, and only characters beside each other in one block share a step. A state counts its items and templates. Tests:
     `buffer::templates::tests::an_edit_that_only_types_stays_in_its_block_and_keeps_the_templates`,
     `buffer::templates::tests::a_state_counts_its_items_and_its_templates`;
     `framework/scratchpad/src/scratchpad/tests.rs`:

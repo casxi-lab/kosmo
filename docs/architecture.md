@@ -434,8 +434,8 @@ Contents are never joined by accident: $1/2$ does not become `12`.
   one from before, in the second case with the template node replaced by its
   content. If it is not, the part gets one pair of visible brackets. A slot is
   read from its own start symbol, and the root block, which the operation
-  decides, as a value and as a condition. Origins
-  and brackets are not compared; a fraction counts as a division, a superscript
+  decides, as a value and as a condition, but not as a condition when it was
+  invalid as one before. Origins and brackets are not compared; a fraction counts as a division, a superscript
   as a power, each of the other four templates as the call of the same name,
   and an empty slot as a missing operand.
 - There is one exception. Directly after a name, a bracket reads as a call, so

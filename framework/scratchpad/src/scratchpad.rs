@@ -306,7 +306,7 @@ impl Scratchpad {
             self.removed.drop_redo();
         } else if after != before {
             // Backspace behind a template and Delete before one only move the
-            // cursor into it.
+            // cursor into it, and a `)` or a `,` in a function out of its slot.
             self.undo.close_group();
         }
         Ok(())
@@ -450,8 +450,9 @@ impl Scratchpad {
 
     /// Types a character at the cursor as a formula is edited in two
     /// dimensions, as [`EditBuffer::type_char`] does, and records local undo at
-    /// `time`. A character that adds a template or leaves a slot is a step of
-    /// its own.
+    /// `time`. A character that adds a template or goes behind the one that the
+    /// cursor was in is a step of its own; one that only moves the cursor out of
+    /// a slot ends the step before it.
     ///
     /// A `(` after the name of a function that has a template is typed and then
     /// becomes that template with the name, as

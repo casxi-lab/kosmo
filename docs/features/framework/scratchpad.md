@@ -699,10 +699,11 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
     `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`;
     `scratchpad::tests::going_to_a_hole_or_a_position_ends_the_undo_group_only_when_the_cursor_moves`.
-13. Typing a template, leaving its slot with a bracket and taking a template
-    apart are undo steps of their own, the last one among the deletions
-    around it, and a Backspace that only moves into a template ends the step
-    before it; an edit that changes nothing does not. A full line keeps the 31
+13. Typing a template, putting a bracket or a comma behind a fraction or an
+    exponent and taking a template apart are undo steps of their own, the last
+    one among the deletions around it. A Backspace that only moves into a
+    template ends the step before it, and so does a bracket or a comma that only
+    moves out of the slot of a function; an edit that changes nothing does not. A full line keeps the 31
     steps that fit in 4 MiB, also with another limit of the number of steps.
     Tests:
     `scratchpad::tests::typing_a_template_and_leaving_its_slot_are_steps_of_their_own`,
