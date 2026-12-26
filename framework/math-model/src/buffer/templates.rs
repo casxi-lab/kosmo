@@ -314,12 +314,22 @@ impl EditBuffer {
             Edge::Start => from,
             Edge::End => to,
         };
-        let before = tree_of(content, place.block, outer);
         let mut items = outer.to_vec();
         items.splice(place.index..=place.index, written.items.iter().copied());
         let mut index = place.index + cursor;
-        let as_it_is = tree_of(content, place.block, &items);
-        if !filled.is_empty() && !before.reads_as(&as_it_is, given_back) {
+        // The line itself can be read as a value or as a condition, and the
+        // buffer does not know which, so it keeps its meaning in both: `true` is
+        // a name at the start of the one and all of the other.
+        let starts = match content.start(place.block) {
+            Some(start) => vec![start],
+            None => vec![Start::Input, Start::Condition],
+        };
+        let read = |items, start| parse(&Items::of(content, place.block, items), start);
+        let differs = starts.into_iter().find_map(|start| {
+            let before = read(outer, start);
+            (!before.reads_as(&read(&items, start), given_back)).then_some(before)
+        });
+        if let Some(before) = differs.filter(|_| !filled.is_empty()) {
             // The brackets hold the base of a superscript too.
             let node = before.template_node(template);
             let start = node

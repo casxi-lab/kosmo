@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::buffer::{LINE_START, line_tree, most_levels};
 use crate::test_notation::{expand, formulas, read, results, rows, write};
+use crate::tree::OperationTree;
 use crate::version::SourceVersion;
-use crate::{SlotRole, Snapshot};
+use crate::{Completeness, SlotRole, Snapshot};
 
 /// A buffer with a formula, its cursor and its selection.
 fn buffer(formula: &str) -> EditBuffer {
@@ -556,6 +557,34 @@ fn what_a_template_leaves_reads_as_before() {
     // From the other end the cursor stays inside the added brackets too.
     let forward = after("{1+x@|2}", EditBuffer::delete_forward);
     assert_eq!(forward, "(1+x@)/2");
+}
+
+/// The buffer does not know what its line is read as: a value or a condition, in
+/// which `true` at the start is a condition by itself.
+#[test]
+fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
+    for (before, expected) in [
+        ("{sqrt:@true} > x", "(@true) > x"),
+        ("{true|@2} > x", "(true/@2) > x"),
+        ("{true|@} > x", "(true@) > x"),
+        ("{abs:@true}+1", "(@true)+1"),
+        // Nothing is added where both read as before.
+        ("{sqrt:@x} > 0", "@x > 0"),
+        ("1+{sqrt:@true} > x", "1+@true > x"),
+        ("{sqrt:@x}+1", "@x+1"),
+    ] {
+        let line = buffer(before);
+        let mut left = line.clone();
+        left.delete_backward().unwrap();
+        assert_eq!(written(&left), expected, "{before}");
+        for start in [Start::Input, Start::Condition] {
+            let trees = [&line, &left].map(|line| line_tree(line.structure.content(), start));
+            let [tree, other] = trees;
+            let is_invalid =
+                |tree: &OperationTree| matches!(tree.completeness(), Completeness::Invalid(_));
+            assert_eq!(is_invalid(&tree), is_invalid(&other), "{before}: {start:?}");
+        }
+    }
 }
 
 #[test]

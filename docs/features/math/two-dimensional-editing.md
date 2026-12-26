@@ -175,7 +175,9 @@ formula. At the start and the end of a slot they take the template apart:
 - The rest of the line keeps its meaning. When the line would read as other
   operations, or would be complete, incomplete or invalid unlike before, what
   takes the place of the template gets brackets, together with the base of a
-  superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. Some lines that are
+  superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. The line itself keeps its
+  meaning both as a value and as a condition, so $\sqrt{\mathrm{true}} > x$
+  becomes `(true) > x`, because `true > x` is no condition. Some lines that are
   not complete read differently even so, for the reasons that stand under
   [linear text](#linear-text): with a name directly before the template, for
   example, the brackets make a call.
@@ -467,6 +469,7 @@ formula at each place, which its
 13. Taking a template apart keeps the operations of the line and the templates
     inside. Tests:
     `buffer::templates::tests::what_a_template_leaves_reads_as_before`,
+    `buffer::templates::tests::what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too`,
     `buffer::templates::tests::templates_inside_keep_their_identities`.
 14. The arrow keys pass every position once, in either direction: in each
     formula of the table of cases, before and after its action, and in the 9,182
