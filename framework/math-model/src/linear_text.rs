@@ -169,24 +169,37 @@ impl LinearText {
     /// The characters of the text that `place` is about, from the first up to
     /// the one after the last, counted from 0. A position gives an empty range
     /// where it stands. `None` for the whole line, and for a place that the
-    /// formula does not have.
+    /// formula does not have. A bracket that the text adds counts when it is
+    /// around nothing but the items, not when it is around more than them.
     ///
     /// Items are counted within one block, where a template is one. A reader who
     /// sees the line as characters counts these.
     pub fn characters(&self, place: Place) -> Option<Range<usize>> {
-        let count = |position| {
-            let before = self.text.get(..self.offset(position)?)?;
-            Some(before.chars().count())
-        };
+        let count = |byte| Some(self.text.get(..byte)?.chars().count());
         match place {
             Place::Line => None,
-            Place::Position(position) => count(position).map(|at| at..at),
+            Place::Position(position) => {
+                let at = count(self.offset(position)?)?;
+                Some(at..at)
+            }
             Place::Fragment(fragment) => {
-                let end = |index| Position {
-                    block: fragment.block(),
-                    index,
+                let block = fragment.block();
+                let byte = |index| self.offset(Position { block, index });
+                let (start, end) = (byte(fragment.start())?, byte(fragment.end())?);
+                let is_around_more = |part: &TextPart| {
+                    let items = part.items;
+                    let is_within =
+                        fragment.start() <= items.start() && items.end() <= fragment.end();
+                    part.kind == PartKind::Bracket && items.block() == block && !is_within
                 };
-                Some(count(end(fragment.start()))?..count(end(fragment.end()))?)
+                let mut own = self.parts.iter().filter(|part| {
+                    let is_there = start <= part.bytes.start && part.bytes.end <= end;
+                    is_there && !is_around_more(part)
+                });
+                let first = own.next();
+                let last = own.next_back().or(first);
+                let start = first.map_or(start, |part| part.bytes.start);
+                Some(count(start)?..count(last.map_or(end, |part| part.bytes.end))?)
             }
         }
     }

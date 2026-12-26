@@ -61,7 +61,7 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
         Range<usize>,
         &'static str,
     );
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         // In a numerator, a denominator and an exponent.
         ("(1/0)>/2", "(1/0)/2", 1..4, &[(0, 0)], 0..1, "1/0"),
         ("1/2/0", "1/(2/0)", 3..6, &[(0, 1)], 0..1, "2/0"),
@@ -79,6 +79,8 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
         // A power is about its base too, and the error can lie in the base.
         ("0^-1>+1", "0^(-1)+1", 0..6, &[], 0..2, "0^(-1)"),
         ("1/0>^2", "(1/0)^2", 1..4, &[], 0..1, "(1/0)"),
+        // The brackets are around the inner power, not around its base alone.
+        ("log(0)^2>^3", "(log(0)^2)^3", 1..7, &[], 0..6, "log(0)"),
     ];
     for (keys, text, span, path, items, shown) in cases {
         let snapshot = typed(keys)?;
