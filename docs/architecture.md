@@ -1006,6 +1006,11 @@ it.
   origin. For a result the block is its [display
   block](#display-block-of-a-result). Version annotations and badges have no
   source.
+- `PresentationTree::marked` puts one `ErrorMark`, a `Frame`, around the smallest
+  node that shows the place of an error, or around a new `Row` of the neighbours
+  in a row that do so together, which has their items as its source. All other
+  nodes stay as they are. A token is marked whole, and the item of a superscript
+  marks its base too.
 - Each presentation transform produces origins; they are never recovered from
   text. The tree is read-only and rebuilt deterministically, and layout reads
   only the tree and metrics.

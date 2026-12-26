@@ -164,14 +164,14 @@ another viewport in it that scrolls to the side, and a weighted vertical scroll
 viewport over the history grid. [Scrolling](#scrolling) says how the input line
 and the two vertical viewports share the height. Each control has an
 accessibility node with a role and a name. The names are constants of
-`kosmo-calc`, but for a list item and the reason of a refused edit, which are
-named by their text:
+`kosmo-calc`, but for a list item and the line of text below the input, which
+are named by their text:
 
 | Control | Role | Name | Value |
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
-| The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#the-formula-editing-control) |
-| The reason of an [edit that was refused](#refused-edits), until the next key | `Role::Label` | Its text | None |
+| The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#its-accessibility-node), after the [error](#errors-in-the-line) that is marked if there is one |
+| The reason of an [edit that was refused](#refused-edits), until the next key, or what is [wrong with the line](#errors-in-the-line) | `Role::Label` | Its text | None |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
@@ -260,8 +260,8 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   is empty, incomplete or invalid is not submitted; the input line shows its
   holes. [What is missing](#operations) depends on the operation. In an
   incomplete line Execute moves the cursor to the first hole, also into an empty
-  denominator or exponent;
-  an invalid line stays as it is, because no hole is what is wrong with it.
+  denominator or exponent. In an invalid line it leaves the cursor where it is
+  and [marks the first thing that is wrong](#errors-in-the-line).
   Each accepted submission adds an entry to the history and commits
   (clears) the input line's local undo/redo stack while leaving history
   entries immutable; Execute does not wait for a running job, so several jobs
@@ -332,6 +332,45 @@ and deleting, and for `Cut`, `Paste`, `Undo` and `Redo`:
 
 A paste of a text that is no complete formula inserts nothing either, but shows
 no text.
+
+### Errors in the line
+
+The input line marks the part of the formula that an error is about, in
+`ColorToken::Error` and [with a line below
+it](../framework/controls.md#an-error-in-the-formula). There are two sources:
+
+- **An error of kalyx.** While the result that is shown is a current error, its
+  [place](../math/formula-conversion.md#error-ranges) is marked: the inner
+  fraction of `x/(1/0)`, and all of the line for an error without a place or in
+  another text, such as a condition. The result view still gives the place as the
+  characters of the [linear
+  text](../math/two-dimensional-editing.md#linear-text). A calculation that was
+  cancelled or took too long and an internal error have no cause in the line, so
+  without a place of their own they mark nothing.
+- **A line that kosmo cannot submit.** When Execute meets an invalid line, the
+  first invalid part is marked, and the line of text below the input says what is
+  wrong with it. The text of a [refused edit](#refused-edits) is shown in its
+  place until the next key.
+
+| What is wrong | Example | Text in English |
+| --- | --- | --- |
+| A run of digits and points that is no number | `1.2.3` in `1.2.3+x` | `This is not a number` |
+| A character that no formula has, or a `!` without `=` | `!` in `1+!` | `This character cannot be read` |
+| A right bracket without a left one | `)` in `1+)` | `This bracket closes nothing` |
+| A comma outside a call or behind its last argument | `,` in `sin(1, 2)` | `This comma is one too many` |
+| A condition where a value has to stand | `>` in `piecewise(true, x > 0, 1)` | `A condition cannot stand here` |
+| An `=` that gives no name a value | `=` in `piecewise(x = 0, x, -x)` | `An = cannot stand here; == compares two values` |
+| Something else where a name has to stand | `2` in `derivative(x, 2, 1)` | `Only a name can stand here` |
+| A name that gets a value twice | The `x` of `x = 2` in `substitute(x, x = 1, x = 2)` | `This name already has a value` |
+
+No operation of the calculator reads a line in which the ninth text,
+`This cannot stand here`, would be shown.
+
+An error is that of one version of the line. Each change of the line removes the
+mark, and since undoing is a change too, `Undo` does not bring it back. Moving
+the cursor and selecting keep it. Another operation removes the mark of an
+invalid line, which can be right for that operation, and a later submission that
+of an error of kalyx. The entries of the history have no marks.
 
 ## Operations
 
@@ -601,7 +640,8 @@ line-mode contract.
 The menus, the command palette and the key of a command take one answer to
 whether it can run now. So a command that a menu or the palette shows disabled
 does not run by its key either; the key of `Evaluate` only [shows the first
-hole](#keys) of an incomplete line. And a command chosen in a menu or the palette
+hole](#keys) of an incomplete line or [marks what is
+wrong](#errors-in-the-line) in an invalid one. And a command chosen in a menu or the palette
 that was opened before the calculator changed is asked about again. In these
 cases a disabled command says why, on [a second line of its
 row](../framework/controls.md#menus-submenus-and-modal-dialogs):
@@ -791,8 +831,6 @@ records do not depend on the host that runs the check.
   result in the line, none that deletes an entry and no document-level undo,
   although the Scratchpad can reuse and delete entries and undo a deletion; the
   history is in memory only and is lost when the calculator ends.
-- The place of an error appears only in the text of the result view and of
-  the entry; the input line does not mark it.
 - The tests reach the script runner, the query and the test hooks only in
   builds whose command line turns on `call-probes` and `test-hooks`, as
   [running it](#running-it) states.
@@ -1098,8 +1136,9 @@ subprocess startup and shutdown timeouts.
     `an_error_of_an_operation_is_shown_with_its_explanation`.
 26. Execute submits no line that is not complete. It moves the cursor to the
     first hole of an incomplete line, not to the nearest one, and leaves the
-    cursor of an invalid line where it is; neither line changes. Test:
-    `app::tests::execute_goes_to_the_first_hole_of_an_unfinished_line`.
+    cursor of an invalid line where it is; neither line changes. Tests:
+    `app::tests::execute_goes_to_the_first_hole_of_an_unfinished_line`,
+    `app::error_tests::an_unfinished_line_moves_the_cursor_to_its_first_hole_and_marks_nothing`.
 27. Nothing is submitted without a place in the job layer for each of its jobs.
     Of two presses of Execute in one round only the one that has a place submits,
     so the job layer refuses none; a job that was cancelled before it started
@@ -1245,3 +1284,24 @@ subprocess startup and shutdown timeouts.
     `another_text_size_drops_the_caches_and_another_contrast_does_not`,
     `what_is_kept_does_not_grow_when_the_same_is_done_again`; `app::tests::`
     `the_steps_of_the_line_and_of_the_query_of_the_palette_are_counted_together`.
+38. An error of kalyx is marked on its part of the formula in the line while its
+    result is current, and what is wrong with a line that Execute does not submit
+    is marked and explained, in English and in German, with room for the
+    explanation at every font size. An edit removes the mark, and undoing the edit does
+    not bring it back. The scripts `two-dimensional-root.script`, which types and
+    evaluates $\sqrt{\frac{1+2}{4}}$, and `two-dimensional-error.script`, which
+    makes the condition of a piecewise value wrong, sees it marked, corrects it
+    and gets its result, press keys only. They run twice, and what they show
+    equals the expected records, with the digests of the frames. Tests: in
+    `desktop/kosmo`, `tests/structured_results.rs`:
+    `a_root_with_a_fraction_is_typed_and_evaluated`,
+    `a_wrong_condition_is_marked_until_it_is_corrected_and_then_there_is_a_result`;
+    `app::error_tests::`
+    `an_error_of_kalyx_is_marked_on_its_part_of_the_formula`,
+    `a_line_that_is_wrong_is_not_submitted_and_shows_its_first_error`,
+    `an_edit_removes_the_mark_and_undoing_it_does_not_bring_it_back`,
+    `an_error_is_marked_only_for_the_versions_and_the_submission_that_it_is_of`,
+    `another_operation_takes_away_what_was_wrong_for_the_one_before`,
+    `the_reason_of_a_rejected_edit_stands_before_what_is_wrong_with_the_line`,
+    `an_error_that_nothing_in_the_line_causes_is_not_marked`,
+    `what_is_wrong_with_the_line_has_room_below_the_input`.
