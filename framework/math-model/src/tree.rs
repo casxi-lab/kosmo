@@ -424,7 +424,7 @@ impl OperationTree {
         node
     }
 
-    fn is_invalid(&self) -> bool {
+    pub(crate) fn is_invalid(&self) -> bool {
         self.reading.invalid.is_some()
     }
 
