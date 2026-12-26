@@ -26,8 +26,8 @@ const POSITIONS: usize = 110_338;
 
 /// The edits at each position that change the content, those that only move the
 /// cursor or do nothing, and those that are rejected.
-const CHANGED: usize = 1_274_900;
-const KEPT: usize = 711_184;
+const CHANGED: usize = 1_353_930;
+const KEPT: usize = 742_492;
 const REJECTED: usize = 0;
 
 /// How many threads share the work of a test.
@@ -284,6 +284,12 @@ const MOVES: [Move; 9] = [
 /// How many of the moves are made at every position.
 const MOVES_EVERYWHERE: usize = 6;
 
+/// The state of a line before a step of its undo history and after it.
+type Step = (EditState, EditState);
+
+/// What types the name of a function and its bracket.
+const FUNCTIONS: [&str; 4] = ["sqrt(", "rootn(", "abs(", "piecewise("];
+
 /// The line and its undo history, which records an edit as the Scratchpad does.
 struct Editor {
     line: EditBuffer,
@@ -316,6 +322,32 @@ impl Editor {
             self.undo.close_group();
         }
         Ok(())
+    }
+
+    /// Types `keys` without a pause between them, where a `(` completes the name
+    /// of a function, and gives the new steps.
+    fn type_keys(&mut self, keys: &str, time: MonoTime) -> Result<Vec<Step>, Rejected> {
+        let mut steps: Vec<Step> = Vec::new();
+        for key in keys.chars() {
+            for completes in [false, true] {
+                if completes && (key != '(' || self.line.typed_function().is_none()) {
+                    break;
+                }
+                let (before, count) = (self.line.state(), self.undo.undo_len());
+                if completes {
+                    self.edit(EditKind::Atomic, time, EditBuffer::complete_function)?;
+                } else {
+                    self.edit(EditKind::InsertChar, time, |line| line.type_char(key))?;
+                }
+                let after = self.line.state();
+                if self.undo.undo_len() > count {
+                    steps.push((before, after));
+                } else if let Some(last) = steps.last_mut() {
+                    last.1 = after;
+                }
+            }
+        }
+        Ok(steps)
     }
 
     fn undo(&mut self) -> Result<UndoOutcome, Rejected> {
@@ -385,6 +417,39 @@ fn make(start: &EditBuffer, (name, select, edit, kind): Edit, copies: &Copies) -
     [1, 0, 0]
 }
 
+/// Types `abs(` at a place, and undoes and redoes it. The template is a step of
+/// its own, unless a name directly before the place makes it another name.
+fn make_a_function(start: &EditBuffer) -> Checked<()> {
+    let mut editor = Editor::new(start.clone());
+    let steps = editor.type_keys("abs(", MonoTime::ZERO)?;
+    let version = start.version().get();
+    let edits = "abs(".len() + steps.len() - 1;
+    assert_eq!(editor.line.version().get(), version + edits as u64);
+    let cursor = start.cursor();
+    let [(before, characters), template @ ..] = steps.as_slice() else {
+        return Err("no step".into());
+    };
+    assert_eq!(before, &start.state());
+    assert_eq!(characters.cursor().block, cursor.block, "{before:?}");
+    assert_eq!(characters.cursor().index, cursor.index + 4, "{before:?}");
+    if let [(_, template)] = template {
+        // The cursor is in the slot of a new template.
+        assert!(template.cursor().block.get() > start.cursor().block.get());
+    }
+    for (step, (before, _)) in steps.iter().enumerate().rev() {
+        assert_eq!(editor.undo(), Ok(UndoOutcome::Applied));
+        assert_eq!(&editor.line.state(), before);
+        assert_eq!(editor.undo.undo_len(), step);
+        // Undoing it leaves the characters, which can be completed again.
+        assert_eq!(editor.line.typed_function().is_some(), step == 1);
+    }
+    for (_, after) in &steps {
+        assert_eq!(editor.redo(), Ok(UndoOutcome::Applied));
+        assert_eq!(&editor.line.state(), after);
+    }
+    Ok(())
+}
+
 /// Makes the first of the edits and of the moves at every position of
 /// `formulas`. Gives the number of positions and the outcomes.
 fn edit_everywhere<'a>(formulas: impl Iterator<Item = &'a String>) -> Checked<(usize, Outcomes)> {
@@ -403,6 +468,8 @@ fn edit_everywhere<'a>(formulas: impl Iterator<Item = &'a String>) -> Checked<(u
                     *all += one;
                 }
             }
+            make_a_function(&line)?;
+            outcomes[0] += 1;
             for (name, go) in &MOVES[..MOVES_EVERYWHERE] {
                 let mut moved = line.clone();
                 go(&mut moved);
@@ -445,9 +512,9 @@ fn every_edit_at_every_position_of_a_small_formula_is_undone() {
     });
     assert_eq!(positions, POSITIONS);
     assert_eq!(outcomes, [CHANGED, KEPT, REJECTED]);
-    let groups = POSITIONS * (EDITS_EVERYWHERE + MOVES_EVERYWHERE);
+    let groups = POSITIONS * (EDITS_EVERYWHERE + 1 + MOVES_EVERYWHERE);
     assert_eq!(outcomes.iter().sum::<usize>(), groups);
-    assert_eq!(groups, 1_986_084);
+    assert_eq!(groups, 2_096_422);
 }
 
 const SEED: u64 = 0x6b6f_736d_6f03_0001;
@@ -509,15 +576,16 @@ fn edit_at_random(seed: u64, formulas: &[String], copies: &Copies) -> Checked<Ou
     let mut random = SplitMix64(seed);
     let mut editor = Editor::new(typed(&formulas[random.below(formulas.len())])?);
     let mut outcomes = [0; 3];
-    let mut done: Vec<(EditState, EditState)> = Vec::new();
-    let mut undone: Vec<(EditState, EditState)> = Vec::new();
+    let mut done: Vec<Step> = Vec::new();
+    let mut undone: Vec<Step> = Vec::new();
     for step in 0..STEPS {
         let (state, version) = (editor.line.state(), editor.line.version());
-        let choice = random.below(EDITS.len() + MOVES.len() + 2);
+        let choice = random.below(EDITS.len() + MOVES.len() + 3);
+        let time = MonoTime::from_nanos(step as u64 * 1_000_000_000);
+        let mut most_edits = 1;
         if let Some(&(name, select, edit, kind)) = EDITS.get(choice) {
             select(&mut editor.line);
             let before = editor.line.state();
-            let time = MonoTime::from_nanos(step as u64 * 1_000_000_000);
             let made = editor.edit(kind, time, |line| edit(line, copies));
             let after = editor.line.state();
             if editor.line.version() != version {
@@ -534,6 +602,12 @@ fn edit_at_random(seed: u64, formulas: &[String], copies: &Copies) -> Checked<Ou
         } else if let Some((_, go)) = MOVES.get(choice - EDITS.len()) {
             go(&mut editor.line);
             assert_eq!(editor.line.version(), version);
+        } else if choice == EDITS.len() + MOVES.len() + 2 {
+            let function = FUNCTIONS[random.below(FUNCTIONS.len())];
+            most_edits = function.len() as u64 + 1;
+            done.extend(editor.type_keys(function, time)?);
+            undone.clear();
+            outcomes[0] += 1;
         } else {
             let undoes = choice == EDITS.len() + MOVES.len();
             let (from, to) = if undoes {
@@ -555,7 +629,7 @@ fn edit_at_random(seed: u64, formulas: &[String], copies: &Copies) -> Checked<Ou
         assert_eq!(editor.undo.undo_len(), done.len());
         assert_eq!(editor.undo.redo_len(), undone.len());
         let grown = editor.line.version().get() - version.get();
-        assert!(grown <= 1);
+        assert!(grown <= most_edits);
         check_line(&editor.line);
     }
     Ok(outcomes)
@@ -608,7 +682,7 @@ fn steps_after(keys: &str) -> Result<Vec<usize>, Rejected> {
                 editor.undo.close_group();
             }
             '<' => editor.edit(EditKind::DeleteBackward, time, EditBuffer::delete_backward)?,
-            key => editor.edit(EditKind::InsertChar, time, |line| line.type_char(key))?,
+            key => _ = editor.type_keys(key.encode_utf8(&mut [0; 4]), time)?,
         }
         steps.push(editor.undo.undo_len());
     }
@@ -624,6 +698,9 @@ fn only_characters_beside_each_other_become_one_step() {
     assert_eq!(steps("1/2>+3"), [1, 2, 3, 3, 4, 4]);
     // So does a bracket that leaves the slot, and what follows it.
     assert_eq!(steps("(1/2)+"), [1, 1, 2, 3, 4, 5]);
+    // The bracket after the name of a function completes a step, and the template
+    // is one. A `)` that only moves the cursor out ends the step of `x`.
+    assert_eq!(steps("abs(x)2"), [1, 1, 1, 2, 3, 3, 4]);
     // Taking a fraction apart does not merge with the deletions around it: `2`
     // goes, then the fraction, then `1`.
     assert_eq!(steps("1/2<<<"), [1, 2, 3, 4, 5, 6]);

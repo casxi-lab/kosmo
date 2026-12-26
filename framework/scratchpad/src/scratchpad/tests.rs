@@ -230,6 +230,79 @@ fn typing_a_template_and_leaving_its_slot_are_steps_of_their_own() -> Checked {
 }
 
 #[test]
+fn a_function_is_typed_in_two_steps() -> Checked {
+    let mut pad = Scratchpad::new();
+    // Every character follows within the window of a group. The number of steps
+    // after each of them, and where the cursor is:
+    for (c, steps, path) in [
+        ('2', 1, "1"),
+        ('*', 1, "2"),
+        ('a', 1, "3"),
+        ('b', 1, "4"),
+        ('s', 1, "5"),
+        // The bracket goes with the name, and the template is another step.
+        ('(', 2, "2.content.0"),
+        ('x', 3, "2.content.1"),
+        ('y', 3, "2.content.2"),
+        // This only moves the cursor.
+        (')', 3, "3"),
+        ('+', 4, "4"),
+    ] {
+        let version = pad.versions().source.get();
+        pad.type_char_at(c, MonoTime::ZERO)?;
+        assert_eq!(pad.undo_len(), steps, "{c}");
+        assert_eq!(pad.line().cursor_path(), path, "{c}");
+        let edits = match c {
+            '(' => 2,
+            ')' => 0,
+            _ => 1,
+        };
+        assert_eq!(pad.versions().source.get(), version + edits, "{c}");
+    }
+    let full = pad.line().state();
+    let characters = |pad: &Scratchpad| -> String {
+        let items = pad.line().items().iter();
+        items
+            .map(|item| match *item {
+                Item::Char(c) => c,
+                _ => '#',
+            })
+            .collect()
+    };
+    for (text, path) in [("2*#", "3"), ("2*#", "2.content.0"), ("2*abs(", "6")] {
+        assert_eq!(pad.undo()?, UndoOutcome::Applied);
+        assert_eq!(characters(&pad), text);
+        assert_eq!(pad.line().cursor_path(), path);
+    }
+    while pad.redo()? == UndoOutcome::Applied {}
+    assert_eq!(pad.line().state(), full);
+
+    // The characters stay what they are when they are completed as such.
+    for _ in 0..3 {
+        pad.undo()?;
+    }
+    for c in ['4', ')'] {
+        pad.type_char_at(c, MonoTime::ZERO)?;
+    }
+    assert_eq!(characters(&pad), "2*abs(4)");
+    assert_eq!(pad.line().completeness(), Completeness::Complete);
+    // The bracket that is typed again makes the template.
+    for _ in 0..3 {
+        pad.delete_backward_at(MonoTime::ZERO)?;
+    }
+    pad.type_char_at('(', MonoTime::ZERO)?;
+    assert_eq!(pad.line().cursor_path(), "2.content.0");
+
+    // What is inserted as characters, as the terminal does, stays so.
+    pad.clear()?;
+    for c in "abs(".chars() {
+        pad.insert_char_at(c, MonoTime::ZERO)?;
+    }
+    assert_eq!(characters(&pad), "abs(");
+    Ok(())
+}
+
+#[test]
 fn taking_a_template_apart_is_a_step_of_its_own() -> Checked {
     let fraction = Snapshot::read_templates("1/23", Start::Input)?.ok_or("no formula")?;
     let mut pad = Scratchpad::new();

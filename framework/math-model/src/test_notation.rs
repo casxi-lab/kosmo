@@ -42,7 +42,7 @@ pub(crate) fn formulas() -> impl Iterator<Item = &'static str> {
 pub(crate) fn results() -> impl Iterator<Item = &'static str> {
     let rows = TABLE.lines().skip(1);
     rows.filter_map(|row| match row.split('\t').collect::<Vec<_>>()[..] {
-        [.., after, "edit" | "move" | "none"] => Some(after),
+        [.., after, "edit" | "edit2" | "move" | "none"] => Some(after),
         _ => None,
     })
 }

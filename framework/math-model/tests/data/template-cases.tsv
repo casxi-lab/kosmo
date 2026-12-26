@@ -310,6 +310,71 @@ C308	#{sqrt:3}@	type /	{{sqrt:3}|@}	edit
 C309	#{sqrt:3}@	type ^	{sqrt:3}[@]	edit
 C310	#{piecewise:x > 0|x|-x}@	type ^	{piecewise:x > 0|x|-x}[@]	edit
 C311	x#{sqrt:3}@	type ^	x{sqrt:3}[@]	edit
+C312	sqrt@	name (	{sqrt:@}	edit2
+C313	rootn@	name (	{rootn:@|}	edit2
+C314	abs@	name (	{abs:@}	edit2
+C315	piecewise@	name (	{piecewise:@||}	edit2
+C316	2sqrt@	name (	2{sqrt:@}	edit2
+C317	x+abs@	name (	x+{abs:@}	edit2
+C318	(rootn@	name (	({rootn:@|}	edit2
+C319	x sqrt@	name (	x {sqrt:@}	edit2
+C320	{1|2}sqrt@	name (	{1|2}{sqrt:@}	edit2
+C321	{1|sqrt@}	name (	{1|{sqrt:@}}	edit2
+C322	x[abs@]	name (	x[{abs:@}]	edit2
+C323	{sqrt:1+abs@}	name (	{sqrt:1+{abs:@}}	edit2
+C324	{rootn:8|sqrt@}	name (	{rootn:8|{sqrt:@}}	edit2
+C325	{piecewise:abs@||}	name (	{piecewise:{abs:@}||}	edit2
+C326	abs@x+1	name (	{abs:@}x+1	edit2
+C327	sqrt@(4)	name (	{sqrt:@}(4)	edit2
+C328	sqrt@[2]	name (	{sqrt:@}[2]	edit2
+C329	sqrt#x+1@	name (	{sqrt:@}	edit2
+C330	#sqrt@	name (	(@	edit
+C331	absx@	name (	absx(@	edit
+C332	x2sqrt@	name (	x2sqrt(@	edit
+C333	sqrt @	name (	sqrt (@	edit
+C334	sin@	name (	sin(@	edit
+C335	Abs@	name (	Abs(@	edit
+C336	sqrt(@	name (	sqrt((@	edit
+C337	sqrt(@	type 4	sqrt(4@	edit
+C338	mixed(63, abs@)	name (	mixed(63, {abs:@})	edit2
+C339	mixed(64, abs@)	name (	mixed(64, abs@)	rejected
+C340	{sqrt:4@}	type )	{sqrt:4}@	move
+C341	{sqrt:@}	type )	{sqrt:}@	move
+C342	{abs:x@}	type )	{abs:x}@	move
+C343	{rootn:8@|}	type )	{rootn:8|}@	move
+C344	{rootn:8|3@}	type )	{rootn:8|3}@	move
+C345	{piecewise:x > 0@|x|}	type )	{piecewise:x > 0|x|}@	move
+C346	{piecewise:x > 0|@|-x}	type )	{piecewise:x > 0||-x}@	move
+C347	{piecewise:x > 0|x|-x@}	type )	{piecewise:x > 0|x|-x}@	move
+C348	{rootn:8@|}	type ,	{rootn:8|@}	move
+C349	{rootn:@|}	type ,	{rootn:|@}	move
+C350	{rootn:8@|3}	type ,	{rootn:8|@3}	move
+C351	{piecewise:x > 0@||}	type ,	{piecewise:x > 0|@|}	move
+C352	{piecewise:@|x|-x}	type ,	{piecewise:|@x|-x}	move
+C353	{piecewise:x > 0| x@|}	type ,	{piecewise:x > 0| x|@}	move
+C354	{piecewise:x > 0|@| -x}	type ,	{piecewise:x > 0||@ -x}	move
+C355	{sqrt:4@}	type ,	{sqrt:4,@}	edit
+C356	{rootn:8|3@}	type ,	{rootn:8|3,@}	edit
+C357	{piecewise:x > 0|x|-x@}	type ,	{piecewise:x > 0|x|-x,@}	edit
+C358	{sqrt:(1+2@}	type )	{sqrt:(1+2)@}	edit
+C359	{sqrt:(1+2)@}	type )	{sqrt:(1+2)}@	move
+C360	{rootn:f(x@|}	type ,	{rootn:f(x,@|}	edit
+C361	{abs:2@3}	type )	{abs:2)@3}	edit
+C362	{sqrt:x@ }	type )	{sqrt:x)@ }	edit
+C363	{sqrt:1+#2@}	type )	{sqrt:1+)@}	edit
+C364	({sqrt:3@}	type )	({sqrt:3}@	move
+C365	f({abs:x@}	type ,	f({abs:x,@}	edit
+C366	{sqrt:b[2@]}	type )	{sqrt:b[2]}@	move
+C367	{abs:{1|x[2@]}}	type )	{abs:{1|x[2]}}@	move
+C368	{sqrt:({1+2|4@}}	type )	{sqrt:({1+2|4})@}	edit
+C369	{sqrt:{1|2@}+1}	type )	{sqrt:{1|2)@}+1}	edit
+C370	{rootn:{x|2@}|}	type ,	{rootn:{x|2}|@}	move
+C371	{sqrt:{1|2@}}	type ,	{sqrt:{1|2,@}}	edit
+C372	{piecewise:x > x[2@]||1}	type ,	{piecewise:x > x[2]|@|1}	move
+C373	{sqrt:{abs:x@}}	type )	{sqrt:{abs:x}@}	move
+C374	{rootn:{sqrt:x@}|}	type ,	{rootn:{sqrt:x,@}|}	edit
+C375	({1|{sqrt:2}@}	type )	({1|{sqrt:2}})@	edit
+C376	x[{abs:y@}]	type )	x[{abs:y}@]	move
 C377	{sqrt:4}@	backspace	{sqrt:4@}	move
 C378	{rootn:8|3}@	backspace	{rootn:8@|3}	move
 C379	{abs:x}@	backspace	{abs:x@}	move

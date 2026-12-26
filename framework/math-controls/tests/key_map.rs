@@ -90,3 +90,24 @@ fn a_character_at_the_end_of_1_plus_inserts_one_character() -> Checked {
         &expected,
     )
 }
+
+/// A `(` completes the name of a function to its template, which is a second
+/// edit of the line. Behind any other name it is one character.
+#[test]
+fn a_left_bracket_behind_the_name_of_a_function_makes_its_template() -> Checked {
+    for (name, path, edits) in [
+        ("sqrt", "0.radicand.0", 2),
+        ("rootn", "0.radicand.0", 2),
+        ("abs", "0.content.0", 2),
+        ("piecewise", "0.condition.0", 2),
+        ("absx", "5", 1),
+        ("sin", "4", 1),
+    ] {
+        let mut line = keyed(name)?;
+        let version = line.version().get();
+        Edit::TypeChar('(').apply(&mut line).map_err(failed)?;
+        assert_eq!(line.cursor_path(), path);
+        assert_eq!(line.version().get(), version + edits, "{name}");
+    }
+    Ok(())
+}

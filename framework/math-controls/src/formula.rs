@@ -106,11 +106,18 @@ impl Edit {
     }
 
     /// Applies the operation to `line` by calling the one method of
-    /// `EditBuffer` that it names. A rejected edit changes nothing, as
+    /// `EditBuffer` that it names. A `(` that is typed behind the name of a
+    /// function with a template is two edits: the character, and then
+    /// `EditBuffer::complete_function`. A rejected edit changes nothing, as
     /// `EditBuffer` states; moving the cursor cannot fail.
     pub fn apply(self, line: &mut EditBuffer) -> Result<(), Rejected> {
         match self {
-            Edit::TypeChar(c) => return line.type_char(c),
+            Edit::TypeChar(c) => {
+                line.type_char(c)?;
+                if c == '(' {
+                    line.complete_function()?;
+                }
+            }
             Edit::DeleteBackward => return line.delete_backward(),
             Edit::MoveLeft => line.move_left(),
             Edit::MoveRight => line.move_right(),

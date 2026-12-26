@@ -32,7 +32,12 @@ fn type_all(line: &mut EditBuffer, keys: &str) {
     for key in keys.chars() {
         match key {
             '>' => line.move_right(),
-            key => line.type_char(key).unwrap(),
+            key => {
+                line.type_char(key).unwrap();
+                if key == '(' {
+                    line.complete_function().unwrap();
+                }
+            }
         }
     }
 }
@@ -67,6 +72,15 @@ fn check_row(
             // with the same identities.
             assert_eq!(line.restore(&start.state()), Ok(true), "{case}");
             assert_eq!(line.state(), start.state(), "{case}");
+        }
+        // Two edits, which leave no selection.
+        "edit2" => {
+            assert_eq!(
+                (result, same_content, versions),
+                (Ok(()), false, 2),
+                "{case}"
+            );
+            assert_eq!(line.selection(), None, "{case}");
         }
         "move" => {
             assert_eq!(
@@ -107,7 +121,15 @@ fn type_one(line: &mut EditBuffer, key: &str) -> Result<(), Rejected> {
 
 #[test]
 fn the_keys_of_the_table() {
-    check_rows("type", 100, type_one);
+    check_rows("type", 138, type_one);
+}
+
+#[test]
+fn the_names_of_functions_of_the_table() {
+    check_rows("name", 27, |line, key| {
+        type_one(line, key)?;
+        line.complete_function()
+    });
 }
 
 #[test]
@@ -385,6 +407,16 @@ fn formulas_are_typed_key_by_key() {
         ("x^2>/3", "{x[2]|3@}"),
         ("-x^2/3", "-x[{2|3@}]"),
         ("2^-1>", "2[-1]@"),
+        // A function is typed as its call, with its bracket and its commas.
+        ("sqrt(b^2)", "{sqrt:b[2]}@"),
+        ("rootn(x/2, 3)", "{rootn:{x|2}| 3}@"),
+        ("piecewise(x < 0, -x, x)", "{piecewise:x < 0| -x| x}@"),
+        ("sqrt((1+2)/4)", "{sqrt:{1+2|4}}@"),
+        ("abs(x-1)/2", "{{abs:x-1}|2@}"),
+        ("abs(-1/2)", "{abs:-{1|2}}@"),
+        ("1/sqrt(x)>+1", "{1|{sqrt:x}}+1@"),
+        ("sin(sqrt(x))", "sin({sqrt:x})@"),
+        ("absx(1)", "absx(1)@"),
     ] {
         let mut line = EditBuffer::new();
         type_all(&mut line, keys);
@@ -450,6 +482,10 @@ fn a_closing_sign_leaves_the_nearest_slot_that_it_cannot_close() {
         ("({1|2@}*(3", "({1|2})@*(3"),
         // What is selected goes, and the cursor is not at the end of a slot.
         ("({1|#2@}", "({1|)@}"),
+        // A function takes it before a bracket further out.
+        ("({sqrt:{1|2@}}", "({sqrt:{1|2}}@"),
+        ("{rootn:8|{1|3[2@]}}", "{rootn:8|{1|3[2]}}@"),
+        ("{abs:{1|2@}x}", "{abs:{1|2)@}x}"),
     ] {
         let typed = after(before, |line| line.type_char(')'));
         assert_eq!(typed, expected, "{before}");
@@ -593,7 +629,7 @@ fn the_cursor_passes_every_position_once() {
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
-    assert_eq!(read, 628 + 489 + 4);
+    assert_eq!(read, 693 + 553 + 4);
 }
 
 /// A line that has at most as many of these as its limit is never read for its
@@ -610,7 +646,7 @@ fn a_formula_is_no_deeper_than_its_templates_brackets_and_minus_signs() {
         }
         read += 1;
     }
-    assert_eq!(read, 628 + 489);
+    assert_eq!(read, 693 + 553);
 }
 
 #[test]
