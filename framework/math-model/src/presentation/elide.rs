@@ -79,8 +79,8 @@ impl Omission {
     }
 
     /// Whether a step that opens the place is not applied, since the formula
-    /// would be too large with it, so that whoever shows the formula says that
-    /// no more fits.
+    /// would be too large with it and the steps before it, so that whoever shows
+    /// the formula says that no more fits.
     pub const fn is_full(&self) -> bool {
         self.is_full
     }
@@ -204,8 +204,10 @@ impl PresentationTree {
     /// When the formula is beyond `bounds` without anything opened, all four
     /// numbers are halved, up to three times, but terms and factors not below 4
     /// and digits not below 8. A step of `opened` with which the formula would
-    /// be beyond them is not applied, and the omission at its place is
-    /// [full](Omission::is_full); the steps after it are applied when they fit.
+    /// be beyond them, after the steps before it, is not applied, and the
+    /// omission at its place is [full](Omission::is_full). It stays full when a
+    /// number that is opened later makes room. The steps after it at other places
+    /// are applied when they fit.
     ///
     /// [list]: NodeKind::ConditionList
     /// [`shorten_value`]: super::shorten_value
@@ -242,7 +244,7 @@ impl PresentationTree {
         let (limits, mut shown) = Limits::ALL
             .into_iter()
             .find_map(|limits| Some((limits, build(limits, &[])?)))?;
-        // When a step at a place is too much, one more there is too.
+        // After a step at a place that is not applied, no other one is applied there.
         let mut refused = Vec::new();
         let mut steps = Vec::new();
         for (number, step) in opened.steps.iter().enumerate() {

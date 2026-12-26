@@ -1079,7 +1079,8 @@ is no rewriting: what is shown is as it was, and the reader can open the rest.
   its own. Closing takes back the last step.
 - The formulas of a result have at most 4,096 nodes together, with two more for
   the note beside each mark, and the value at most 12,288 characters and 64
-  levels, in which a prefix sign and the levels of such a condition count too.
+  levels, in which a prefix sign and the levels of the conditions in a piecewise
+  value count too.
   The condition and the assumptions take their nodes first. When the value is
   beyond that without anything opened, all limits of the table are halved, up to
   three times, but not below 4 terms or factors, 8 digits and 2 levels; when that

@@ -576,7 +576,8 @@ fn a_step_that_does_not_fit_leaves_the_other_places_to_open() {
 #[test]
 fn a_number_that_is_opened_makes_no_room_for_a_step_before_it() {
     // A long number takes six nodes with its mark and its note, and one when it
-    // is opened. The sum is a few nodes too long to show twenty of its terms.
+    // is opened. With twenty terms of the sum the formula is one node beyond the
+    // bounds.
     let numbers = vec!["1".repeat(41); 570].join(", ");
     let last = vec!["y"; 29].join(", ");
     let tree = read(&format!("f({numbers}, {}, {last})", names(100, "+")));
@@ -639,10 +640,11 @@ fn a_place_with_a_refused_step_stays_open_when_another_step_does_not_fit() {
     opened.open(ids[0]);
     let mut opened = opened.refusing_last(&shorten(&opened)).unwrap();
     assert_eq!(places(&shorten(&opened)), [(80, true), (4_990, false)]);
-    while !shorten(&opened).omissions()[1].is_full() {
+    for _ in 0..8 {
         opened.open(ids[1]);
         assert_eq!(places(&shorten(&opened))[0], (80, true));
     }
+    assert_eq!(places(&shorten(&opened)), [(80, true), (3_720, true)]);
 }
 
 #[test]
