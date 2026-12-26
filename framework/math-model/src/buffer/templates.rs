@@ -5,10 +5,10 @@ use std::ops::Range;
 
 use super::{Edge, EditBuffer, Rejected, in_character_set, tree_of};
 use crate::linear_text::brackets_pair;
-use crate::parse::is_blank;
+use crate::parse::{is_blank, parse};
 use crate::structure::{Content, Item, NodeId, Position};
 use crate::template::TemplateKind;
-use crate::tree::OpKind;
+use crate::tree::{Items, OpKind, Start};
 
 impl EditBuffer {
     /// Types a character at the cursor as a formula is edited in two
@@ -129,7 +129,9 @@ impl EditBuffer {
         // miss no comparison and no further argument.
         let start = after_the_last_open_bracket(before);
         let part = before.get(start..=last)?;
-        let tree = tree_of(self.structure.content(), self.cursor.block, part);
+        let content = self.structure.content();
+        let part_of_the_block = Items::of(content, self.cursor.block, part);
+        let tree = parse(&part_of_the_block, Start::Input);
         let operand = tree.last_operand()?;
         let range = tree.range(operand)?.range();
         // A character that cannot be read stands behind the operand.
@@ -279,7 +281,9 @@ impl Written {
         let mut written = Written::default();
         let form = kind.linear_form();
         let blocks = content.slots(template);
-        for (slot, (items, &block)) in slots.iter().zip(blocks).enumerate() {
+        for (slot, (&items, &block)) in slots.iter().zip(blocks).enumerate() {
+            // Spaces alone are no content.
+            let items = if is_blank(items) { &[] } else { items };
             let sign = form.before(slot, items).chars();
             written.items.extend(sign.map(Item::Char));
             let brackets = tree_of(content, block, items).needs_brackets_in(kind);

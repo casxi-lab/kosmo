@@ -208,10 +208,7 @@ impl Bracketed {
         else {
             return;
         };
-        if kind.function().is_some()
-            && !blocks.is_open(template)
-            && blocks.follows_a_name(whole)
-        {
+        if kind.function().is_some() && !blocks.is_open(template) && blocks.follows_a_name(whole) {
             self.templates.insert(template, whole);
         }
     }
@@ -391,7 +388,9 @@ fn first_character(item: &Item) -> Option<char> {
         Item::Template(_, kind) if kind.has_base() => None,
         // One that is written with a sign is in brackets, since it follows an
         // operand. The name of a function is not, after a template.
-        Item::Template(_, kind) => kind.function().map_or(Some('('), |name| name.chars().next()),
+        Item::Template(_, kind) => kind
+            .function()
+            .map_or(Some('('), |name| name.chars().next()),
     }
 }
 

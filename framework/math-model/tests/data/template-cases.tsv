@@ -232,3 +232,396 @@ C230	piecewise({true[2]|3} == x, 1, 2)	convert	piecewise((true^2/3) == x, 1, 2)	
 C231	piecewise(true[2] == x, 1, 2)	convert	-	rejected
 C232	x[(x]	convert	-	rejected
 C233	{1|}	convert	-	rejected
+C234	@	insert sqrt	{sqrt:@}	edit
+C235	@	insert rootn	{rootn:@|}	edit
+C236	@	insert abs	{abs:@}	edit
+C237	@	insert piecewise	{piecewise:@||}	edit
+C238	2@	insert sqrt	2{sqrt:@}	edit
+C239	x@	insert abs	x{abs:@}	edit
+C240	1+@	insert piecewise	1+{piecewise:@||}	edit
+C241	(@	insert sqrt	({sqrt:@}	edit
+C242	(x+1)@	insert abs	(x+1){abs:@}	edit
+C243	{sqrt:3}@	insert sqrt	{sqrt:3}{sqrt:@}	edit
+C244	x[2]@	insert abs	x[2]{abs:@}	edit
+C245	x@[2]	insert sqrt	x{sqrt:@}[2]	edit
+C246	12@3	insert piecewise	12{piecewise:@||}3	edit
+C247	@x+1	insert abs	{abs:@}x+1	edit
+C248	{@|2}	insert sqrt	{{sqrt:@}|2}	edit
+C249	{1|@}	insert rootn	{1|{rootn:@|}}	edit
+C250	x[@]	insert abs	x[{abs:@}]	edit
+C251	{sqrt:@}	insert abs	{sqrt:{abs:@}}	edit
+C252	{abs:x+@}	insert sqrt	{abs:x+{sqrt:@}}	edit
+C253	{rootn:@|}	insert sqrt	{rootn:{sqrt:@}|}	edit
+C254	{rootn:8|@}	insert piecewise	{rootn:8|{piecewise:@||}}	edit
+C255	{piecewise:@||}	insert abs	{piecewise:{abs:@}||}	edit
+C256	{piecewise:x > 0|@|}	insert rootn	{piecewise:x > 0|{rootn:@|}|}	edit
+C257	{piecewise:x > 0|1|@}	insert piecewise	{piecewise:x > 0|1|{piecewise:@||}}	edit
+C258	{sqrt:@}	insert fraction	{sqrt:{@|}}	edit
+C259	{sqrt:3}@	type /	{{sqrt:3}|@}	edit
+C260	{rootn:8|3}@	type /	{{rootn:8|3}|@}	edit
+C261	{abs:x}@	type /	{{abs:x}|@}	edit
+C262	{piecewise:x > 0|x|-x}@	type /	{{piecewise:x > 0|x|-x}|@}	edit
+C263	x{sqrt:3}@	type /	x{{sqrt:3}|@}	edit
+C264	-{abs:x}@	type /	-{{abs:x}|@}	edit
+C265	{sqrt:3}[2]@	type /	{{sqrt:3}[2]|@}	edit
+C266	({sqrt:3})@	type /	{{sqrt:3}|@}	edit
+C267	@{sqrt:3}	type /	{@|}{sqrt:3}	edit
+C268	{sqrt:x+1@}	type /	{sqrt:x+{1|@}}	edit
+C269	{sqrt:@}	type /	{sqrt:{@|}}	edit
+C270	{abs:-x@}	type /	{abs:-{x|@}}	edit
+C271	{rootn:x@|}	type /	{rootn:{x|@}|}	edit
+C272	{rootn:8|1@}	type /	{rootn:8|{1|@}}	edit
+C273	{piecewise:x > 1@||}	type /	{piecewise:x > {1|@}||}	edit
+C274	{piecewise:x > 0|x@|-x}	type /	{piecewise:x > 0|{x|@}|-x}	edit
+C275	{piecewise:x > 0|x|-x@}	type /	{piecewise:x > 0|x|-{x|@}}	edit
+C276	{sqrt:3}@	type ^	{sqrt:3}[@]	edit
+C277	{rootn:8|3}@	type ^	{rootn:8|3}[@]	edit
+C278	{abs:x}@	type ^	{abs:x}[@]	edit
+C279	{piecewise:x > 0|x|-x}@	type ^	{piecewise:x > 0|x|-x}[@]	edit
+C280	{sqrt:b@}	type ^	{sqrt:b[@]}	edit
+C281	{rootn:8|@}	type ^	{rootn:8|[@]}	edit
+C282	{piecewise:x@ > 0||}	type ^	{piecewise:x[@] > 0||}	edit
+C283	{sqrt:@}	type 4	{sqrt:4@}	edit
+C284	{abs:x@}	type -	{abs:x-@}	edit
+C285	#x+1@	insert sqrt	{sqrt:x+1@}	edit
+C286	@x+1#	insert sqrt	{sqrt:x+1@}	edit
+C287	#x+1@	insert rootn	{rootn:x+1|@}	edit
+C288	#x+1@	insert abs	{abs:x+1@}	edit
+C289	#x > 0@	insert piecewise	{piecewise:x > 0|@|}	edit
+C290	#x+1@	insert piecewise	{piecewise:x+1|@|}	edit
+C291	1+#x@	insert sqrt	1+{sqrt:x@}	edit
+C292	#(x+1)@	insert sqrt	{sqrt:(x+1)@}	edit
+C293	#(x@	insert abs	{abs:(x@}	edit
+C294	#{1|2}@	insert sqrt	{sqrt:{1|2}@}	edit
+C295	#x@[2]	insert sqrt	{sqrt:x@}[2]	edit
+C296	#{sqrt:3}@	insert abs	{abs:{sqrt:3}@}	edit
+C297	#{sqrt:}@	insert rootn	{rootn:{sqrt:}|@}	edit
+C298	{1|#2+x@}	insert sqrt	{1|{sqrt:2+x@}}	edit
+C299	x[#2@]	insert abs	x[{abs:2@}]	edit
+C300	{sqrt:#x+1@}	insert abs	{sqrt:{abs:x+1@}}	edit
+C301	{abs:1+#x@}	insert piecewise	{abs:1+{piecewise:x|@|}}	edit
+C302	{rootn:#x@+1|3}	insert sqrt	{rootn:{sqrt:x@}+1|3}	edit
+C303	{rootn:8|#3@}	insert rootn	{rootn:8|{rootn:3|@}}	edit
+C304	{piecewise:#x@ > 0|1|2}	insert abs	{piecewise:{abs:x@} > 0|1|2}	edit
+C305	{piecewise:x > 0|#x@|-x}	insert sqrt	{piecewise:x > 0|{sqrt:x@}|-x}	edit
+C306	{piecewise:x > 0|x|#-x@}	insert abs	{piecewise:x > 0|x|{abs:-x@}}	edit
+C307	{sqrt:#x+1@}	type /	{sqrt:{x+1|@}}	edit
+C308	#{sqrt:3}@	type /	{{sqrt:3}|@}	edit
+C309	#{sqrt:3}@	type ^	{sqrt:3}[@]	edit
+C310	#{piecewise:x > 0|x|-x}@	type ^	{piecewise:x > 0|x|-x}[@]	edit
+C311	x#{sqrt:3}@	type ^	x{sqrt:3}[@]	edit
+C377	{sqrt:4}@	backspace	{sqrt:4@}	move
+C378	{rootn:8|3}@	backspace	{rootn:8@|3}	move
+C379	{abs:x}@	backspace	{abs:x@}	move
+C380	{piecewise:x > 0|x|-x}@	backspace	{piecewise:x > 0|x|-x@}	move
+C381	{sqrt:4}@[2]	backspace	{sqrt:4@}[2]	move
+C382	@{abs:x}	backspace	@{abs:x}	none
+C383	{sqrt:4@}	backspace	{sqrt:@}	edit
+C384	{rootn:8|#3@}	backspace	{rootn:8|@}	edit
+C385	#{piecewise:x > 0|x|-x}@	backspace	@	edit
+C386	{sqrt:@}	backspace	@	edit
+C387	{rootn:@|}	backspace	@	edit
+C388	{rootn:|@}	backspace	@	edit
+C389	{piecewise:@||}	backspace	@	edit
+C390	{piecewise:||@}	backspace	@	edit
+C391	{abs:@ }	backspace	@	edit
+C392	{sqrt:@}[2]	backspace	@[2]	edit
+C393	1{abs:@}2	backspace	1@2	edit
+C394	{sqrt:@4}	backspace	@4	edit
+C395	{abs:@1+}	backspace	@1+	edit
+C396	{rootn:@8|}	backspace	@8	edit
+C397	{rootn:8|@}	backspace	@8	edit
+C398	{rootn:@|3}	backspace	3@	edit
+C399	{rootn:|@3}	backspace	@3	edit
+C400	{rootn:@8|3}	backspace	rootn(@8, 3)	edit
+C401	{rootn:8|@3}	backspace	rootn(8, @3)	edit
+C402	{piecewise:@x > 0||}	backspace	piecewise(@x > 0, , )	edit
+C403	{piecewise:x > 0||@}	backspace	piecewise(x > 0, , @)	edit
+C404	{piecewise:@|x|}	backspace	x@	edit
+C405	{piecewise:|@x|}	backspace	@x	edit
+C406	{piecewise:|@|y}	backspace	@y	edit
+C407	{piecewise:||@y}	backspace	@y	edit
+C408	{piecewise:x > 0|@x|}	backspace	piecewise(x > 0, @x, )	edit
+C409	{piecewise:x > 0|x|@}	backspace	piecewise(x > 0, x, @)	edit
+C410	{piecewise:@x > 0||-x}	backspace	piecewise(@x > 0, , -x)	edit
+C411	{piecewise:x > 0|@|-x}	backspace	piecewise(x > 0, @, -x)	edit
+C412	{piecewise:@|x|-x}	backspace	piecewise(@, x, -x)	edit
+C413	{piecewise:|@x|-x}	backspace	piecewise(, @x, -x)	edit
+C414	{piecewise:@x > 0|x|-x}	backspace	piecewise(@x > 0, x, -x)	edit
+C415	{piecewise:x > 0|@x|-x}	backspace	piecewise(x > 0, @x, -x)	edit
+C416	{piecewise:x > 0|x|@-x}	backspace	piecewise(x > 0, x, @-x)	edit
+C417	{piecewise:x > 0|@ x| -x}	backspace	piecewise(x > 0,@ x, -x)	edit
+C418	{piecewise:x > 0|@ |-x}	backspace	piecewise(x > 0, @, -x)	edit
+C419	2{sqrt:@3}	backspace	2(@3)	edit
+C420	x{sqrt:@3}	backspace	x(@3)	edit
+C421	2{abs:@x}	backspace	2@x	edit
+C422	x{abs:@{1|2}}	backspace	x@{1|2}	edit
+C423	x {sqrt:@3}	backspace	x @3	edit
+C424	x[2]{sqrt:@3}	backspace	x[2]@3	edit
+C425	y-{sqrt:@x+1}	backspace	y-(@x+1)	edit
+C426	1+{abs:@x*2}	backspace	1+@x*2	edit
+C427	-{sqrt:@x*2}	backspace	-(@x*2)	edit
+C428	2*{rootn:x+1|@}	backspace	2*(@x+1)	edit
+C429	({sqrt:@x+1})[2]	backspace	(@x+1)[2]	edit
+C430	({abs:@x+1}	backspace	(@x+1	edit
+C431	{sqrt:@x}[2]	backspace	@x[2]	edit
+C432	{abs:@x+1}[2]	backspace	(@x+1)[2]	edit
+C433	{sqrt:@{1|2}}[x]	backspace	@{1|2}[x]	edit
+C434	{sqrt:@x^2}[3]	backspace	(@x^2)[3]	edit
+C435	2{rootn:@8|3}	backspace	2rootn(@8, 3)	edit
+C436	x{rootn:@8|3}	backspace	x(rootn(@8, 3))	edit
+C437	-{piecewise:x > 0|@1|2}	backspace	-piecewise(x > 0, @1, 2)	edit
+C438	{rootn:@8|3}[2]	backspace	rootn(@8, 3)[2]	edit
+C439	{sqrt:@{1|2}}	backspace	@{1|2}	edit
+C440	{{sqrt:@x+1}|2}	backspace	{@x+1|2}	edit
+C441	x[{abs:@y+1}]	backspace	x[@y+1]	edit
+C442	{1|{rootn:@8|3}}	backspace	{1|rootn(@8, 3)}	edit
+C443	{sqrt:{1|@2}}	backspace	{sqrt:1/@2}	edit
+C444	{rootn:8|x[@2]}	backspace	{rootn:8|x^@2}	edit
+C445	{piecewise:{sqrt:x} > 0|{1|2}|@x[2]}	backspace	piecewise({sqrt:x} > 0, {1|2}, @x[2])	edit
+C446	{piecewise:{true|@2} == x|1|2}	backspace	{piecewise:(true/@2) == x|1|2}	edit
+C447	{piecewise:{sqrt:@true} == x|1|2}	backspace	{piecewise:(@true) == x|1|2}	edit
+C448	{piecewise:{rootn:@true|2} == x|1|2}	backspace	{piecewise:rootn(@true, 2) == x|1|2}	edit
+C449	{{sqrt:x}+1|@2}	backspace	({sqrt:x}+1)/@2	edit
+C450	x[@{sqrt:y}]	backspace	x^@{sqrt:y}	edit
+C451	{sqrt:x}[@2]	backspace	{sqrt:x}^@2	edit
+C452	{sqrt:4}{1|@3}	backspace	{sqrt:4}(1/@3)	edit
+C453	{sqrt:@(x}	backspace	{sqrt:@(x}	rejected
+C454	{rootn:(8|@}	backspace	{rootn:(8|@}	rejected
+C455	{rootn:(8|@3}	backspace	{rootn:(8|@3}	rejected
+C456	{piecewise:x > 0|@x|-x)}	backspace	{piecewise:x > 0|@x|-x)}	rejected
+C457	{abs:@{rootn:(8|3}}	backspace	@{rootn:(8|3}	edit
+C458	@{sqrt:4}	delete	{sqrt:@4}	move
+C459	@{rootn:8|3}	delete	{rootn:8|@3}	move
+C460	@{abs:x}	delete	{abs:@x}	move
+C461	@{piecewise:x > 0|x|-x}	delete	{piecewise:x > 0|@x|-x}	move
+C462	{sqrt:4}@[2]	delete	{sqrt:4}[@2]	move
+C463	{abs:x}@	delete	{abs:x}@	none
+C464	{sqrt:@4}	delete	{sqrt:@}	edit
+C465	{rootn:#8@|3}	delete	{rootn:@|3}	edit
+C466	{piecewise:|@|}	delete	@	edit
+C467	x{abs:@}[2]	delete	x@[2]	edit
+C468	{abs:x-1@}	delete	x-1@	edit
+C469	{rootn:8|@}	delete	@8	edit
+C470	{rootn:8@|3}	delete	rootn(8@, 3)	edit
+C471	{rootn:8|3@}	delete	rootn(8, 3@)	edit
+C472	{piecewise:x > 0|@|}	delete	piecewise(x > 0, @, )	edit
+C473	{piecewise:|x|@}	delete	x@	edit
+C474	{piecewise:@||y}	delete	@y	edit
+C475	{piecewise:x > 0@|x|}	delete	piecewise(x > 0@, x, )	edit
+C476	{piecewise:x > 0||-x@}	delete	piecewise(x > 0, , -x@)	edit
+C477	{piecewise:|x|-x@}	delete	piecewise(, x, -x@)	edit
+C478	{piecewise:x > 0|x@|-x}	delete	piecewise(x > 0, x@, -x)	edit
+C479	{sqrt:3@}4	delete	(3@)4	edit
+C480	{sqrt:x@}y	delete	(x@)y	edit
+C481	{sqrt:2@}x	delete	2@x	edit
+C482	{abs:x@}(2)	delete	(x@)(2)	edit
+C483	{abs:x+1@}*2	delete	(x+1@)*2	edit
+C484	{abs:-x@}*2	delete	-x@*2	edit
+C485	{abs:-x@}[2]	delete	(-x@)[2]	edit
+C486	{piecewise:|3@|}4	delete	(3@)4	edit
+C487	{rootn:8|3@}4	delete	rootn(8, 3@)4	edit
+C488	{1|x@}{sqrt:3}	delete	1/x@{sqrt:3}	edit
+C489	{sqrt:x)@}	delete	{sqrt:x)@}	rejected
+C490	{piecewise:|(x@|}	delete	{piecewise:|(x@|}	rejected
+C491	{sqrt:@}	fragment x+1	{sqrt:x+1@}	edit
+C492	{rootn:8|@}	fragment {1|2}	{rootn:8|{1|2}@}	edit
+C493	{piecewise:@|x|-x}	fragment x > 0	{piecewise:x > 0@|x|-x}	edit
+C494	{abs:x-@}	fragment y+1	{abs:x-(y+1)@}	edit
+C495	2*@	fragment {sqrt:4}	2*{sqrt:4}@	edit
+C496	x@	fragment {rootn:8|3}	x{rootn:8|3}@	edit
+C497	@[2]	fragment {piecewise:x > 0|x|-x}	{piecewise:x > 0|x|-x}@[2]	edit
+C498	2*@	fragment {abs:x}+1	2*({abs:x}+1)@	edit
+C499	{rootn:#8@|3}	fragment {sqrt:4}	{rootn:{sqrt:4}@|3}	edit
+C500	{rootn:@|}	insert 8, 3	{rootn:8, 3@|}	edit
+C501	@	insert sqrt(4)	sqrt(4)@	edit
+C502	@	read sqrt(4)	{sqrt:4}@	edit
+C503	@	read rootn(8, 3)	{rootn:8|3}@	edit
+C504	@	read abs(x-1)	{abs:x-1}@	edit
+C505	@	read piecewise(x > 0, x, -x)	{piecewise:x > 0|x|-x}@	edit
+C506	@	read piecewise( x > 0 , x,-x )	{piecewise:x > 0|x|-x}@	edit
+C507	@	read sqrt((x))	{sqrt:(x)}@	edit
+C508	@	read x^(sqrt(2))	x[{sqrt:2}]@	edit
+C509	@	read (abs(x)+1)/sqrt(y)^2	{{abs:x}+1|{sqrt:y}[2]}@	edit
+C510	@	read sqrt(rootn(1/2, x^2))	{sqrt:{rootn:{1|2}|x[2]}}@	edit
+C511	@	read piecewise(sqrt(x) > 1, 1/x, abs(x))	{piecewise:{sqrt:x} > 1|{1|x}|{abs:x}}@	edit
+C512	2*@	read abs(x)+1	2*({abs:x}+1)@	edit
+C513	{piecewise:@|1|2}	read sqrt(x) > 0	{piecewise:{sqrt:x} > 0@|1|2}	edit
+C514	@	read sqrt(	sqrt(@	edit
+C515	@	read rootn(8)	rootn(8)@	edit
+C516	@	read sqrt(4, 1)	sqrt(4, 1)@	edit
+C517	@	read piecewise(x, 1, 2)	piecewise(x, 1, 2)@	edit
+C518	@	read absx(2)	absx(2)@	edit
+C519	mixed(63)	insert sqrt	mixed(63, {sqrt:@})	edit
+C520	mixed(63)	insert rootn	mixed(63, {rootn:@|})	edit
+C521	mixed(63)	insert abs	mixed(63, {abs:@})	edit
+C522	mixed(63)	insert piecewise	mixed(63, {piecewise:@||})	edit
+C523	deep(64)	insert sqrt	deep(64)	rejected
+C524	deep(64)	insert rootn	deep(64)	rejected
+C525	deep(64)	insert abs	deep(64)	rejected
+C526	deep(64)	insert piecewise	deep(64)	rejected
+C527	mixed(63, {rootn:8|@})	type (	mixed(63, {rootn:8|@})	rejected
+C528	mixed(63, {piecewise:x > 0|1|@})	type /	mixed(63, {piecewise:x > 0|1|@})	rejected
+C529	mixed(62, #{abs:x}@)	insert sqrt	mixed(62, {sqrt:{abs:x}@})	edit
+C530	mixed(63, #{abs:x}@)	insert sqrt	mixed(63, #{abs:x}@)	rejected
+C531	mixed(63)	fragment {abs:x}	mixed(63, {abs:x}@)	edit
+C532	mixed(63)	fragment {sqrt:{abs:x}}	mixed(63)	rejected
+C533	mixed(63)	read sqrt(4)	mixed(63, {sqrt:4}@)	edit
+C534	mixed(63)	read sqrt(1/2)	mixed(63)	rejected
+C535	mixed(63, {rootn:@8|3})	backspace	mixed(63, rootn(@8, 3))	edit
+C536	mixed(63, x{rootn:@8|3})	backspace	mixed(63, x{rootn:@8|3})	rejected
+C537	@{sqrt:2}	right	{sqrt:@2}	move
+C538	{sqrt:2@}	right	{sqrt:2}@	move
+C539	{sqrt:2}@	left	{sqrt:2@}	move
+C540	{sqrt:@2}	left	@{sqrt:2}	move
+C541	@{sqrt:}	right	{sqrt:@}	move
+C542	{abs:@x}	left	@{abs:x}	move
+C543	{abs:x@}	right	{abs:x}@	move
+C544	@{rootn:8|3}	right	{rootn:8|@3}	move
+C545	{rootn:8|3@}	right	{rootn:@8|3}	move
+C546	{rootn:8@|3}	right	{rootn:8|3}@	move
+C547	{rootn:8|3}@	left	{rootn:8@|3}	move
+C548	{rootn:@8|3}	left	{rootn:8|3@}	move
+C549	{rootn:8|@3}	left	@{rootn:8|3}	move
+C550	@{piecewise:x > 0|1|2}	right	{piecewise:x > 0|@1|2}	move
+C551	{piecewise:x > 0|1@|2}	right	{piecewise:@x > 0|1|2}	move
+C552	{piecewise:x > 0@|1|2}	right	{piecewise:x > 0|1|@2}	move
+C553	{piecewise:x > 0|1|2@}	right	{piecewise:x > 0|1|2}@	move
+C554	{piecewise:x > 0|1|2}@	left	{piecewise:x > 0|1|2@}	move
+C555	{piecewise:x > 0|1|@2}	left	{piecewise:x > 0@|1|2}	move
+C556	{piecewise:@x > 0|1|2}	left	{piecewise:x > 0|1@|2}	move
+C557	{piecewise:x > 0|@1|2}	left	@{piecewise:x > 0|1|2}	move
+C558	{sqrt:x@}[2]	right	{sqrt:x}@[2]	move
+C559	{sqrt:2}@{abs:x}	right	{sqrt:2}{abs:@x}	move
+C560	{sqrt:{1|2@}}	right	{sqrt:{1|2}@}	move
+C561	{abs:x[2]@}	left	{abs:x[2@]}	move
+C562	{@{rootn:8|3}|2}	right	{{rootn:8|@3}|2}	move
+C563	{sqrt:#2+3@}	right	{sqrt:2+3@}	move
+C564	{sqrt:2}@	right	{sqrt:2}@	none
+C565	1+{rootn:8|{sqrt:4@}}	home	@1+{rootn:8|{sqrt:4}}	move
+C566	{piecewise:x > 0|1@|2}+4	end	{piecewise:x > 0|1|2}+4@	move
+C567	@1+{sqrt:}	next hole	1+{sqrt:@}	move
+C568	{sqrt:@}	next hole	{sqrt:@}	none
+C569	{abs:}@	previous hole	{abs:@}	move
+C570	@{rootn:|}	next hole	{rootn:|@}	move
+C571	{rootn:|@}	next hole	{rootn:@|}	move
+C572	{rootn:|}@	previous hole	{rootn:@|}	move
+C573	{rootn:8|}@	previous hole	{rootn:8|@}	move
+C574	@{rootn:8|3}	next hole	@{rootn:8|3}	none
+C575	@{piecewise:||}	next hole	{piecewise:|@|}	move
+C576	{piecewise:|@|}	next hole	{piecewise:@||}	move
+C577	{piecewise:@||}	next hole	{piecewise:||@}	move
+C578	@{piecewise:|1|}	next hole	{piecewise:@|1|}	move
+C579	@{piecewise:x > 0|1|}	next hole	{piecewise:x > 0|1|@}	move
+C580	{piecewise:x > 0||}@	previous hole	{piecewise:x > 0||@}	move
+C581	{piecewise:||2}@	previous hole	{piecewise:@||2}	move
+C582	{piecewise:|1|2}@	previous hole	{piecewise:@|1|2}	move
+C583	{piecewise:x > 0||2}@	previous hole	{piecewise:x > 0|@|2}	move
+C584	@{piecewise:x > 0|1|2}	next hole	@{piecewise:x > 0|1|2}	none
+C585	@{piecewise:x|1|2}	next hole	{piecewise:x@|1|2}	move
+C586	{piecewise:{1|@}|1|2}	next hole	{piecewise:{1|}@|1|2}	move
+C587	@{piecewise:x > 0|x > 1|2}	next hole	@{piecewise:x > 0|x > 1|2}	none
+C588	2{sqrt:3}@	previous hole	2@{sqrt:3}	move
+C589	{sqrt:(x}@	previous hole	{sqrt:(x@}	move
+C590	{abs:[2]}@	previous hole	{abs:@[2]}	move
+C591	{rootn:#8@|}	previous hole	{rootn:8|@}	move
+C592	{sqrt:2@}	extend right	#{sqrt:2}@	move
+C593	{sqrt:@2}	extend left	@{sqrt:2}#	move
+C594	{abs:#x+1@}	extend right	#{abs:x+1}@	move
+C595	{rootn:8|3@}	extend right	#{rootn:8|3}@	move
+C596	{rootn:8@|3}	extend right	#{rootn:8|3}@	move
+C597	{rootn:@8|3}	extend left	@{rootn:8|3}#	move
+C598	{rootn:8|@3}	extend left	@{rootn:8|3}#	move
+C599	{piecewise:x > 0|1@|2}	extend right	#{piecewise:x > 0|1|2}@	move
+C600	{piecewise:x > 0@|1|2}	extend right	#{piecewise:x > 0|1|2}@	move
+C601	{piecewise:x > 0|1|2@}	extend right	#{piecewise:x > 0|1|2}@	move
+C602	{piecewise:x > 0|@1|2}	extend left	@{piecewise:x > 0|1|2}#	move
+C603	{piecewise:@x > 0|1|2}	extend left	@{piecewise:x > 0|1|2}#	move
+C604	{piecewise:x > 0|1|@2}	extend left	@{piecewise:x > 0|1|2}#	move
+C605	@{rootn:8|3}	extend right	#{rootn:8|3}@	move
+C606	#{rootn:8|3}@	extend left	@{rootn:8|3}	move
+C607	@{piecewise:x > 0|1|2}#	extend right	{piecewise:x > 0|1|2}@	move
+C608	{sqrt:{1|2@}}	extend right	{sqrt:#{1|2}@}	move
+C609	{{abs:@x}|3}	extend left	{@{abs:x}#|3}	move
+C610	x[#{sqrt:2}@]	extend right	#x[{sqrt:2}]@	move
+C611	{sqrt:x@}[2]	extend right	#{sqrt:x}@[2]	move
+C612	#{sqrt:x}@[2]	extend right	#{sqrt:x}[2]@	move
+C613	1+{abs:x}@[2]	extend right	1+#{abs:x}[2]@	move
+C614	{piecewise:x > 0|1|2}[2]@	extend left	@{piecewise:x > 0|1|2}[2]#	move
+C615	{rootn:8|#3@}	extend left	{rootn:8|@3}	move
+C616	1+{rootn:8|@}	select all	#1+{rootn:8|}@	move
+C617	{sqrt:}	display	sqrt(□)	text
+C618	{abs:}	display	abs(□)	text
+C619	{rootn:|}	display	rootn(□, □)	text
+C620	{rootn:8|}	display	rootn(8, □)	text
+C621	{rootn:|3}	display	rootn(□, 3)	text
+C622	{rootn:8| }	display	rootn(8, □)	text
+C623	{piecewise:||}	display	piecewise(□, □, □)	text
+C624	{piecewise:|1|}	display	piecewise(□, 1, □)	text
+C625	{piecewise:x|1|2}	display	piecewise(x□, 1, 2)	text
+C626	{piecewise:x >|1|2}	display	piecewise(x >□, 1, 2)	text
+C627	{piecewise:x > 0| x| -x}	display	piecewise(x > 0, x, -x)	text
+C628	{sqrt:x > 0}	display	sqrt(x > 0)	text
+C629	{sqrt:(x}	display	sqrt((x□)	text
+C630	{rootn:x)|3}	display	rootn(x), 3)	text
+C631	2{sqrt:3}	display	2□sqrt(3)	text
+C632	x{sqrt:3}	display	x□(sqrt(3))	text
+C633	x {sqrt:3}	display	x □sqrt(3)	text
+C634	{sqrt:2}{abs:x}	display	sqrt(2)□abs(x)	text
+C635	{sqrt:3}{1|2}	display	sqrt(3)□(1/2)	text
+C636	{1|2}{sqrt:3}	display	1/2□sqrt(3)	text
+C637	{1|x}{sqrt:3}	display	(1/x)□sqrt(3)	text
+C638	{1|}{sqrt:3}	display	(1/□)□sqrt(3)	text
+C639	x[a]{abs:y}	display	(x^a)□abs(y)	text
+C640	{sqrt:x+1}	convert	sqrt(x+1)	text
+C641	{rootn:x+1|3}	convert	rootn(x+1, 3)	text
+C642	{abs:-x}	convert	abs(-x)	text
+C643	{piecewise:x > 0|x|-x}	convert	piecewise(x > 0, x, -x)	text
+C644	{sqrt:(x)}	convert	sqrt((x))	text
+C645	{rootn: 8 | 3}	convert	rootn( 8 , 3)	text
+C646	{rootn:.5|3.}	convert	rootn(0.5, 3)	text
+C647	{{sqrt:x}|2}	convert	sqrt(x)/2	text
+C648	{1|{rootn:x|3}}	convert	1/rootn(x, 3)	text
+C649	{{abs:x}|x}	convert	abs(x)/x	text
+C650	{1|{piecewise:x > 0|1|2}}	convert	1/piecewise(x > 0, 1, 2)	text
+C651	2[{sqrt:x}]	convert	2^sqrt(x)	text
+C652	2[{rootn:x|3}]	convert	2^rootn(x, 3)	text
+C653	2[{abs:x}]	convert	2^abs(x)	text
+C654	2[{piecewise:x > 0|1|2}]	convert	2^piecewise(x > 0, 1, 2)	text
+C655	{sqrt:x}[2]	convert	sqrt(x)^2	text
+C656	{rootn:x|3}[2]	convert	rootn(x, 3)^2	text
+C657	{abs:x}[2]	convert	abs(x)^2	text
+C658	{piecewise:x > 0|1|2}[2]	convert	piecewise(x > 0, 1, 2)^2	text
+C659	{sqrt:{1|2}}	convert	sqrt(1/2)	text
+C660	{rootn:{1|8}|3}	convert	rootn(1/8, 3)	text
+C661	{rootn:8|{1|3}}	convert	rootn(8, 1/3)	text
+C662	{abs:{x|2}}	convert	abs(x/2)	text
+C663	{piecewise:{1|x} > 0|1|2}	convert	piecewise(1/x > 0, 1, 2)	text
+C664	{piecewise:x > 0|{1|x}|2}	convert	piecewise(x > 0, 1/x, 2)	text
+C665	{piecewise:x > 0|1|{x|2}}	convert	piecewise(x > 0, 1, x/2)	text
+C666	{sqrt:x[2]}	convert	sqrt(x^2)	text
+C667	{rootn:x[2]|3}	convert	rootn(x^2, 3)	text
+C668	{rootn:8|x[2]}	convert	rootn(8, x^2)	text
+C669	{abs:x[3]}	convert	abs(x^3)	text
+C670	{piecewise:x[2] > 1|1|2}	convert	piecewise(x^2 > 1, 1, 2)	text
+C671	{piecewise:x > 0|x[2]|2}	convert	piecewise(x > 0, x^2, 2)	text
+C672	{piecewise:x > 0|1|x[2]}	convert	piecewise(x > 0, 1, x^2)	text
+C673	{1|{sqrt:x}[2]}	convert	1/sqrt(x)^2	text
+C674	x[{sqrt:y}[2]]	convert	x^(sqrt(y)^2)	text
+C675	-{abs:x}	convert	-abs(x)	text
+C676	3/{sqrt:x}*{abs:y}	convert	3/sqrt(x)*abs(y)	text
+C677	{piecewise:{abs:x} > 1|{sqrt:x}|{piecewise:x > 0|1|2}}	convert	piecewise(abs(x) > 1, sqrt(x), piecewise(x > 0, 1, 2))	text
+C678	{piecewise:f(x)|1|2}	convert	piecewise(f(x), 1, 2)	text
+C679	{piecewise:{true|2} == x|1|2}	convert	piecewise((true/2) == x, 1, 2)	text
+C680	{piecewise:{sqrt:true} == x|1|2}	convert	piecewise(sqrt(true) == x, 1, 2)	text
+C681	{sqrt:}	convert	-	rejected
+C682	{rootn:8|}	convert	-	rejected
+C683	{rootn:|3}	convert	-	rejected
+C684	{piecewise:|1|2}	convert	-	rejected
+C685	{piecewise:x > 0||2}	convert	-	rejected
+C686	{piecewise:x > 0|1|}	convert	-	rejected
+C687	{piecewise:x|1|2}	convert	-	rejected
+C688	{piecewise:x > 0|x > 1|2}	convert	-	rejected
+C689	{sqrt:4,1}	convert	-	rejected
+C690	{sqrt:(x}	convert	-	rejected
+C691	x{sqrt:3}	convert	-	rejected

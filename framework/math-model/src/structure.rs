@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::template::{SlotRole, TemplateKind};
+use crate::tree::Start;
 
 /// The identity of a block or a template.
 ///
@@ -224,6 +225,15 @@ impl Content {
                 role: *kind.roles().get(number)?,
                 template,
             }),
+            Item::Char(_) => None,
+        }
+    }
+
+    /// The start symbol that `slot` is read from, or `None` for the root.
+    pub(crate) fn start(&self, slot: NodeId) -> Option<Start> {
+        let (template, number) = self.around(slot)?;
+        match self.block(template.block)?.get(template.index)? {
+            Item::Template(_, kind) => kind.slots().get(number).copied(),
             Item::Char(_) => None,
         }
     }

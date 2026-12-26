@@ -19,7 +19,7 @@ use kosmo_ui::{
     Appearance, ColorToken, CommandId, ContrastMode, Event, FontSize, FontTier, MOVE_DOWN, MOVE_UP,
     Output, Space, TOKENS, Tokens,
 };
-use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, press};
+use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, press, text_of};
 
 /// The font sizes of a table of design tokens.
 const TIERS: [FontTier; 4] = [
@@ -400,21 +400,26 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
 fn a_formula_has_no_more_commands_than_nodes_and_some_for_its_glyphs() -> Checked {
     let mut fonts = font_set()?;
     let high = format!("{}1/1/1/1", "S".repeat(12));
-    for (one, count) in [
-        ("S", 2_730),
-        ("N", 2_048),
-        ("A", 1_000),
-        ("P", 700),
-        (high.as_str(), 60),
-    ] {
-        let line = side_by_side(&keyed(one)?, count)?;
-        let nodes = nodes_of(&line)?;
-        assert!(nodes <= MAX_INPUT_NODES, "{one}: {nodes}");
-        let drawn = drawn_on(&line, ROOM, &mut fonts)?;
-        assert!(!drawn.is_a_line_of_text(), "{one}");
-        let commands = drawn.commands.len();
-        assert!(commands <= nodes + 64, "{one}: {commands} for {nodes} nodes");
-        assert!(drawn.items() <= MAX_INPUT_ITEMS, "{one}");
+    for one in ["S", "N", "A", "P", &high] {
+        let one = keyed(one)?;
+        let mut measure = |count: usize| -> Checked<[usize; 3]> {
+            let line = side_by_side(&one, count)?;
+            let drawn = drawn_on(&line, ROOM, &mut fonts)?;
+            assert!(!drawn.is_a_line_of_text(), "{count} of {}", text_of(&one));
+            Ok([nodes_of(&line)?, drawn.items(), drawn.commands.len()])
+        };
+        let ([nodes, items, _], [more_nodes, more_items, _]) = (measure(1)?, measure(2)?);
+        // As many as both bounds have room for.
+        let count = 1
+            + ((MAX_INPUT_NODES - nodes) / (more_nodes - nodes))
+                .min((MAX_INPUT_ITEMS - items) / (more_items - items));
+        let [nodes, items, commands] = measure(count)?;
+        let what = format!("{count} of {}: {nodes} {items} {commands}", text_of(&one));
+        assert!(commands <= nodes + 64, "{what}");
+        assert!(
+            nodes <= MAX_INPUT_NODES && items <= MAX_INPUT_ITEMS,
+            "{what}"
+        );
     }
     Ok(())
 }

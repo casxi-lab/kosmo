@@ -127,6 +127,27 @@ impl EditBuffer {
         self.structure.content().slot(block)
     }
 
+    /// The start symbol from which what stands at the cursor is read: that of
+    /// the slot around it, or `line`, that of the line, outside every slot.
+    ///
+    /// ```
+    /// use kosmo_math_model::{EditBuffer, Start, TemplateKind};
+    ///
+    /// let mut line = EditBuffer::new();
+    /// line.insert_template(TemplateKind::Piecewise)?;
+    /// // In the condition, and before it in the value.
+    /// assert_eq!(line.start_at_cursor(Start::Input), Start::Condition);
+    /// line.move_left();
+    /// assert_eq!(line.start_at_cursor(Start::Condition), Start::Input);
+    /// line.move_left();
+    /// assert_eq!(line.start_at_cursor(Start::Condition), Start::Condition);
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    pub fn start_at_cursor(&self, line: Start) -> Start {
+        let content = self.structure.content();
+        content.start(self.cursor.block).unwrap_or(line)
+    }
+
     /// Where the cursor is, for a record: its index in the root block, or in a
     /// slot the way to it from the outside, as the index of each template with
     /// the name of the slot, and then the index in the innermost one.
@@ -582,9 +603,11 @@ fn line_tree(content: &Content, start: Start) -> OperationTree {
     parse(&line, start)
 }
 
-/// The tree of `items`, which stand in `block`.
+/// The tree of `items`, which are all that stands in `block`. A slot is read
+/// from its start symbol.
 fn tree_of(content: &Content, block: NodeId, items: &[Item]) -> OperationTree {
-    parse(&Items::of(content, block, items), Start::Input)
+    let start = content.start(block).unwrap_or(Start::Input);
+    parse(&Items::of(content, block, items), start)
 }
 
 /// Whether `content` is within the limits of a line, which count the items of

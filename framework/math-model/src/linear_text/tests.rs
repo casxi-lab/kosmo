@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::Completeness;
+use crate::structure::Content;
 use crate::test_notation::{expand, formulas, read, results, rows};
 
 const WRITINGS: [Writing; 3] = [Writing::Shown, Writing::Copied, Writing::Converted];
@@ -24,7 +25,7 @@ fn assert_reads_back(items: &Items<'_>, text: &str) {
 #[test]
 fn the_shown_texts_of_the_table() {
     let rows = rows("display");
-    assert_eq!(rows.len(), 11);
+    assert_eq!(rows.len(), 34);
     for [case, before, _, after, _] in rows {
         let formula = read(before);
         let text = linear_text(&formula.items(), Start::Input, Writing::Shown);
@@ -35,7 +36,7 @@ fn the_shown_texts_of_the_table() {
 #[test]
 fn the_converted_texts_of_the_table_read_back() {
     let rows = rows("convert");
-    assert_eq!(rows.len(), 27);
+    assert_eq!(rows.len(), 79);
     for [case, before, _, after, outcome] in rows {
         let formula = read(before);
         let complete = parse(&formula.items(), Start::Input).completeness();
@@ -70,15 +71,18 @@ fn a_text_is_read_into_templates_as_the_table_says() {
             continue;
         }
         read_rows += 1;
+        // Only a complete text is read. The others go in as they are.
+        let written = characters(text);
+        let written = Items::of_characters(NodeId::ROOT, &written);
+        let complete = parse(&written, Start::Input).completeness() == Completeness::Complete;
         let line = with_templates(&characters(text), Start::Input);
-        if after == format!("{text}@") {
-            assert_eq!(line, None, "{case}: {text}");
-        } else {
-            let line = line.unwrap();
-            assert_eq!(line, read(after).structure, "{case}: {text}");
+        assert_eq!(line.is_some(), complete, "{case}: {text}");
+        match line {
+            Some(line) => assert_eq!(line, read(after).structure, "{case}: {text}"),
+            None => assert_eq!(after, format!("{text}@"), "{case}"),
         }
     }
-    assert_eq!(read_rows, 9);
+    assert_eq!(read_rows, 24);
 }
 
 #[test]
@@ -399,15 +403,37 @@ fn a_place_is_so_many_characters_of_the_text() {
     }
 }
 
+/// The positions of a block and of the slots in it, those of a template in the
+/// order of the arguments.
+fn positions_as_written(content: &Content, block: NodeId) -> Vec<Position> {
+    let mut positions = Vec::new();
+    let items = content.block(block).unwrap();
+    for (index, item) in items.iter().enumerate() {
+        positions.push(Position { block, index });
+        if let Item::Template(template, _) = *item {
+            for &slot in content.slots(template) {
+                positions.extend(positions_as_written(content, slot));
+            }
+        }
+    }
+    let index = items.len();
+    positions.push(Position { block, index });
+    positions
+}
+
 #[test]
 fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
     let mut states = [0; 3];
     for formula in formulas().chain(results()) {
         let read = read(&expand(formula));
         let text = linear_text(&read.items(), Start::Input, Writing::Shown);
-        // The text goes through the positions in reading order.
-        let positions = read.structure.content().positions().into_iter();
-        let places: Option<Vec<usize>> = positions.map(|at| text.offset(at)).collect();
+        // The text goes through every position, the slots of a template in the
+        // order of the arguments.
+        let content = read.structure.content();
+        let positions = positions_as_written(content, NodeId::ROOT);
+        assert_eq!(positions.len(), content.positions().len(), "{formula}");
+        let places = positions.into_iter().map(|at| text.offset(at));
+        let places: Option<Vec<usize>> = places.collect();
         assert!(places.unwrap().is_sorted(), "{formula}");
         let hole = |part: &&TextPart| matches!(part.kind, PartKind::Hole(_));
         let written = text.parts().iter().filter(hole).count();
@@ -423,7 +449,7 @@ fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
             Completeness::Invalid(_) => states[2] += 1,
         }
     }
-    assert_eq!(states, [240, 168, 11]);
+    assert_eq!(states, [599, 493, 22]);
 }
 
 #[test]

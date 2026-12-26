@@ -72,7 +72,9 @@ fn the_rows_are_those_of_the_public_table() {
             let slots = kind.roles().iter().map(|role| role.name());
             let order = kind.reading_order().iter();
             (
-                kind.key().map(String::from).or(kind.function().map(String::from)),
+                kind.key()
+                    .map(String::from)
+                    .or(kind.function().map(String::from)),
                 slots.clone().collect::<Vec<_>>().join(" "),
                 order
                     .map(|&slot| kind.roles()[slot].name())
