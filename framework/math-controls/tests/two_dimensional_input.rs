@@ -23,7 +23,9 @@ use kosmo_ui::{
     Appearance, ColorToken, CommandId, ContrastMode, Event, FontSize, FontTier, MOVE_DOWN, MOVE_UP,
     Output, Space, TOKENS, Tokens,
 };
-use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, press, text_of};
+use support::{
+    Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, place_of, press, text_of,
+};
 
 /// The font sizes of a table of design tokens.
 const TIERS: [FontTier; 4] = [
@@ -800,10 +802,7 @@ fn drawn_with_error(
     let read = read.ok_or("the text is complete")?;
     let mut line = EditBuffer::new();
     line.insert_fragment(&read, read.line()).map_err(failed)?;
-    let written = linear_text(&line.snapshot().content(), Start::Input, Writing::Copied);
-    let at = written.text().rfind(part).ok_or("a part of the text")?;
-    let place = written.place(&(at..at + part.len()));
-    let place = place.ok_or("a place in the line")?;
+    let place = place_of(&line, part)?;
     let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
     let mut draw = |error| {
         let app = Calc {
@@ -868,6 +867,41 @@ fn an_error_is_drawn_in_its_colour_with_a_line_below_it_and_moves_nothing() -> C
         for [x, y] in error {
             assert!(left <= x + 32 && x < right && y < top, "{text}: {part}");
         }
+    }
+    Ok(())
+}
+
+/// The colour of an error has too little contrast on that of a selection.
+#[test]
+fn an_error_under_a_selection_keeps_its_line_and_not_its_colour() -> Checked {
+    let mut fonts = font_set()?;
+    let mut fraction = keyed("sqrt(1/0")?;
+    let mut text = keyed("1+")?;
+    let fractions = empty_fractions(2_049)?.snapshot();
+    text.insert_fragment(&fractions, fractions.line())
+        .map_err(failed)?;
+    for (line, is_text) in [(&mut fraction, false), (&mut text, true)] {
+        let mut draw = |line: &EditBuffer| {
+            let app = Calc {
+                error: Some((Place::Line, "wrong")),
+                ..Calc::over(line.clone())
+            };
+            let (_, output) = Ran::first_on(app, 400, 100, &mut fonts)?;
+            Drawn::of(&output)
+        };
+        let plain = draw(line)?;
+        assert_eq!(plain.is_a_line_of_text(), is_text);
+        line.select_all();
+        let selected = draw(line)?;
+        assert!(!plain.glyphs(ColorToken::Error).is_empty());
+        assert!(selected.glyphs(ColorToken::Error).is_empty());
+        assert_eq!(
+            selected.glyphs(ColorToken::Text),
+            plain.glyphs(ColorToken::Error)
+        );
+        let lines = |drawn: &Drawn| drawn.filled(ColorToken::Error).len();
+        assert!(lines(&selected) > 0);
+        assert_eq!(lines(&selected), lines(&plain));
     }
     Ok(())
 }

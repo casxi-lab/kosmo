@@ -369,15 +369,23 @@ impl Drawing {
         self.items
     }
 
-    /// Draws it, the formulas themselves in the color token `text`.
-    pub(crate) fn draw(&self, text: ColorToken, cx: &mut DrawContext<'_, State>) {
+    /// Draws it, the formulas themselves in the color token `text` and the
+    /// characters of an error in `error`. The lines of an error are always in
+    /// `ColorToken::Error`.
+    pub(crate) fn draw(
+        &self,
+        text: ColorToken,
+        error: ColorToken,
+        cx: &mut DrawContext<'_, State>,
+    ) {
         let token = |ink: Ink| match ink {
             Ink::Text => text,
             Ink::Secondary => ColorToken::TextSecondary,
             Ink::Error => ColorToken::Error,
         };
+        let sign = |ink| if ink == Ink::Error { error } else { token(ink) };
         for run in &self.runs {
-            let color = cx.color(token(run.ink));
+            let color = cx.color(sign(run.ink));
             cx.draw(Command::Glyphs {
                 font: run.font,
                 size: run.size,
@@ -389,7 +397,7 @@ impl Drawing {
             match shape {
                 Shape::Rule { rect, ink } => cx.fill_rect(*rect, token(*ink)),
                 Shape::Sign { path, ink } => {
-                    let color = cx.color(token(*ink));
+                    let color = cx.color(sign(*ink));
                     cx.draw(Command::FillPath {
                         path: path.clone(),
                         color,
@@ -615,7 +623,9 @@ impl<A: App> Control<A> for MathView {
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
         match cx.measured::<Content>() {
-            Some(Shown::Formula { drawing, .. }) => drawing.draw(ColorToken::Text, cx),
+            Some(Shown::Formula { drawing, .. }) => {
+                drawing.draw(ColorToken::Text, ColorToken::Error, cx);
+            }
             Some(Shown::Line(Some(line))) => {
                 // The run starts at the origin, which moves no glyph, so it
                 // cannot fail.

@@ -472,6 +472,15 @@ pub fn keyed(keys: &str) -> Checked<EditBuffer> {
     Ok(line)
 }
 
+/// The place in `line` of the last `part` of its linear text.
+pub fn place_of(line: &EditBuffer, part: &str) -> Checked<Place> {
+    let snapshot = line.snapshot();
+    let written = linear_text(&snapshot.content(), Start::Input, Writing::Copied);
+    let at = written.text().rfind(part).ok_or("a part of the text")?;
+    let place = written.place(&(at..at + part.len()));
+    Ok(place.ok_or("a place in the line")?)
+}
+
 fn insert(line: &mut EditBuffer, kind: TemplateKind) -> Checked {
     line.insert_template(kind).map_err(failed)
 }

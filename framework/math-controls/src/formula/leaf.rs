@@ -353,9 +353,15 @@ impl Laid {
         for rect in self.selected(marks) {
             cx.fill_rect(rect, ColorToken::Selection);
         }
+        // `Error` has too little contrast on the selection, so the characters of
+        // an error are not in it then. The line below them is.
+        let error = match marks.selection {
+            Some(_) => ColorToken::Text,
+            None => ColorToken::Error,
+        };
         match &self.shown {
-            Shown::Formula { drawing, .. } => drawing.draw(ColorToken::Text, cx),
-            Shown::Line { line, cells } => self.draw_line(line, cells, &marks.wrong, cx),
+            Shown::Formula { drawing, .. } => drawing.draw(ColorToken::Text, error, cx),
+            Shown::Line { line, cells } => self.draw_line(line, cells, &marks.wrong, error, cx),
         }
         if let Some(caret) = caret {
             // Only the inks of the formula are on the selection.
@@ -458,12 +464,13 @@ impl Laid {
     }
 
     /// Draws `line`, a glyph or a mark for each of its `cells`, those of `wrong`
-    /// as an error.
+    /// with a line below them and their characters in `error`.
     fn draw_line(
         &self,
         line: &Paragraph,
         cells: &[Cell],
         wrong: &Range<usize>,
+        error: ColorToken,
         cx: &mut DrawContext<'_, State>,
     ) {
         let is_wrong = |index| wrong.contains(&index);
@@ -471,9 +478,7 @@ impl Laid {
             (ColorToken::Text, &|index, cell| {
                 cell == Cell::Char && !is_wrong(index)
             }),
-            (ColorToken::Error, &|index, cell| {
-                cell == Cell::Char && is_wrong(index)
-            }),
+            (error, &|index, cell| cell == Cell::Char && is_wrong(index)),
             (ColorToken::TextSecondary, &|_, cell| cell == Cell::Bracket),
         ];
         for (ink, has) in inks {
