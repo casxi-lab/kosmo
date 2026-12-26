@@ -144,7 +144,9 @@ fn the_last_result_and_that_of_an_older_entry_are_reused_whole() -> Checked {
     pad.undo()?;
     assert_eq!(text(&pad), "1/+3");
     pad.reuse_whole_at(older, Part::Result, MonoTime::ZERO)?;
-    assert_eq!(text(&pad), "1/(1/2)+3");
+    // The fraction is one item, which needs no brackets of its own.
+    assert_eq!(text(&pad), "1/?+3");
+    assert_eq!(linear(&pad)?, "1/(1/2)+3");
 
     // A selection gives way to it.
     pad.select_all();

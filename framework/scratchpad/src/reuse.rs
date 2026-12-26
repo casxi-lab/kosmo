@@ -3,7 +3,7 @@
 use core::fmt;
 
 use kosmo_jobs::TerminalState;
-use kosmo_math_kalyx::{NotReusable, read_back};
+use kosmo_math_kalyx::{NotReusable, read_back_in_templates};
 use kosmo_math_model::display::{Content, ValueKind};
 use kosmo_math_model::{Rejected, Snapshot};
 
@@ -19,8 +19,9 @@ pub enum Part {
     /// do not come along.
     Input,
     /// The display text of the entry's exact value, read back into a line of
-    /// its own. A condition or assumptions of the value do not come along: they
-    /// are no part of the text.
+    /// its own with a fraction for each division and a superscript for each
+    /// power, each of them one item. A condition or assumptions of the value do
+    /// not come along: they are no part of the text.
     Result,
 }
 
@@ -85,9 +86,10 @@ impl fmt::Display for NotReused {
 
 impl core::error::Error for NotReused {}
 
-/// The exact value of `entry` read back into a line of its own.
+/// The exact value of `entry` read back into a line of its own, with templates.
 pub(crate) fn read_result(entry: &Entry) -> Result<Snapshot, NotReused> {
-    read_back(value(entry)?).map_err(NotReused::NotReadBack)
+    // Each kind whose text goes into a line is read as an expression.
+    read_back_in_templates(ValueKind::Term, value(entry)?).map_err(NotReused::NotReadBack)
 }
 
 /// The display text of the exact value of `entry`.

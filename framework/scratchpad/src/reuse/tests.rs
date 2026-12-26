@@ -5,7 +5,8 @@ use kosmo_jobs::{OutcomeKind, StopReason, TerminalState};
 use kosmo_math_kalyx::{NotReusable, convert};
 use kosmo_math_model::display::ValueKind;
 use kosmo_math_model::version::{Judgement, Versions};
-use kosmo_math_model::{Item, MAX_ITEMS, Rejected};
+use kosmo_math_model::{Item, MAX_ITEMS, Rejected, Start, TemplateKind, parse};
+use kosmo_types::MonoTime;
 
 use crate::test_jobs::{Checked, Jobs, answer, report, tagged, value};
 use crate::{GroupId, NotReused, Part, Scratchpad};
@@ -112,7 +113,9 @@ fn the_kind_of_a_value_decides_whether_it_is_reused() -> Checked {
             answer(versions, &format!("{kind}\t{text}\t-\t-"))
         })?;
         root.clear()?;
-        root.reuse(id, Part::Result, 0..text.len())?;
+        // The power is the variable and one item for the superscript.
+        let items = text.len() - "^2".len() + 1;
+        root.reuse(id, Part::Result, 0..items)?;
         assert_eq!(convert(&root.line().snapshot())?, text);
     }
 
@@ -288,6 +291,37 @@ fn a_result_with_a_call_of_two_arguments_is_reused() -> Checked {
 }
 
 #[test]
+fn a_result_comes_with_a_fraction_for_a_division_and_a_superscript_for_a_power() -> Checked {
+    let mut jobs = Jobs::new()?;
+    for (value_text, kinds) in [
+        ("1/2", &[TemplateKind::Fraction][..]),
+        (
+            "x^2 + 1/(1 + x)",
+            &[TemplateKind::Superscript, TemplateKind::Fraction],
+        ),
+        ("pi^(-1)", &[TemplateKind::Superscript]),
+    ] {
+        let (mut pad, id) = delivered(&mut jobs, "x", |versions| value(versions, value_text))?;
+        pad.clear()?;
+        pad.insert_text("2*")?;
+        pad.reuse_whole_at(id, Part::Result, MonoTime::ZERO)?;
+        let line = pad.line().snapshot();
+        let templates = line.items().iter().filter_map(|item| match item {
+            Item::Template(_, kind) => Some(*kind),
+            _ => None,
+        });
+        assert_eq!(templates.collect::<Vec<_>>(), kinds, "{value_text}");
+        // It is one factor.
+        let mut typed = Scratchpad::new();
+        typed.insert_text(&format!("2*({value_text})"))?;
+        let [read, typed] =
+            [&pad, &typed].map(|pad| parse(&pad.line().snapshot().content(), Start::Input));
+        assert!(read.same_operations(&typed), "{value_text}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_empty_copy_deletes_the_selection() -> Checked {
     let mut jobs = Jobs::new()?;
     let (mut pad, id) = delivered(&mut jobs, "x+1", |versions| value(versions, "1 + x"))?;
@@ -322,7 +356,7 @@ fn the_result_of_a_stale_entry_can_be_reused() -> Checked {
     jobs.layer.controllable().release(0, Gate::Finished);
     let delivery = pad.deliver(&jobs.wait(id)?);
     assert_eq!(delivery.judgement, Judgement::Stale);
-    pad.reuse(id, Part::Result, 0..3)?;
+    pad.reuse(id, Part::Result, 0..1)?;
     assert_eq!(convert(&pad.line().snapshot())?, "x^(1/2)");
     let expected: Vec<Item> = "1/3+1/6".chars().map(Item::Char).collect();
     assert_eq!(

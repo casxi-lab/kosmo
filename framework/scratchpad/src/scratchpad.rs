@@ -430,6 +430,14 @@ impl Scratchpad {
         self.record_edit(EditKind::InsertChar, time, |line| line.insert_char(c))
     }
 
+    /// Types a character at the cursor as a formula is edited in two
+    /// dimensions, as [`EditBuffer::type_char`] does, and records local undo at
+    /// `time`. A character that adds a template or leaves a slot is a step of
+    /// its own.
+    pub fn type_char_at(&mut self, c: char, time: MonoTime) -> Result<(), Rejected> {
+        self.record_edit(EditKind::InsertChar, time, |line| line.type_char(c))
+    }
+
     /// Inserts text at the cursor, as [`EditBuffer::insert_text`] does,
     /// recording an atomic undo step at [`MonoTime::ZERO`].
     pub fn insert_text(&mut self, text: &str) -> Result<(), Rejected> {

@@ -7,7 +7,7 @@ use kosmo_math_kalyx::NotConverted;
 use kosmo_math_model::display::{Content, ErrorKind};
 use kosmo_math_model::version::{ContextVersion, Judgement, SettingsVersion};
 use kosmo_math_model::{
-    Completeness, EditBuffer, Fragment, HoleKind, InvalidKind, MAX_ITEMS, Place, Rejected,
+    Completeness, EditBuffer, Fragment, HoleKind, InvalidKind, Item, MAX_ITEMS, Place, Rejected,
 };
 use kosmo_ui::{ResultSlot, Shown, Tagged};
 
@@ -184,6 +184,48 @@ fn going_to_a_hole_or_a_position_ends_the_undo_group_only_when_the_cursor_moves(
     assert!(!pad.move_to_first_hole(Start::Input));
     assert!(pad.is_undo_group_open());
     assert_eq!(pad.line().cursor().index, 1);
+    Ok(())
+}
+
+#[test]
+fn typing_a_template_and_leaving_its_slot_are_steps_of_their_own() -> Checked {
+    let mut pad = Scratchpad::new();
+    // Every character follows within the window of a group. The number of steps
+    // after each of them, and where the cursor is:
+    for (c, steps, path) in [
+        ('(', 1, "1"),
+        ('1', 1, "2"),
+        ('2', 1, "3"),
+        ('/', 2, "1.denominator.0"),
+        ('3', 3, "1.denominator.1"),
+        ('4', 3, "1.denominator.2"),
+        (')', 4, "3"),
+        ('^', 5, "3.exponent.0"),
+        ('2', 6, "3.exponent.1"),
+    ] {
+        pad.type_char_at(c, MonoTime::ZERO)?;
+        assert_eq!(pad.undo_len(), steps, "{c}");
+        assert_eq!(pad.line().cursor_path(), path, "{c}");
+    }
+    let full = pad.line().state();
+    for path in [
+        "3.exponent.0",
+        "3",
+        "1.denominator.2",
+        "1.denominator.0",
+        "3",
+    ] {
+        assert_eq!(pad.undo()?, UndoOutcome::Applied);
+        assert_eq!(pad.line().cursor_path(), path);
+    }
+    assert_eq!(pad.undo()?, UndoOutcome::Applied);
+    assert!(pad.line().items().is_empty());
+    while pad.redo()? == UndoOutcome::Applied {}
+    assert_eq!(pad.line().state(), full);
+    // The other way of adding a character keeps the slash as one.
+    pad.clear()?;
+    pad.insert_char_at('/', MonoTime::ZERO)?;
+    assert_eq!(pad.line().items(), [Item::Char('/')]);
     Ok(())
 }
 
@@ -759,6 +801,7 @@ fn an_error_lies_in_the_submitted_snapshot_after_the_line_changed() -> Checked {
         Content::Error {
             kind: ErrorKind::DivisionByZero,
             place: Place::Fragment(division),
+            characters: None,
         }
     );
     assert_eq!(entry.input().items().len(), 3);
