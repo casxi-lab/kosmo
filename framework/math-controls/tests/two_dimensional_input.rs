@@ -10,7 +10,7 @@ mod support;
 use kosmo_math_controls::{MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::{EditBuffer, Start, TemplateKind};
-use kosmo_render::{Command, FontId};
+use kosmo_render::{Command, FontId, PathElement};
 use kosmo_text::{FontSet, MATH, MONO};
 use kosmo_types::{Fx, Point, Rect};
 use kosmo_ui::{
@@ -78,6 +78,55 @@ impl Drawn {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Where the frames of holes are on the surface: the left, top, right and
+    /// bottom ends of the middle of their lines, in 1/64 pixel.
+    fn frames(&self) -> Vec<[i32; 4]> {
+        let commands = self.commands.iter().zip(&self.offsets);
+        commands
+            .filter_map(|(command, offset)| match command {
+                Command::StrokePath { path, color, .. }
+                    if *color == TOKENS.color(ColorToken::TextSecondary) =>
+                {
+                    let corners = path.elements().iter().filter_map(|element| match element {
+                        PathElement::MoveTo(corner) | PathElement::LineTo(corner) => Some(corner),
+                        _ => None,
+                    });
+                    let (xs, ys): (Vec<i32>, Vec<i32>) = corners
+                        .map(|corner| (corner.x.units(), corner.y.units()))
+                        .unzip();
+                    let (x, y) = (offset.x.units(), offset.y.units());
+                    Some([
+                        xs.iter().min()? + x,
+                        ys.iter().min()? + y,
+                        xs.iter().max()? + x,
+                        ys.iter().max()? + y,
+                    ])
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The places of the glyphs that are drawn in `token`, in 1/64 pixel.
+    fn glyphs(&self, token: ColorToken) -> Vec<[i32; 2]> {
+        let commands = self.commands.iter().zip(&self.offsets);
+        let mut places = Vec::new();
+        for (command, offset) in commands {
+            if let Command::Glyphs { color, glyphs, .. } = command
+                && *color == TOKENS.color(token)
+            {
+                places.extend(glyphs.iter().map(|glyph| {
+                    let origin = glyph.origin;
+                    [
+                        origin.x.units() + offset.x.units(),
+                        origin.y.units() + offset.y.units(),
+                    ]
+                }));
+            }
+        }
+        places
     }
 
     /// The cursor of a formula without a selection.
@@ -257,6 +306,21 @@ fn the_cursor_is_on_the_surface_at_every_position_of_a_long_formula() -> Checked
     Ok(())
 }
 
+#[test]
+fn the_holes_are_those_of_the_start_symbol() -> Checked {
+    let mut fonts = font_set()?;
+    // As a condition the line also misses a comparison.
+    for (start, holes) in [(Start::Input, 0), (Start::Condition, 1)] {
+        let app = Calc {
+            in_two_dimensions: Some(start),
+            ..Calc::over(keyed("x^2→")?)
+        };
+        let (_, output) = Ran::first_on(app, ROOM.0, ROOM.1, &mut fonts)?;
+        assert_eq!(Drawn::of(&output)?.frames().len(), holes, "{start:?}");
+    }
+    Ok(())
+}
+
 /// A line of `count` fractions without content side by side.
 fn empty_fractions(count: usize) -> Checked<EditBuffer> {
     let mut one = EditBuffer::new();
@@ -338,12 +402,8 @@ fn a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes() ->
         assert!(top >= 0 && bottom <= 24, "{target}: {cursor:?}");
         assert_eq!((right - left, bottom - top), (2, 16));
         // A frame for each hole without a sign and a bar for a missing sign.
-        let secondary = TOKENS.color(ColorToken::TextSecondary);
-        let frames = drawn.commands.iter().filter(
-            |command| matches!(command, Command::StrokePath { color, .. } if *color == secondary),
-        );
         let bars = drawn.filled(ColorToken::TextSecondary);
-        let holes = (frames.count(), bars.len());
+        let holes = (drawn.frames().len(), bars.len());
         assert!(holes.0 >= 1_024 && holes.1 >= 512, "{target}: {holes:?}");
 
         let mut selecting = line.clone();
@@ -365,6 +425,50 @@ fn a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes() ->
             "{target}: {left} {right}"
         );
         assert!(left < 400 && right > 0, "{target}: {left} {right}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_marks_of_a_line_of_text_are_on_the_baseline_and_in_their_cells() -> Checked {
+    let mut fonts = font_set()?;
+    // A left bracket without its partner in front of the fractions.
+    let mut line = keyed("(")?;
+    let fractions = empty_fractions(2_049)?.snapshot();
+    line.insert_fragment(&fractions, fractions.line())
+        .map_err(failed)?;
+    let drawn = drawn_on(&line, ROOM, &mut fonts)?;
+    assert!(drawn.is_a_line_of_text());
+    // The missing bracket is at the end, and it is not drawn as a typed one.
+    let typed = drawn.glyphs(ColorToken::Text);
+    let missing = drawn.glyphs(ColorToken::TextSecondary);
+    let [last, baseline] = *typed.last().ok_or("no glyph")?;
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0][0] > last && missing[0][1] == baseline);
+
+    // A cell is 0.6 em wide, 9.6 pixels, and a mark is in the middle of one. A
+    // typed character follows each: the sign or the right bracket of a
+    // fraction, or the left bracket of the next one.
+    let in_its_cell = |left: i32, right: i32| {
+        let middle = (left + right) / 2;
+        let next = typed.partition_point(|glyph| glyph[0] <= middle);
+        let next = typed.get(next).map(|glyph| glyph[0] - middle);
+        next.is_some_and(|next| (next - 307).abs() < 70)
+    };
+    let frames = drawn.frames();
+    let bars = drawn.filled(ColorToken::TextSecondary);
+    assert!(!frames.is_empty() && !bars.is_empty());
+    for [left, top, right, bottom] in frames {
+        assert!(in_its_cell(left, right), "{left} {right}");
+        // The line of a frame is a pixel wide, and its outer edge is there.
+        assert!((baseline - 64..=baseline).contains(&bottom), "{bottom}");
+        assert!(right - left < 614 && (7 * 64..=9 * 64).contains(&(bottom - top)));
+    }
+    for bar in bars {
+        let (left, top) = (bar.origin().x.units(), bar.origin().y.units());
+        assert!(in_its_cell(left, left + bar.size().width().units()));
+        let bottom = top + bar.size().height().units();
+        assert!((bottom - baseline).abs() <= 32, "{bottom} {baseline}");
     }
     Ok(())
 }

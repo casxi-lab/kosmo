@@ -326,7 +326,9 @@ program uses it yet.
   middle of the box, or closer to an end when the formula ends there. It works
   this out for each frame from the cursor alone and keeps no state.
 - Moving the cursor lays nothing out again, and an edit only what [changed and
-  what is around it](../math/typesetting.md#after-a-change).
+  what is around it](../math/typesetting.md#after-a-change). In a formula whose
+  linear text has more than 4,096 characters, the formula is laid out again where
+  the cursor passes every 2,048th of them.
 - A formula with more than `MAX_INPUT_NODES`, 8,192 nodes, or `MAX_INPUT_ITEMS`,
   20,480 items of a display list, and one that nests too deep for a tree or for
   the layout engine, is drawn as its linear text in Fira Mono, on one line that
@@ -930,9 +932,10 @@ clock.
     every position. 2,048 empty fractions and 3,412 plus signs are set in two
     dimensions, and one more of each is a line of text, as is a chain of 256
     superscripts; such a line keeps its cursor, its selection and the marks of
-    its holes, also where the characters that are laid out change. Moving the
-    cursor leaves what is laid out as it is. The node is the one of the control
-    on one line. The eight drawings match their goldens. Tests:
+    its holes, also where the characters that are laid out change, and the marks
+    are on the baseline, each in its cell. Moving the cursor in a formula of up
+    to 4,096 characters leaves what is laid out as it is. The node is the one of
+    the control on one line. The eight drawings match their goldens. Tests:
     `kosmo-math-controls`
     `formula::leaf::tests::the_window_holds_the_cursor_and_moves_only_with_every_half_of_it`,
     `formula::leaf::tests::moving_the_cursor_and_selecting_leave_the_content_as_it_is`;
@@ -940,6 +943,8 @@ clock.
     `the_selection_is_behind_the_formula_and_the_cursor_in_front_of_it`,
     `the_cursor_is_as_high_as_the_characters_where_it_stands`,
     `the_first_characters_of_a_line_move_nothing`,
+    `the_holes_are_those_of_the_start_symbol`,
+    `the_marks_of_a_line_of_text_are_on_the_baseline_and_in_their_cells`,
     `the_cursor_is_on_the_surface_at_every_position_of_a_long_formula`,
     `a_formula_beyond_a_bound_is_one_line_of_text`,
     `a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes`,

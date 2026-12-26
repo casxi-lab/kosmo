@@ -15,22 +15,26 @@ use kosmo_ui::{
 
 use crate::metrics::{FontMetrics, font_of, in_font};
 
-/// The most nodes of the presentation trees that a math control sets in two
-/// dimensions, all trees of the control together. A control that would set
-/// more shows a line of text.
+/// The most nodes of the presentation trees that the result view or the
+/// read-only formula control sets in two dimensions, all trees of the control
+/// together. A control that would set more shows a line of text. The formula
+/// editing control has bounds of its own, which are larger:
+/// [`MAX_INPUT_NODES`](crate::MAX_INPUT_NODES) and
+/// [`MAX_INPUT_ITEMS`](crate::MAX_INPUT_ITEMS).
 ///
 /// The three bounds, with [`MAX_MATH_COMMANDS`] and [`MAX_MATH_ITEMS`], leave
 /// room in a display list for the rest of a window: a display list that is
 /// too long is refused, and the window would not be drawn at all.
 pub const MAX_MATH_NODES: usize = 4_096;
 
-/// The most commands of a display list that a math control draws in two
-/// dimensions; one that would draw more shows a line of text.
+/// The most commands of a display list that the result view or the read-only
+/// formula control draws in two dimensions; one that would draw more shows a
+/// line of text.
 pub const MAX_MATH_COMMANDS: usize = 4_096;
 
-/// The most items of a display list, glyphs and elements of paths, that a
-/// math control draws in two dimensions; one that would draw more shows a
-/// line of text.
+/// The most items of a display list, glyphs and elements of paths, that the
+/// result view or the read-only formula control draws in two dimensions; one
+/// that would draw more shows a line of text.
 pub const MAX_MATH_ITEMS: usize = 16_384;
 
 /// The most characters of the line of text that takes the place of a formula

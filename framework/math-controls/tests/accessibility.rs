@@ -122,6 +122,12 @@ fn a_formula_in_two_dimensions_is_the_same_node() -> Checked {
         let set = node_of(Calc::editing(line.clone()))?;
         assert_eq!(set, node_of(Calc::over(line))?, "{keys}");
     }
+    // Read as a condition, the line misses a comparison too.
+    let condition = Calc {
+        in_two_dimensions: Some(Start::Condition),
+        ..Calc::over(keyed("x^2")?)
+    };
+    assert_eq!(node_of(condition)?.2.as_deref(), Some("x^2\u{25a1}"));
     Ok(())
 }
 
