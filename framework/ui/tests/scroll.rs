@@ -552,10 +552,9 @@ fn a_place_in_a_leaf_comes_into_view_once_for_each_move() -> Checked {
 
     // A surface that closed is forgotten: the first move of one with the same
     // number that opens later comes into view.
-    let view = app.other.take();
-    round(&mut runtime, &mut app, &mut fonts, Vec::new())?;
-    assert_eq!(offsets(&runtime, other), None);
-    app.other = view;
+    let closed = vec![Event::SurfaceClosed { surface: other }];
+    round(&mut runtime, &mut app, &mut fonts, closed)?;
+    assert!(runtime.surface_tree(other).is_none());
     let layout = LayoutInput::new(&mut fonts, 0, TOKENS);
     let layout = layout.surface(SURFACE, size).surface(other, size);
     let input = Input::new(MonoTime::ZERO);
