@@ -5,7 +5,7 @@ use kosmo_math_model::HoleKind;
 use kosmo_types::Rect;
 
 use super::*;
-use crate::{Corner, MathConstant, MathGlyph, Part, Variant};
+use crate::{Corner, MathConstant, MathGlyph, Part, Variant, fit};
 
 #[test]
 fn operator_spacing() {
@@ -591,4 +591,100 @@ fn missing_font_constants() {
     // is needed, as one of the right height does.
     let boxes = lay_out(root(half()), sizes, &mut bare).unwrap();
     assert_eq!(rules_of(&boxes)[0], [484, 700, 816, 0]);
+}
+
+#[test]
+fn line_breaking() {
+    // The nodes that start a line when every place to break is taken, by the
+    // sign that they are.
+    let starts = |root: Node| -> Vec<String> {
+        let mut nodes = Vec::new();
+        let mut waiting = vec![root.clone()];
+        while let Some(node) = waiting.pop() {
+            let mut children: Vec<Node> = node.children().cloned().collect();
+            children.reverse();
+            waiting.append(&mut children);
+            nodes.push(node);
+        }
+        let mut font = Font::default();
+        let sizes = MathSizes::scaled(Fx::from_units(1000), &font);
+        let tree = PresentationTree::new(root);
+        let set = fit(&[&tree], sizes, Fx::ZERO, &mut font, &[]).unwrap();
+        let boxes = &set.formulas[0];
+        let first = |line: &str| -> Option<usize> {
+            line.strip_prefix("line ")?.split(' ').next()?.parse().ok()
+        };
+        let text = boxes.text();
+        let lines: Vec<usize> = text.lines().filter_map(first).collect();
+        assert_eq!(
+            lines.len(),
+            if boxes.breaks() == 0 {
+                0
+            } else {
+                boxes.breaks() + 1
+            }
+        );
+        let mut starts = Vec::new();
+        for index in lines.into_iter().skip(1) {
+            // Each is one em of the smaller size to the right.
+            assert_eq!(place(boxes, index).x, 700);
+            starts.push(nodes[index].linear_text());
+        }
+        starts
+    };
+    let binary = |left: Node, symbol: Symbol, right: Node| row(vec![left, infix(symbol), right]);
+    let sum = || binary(name("a"), Symbol::Plus, name("b"));
+    for symbol in [
+        Symbol::Equal,
+        Symbol::NotEqual,
+        Symbol::Less,
+        Symbol::LessOrEqual,
+        Symbol::Greater,
+        Symbol::GreaterOrEqual,
+        Symbol::Binding,
+        Symbol::AlmostEqual,
+        Symbol::Plus,
+        Symbol::Minus,
+        Symbol::PlusMinus,
+        Symbol::Times,
+        Symbol::Cross,
+    ] {
+        let sign = infix(symbol).linear_text();
+        assert_eq!(starts(binary(name("a"), symbol, name("b"))), [sign]);
+    }
+    // The rows in a row count, but not a sign before an operand.
+    let product = binary(number("2"), Symbol::Times, name("x"));
+    let line = row(vec![
+        sign(Operator::prefix(Symbol::Minus)),
+        name("a"),
+        infix(Symbol::Plus),
+        product,
+        infix(Symbol::LessOrEqual),
+        name("c"),
+    ]);
+    assert_eq!(starts(line), ["+", "*", "<="]);
+    // Nothing breaks inside another node.
+    for inside in [
+        brackets(vec![name("a"), infix(Symbol::Plus), name("b")]),
+        bars(vec![name("a"), infix(Symbol::Plus), name("b")]),
+        fraction(sum(), sum()),
+        root(sum()),
+        root_of(sum(), sum()),
+        power(name("a"), sum()),
+        indexed(name("a"), sum()),
+        cases(vec![sum(), sum(), sum(), sum()]),
+        mark(sum()),
+    ] {
+        assert_eq!(starts(inside.clone()), [""; 0]);
+        assert_eq!(starts(binary(inside, Symbol::Minus, name("c"))), ["-"]);
+    }
+    // Neither do these signs start a line, nor any sign without an operand
+    // before it.
+    for symbol in [Symbol::And, Symbol::Or, Symbol::Comma, Symbol::Slash] {
+        assert_eq!(starts(binary(name("a"), symbol, name("b"))), [""; 0]);
+    }
+    assert_eq!(
+        starts(row(vec![infix(Symbol::AlmostEqual), number("3")])),
+        [""; 0]
+    );
 }

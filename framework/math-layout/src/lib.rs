@@ -21,6 +21,10 @@
 //! A node of a kind that this crate does not know is drawn as the line of text
 //! that [`Node::linear_text`] writes.
 //!
+//! [`layout`] sets a formula in one line. [`fit`] sets the formulas of a result
+//! in a width: it breaks those that are too wide into lines, and sets all of
+//! them smaller when that is not enough.
+//!
 //! After a change of the formula, [`layout`] takes the boxes from before the
 //! change as well and lays out only what it does not find there in its place.
 //!
@@ -113,6 +117,7 @@ extern crate alloc;
 extern crate self as kosmo_math_layout;
 
 mod boxes;
+mod break_lines;
 mod fraction;
 mod marks;
 mod metrics;
@@ -132,6 +137,7 @@ mod tree;
 mod tests;
 
 pub use boxes::{AssemblyPiece, Ink, MathBoxes, MathDraw};
+pub use break_lines::{Fitted, fit};
 pub use metrics::{Corner, MathConstant, MathGlyph, MathMetrics, Part, Variant};
 #[cfg(feature = "call-probes")]
 pub use reuse::MathWork;

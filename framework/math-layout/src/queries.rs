@@ -5,7 +5,8 @@
 //! row, those of the rows in it, and the base of a script. A numerator, an
 //! exponent, a radicand, a cell of a table and a condition of a list each have a
 //! line of their own.
-//! The number of a line is that of its first node.
+//! The number of a line is that of its first node. When a formula is broken, the
+//! line of its nodes is the one of its lines that they are on.
 
 use alloc::collections::BTreeMap;
 
@@ -14,6 +15,7 @@ use kosmo_math_model::{Fragment, NodeId, Origin, Position};
 use kosmo_types::{Fx, Point, Rect};
 
 use crate::boxes::{MathBoxes, NodeBox, point, size_of};
+use crate::break_lines::Lines;
 use crate::sizes::{MathSizes, bound, fx};
 use crate::tree::{Reach, opens_table};
 
@@ -54,6 +56,7 @@ struct Around {
 /// from its origin or, for a template, from the nodes before it in its row.
 struct Finder<'a> {
     boxes: &'a mut [NodeBox],
+    broken: &'a Lines,
     places: Vec<(Stop, Around)>,
     /// The numbers of the places that are not inside a token.
     known: BTreeMap<(NodeId, usize), usize>,
@@ -71,8 +74,9 @@ struct Finder<'a> {
 
 /// The places for a cursor in the formula of `boxes`, whose lines and items
 /// this finds as well.
-pub(crate) fn stops_of(boxes: &mut [NodeBox], sizes: MathSizes) -> Vec<Stop> {
+pub(crate) fn stops_of(boxes: &mut [NodeBox], broken: &Lines, sizes: MathSizes) -> Vec<Stop> {
     let mut finder = Finder {
+        broken,
         places: Vec::with_capacity(2 * boxes.len()),
         known: BTreeMap::new(),
         starts: vec![None; boxes.len()],
@@ -110,6 +114,7 @@ impl Finder<'_> {
             _ => parent.and_then(|parent| self.next[parent]),
         };
         let line = parent.map_or(index, |parent| self.boxes[parent].line);
+        let line = self.broken.of(line, index);
         self.boxes[index].line = line;
         self.starts[index] = start;
         let kind = self.boxes[index].cell.node.kind();
@@ -158,7 +163,9 @@ impl Finder<'_> {
     /// Leaves the node `index` after the nodes in it.
     fn leave(&mut self, index: usize) {
         let own = &self.boxes[index];
-        let (parent, line) = (own.cell.parent, own.line);
+        // It can end on another line than it starts on.
+        let line = self.broken.of(own.line, own.cell.end - 1);
+        let parent = own.cell.parent;
         let (kind, origin) = (own.cell.node.kind(), own.cell.node.origin());
         let end = match origin {
             Origin::Fragment(items) => Some(position(items.block(), items.end())),
@@ -284,7 +291,7 @@ impl Finder<'_> {
         let mut stops: Vec<Stop> = Vec::with_capacity(self.places.len());
         for (mut stop, around) in self.places {
             let left = |index: usize| self.boxes[index].x;
-            let right = |index: usize| bound(left(index) + self.boxes[index].cell.shape.width);
+            let right = |index: usize| self.boxes[index].right;
             stop.x = match (stop.token.or(around.hole), around.before, around.after) {
                 (Some(own), _, _) => left(own),
                 (None, Some(before), Some(after)) => right(before).midpoint(left(after)),
@@ -442,7 +449,11 @@ impl MathBoxes {
             }
             let is_token = own.cell.end == index;
             if items.len() == end - start {
-                self.cover(&mut lines, own.line, own, [own.x, own.right()]);
+                for part in self.parts_of(index - 1) {
+                    let part = &self.boxes[part];
+                    let line = self.lines.of(own.line, part.cell.end - 1);
+                    self.cover(&mut lines, line, part, [part.x, part.right]);
+                }
                 index = own.cell.end;
             } else if is_token {
                 let x = |place: usize, edge: i32| {
@@ -455,9 +466,9 @@ impl MathBoxes {
                     x(start, own.x)
                 };
                 let right = if end == items.end() {
-                    own.right()
+                    own.right
                 } else {
-                    x(end, own.right())
+                    x(end, own.right)
                 };
                 self.cover(&mut lines, own.line, own, [left, right]);
             } else if end == items.end() && self.is_template_with_a_base(own) {
@@ -465,7 +476,7 @@ impl MathBoxes {
                 let mut script = self.boxes[index].cell.end;
                 while script < own.cell.end {
                     let part = &self.boxes[script];
-                    self.cover(&mut lines, own.line, part, [part.x, part.right()]);
+                    self.cover(&mut lines, own.line, part, [part.x, part.right]);
                     script = part.cell.end;
                 }
             }
@@ -498,7 +509,8 @@ impl MathBoxes {
     /// it when one of its slots is on that side, and with one on each side of
     /// it the one with the position closer to `x`. Otherwise it goes from the
     /// slot that it is in to the next one of the same node, or to the line of
-    /// that node, or does the same from the slot around it. Which side
+    /// that node, or does the same from the slot around it. From a line of a
+    /// formula that is broken it goes to the next one of these. Which side
     /// something is on goes by its baseline and that of the line of `from`.
     pub fn vertical(&self, from: Position, x: Fx, up: bool) -> Option<Position> {
         let (from, _) = self.stop_at(from)?;
@@ -512,7 +524,8 @@ impl MathBoxes {
         };
         let in_slot_of = |node: usize| {
             self.nearest(x, |line| {
-                aside(line).filter(|_| self.boxes[line].cell.parent == Some(node))
+                let formula = self.lines.formula_of(line);
+                aside(line).filter(|_| self.boxes[formula].cell.parent == Some(node))
             })
         };
         let entered = from.beside.map(|node| node.and_then(in_slot_of));
@@ -522,7 +535,13 @@ impl MathBoxes {
         }
         let mut line = from.line;
         loop {
-            let node = self.boxes[line].cell.parent?;
+            // Another line of the same formula, when it is broken.
+            let formula = self.lines.formula_of(line);
+            let beside = |other: usize| self.lines.formula_of(other) == formula;
+            if let Some((_, at)) = self.nearest(x, |other| aside(other).filter(|_| beside(other))) {
+                return Some(at);
+            }
+            let node = self.boxes[formula].cell.parent?;
             // A degree is not above the radicand but in front of it.
             let is_root = is_root(self.boxes[node].cell.node.kind());
             let slot = (!is_root).then(|| in_slot_of(node)).flatten();
@@ -536,11 +555,13 @@ impl MathBoxes {
     }
 
     /// The boxes of the nodes that show `origin`: one for a template and for a
-    /// range of items, but one for each hole at a place, and none for
-    /// [`Origin::Frame`]. A box is as wide as the node and as high as its ink.
+    /// range of items, but one for each hole at a place and one for each line
+    /// that the node has a part on, and none for [`Origin::Frame`]. A box is as
+    /// wide as the node and as high as its ink. A list has one box also when
+    /// its conditions are broken.
     pub fn boxes_of(&self, origin: &Origin) -> Vec<Rect> {
         let mut found = Vec::new();
-        for own in &self.boxes {
+        for (index, own) in self.boxes.iter().enumerate() {
             let node = &own.cell.node;
             if *origin == Origin::Frame || node.origin() != *origin {
                 continue;
@@ -548,7 +569,7 @@ impl MathBoxes {
             // A row and the one node in it can have the same origin, which
             // then names the row. Holes at one place stand side by side.
             if found.is_empty() || matches!(node.kind(), NodeKind::Hole(_)) {
-                found.push(own.outline());
+                found.extend(self.outlines(index));
             }
         }
         found
@@ -560,8 +581,15 @@ impl MathBoxes {
     /// the whole formula, and where no node around the point has a source.
     pub fn origin_at(&self, point: Point) -> Option<Origin> {
         // The box of the formula holds all others.
-        let holds = |own: &NodeBox| own.outline().contains(point) == Some(true);
-        let mut index = self.boxes.iter().rposition(holds)?;
+        let holds = |rect: Rect| rect.contains(point) == Some(true);
+        let has = |index: &usize| self.outlines(*index).into_iter().any(holds);
+        // Between two lines of a formula there is only the formula.
+        let between = || {
+            let mut formulas = self.lines.iter().map(|line| line.formula);
+            formulas.find(|formula| around(&self.outlines(*formula)).is_some_and(holds))
+        };
+        let last = (0..self.boxes.len()).rev().find(has);
+        let mut index = last.or_else(between)?;
         loop {
             let cell = &self.boxes[index].cell;
             match cell.node.origin() {
@@ -569,6 +597,44 @@ impl MathBoxes {
                 origin => return Some(origin),
             }
         }
+    }
+
+    /// The node `index`, or, when it is on several lines, the nodes in it that
+    /// are on one.
+    fn parts_of(&self, index: usize) -> Vec<usize> {
+        let end = self.boxes[index].cell.end;
+        let mut parts = Vec::new();
+        let mut next = index;
+        while next < end {
+            let after = self.boxes[next].cell.end;
+            if self.lines.part(next, after) {
+                next += 1;
+            } else {
+                parts.push(next);
+                next = after;
+            }
+        }
+        parts
+    }
+
+    /// The boxes of the node `index`, one for each line that it is on. A list
+    /// has one.
+    fn outlines(&self, index: usize) -> Vec<Rect> {
+        let mut outlines: Vec<Rect> = Vec::new();
+        let mut last = None;
+        for part in self.parts_of(index) {
+            let line = self.lines.at(part).map(|line| line.first);
+            let own = &self.boxes[part];
+            match outlines.last_mut() {
+                Some(outline) if last == line => *outline = joined(*outline, own.outline()),
+                _ => outlines.push(own.outline()),
+            }
+            last = line;
+        }
+        if is_list(self.boxes[index].cell.node.kind()) {
+            return around(&outlines).into_iter().collect();
+        }
+        outlines
     }
 
     /// The top and the bottom of a cursor on the line `line`.
@@ -696,17 +762,34 @@ impl MathBoxes {
     }
 }
 
-impl NodeBox {
-    /// The right end of the node.
-    fn right(&self) -> i32 {
-        bound(self.x + self.cell.shape.width)
-    }
+/// The smallest rectangle around both.
+fn joined(one: Rect, other: Rect) -> Rect {
+    let ends = |rect: Rect| {
+        let (from, size) = (rect.origin(), rect.size());
+        let right = bound(from.x.units() + size.width().units());
+        (right, bound(from.y.units() + size.height().units()))
+    };
+    let left = one.origin().x.min(other.origin().x).units();
+    let top = one.origin().y.min(other.origin().y).units();
+    let (right, bottom) = (
+        ends(one).0.max(ends(other).0),
+        ends(one).1.max(ends(other).1),
+    );
+    Rect::new(point(left, top), size_of(right - left, bottom - top))
+}
 
-    /// The box of the node. It has no height when nothing of it is drawn.
+/// The smallest rectangle around all of them.
+fn around(rects: &[Rect]) -> Option<Rect> {
+    rects.iter().copied().reduce(joined)
+}
+
+impl NodeBox {
+    /// The box of the node, which is on one line. It has no height when nothing
+    /// of it is drawn.
     fn outline(&self) -> Rect {
         let Reach { top, bottom } = self.cell.shape.reach.unwrap_or(Reach { top: 0, bottom: 0 });
         let [top, bottom] = [top, bottom].map(|edge| bound(self.y - edge));
-        let size = size_of(self.right() - self.x, bottom - top);
+        let size = size_of(self.right - self.x, bottom - top);
         Rect::new(point(self.x, top), size)
     }
 }

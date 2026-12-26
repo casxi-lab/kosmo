@@ -12,6 +12,7 @@ use kosmo_math_model::{HoleKind, Origin};
 use kosmo_types::Fx;
 
 use crate::boxes::MathBoxes;
+use crate::break_lines::Lines;
 use crate::metrics::{Corner, MathConstant, MathGlyph, MathMetrics};
 use crate::reuse::Lists;
 use crate::sizes::{MOST, MathSizes, bound, fx};
@@ -81,7 +82,8 @@ pub fn layout(
     check_depth(&cells)?;
     let mut engine = Engine::new(metrics, sizes, cells);
     engine.measure(previous.filter(|previous| previous.sizes == sizes))?;
-    Ok(MathBoxes::placed(engine.cells, engine.lists, sizes))
+    let lines = Lines::default();
+    Ok(MathBoxes::placed(engine.cells, engine.lists, sizes, lines))
 }
 
 /// A node in its place in the list.
@@ -332,7 +334,7 @@ fn is_unit(cells: &[Cell], index: usize) -> bool {
 
 /// The table that follows the item `brace` of a row that ends before `end`,
 /// when it is the brace of a piecewise value.
-fn table_after(cells: &[Cell], brace: usize, end: usize) -> Option<usize> {
+pub(crate) fn table_after(cells: &[Cell], brace: usize, end: usize) -> Option<usize> {
     if !opens_table(&cells[brace]) {
         return None;
     }
