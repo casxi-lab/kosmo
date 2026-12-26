@@ -47,10 +47,6 @@ impl PresentationTree {
     /// superscripts one after the other. [`linear_text`](crate::linear_text())
     /// writes the formula in one line then.
     ///
-    /// With the feature `call-probes`, which only the command line turns on,
-    /// each call records the call probe `kosmo-math-model::of_structure` of
-    /// `kosmo-testkit`; without it no probe code is compiled.
-    ///
     /// ```
     /// use kosmo_math_model::presentation::{NodeKind, PresentationTree};
     /// use kosmo_math_model::{EditBuffer, HoleKind, Start};
@@ -68,8 +64,6 @@ impl PresentationTree {
     /// # Ok::<(), kosmo_math_model::Rejected>(())
     /// ```
     pub fn of_structure(items: &Items<'_>, start: Start) -> Option<PresentationTree> {
-        #[cfg(feature = "call-probes")]
-        kosmo_testkit::probe!("kosmo-math-model::of_structure");
         let tree = parse(items, start);
         let root = Transform::of(&tree).formula(*items)?;
         Some(PresentationTree::new(root))

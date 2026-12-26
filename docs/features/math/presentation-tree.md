@@ -3,7 +3,8 @@
 The presentation tree of `kosmo-math-model` in the `framework/` workspace is
 what a formula looks like in two dimensions, before it is laid out: fractions,
 superscripts, roots, tables and signs, each with the part of the source that it
-shows. It is made from a line of text or from a result. Whatever draws formulas
+shows. It is made from a formula that is being edited, from a line of text or
+from a result. Whatever draws formulas
 reads the tree and nothing else about them. The character grid draws it in rows
 of characters.
 
@@ -16,13 +17,17 @@ The documentation of the module `presentation` states what holds for rows.
 
 ## Using it
 
-`PresentationTree::of_line` takes the characters of a line and the start symbol
-that it is read from. `DisplayItem::parts` takes a result and gives a block of
+`PresentationTree::of_structure` takes the items of an [editing
+structure](two-dimensional-editing.md#storing-a-formula) with its templates, and
+`PresentationTree::of_line` the characters of a line, both with the start symbol
+that they are read from. `DisplayItem::parts` takes a result and gives a block of
 characters with its tree for the value, one for its condition and one for its
 assumptions.
 
 | Source | Tree |
 | --- | --- |
+| The typed keys `1/`, a fraction without a denominator | A fraction with a hole below its line |
+| The typed characters `sqrt(2)` | A name, two brackets and a number: only templates are drawn in two dimensions while you type |
 | The line `(x + 1)/2` | A fraction, without the brackets, whose numerator still names them as its source |
 | The line `1/`, which is not complete | One text |
 | The value `-2/3` | A fraction of −2 and 3 |
@@ -41,22 +46,25 @@ notation. The line `(x + 1)/2 <= pi`, read as a condition, in both:
 
 ## Limits
 
-- A tree has at most 65,536 nodes and 512 levels. A line that needs more is one
-  text.
+- A tree has at most 65,536 nodes and 512 levels. A line of text that needs more
+  is one text. An editing structure never has so many nodes; one that needs more
+  levels, a chain of 256 superscripts, has no tree.
 - A value, its condition and its assumptions have at most 65,536 bytes
   together, as in the [lines of a
   result](formula-conversion.md#what-a-result-shows). What is cut is one text.
-- Trees are not made from [templates](two-dimensional-editing.md) yet. A line
-  that has some is one text, with U+FFFD for each of them.
+- `of_line` reads characters only. A line that has
+  [templates](two-dimensional-editing.md) is one text, with U+FFFD for each of
+  them.
 - A grid is drawn whole or not at all: when it needs more columns or rows than
   it is given, there is none. It is never broken into lines.
 - A character outside ASCII in a piece of text is drawn as its code point.
 - The programs draw the trees of results only: the [line-mode
   terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions) in
   characters and the [calculator](../desktop/calculator.md#results) in the math
-  font. The [read-only formula
-  control](../framework/controls.md#the-read-only-formula-control) sets any
-  tree in the math font, and no program uses it yet.
+  font. No program uses the [read-only formula
+  control](../framework/controls.md#the-read-only-formula-control), which sets
+  any tree in the math font, or the trees of editing structures, which the
+  [formula editing control](../framework/controls.md#in-two-dimensions) sets.
 
 ## Requirements
 
@@ -170,3 +178,23 @@ with kalyx 0.2.0.
 15. A value of the 16 kinds that are only shown is one row in both character
     sets and is not read back. Test: `tests/presented_results.rs`:
     `a_kind_that_is_only_shown_is_one_row_and_is_not_read_back`.
+16. The tree of an editing structure has one node for each block, each part
+    that was typed and each operation, but for those that stand in the row
+    around them, and it draws every item once and every hole at its position. For
+    a complete formula of fractions and superscripts its nodes are those of the
+    tree of its linear text, but for brackets. Tests: `tests/presentation_tree.rs`:
+    `each_part_of_a_typed_formula_has_one_node_and_the_nodes_of_its_text`, over
+    2,906 formulas typed with their keys, and
+    `the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole`,
+    over what every number of their keys gives and over lines that cannot be
+    read, from three start symbols; in `edit::tests`:
+    `a_slot_is_a_block_of_its_own`,
+    `a_superscript_covers_its_base_and_what_stands_between`,
+    `a_base_with_two_dimensions_gets_brackets_that_are_only_drawn`,
+    `operations_of_one_kind_stand_in_one_row`,
+    `names_and_relations_are_drawn_as_they_were_typed`,
+    `a_pair_of_brackets_is_a_row_of_what_it_holds`,
+    `a_left_bracket_alone_does_not_grow_and_its_hole_ends_the_block`,
+    `holes_stand_where_something_is_missing`,
+    `what_cannot_be_read_is_drawn_where_it_stands`,
+    `a_formula_with_too_many_superscripts_in_a_chain_has_no_tree`.

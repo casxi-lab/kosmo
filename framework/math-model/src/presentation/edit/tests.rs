@@ -290,6 +290,7 @@ fn what_cannot_be_read_is_drawn_where_it_stands() {
 fn a_formula_with_too_many_superscripts_in_a_chain_has_no_tree() {
     let chain = |count: usize| format!("x{}", "[2]".repeat(count));
     let has_tree = |count| drawn(&chain(count), Start::Input) != "too deep";
-    assert!(has_tree(100));
-    assert!(!has_tree(super::super::MAX_LEVELS));
+    // Each one adds two levels: its own and the brackets of its base.
+    assert!(has_tree(255));
+    assert!(!has_tree(256));
 }
