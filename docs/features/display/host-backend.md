@@ -241,9 +241,10 @@ single-threaded while satisfying OS main-thread windowing rules:
 - **Clipboard of the server only:** what a client copies can be pasted into the
   clients of the same server. The clipboard of the host system is neither read
   nor written, so nothing can be copied to or from other programs of the host.
-- **First steps of an animation:** the server and each client count time from
-  their own start. So the first step of an animation can count as late, and for
-  a few frames the client draws only every other step of it.
+- **First steps of an animation:** after a pause the first two steps of an
+  animation can come at once, and the server and each client count time from
+  their own start. So a step can count as late, or be replaced before it is
+  shown, and the client then leaves out some steps for a short time.
 - **Single-window CLI launcher:** the runnable binary opens a single simulated
   output window from CLI flags, while dynamic multi-window output management is
   exercised in `NestedDisplayDevice<StandInWindow>` tests.
