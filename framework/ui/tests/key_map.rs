@@ -224,19 +224,20 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
         );
     }
 
-    for (cmd, host_sc, dev_sc) in [
-        (UNDO, "Ctrl+Z", "Alt+Z"),
-        (REDO, "Ctrl+Y", "Alt+Y"),
-        (OPEN_CONTEXT_MENU, "Ctrl+M", "Alt+M"),
-        (OPEN_COMMAND_PALETTE, "Ctrl+P", "Alt+P"),
-        (EXTEND_LEFT, "Shift+Left", "Shift+Left"),
-        (EXTEND_RIGHT, "Shift+Right", "Shift+Right"),
-        (SELECT_ALL, "Ctrl+A", "Alt+A"),
-        (MOVE_TO_START, "Ctrl+Left", "Ctrl+Left"),
-        (MOVE_TO_END, "Ctrl+Right", "Ctrl+Right"),
-        (PREVIOUS_HOLE, "Ctrl+,", "Alt+,"),
-        (NEXT_HOLE, "Ctrl+.", "Alt+."),
+    for (cmd, host_sc, dev_sc, repeats) in [
+        (UNDO, "Ctrl+Z", "Alt+Z", false),
+        (REDO, "Ctrl+Y", "Alt+Y", false),
+        (OPEN_CONTEXT_MENU, "Ctrl+M", "Alt+M", false),
+        (OPEN_COMMAND_PALETTE, "Ctrl+P", "Alt+P", false),
+        (EXTEND_LEFT, "Shift+Left", "Shift+Left", true),
+        (EXTEND_RIGHT, "Shift+Right", "Shift+Right", true),
+        (SELECT_ALL, "Ctrl+A", "Alt+A", false),
+        (MOVE_TO_START, "Ctrl+Left", "Ctrl+Left", true),
+        (MOVE_TO_END, "Ctrl+Right", "Ctrl+Right", true),
+        (PREVIOUS_HOLE, "Ctrl+,", "Alt+,", true),
+        (NEXT_HOLE, "Ctrl+.", "Alt+.", true),
     ] {
+        assert_eq!(cmd.repeats(), repeats, "{cmd}");
         assert_eq!(
             shortcut_for_profile(cmd, KeyMapProfile::Host, &[]).as_deref(),
             Some(host_sc)

@@ -1070,9 +1070,7 @@ fn presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes<P: Platform
             ));
         }
     };
-    ensure(seq1 >= 1, || {
-        format!("first commit_seq must be >= 1, got {seq1}")
-    })?;
+    same("commit_seq of the first present", seq1, 1)?;
     ensure(presented_t1 >= t1_clock, || {
         format!("presented time {presented_t1:?} preceded clock {t1_clock:?}")
     })?;
@@ -1105,9 +1103,7 @@ fn presentation_feedback_assigns_monotonic_seq_and_delivers_outcomes<P: Platform
             ));
         }
     };
-    ensure(seq2 > seq1, || {
-        format!("commit_seq did not strictly increase: {seq2} <= {seq1}")
-    })?;
+    same("commit_seq of the second present", seq2, 2)?;
     ensure(presented_t2 >= presented_t1, || {
         format!("presented time decreased: {presented_t2:?} < {presented_t1:?}")
     })?;

@@ -338,11 +338,15 @@ that both lists hold every requirement once and in order.
     delivery. Positive:
     `requirement_17_request_frame_coalesces_and_checks_liveness`; negative:
     `defect_17_duplicate_or_stale_frame_request`.
-18. Presentations emit `PlatformEvent::PresentationFeedback` with strictly
-    increasing per-surface `commit_seq` and `PresentationOutcome::Presented`,
-    and injected `Discarded` feedback is delivered in order. Positive:
+18. Presentations emit `PlatformEvent::PresentationFeedback` with a
+    `commit_seq` that counts those of the surface from 1 without a gap and with
+    `PresentationOutcome::Presented`, and injected `Discarded` feedback is
+    delivered in order. Positive:
     `requirement_18_presentation_feedback_monotonic_and_discarded`; negative:
-    `defect_18_drops_or_reuses_presentation_feedback`.
+    `defect_18_drops_or_reuses_presentation_feedback`. Two surfaces that present
+    in turns are counted each on its own: `kosmo-sdk`
+    `tests/frame_clock_dual_backend.rs`:
+    `both_backends_number_the_commits_of_each_surface_from_1`.
 19. `ClipboardPort` round-trips eager immutable snapshots, negotiates MIME
     types (`Ok(None)` when empty or unmatched), and rejects empty/invalid or
     duplicate MIME tags with `InvalidArgument` without altering prior state.

@@ -814,10 +814,11 @@ one item, and those that select:
   the cursor can go no further, the control leaves the command to the
   application. The [formula editing control](controls.md#its-keys) does this.
 
-`check_table` passes on every standalone table and on those that are used as
-one, and rejects overlapping triggers. `shortcut_for` and
-`shortcut_for_profile` derive displayed menu shortcut strings from the active
-`KeyMapProfile`.
+`check_table` passes on each table by itself, on each of the two key maps
+together with a binding of an application, and on the tables for editing text
+together with `PALETTE_NAV_BINDINGS`. It rejects overlapping triggers.
+`shortcut_for` and `shortcut_for_profile` derive displayed menu shortcut strings
+from the active `KeyMapProfile`.
 
 ### Clipboard offer tracking and media-type negotiation
 

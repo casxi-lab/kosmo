@@ -7,7 +7,7 @@
 //!
 //! The formula editing control shows the line that the application's
 //! model holds, an `EditBuffer`, with its holes, its cursor and its selection,
-//! and turns the commands of keys into messages of editing operations, keeping
+//! and turns the [commands of keys](Formula#keys) into messages of editing operations, keeping
 //! no copy of the line: the application applies each [`Edit`] to its line
 //! in `update`, and the next view gives the control the edited line. The
 //! result view shows the display value that a region's result slot gives:
