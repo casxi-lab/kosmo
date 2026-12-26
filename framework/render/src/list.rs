@@ -448,7 +448,7 @@ impl ListBuilder {
 /// [`MAX_ITEMS`] items, in which every [`Command::PushClip`] has its
 /// [`Command::PopClip`]. A [`ListBuilder`] builds it, and it does not
 /// change afterwards.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DisplayList {
     commands: Vec<Command>,
     items: usize,
@@ -464,7 +464,20 @@ impl DisplayList {
     pub fn items(&self) -> usize {
         self.items
     }
+
+    /// The bytes that the list counts where display lists are kept: a fixed
+    /// size for each command and each item, no smaller than what they take up.
+    pub fn bytes(&self) -> usize {
+        COMMAND_BYTES * self.commands.len() + ITEM_BYTES * self.items
+    }
 }
+
+/// What a command and an item count in [`DisplayList::bytes`].
+const COMMAND_BYTES: usize = 64;
+const ITEM_BYTES: usize = 32;
+const _: () = assert!(size_of::<Command>() <= COMMAND_BYTES);
+const _: () = assert!(size_of::<Glyph>() <= ITEM_BYTES);
+const _: () = assert!(size_of::<PathElement>() <= ITEM_BYTES);
 
 #[cfg(test)]
 mod tests {

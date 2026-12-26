@@ -32,11 +32,12 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// submission, polling and taking of the job; in `kosmo-math-controls` the
 /// drawing of both controls; in `kosmo-math-kalyx` the conversion of the
 /// line and the reading of the output line; in `kosmo-math-layout` the
-/// layout of the result as a formula; in `kosmo-math-model` the edits of the
-/// line, its linear text, the judgement of the result, its rendering, its
-/// parts and the presentation tree of its value; in `kosmo-render` the end
-/// of a display list and the rasterizer; in `kosmo-scratchpad` the edits and
-/// the preparation, acceptance and delivery of the submission; in
+/// layout of the result as a formula and its fitting into the width of the
+/// window; in `kosmo-math-model` the edits of the line, its linear text, the
+/// judgement of the result, its rendering, its parts, the presentation tree
+/// of its value and what is left out of it; in `kosmo-render` the end of a
+/// display list and the rasterizer; in `kosmo-scratchpad` the edits and the
+/// preparation, acceptance and delivery of the submission; in
 /// `kosmo-testkit` the query by role and name and the script runner; in
 /// `kosmo-text` the math font and the preparation of glyph masks; and in
 /// `kosmo-ui` the delivery into a result slot, the second step of a round
@@ -47,7 +48,7 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// The controllable backend runs no kalyx, the output line is a value and
 /// so has no span to map, and the job layer is still in use when the record
 /// is read, so the runner, `map_span` and `shutdown` are not among them.
-const ENTRIES: [&str; 35] = [
+const ENTRIES: [&str; 37] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
@@ -57,6 +58,7 @@ const ENTRIES: [&str; 35] = [
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
     "kosmo-math-layout::caret",
+    "kosmo-math-layout::fit",
     "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
@@ -66,6 +68,7 @@ const ENTRIES: [&str; 35] = [
     "kosmo-math-model::parse",
     "kosmo-math-model::parts",
     "kosmo-math-model::render",
+    "kosmo-math-model::shorten",
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-scratchpad::accept",

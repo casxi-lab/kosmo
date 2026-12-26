@@ -23,8 +23,8 @@ pub mod golden;
 pub mod results;
 pub mod script;
 
-use kosmo_controls::{ScrollView, Stack, State};
-use kosmo_math_controls::{Edit, Formula, MathView, ResultView};
+use kosmo_controls::{ScrollStep, ScrollView, Stack, State};
+use kosmo_math_controls::{Edit, Formula, MathView, Omissions, ResultView};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
@@ -36,9 +36,9 @@ use kosmo_types::{
 };
 use kosmo_ui::{
     App, Axis, Binding, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext,
-    EVALUATE_SELECTION, Event, Handling, Input, JobPort, Key, Kind, LayoutInput, MOVE_DOWN,
-    MOVE_UP, Message, Node, Out, Output, Phase, ResultSlot, Runtime, Space, Stamp, SurfaceId,
-    TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
+    EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort, Key, Kind, LayoutInput, Locale,
+    MOVE_DOWN, MOVE_UP, Message, Node, Out, Output, Phase, ResultSlot, Runtime, Space, Stamp,
+    SurfaceId, TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -74,6 +74,11 @@ pub const WIDTH: u32 = 160;
 
 /// The height of the surface of the rounds, in pixels.
 pub const HEIGHT: u32 = 24;
+
+/// The size of a formula that is one step smaller than the text around it: 72%
+/// of the body size, to the nearest 1/64 pixel.
+pub const SMALLER: Fx =
+    Fx::from_units((2 * 72 * TOKENS.font_size(FontSize::Body).units() + 100) / 200);
 
 /// A message of the application: an edit that the formula editing control
 /// output, or a command that no control handled.
@@ -153,6 +158,20 @@ impl Control<Calc> for Part {
         each!(self, control => Control::<Calc>::layout(control, state))
     }
 
+    fn scrolled(&self, offset: Fx, state: &mut State) {
+        each!(self, control => Control::<Calc>::scrolled(control, offset, state));
+    }
+
+    fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut State) {
+        each!(self, control => {
+            Control::<Calc>::scrolled_metrics(control, offset, viewport, range, state);
+        });
+    }
+
+    fn reveal(&self, offset: Fx, state: &mut State) {
+        each!(self, control => Control::<Calc>::reveal(control, offset, state));
+    }
+
     fn accessibility(&self, state: &State, node: &mut accesskit::Node) {
         each!(self, control => Control::<Calc>::accessibility(control, state, node))
     }
@@ -194,6 +213,9 @@ pub enum Shows {
     /// The result view alone in a row, which gives it as much width as it
     /// takes.
     ResultInRow,
+    /// The result view in a scroll view up and down with one to the side in
+    /// it, which breaks lines at its width, as a window shows a result.
+    ResultInScrolls,
     /// The result view in a scroll view that begins this far below the top.
     ResultBelow(Fx),
     /// A column of the focused formula editing control and the result view
@@ -204,6 +226,9 @@ pub enum Shows {
     FocusedChild,
     /// The formula [`Calc::math`] alone at its place.
     Math,
+    /// The formula [`Calc::math`] alone in a row, which gives it as much width as
+    /// there can be.
+    MathInRow,
 }
 
 /// A formula in two dimensions with the top left corner of its box at a
@@ -250,6 +275,12 @@ pub struct Calc {
     pub math: Option<Placed>,
     pub shows: Shows,
     pub names: Names,
+    /// What the reader opened in the result.
+    pub omissions: Omissions,
+    /// The language of the notes in the result.
+    pub locale: Locale,
+    /// The scroll steps of the view up and down and of the one to the side.
+    pub scrolls: [Vec<(u64, ScrollStep)>; 2],
 }
 
 impl Calc {
@@ -326,7 +357,8 @@ impl App for Calc {
         let formula = || unfocused().focused();
         let result = || {
             let shown = self.results.shown(self.current, self.latest.as_ref());
-            let view = ResultView::new(self.names.result, shown);
+            let name = self.names.result;
+            let view = ResultView::reading(name, shown, &self.omissions, self.locale);
             View::new(Key::new(1), Part::Result(view))
         };
         match self.shows {
@@ -335,6 +367,17 @@ impl App for Calc {
             Shows::ResultInRow => View::new(Key::new(0), Part::Stack(Stack::row()))
                 .child(result())
                 .region(),
+            Shows::ResultInScrolls => {
+                let [below, aside] = &self.scrolls;
+                let scroll = |axis, name, steps: &[_]| {
+                    ScrollView::new(axis, name).steps(steps.iter().copied())
+                };
+                let below = scroll(Axis::Y, "Result scroll", below);
+                let aside = scroll(Axis::X, "To the side", aside).wrapping();
+                View::new(Key::new(0), Part::Scroll(below))
+                    .child(View::new(Key::new(0), Part::Scroll(aside)).child(result()))
+                    .region()
+            }
             Shows::ResultBelow(above) => {
                 let above = Size::new(Fx::ZERO, above).unwrap_or(Size::ZERO);
                 let scroll = ScrollView::new(Axis::Y, "Result scroll");
@@ -351,6 +394,19 @@ impl App for Calc {
                 .child(View::new(Key::new(1), Part::Stack(Stack::column())).focused())
                 .region(),
             Shows::Math => self.math.as_ref().map_or_else(unfocused, placed).region(),
+            Shows::MathInRow => {
+                let formula = self
+                    .math
+                    .iter()
+                    .map(|math| MathView::new(math.tree.clone()));
+                formula
+                    .map(|formula| View::new(Key::new(0), Part::Math(formula)))
+                    .fold(
+                        View::new(Key::new(0), Part::Stack(Stack::row())),
+                        View::child,
+                    )
+                    .region()
+            }
         }
     }
 
@@ -526,9 +582,11 @@ impl Ran {
         };
         match self.app.shows {
             Shows::Both | Shows::ResultInRow => last(root),
-            Shows::ResultBelow(_) => last(last(root)?),
+            Shows::ResultBelow(_) | Shows::ResultInScrolls => last(last(root)?),
             Shows::Formula | Shows::Result => Ok(root),
-            Shows::FocusedChild | Shows::Math => Err("the view shows no result view".to_string()),
+            Shows::FocusedChild | Shows::Math | Shows::MathInRow => {
+                Err("the view shows no result view".to_string())
+            }
         }
     }
 

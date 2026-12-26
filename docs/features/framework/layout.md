@@ -313,6 +313,27 @@ keeps follow the requests written back. The default writes nothing. A
 change of the request alone moves only the container's content and lays
 nothing out.
 
+`Scroll::wrapping()` is for a container along `Axis::X` whose content has lines
+that can be broken. A text that is its child breaks its lines at the container's
+own largest width instead of nowhere, and `MeasureContext::wrap_width()` gives a
+measured leaf that is its child the same width, while `max_width()` stays
+`MAX_LAYOUT_INPUT`. So only what cannot be broken is wider than the container and
+makes it scroll. Leaves farther inside, as in a column in the container, do not
+get this width and break nowhere. In a container along `Axis::Y` it changes
+nothing.
+
+`Measure::reveal(boxes)` names a place in a measured leaf that the user moved to,
+as a `Reveal`: its rectangle in the coordinates of the leaf, and the number
+`turn` of the move. When a round lays out a leaf with another number than the last
+that its control gave, however long ago, the runtime computes for each scroll
+container around the leaf the offset at which the place is in the viewport, moving
+it as little as possible, in whole pixels, and gives it to the container's control
+through `Control::reveal(offset, state)`. So a control that shows other content
+goes on counting. A place that is longer than the viewport is shown from its
+start. Each move scrolls once, so a user who scrolls away from the place
+afterwards stays there. `Control::reveal` does nothing by default; a control that
+keeps its request in its presentation state writes the offset there.
+
 ## Grids, flex, fixed-height containers, bands and frames
 
 - **Weighted grids (`Node::Grid`)**: divide bounded width (minus padding and
@@ -567,8 +588,10 @@ errors.
 - The drawing pass does not compare the size of a glyph run with the font size
   token of its measured leaf: a leaf at `Body` can also draw at the reduced
   sizes of `Small` and `Large`.
-- Only the formula editing control draws `ColorToken::Selection`. `TextInput`
-  marks its selection with `Accent` and draws the text in it in `AccentText`.
+- Only the formula editing control and the selected place of a
+  [long result](controls.md#long-results) draw `ColorToken::Selection`.
+  `TextInput` marks its selection with `Accent` and draws the text in it in
+  `AccentText`.
 - A leaf's children, and the children of a scroll or fixed-height container
   after its first, are laid out under the tight constraint of size zero and
   placed at the origin of their parent: they take no room, and the layout
@@ -891,6 +914,15 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `the_debug_form_shows_the_content_and_the_boxes`;
     `tests/measured_leaf.rs`:
     `a_leaf_gives_its_boxes_only_for_the_type_of_its_content`.
+23. In a scroll container that wraps, a text and a measured leaf break their
+    lines at the width of the viewport, and in another one along `x` they have no
+    such limit. A place in a measured leaf that the user moved to comes into view
+    in all containers around it, once for each move, with offsets in whole pixels
+    that move the content as little as possible; a place that is longer than the
+    viewport is shown from its start. Tests: `tests/scroll.rs`:
+    `content_breaks_its_lines_at_the_width_of_a_container_that_wraps`,
+    `a_place_in_a_leaf_comes_into_view_once_for_each_move`,
+    `a_place_in_a_leaf_behind_other_content_comes_into_view`.
 
 ## Running the tests
 

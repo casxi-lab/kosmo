@@ -49,7 +49,9 @@ fn px(pixels: i32) -> Fx {
 /// fills its box in the accent or, while the count is odd, in the colour of
 /// errors; a fixed-size leaf that fills its box with a colour given as a
 /// value; a fixed-size leaf of 1 by 1 pixel that fills its box a number of
-/// times; a leaf that measures a [`Small`] and draws its text; or a
+/// times; a leaf that measures a [`Small`] and draws its text; a leaf that
+/// measures the first or, while its count is odd, the second of two [`Tint`]s,
+/// fills its box with its colour and handles `MoveLeft` as the caret does; or a
 /// fixed-size leaf of 4 by 4 pixels or a text leaf that draws a glyph run at
 /// a size given as a value.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +64,7 @@ enum Part {
     Literal(Color),
     Many(usize),
     Measured(Leaf),
+    Blinks([Leaf; 2]),
     Glyphs(Fx),
     TextGlyphs(Fx),
 }
@@ -89,6 +92,22 @@ impl Measure for Small {
     }
 }
 
+/// The content of a measured leaf of 4 by 4 pixels in a colour.
+#[derive(Debug, PartialEq, Eq)]
+struct Tint(ColorToken);
+
+impl Measure for Tint {
+    type Boxes = ColorToken;
+
+    fn measure(&self, _: FontSize, _: &mut MeasureContext<'_>) -> Measured<ColorToken> {
+        Measured {
+            size: Size::new(px(4), px(4)).unwrap(),
+            baseline: Fx::ZERO,
+            boxes: self.0,
+        }
+    }
+}
+
 impl Control<Scene> for Part {
     type State = u32;
 
@@ -100,6 +119,7 @@ impl Control<Scene> for Part {
             Part::Label(_) => "label",
             Part::Caret => "caret",
             Part::Measured(_) => "measured",
+            Part::Blinks(_) => "blinks",
             Part::Glyphs(_) => "glyphs",
             Part::TextGlyphs(_) => "text-glyphs",
         })
@@ -108,7 +128,7 @@ impl Control<Scene> for Part {
     fn handle(&self, _: Phase, command: &KeyCommand, cx: &mut Context<'_, Scene, u32>) -> Handling {
         match (self, command.id) {
             (Part::Swatch(_), MOVE_LEFT) => *cx.state_mut() += 1,
-            (Part::Caret, MOVE_LEFT) => {
+            (Part::Caret | Part::Blinks(_), MOVE_LEFT) => {
                 *cx.state_mut() += 1;
                 cx.request_frame();
             }
@@ -162,6 +182,10 @@ impl Control<Scene> for Part {
                 leaf,
                 size: FontSize::Body,
             },
+            Part::Blinks([even, odd]) => Node::Measured {
+                leaf: if count % 2 == 1 { odd } else { even },
+                size: FontSize::Body,
+            },
         }
     }
 
@@ -208,6 +232,12 @@ impl Control<Scene> for Part {
                 if let Some(text) = cx.measured::<Small>() {
                     let color = cx.color(ColorToken::Text);
                     cx.draw(text.run(Point::default(), color).unwrap());
+                }
+            }
+            Part::Blinks(_) => {
+                if let Some(token) = cx.measured::<Tint>() {
+                    let color = cx.color(*token);
+                    cx.draw(Command::FillRect { rect, color });
                 }
             }
             Part::Glyphs(size) | Part::TextGlyphs(size) => {
@@ -776,60 +806,144 @@ fn only_the_surface_that_changed_has_a_frame() {
 /// the round draws nothing until the frame clock ticks, but a region that is
 /// pending meanwhile is drawn together with the caret, since the frame holds
 /// the caret's new state and the tick finds nothing left to draw. The tick
-/// must still have a frame, of one pixel.
+/// must still have a frame, of one pixel. It is the same when the latest frame is
+/// dropped for its bytes, but that the frame of both is whole.
 #[test]
 fn a_pending_region_is_drawn_together_with_a_change_that_waits_for_a_tick() {
     let mut fonts = font_set();
     let whole = size(40, 20);
-    let caret = View::new(Key::new(0), Part::Row)
-        .region()
-        .child(View::new(Key::new(1), Part::Caret).focused());
-    let mut app = Scene::new(caret);
-    let mut runtime = Runtime::new();
-    let focus_in = Event::FocusIn {
-        surface: SURFACE,
-        stamp: stamp(1, 1),
-    };
-    drawn(
-        &mut runtime,
-        &mut app,
-        vec![focus_in],
-        one(&mut fonts, whole),
-    );
-    // The round of the shell in which a control asked for a paced frame.
-    let mut paced = |runtime: &mut Runtime<Scene>, pending: &[(u32, u32, u32, u32)]| {
-        let mut round = Input::new(MonoTime::ZERO);
-        round.events = vec![press(NamedKey::LEFT, stamp(1, 1))];
-        let mut round = runtime.round(&mut app, round);
-        let (surfaces, _) = round.take_frame_requests();
-        assert!(surfaces.contains(&SURFACE));
-        round.clear_paced_changed();
-        let mut input = one(&mut fonts, whole);
-        if !pending.is_empty() {
-            input.pending.insert(SURFACE, damage(whole, pending));
+    let mut most = None;
+    let both = vec![rect(0, 0, 4, 4), rect(30, 10, 2, 2)];
+    for region in [both, vec![rect(0, 0, 40, 20)]] {
+        let caret = View::new(Key::new(0), Part::Row)
+            .region()
+            .child(View::new(Key::new(1), Part::Caret).focused());
+        let mut app = Scene::new(caret);
+        let mut runtime = Runtime::new();
+        if let Some(most) = most {
+            runtime = runtime.with_layout_byte_limit(most);
         }
-        round.finish_with(&app, input)
-    };
-    // Without a pending region the change waits.
-    assert!(paced(&mut runtime, &[]).frames.is_empty());
-    let output = paced(&mut runtime, &[]);
-    assert!(output.frames.is_empty());
-    // With one, the round draws both.
-    let output = paced(&mut runtime, &[(30, 10, 2, 2)]);
-    assert_eq!(
-        regions(&output),
-        [(SURFACE, vec![rect(0, 0, 4, 4), rect(30, 10, 2, 2)])]
-    );
+        let focus_in = Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        };
+        drawn(
+            &mut runtime,
+            &mut app,
+            vec![focus_in],
+            one(&mut fonts, whole),
+        );
+        let drawing = runtime.drawn_bytes();
+        assert_eq!(drawing == 0, most.is_some());
+        // The next runtime has room for the layout alone.
+        most = Some(runtime.layout_reading().bytes - drawing);
+        // The round of the shell in which a control asked for a paced frame.
+        let mut paced = |runtime: &mut Runtime<Scene>, pending: &[(u32, u32, u32, u32)]| {
+            let mut round = Input::new(MonoTime::ZERO);
+            round.events = vec![press(NamedKey::LEFT, stamp(1, 1))];
+            let mut round = runtime.round(&mut app, round);
+            let (surfaces, _) = round.take_frame_requests();
+            assert!(surfaces.contains(&SURFACE));
+            round.clear_paced_changed();
+            let mut input = one(&mut fonts, whole);
+            if !pending.is_empty() {
+                input.pending.insert(SURFACE, damage(whole, pending));
+            }
+            round.finish_with(&app, input)
+        };
+        // Without a pending region the change waits.
+        assert!(paced(&mut runtime, &[]).frames.is_empty());
+        let output = paced(&mut runtime, &[]);
+        assert!(output.frames.is_empty());
+        // With one, the round draws both.
+        let output = paced(&mut runtime, &[(30, 10, 2, 2)]);
+        assert_eq!(regions(&output), [(SURFACE, region)]);
 
-    // The tick: the view is built again, and the surface must have a frame.
-    let mut tick = || {
+        // The tick: the view is built again, and the surface must have a frame.
+        let mut tick = || {
+            let mut round = runtime.round(&mut app, Input::new(MonoTime::ZERO));
+            round.mark_view_dirty();
+            let mut input = one(&mut fonts, whole);
+            input.present.insert(SURFACE);
+            round.finish_with(&app, input)
+        };
+        assert_eq!(regions(&tick()), [at(SURFACE, (0, 0, 1, 1))]);
+    }
+}
+
+/// A leaf that gets other content in the same box is drawn with it: in the round
+/// that rebuilds the view, and, when the control took its state and asked for a
+/// paced frame, by the tick at the latest. The same holds when the latest frame
+/// is dropped for its bytes, and when the layout is, although of what was dropped
+/// the box is all that tells the two contents apart.
+#[test]
+fn a_leaf_with_other_content_in_the_same_box_is_drawn_again() {
+    let mut fonts = font_set();
+    let whole = size(40, 20);
+    let tokens = [
+        ColorToken::Accent,
+        ColorToken::Error,
+        ColorToken::TextSecondary,
+    ];
+    let [first, second, third] = tokens.map(|token| Leaf::new(Tint(token)));
+    let blinks = |leaves: [&Leaf; 2]| {
+        let blinks = Part::Blinks(leaves.map(Leaf::clone));
+        let blinks = View::new(Key::new(1), blinks).focused();
+        View::new(Key::new(0), Part::Row).region().child(blinks)
+    };
+    let shows = |output: &Output, token| {
+        let fills = commands(output, 0)
+            .iter()
+            .filter_map(|command| match command {
+                Command::FillRect { color, .. } => Some(*color),
+                _ => None,
+            });
+        assert_eq!(fills.collect::<Vec<_>>(), [TOKENS.color(token)]);
+    };
+    // Everything is kept, then the layout alone, then nothing.
+    let mut limits = vec![usize::MAX];
+    while let Some(most) = limits.pop() {
+        let mut app = Scene::new(blinks([&first, &second]));
+        let mut runtime = Runtime::new().with_layout_byte_limit(most);
+        let focus_in = Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        };
+        let input = one(&mut fonts, whole);
+        let output = drawn(&mut runtime, &mut app, vec![focus_in], input);
+        shows(&output, tokens[0]);
+        if most == usize::MAX {
+            let layout = runtime.layout_reading().bytes - runtime.drawn_bytes();
+            limits = vec![layout, 0];
+        }
+
+        app.view = blinks([&second, &third]);
+        let output = rebuilt(&mut runtime, &mut app, one(&mut fonts, whole));
+        shows(&output, tokens[1]);
+        assert!(
+            rebuilt(&mut runtime, &mut app, one(&mut fonts, whole))
+                .frames
+                .is_empty()
+        );
+
+        // The key waits one round when the layout was dropped.
+        let mut events = vec![press(NamedKey::LEFT, stamp(1, 1))];
+        let is_paced = (0..2).any(|_| {
+            let mut round = Input::new(MonoTime::ZERO);
+            round.events = std::mem::take(&mut events);
+            let mut round = runtime.round(&mut app, round);
+            let (surfaces, _) = round.take_frame_requests();
+            round.clear_paced_changed();
+            let _ = round.finish_with(&app, one(&mut fonts, whole));
+            surfaces.contains(&SURFACE)
+        });
+        assert!(is_paced, "{most}");
         let mut round = runtime.round(&mut app, Input::new(MonoTime::ZERO));
         round.mark_view_dirty();
         let mut input = one(&mut fonts, whole);
         input.present.insert(SURFACE);
-        round.finish_with(&app, input)
-    };
-    assert_eq!(regions(&tick()), [at(SURFACE, (0, 0, 1, 1))]);
+        shows(&round.finish_with(&app, input), tokens[2]);
+    }
 }
 
 #[test]

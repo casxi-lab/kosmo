@@ -55,8 +55,9 @@ are. `Opened` holds what a reader opened: `open` with the name of a place shows
 more there, and `close` takes the last step back. Nothing is computed again. The
 names are those of one formula, so for the next one start with a new `Opened`.
 A step that does not fit is not applied, and `Omission::is_full` says so. The
-bounds do not know a display, so `Opened::refusing_last` takes back the last step
-that a program could not draw.
+bounds do not know a display, so `Opened::refusing_last` takes back the step that
+a program could not draw, and keeps the steps after it. `Opened::first` gives the
+first steps alone, with which the program finds that step.
 
 The sum of 41 terms that `(x + 1)^40` expands to, in its linear text, with
 nothing opened and with its place opened once:
@@ -93,8 +94,9 @@ it fits. In 44 columns the sum above, with nothing opened and a note, is
 ## Limits
 
 - Only sums, products, numbers and nested parts are shortened. A long list of
-  arguments, a long name and a number with a point are not. Only the line-mode
-  terminal draws shortened trees so far, and nothing opens a place yet.
+  arguments, a long name and a number with a point are not. The [result
+  view](../framework/controls.md#long-results) of the calculator opens the places
+  and closes them; the line-mode terminal has no command for it.
 - A tree has at most 65,536 nodes and 512 levels. A line of text that needs more
   is one text. An editing structure never has so many nodes; one that needs more
   levels, a chain of 256 superscripts, has no tree.

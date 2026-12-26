@@ -123,6 +123,24 @@ pub enum MessageId {
     CmdScrollResultPageUp,
     /// Scroll the result one page down command label (`cmd.scroll_result_page_down`).
     CmdScrollResultPageDown,
+    /// Scroll the result to the left command label
+    /// (`cmd.scroll_result_left`).
+    CmdScrollResultLeft,
+    /// Scroll the result to the right command label
+    /// (`cmd.scroll_result_right`).
+    CmdScrollResultRight,
+    /// Select the next omission of the result command label
+    /// (`cmd.next_omission`).
+    CmdNextOmission,
+    /// Select the previous omission of the result command label
+    /// (`cmd.previous_omission`).
+    CmdPreviousOmission,
+    /// Show more at the selected omission command label
+    /// (`cmd.show_more`).
+    CmdShowMore,
+    /// Show less again command label
+    /// (`cmd.show_less`).
+    CmdShowLess,
     /// Reuse history entry input command label (`cmd.reuse_input`).
     CmdReuseInput,
     /// Reuse history entry result command label (`cmd.reuse_result`).
@@ -154,6 +172,18 @@ pub enum MessageId {
     ErrorContradictoryAssumptions,
     /// Explanation of the error `InvalidBinding` (`error.invalid_binding`).
     ErrorInvalidBinding,
+    /// How many digits of a formula are left out because no more of them fit,
+    /// with cardinal pluralization (`math.full_digits`).
+    MathFullDigits,
+    /// How many factors of a formula are left out because no more of them fit,
+    /// with cardinal pluralization (`math.full_factors`).
+    MathFullFactors,
+    /// How many levels of a formula are left out because no more of them fit,
+    /// with cardinal pluralization (`math.full_levels`).
+    MathFullLevels,
+    /// How many terms of a formula are left out because no more of them fit,
+    /// with cardinal pluralization (`math.full_terms`).
+    MathFullTerms,
     /// How many digits of a formula are left out, with cardinal pluralization
     /// (`math.omitted_digits`).
     MathOmittedDigits,
@@ -227,7 +257,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 77] = [
+    pub const ALL: [MessageId; 87] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -262,6 +292,12 @@ impl MessageId {
         MessageId::CmdScrollResultDown,
         MessageId::CmdScrollResultPageUp,
         MessageId::CmdScrollResultPageDown,
+        MessageId::CmdScrollResultLeft,
+        MessageId::CmdScrollResultRight,
+        MessageId::CmdNextOmission,
+        MessageId::CmdPreviousOmission,
+        MessageId::CmdShowMore,
+        MessageId::CmdShowLess,
         MessageId::CmdReuseInput,
         MessageId::CmdReuseResult,
         MessageId::CursorAtHole,
@@ -276,6 +312,10 @@ impl MessageId {
         MessageId::ErrorInvalidInterval,
         MessageId::ErrorContradictoryAssumptions,
         MessageId::ErrorInvalidBinding,
+        MessageId::MathFullDigits,
+        MessageId::MathFullFactors,
+        MessageId::MathFullLevels,
+        MessageId::MathFullTerms,
         MessageId::MathOmittedDigits,
         MessageId::MathOmittedFactors,
         MessageId::MathOmittedLevels,
@@ -344,6 +384,12 @@ impl MessageId {
             MessageId::CmdScrollResultDown => "cmd.scroll_result_down",
             MessageId::CmdScrollResultPageUp => "cmd.scroll_result_page_up",
             MessageId::CmdScrollResultPageDown => "cmd.scroll_result_page_down",
+            MessageId::CmdScrollResultLeft => "cmd.scroll_result_left",
+            MessageId::CmdScrollResultRight => "cmd.scroll_result_right",
+            MessageId::CmdNextOmission => "cmd.next_omission",
+            MessageId::CmdPreviousOmission => "cmd.previous_omission",
+            MessageId::CmdShowMore => "cmd.show_more",
+            MessageId::CmdShowLess => "cmd.show_less",
             MessageId::CmdReuseInput => "cmd.reuse_input",
             MessageId::CmdReuseResult => "cmd.reuse_result",
             MessageId::CursorAtHole => "cursor.at_hole",
@@ -358,6 +404,10 @@ impl MessageId {
             MessageId::ErrorInvalidInterval => "error.invalid_interval",
             MessageId::ErrorContradictoryAssumptions => "error.contradictory_assumptions",
             MessageId::ErrorInvalidBinding => "error.invalid_binding",
+            MessageId::MathFullDigits => "math.full_digits",
+            MessageId::MathFullFactors => "math.full_factors",
+            MessageId::MathFullLevels => "math.full_levels",
+            MessageId::MathFullTerms => "math.full_terms",
             MessageId::MathOmittedDigits => "math.omitted_digits",
             MessageId::MathOmittedFactors => "math.omitted_factors",
             MessageId::MathOmittedLevels => "math.omitted_levels",
@@ -399,6 +449,10 @@ impl MessageId {
     pub const fn expected_placeholders(self) -> &'static [&'static str] {
         match self {
             MessageId::CalcHistoryCount
+            | MessageId::MathFullDigits
+            | MessageId::MathFullFactors
+            | MessageId::MathFullLevels
+            | MessageId::MathFullTerms
             | MessageId::MathOmittedDigits
             | MessageId::MathOmittedFactors
             | MessageId::MathOmittedLevels
@@ -1088,7 +1142,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 70] = [
+        let simple_expected: [(MessageId, &str, &str); 76] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1174,6 +1228,28 @@ mod tests {
                 "Scroll Result Page Down",
                 "Ergebnis eine Seite nach unten",
             ),
+            (
+                MessageId::CmdScrollResultLeft,
+                "Scroll Result Left",
+                "Ergebnis nach links scrollen",
+            ),
+            (
+                MessageId::CmdScrollResultRight,
+                "Scroll Result Right",
+                "Ergebnis nach rechts scrollen",
+            ),
+            (
+                MessageId::CmdNextOmission,
+                "Next Omission",
+                "Nächste Auslassung",
+            ),
+            (
+                MessageId::CmdPreviousOmission,
+                "Previous Omission",
+                "Vorige Auslassung",
+            ),
+            (MessageId::CmdShowMore, "Show More", "Mehr zeigen"),
+            (MessageId::CmdShowLess, "Show Less", "Weniger zeigen"),
             (
                 MessageId::CmdReuseInput,
                 "Reuse Input",
@@ -1320,15 +1396,47 @@ mod tests {
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
-        // Five counts and two messages about progress have placeholders.
-        assert_eq!(simple_expected.len() + 5 + 2, MessageId::ALL.len());
+        // Nine counts and two messages about progress have placeholders.
+        assert_eq!(simple_expected.len() + 9 + 2, MessageId::ALL.len());
         for (id, want_en, want_de) in simple_expected {
             assert_eq!(id.expected_placeholders(), &[] as &[&str]);
             assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));
             assert_eq!(de.format(id, &[]), Ok(want_de.to_string()));
         }
 
-        let counted: [(MessageId, [&str; 2], [&str; 2]); 4] = [
+        let counted: [(MessageId, [&str; 2], [&str; 2]); 8] = [
+            (
+                MessageId::MathFullDigits,
+                ["1 more digit does not fit", "31 more digits do not fit"],
+                [
+                    "1 weitere Ziffer passt nicht",
+                    "31 weitere Ziffern passen nicht",
+                ],
+            ),
+            (
+                MessageId::MathFullFactors,
+                ["1 more factor does not fit", "31 more factors do not fit"],
+                [
+                    "1 weiterer Faktor passt nicht",
+                    "31 weitere Faktoren passen nicht",
+                ],
+            ),
+            (
+                MessageId::MathFullLevels,
+                ["1 more level does not fit", "31 more levels do not fit"],
+                [
+                    "1 weitere Ebene passt nicht",
+                    "31 weitere Ebenen passen nicht",
+                ],
+            ),
+            (
+                MessageId::MathFullTerms,
+                ["1 more term does not fit", "31 more terms do not fit"],
+                [
+                    "1 weiterer Summand passt nicht",
+                    "31 weitere Summanden passen nicht",
+                ],
+            ),
             (
                 MessageId::MathOmittedDigits,
                 ["1 digit", "31 digits"],
@@ -1611,6 +1719,10 @@ mod tests {
         for id in MessageId::ALL {
             match id {
                 MessageId::CalcHistoryCount
+                | MessageId::MathFullDigits
+                | MessageId::MathFullFactors
+                | MessageId::MathFullLevels
+                | MessageId::MathFullTerms
                 | MessageId::MathOmittedDigits
                 | MessageId::MathOmittedFactors
                 | MessageId::MathOmittedLevels

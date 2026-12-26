@@ -1,7 +1,8 @@
 //! Results that are more than one line of an expression, end to end: roots, a
 //! factorization, a value with its condition, an error with its explanation,
-//! values that are drawn in two dimensions, the solutions of an inequality, and a
-//! formula that is typed and edited in two dimensions.
+//! values that are drawn in two dimensions, also long ones, of which parts are
+//! left out, the solutions of an inequality, and a formula that is typed and
+//! edited in two dimensions.
 //!
 //! Each script gives its keys to a calculator that is a client of a
 //! `kosmo-server-headless` process, where the context menu chooses the
@@ -28,7 +29,7 @@ use std::fs;
 use shell_support::script::{Ran, execute, file};
 
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 8] = [
+const SCRIPTS: [&str; 10] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
@@ -36,6 +37,8 @@ const SCRIPTS: [&str; 8] = [
     "two-dimensional-eval",
     "two-dimensional-conditions",
     "solve-inequality",
+    "long-expand",
+    "long-scroll",
     "two-dimensional-input",
 ];
 
@@ -259,6 +262,28 @@ fn an_inequality_is_solved_once_its_comparison_is_there() {
             &format!("entry 1 job 1: ineq x (x-1)*(x-2) > 0 => {result}"),
         ]
     );
+}
+
+#[test]
+fn a_long_expansion_is_shown_in_lines_and_opens_step_by_step() {
+    let ran = check("long-expand");
+    // The text has all 41 terms, whatever is left out of the formula.
+    let results = ["broken", "whole"].map(|label| result_at(&ran, label));
+    assert_eq!(results[0], results[1]);
+    let text = results[0][0].strip_prefix("value (source 8, settings 0): ");
+    assert_eq!(text.unwrap().split(" + ").count(), 41);
+    let left = |label| shown_at(&ran, label).last().copied();
+    assert_eq!(left("broken"), Some("left out [31 terms]"));
+    assert!(left("whole").unwrap().starts_with("entry 1 job 1: "));
+}
+
+#[test]
+fn a_number_that_is_wider_than_the_window_is_scrolled_to_its_end() {
+    let ran = check("long-scroll");
+    let digits = result_at(&ran, "end")[0].rsplit(' ').next().unwrap();
+    assert_eq!(digits.len(), 170);
+    let left = shown_at(&ran, "end").last().copied();
+    assert_eq!(left, Some("left out [90 digits]"));
 }
 
 #[test]

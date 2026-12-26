@@ -16,7 +16,7 @@ use kosmo_scratchpad::{
     UndoOutcome,
 };
 use kosmo_types::MonoTime;
-use kosmo_ui::{ResultSlot, Shown, Tagged};
+use kosmo_ui::{Reading, ResultSlot, Shown, Tagged};
 use support::{Checked, Jobs, answer, fill, listed, ones, report, text, value_of};
 
 fn ms(n: u64) -> MonoTime {
@@ -593,6 +593,36 @@ fn the_bytes_of_the_history_are_bounded_and_the_newest_entry_stays() -> Checked 
     let mut pad = bounded(1);
     let ids = fill(&mut jobs, &mut pad, 2)?;
     assert_eq!(listed(&pad), ids[1..]);
+    Ok(())
+}
+
+#[test]
+fn the_readings_count_each_entry_each_deleted_one_and_each_step() -> Checked {
+    let kept = |reading: Reading| (reading.entries, reading.bytes);
+    let bounds = |reading: Reading| (reading.most_entries, reading.most_bytes);
+    let mut jobs = Jobs::new()?;
+    let mut pad = Scratchpad::new();
+    let history = pad.history_reading();
+    assert_eq!((kept(history), bounds(history)), ((0, 0), (32, 4_194_304)));
+    // The first line has one digit and the second one two, as above.
+    let ids = fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(kept(pad.history_reading()), (1, 77 + 17));
+    fill(&mut jobs, &mut pad, 1)?;
+    assert_eq!(kept(pad.history_reading()), (2, 77 + 17 + 77 + 2 * 17));
+    // A deleted entry can come back, so it counts on.
+    let before = pad.history_reading();
+    assert!(pad.delete_entry(ids[0]));
+    assert_eq!(pad.history_reading(), before);
+
+    // A step has the line of two digits and that of three.
+    let steps = pad.undo_reading();
+    assert_eq!((kept(steps), bounds(steps)), ((0, 0), (100, 4_194_304)));
+    pad.insert_char('1')?;
+    assert_eq!(kept(pad.undo_reading()), (1, 64 + 2 * 16 + 64 + 3 * 16));
+    // When it is undone it can be made again.
+    pad.undo()?;
+    assert_eq!(kept(pad.undo_reading()), (1, 208));
+    assert_eq!(bounds(pad.undo_reading()), bounds(steps));
     Ok(())
 }
 

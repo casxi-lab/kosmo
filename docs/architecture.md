@@ -1564,10 +1564,13 @@ pub trait MathMetrics {
   operands but a typed `^`, and at a missing operator. A pair of brackets is one
   operand with all that is in it, and so is a function with its brackets; a left
   bracket without a partner holds nothing together. The parts of an assembled
-  sign are glyphs too. Such a tree is drawn as one line of the linear text by
-  the read-only formula control, cut at the width, and by the formula editing
-  control, moved so that the cursor is seen. The result view draws the text of
-  that part of the result instead, broken into lines.
+  sign are glyphs too. `fit` also answers it for a formula that reaches $2^{18}$
+  pixels to the right or down, where its parts would be drawn over each other.
+  The result view and the read-only formula control then leave parts of what is
+  long out. When that does not help, the control draws one line of the linear
+  text, cut at the width, and the result view the text of that part of the
+  result, broken into lines. The formula editing control leaves nothing out and
+  draws one line of text, moved so that the cursor is seen.
 
 ### Cursors, selections and points
 
@@ -2617,7 +2620,9 @@ against the new version instead of being shown as current and at once as stale.
   several surfaces lay it out, the smallest of theirs, through
   `Control::scrolled`; a control that keeps its request in its presentation
   state writes the offset back there, so that requests beyond the range do
-  not add up. The default writes nothing.
+  not add up. The default writes nothing. Through `Control::reveal` it tells the
+  controls of the containers around a measured leaf the offsets at which a place
+  in the leaf is in view, once for each move of the user to it.
 - Overflow is marked in the layout result, along each axis where a box's
   natural size exceeds its maximum size, never clipped silently; the box then
   takes its maximum size, and its children keep theirs.
@@ -2647,7 +2652,12 @@ mathematical type.
 pub trait Measure: Debug + Eq + Send + Sync + 'static {
     type Boxes: Debug + Eq + Send + Sync + 'static;
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
+    /// The place that the user moved to, which the scroll containers around the leaf bring into view once.
+    fn reveal(&self, boxes: &Self::Boxes) -> Option<Reveal>;         // `None` by default
+    /// What the content and the boxes count among the layouts that are kept.
+    fn bytes(&self, boxes: &Self::Boxes) -> usize;                   // the size of both values by default
 }
+pub struct Reveal { pub rect: Rect, pub turn: u64 }                  // another number is another move
 pub struct Measured<B> { pub size: Size, pub baseline: Fx, pub boxes: B }
 pub struct Leaf { /* a shared, type-erased `Measure` value */ }
 impl Leaf { pub fn new<T: Measure>(content: T) -> Leaf; }            // `==`: the same allocation, or the same type and value
@@ -2655,6 +2665,9 @@ pub enum Node<'a> { /* … */ Measured { leaf: &'a Leaf, size: FontSize } }
 
 impl<'a> MeasureContext<'a> {
     pub fn max_width(&self) -> Fx;
+    /// The width for line breaks: `max_width`, or that of the viewport in a container that scrolls to the side
+    /// and wraps its content.
+    pub fn wrap_width(&self) -> Fx;
     pub fn fonts(&mut self) -> &mut FontSet;
     pub fn font_size(&self, size: FontSize) -> Fx;
     /// The value of the font size token reduced by `step`: a size of the next section.
@@ -3895,6 +3908,9 @@ Besides the rules above:
 - **Caches.** Each cache counts its own entries and bytes, each entry knowing
   its size, without the global allocator's statistics, and is bounded. Dropping
   a cache that can be rebuilt and rebuilding it gives byte-identical pixels.
+  [The readings](features/framework/runtime.md#what-is-kept-between-rounds) are
+  of four classes of what is kept between rounds, and a table names every place
+  in the source that keeps something of one of them.
 - **Finite values.** Layout trees, display lists and their serialization contain
   no NaN and no infinity, which are rejected at entry; the sign of a NaN is not
   deterministic.
@@ -6459,6 +6475,7 @@ A component is a unit with its own role, contract and level.
 | Framework runtime (control tree and passes, event loop and clock, frame clock and animation scheduling, effects and the execution port, result slot, timers, dispatch, focus checks and key bindings) | `kosmo-ui` | Framework core | A0 | [Framework runtime](features/framework/runtime.md); tests in `framework/ui/src/`, `framework/ui/tests/`, `framework/sdk/tests/client_frame_scheduling.rs`, and, for the shell on the headless backend, `framework/backend-headless/tests/shell.rs` |
 | Layout (rows, columns, grids, flex, fixed-height, bands, frames and scrolling; hit testing; appearance design tokens and WCAG 2.2 contrast) | `kosmo-ui` | Framework core | A0 | [Layout](features/framework/layout.md); tests in `framework/ui/src/layout/`, `framework/ui/src/tokens.rs`, `framework/ui/src/app.rs`, `framework/ui/src/hit/`, `framework/ui/src/paint/`, `framework/ui/src/round/tests/layout.rs`, `framework/ui/tests/golden.rs` (28 goldens, including `surface-lost-rebuild.px`), `framework/ui/tests/layout_visits.rs` and `framework/ui/tests/scroll.rs` |
 | Measured leaves (content that measures itself, incremental measuring, boxes kept for drawing and for keys, keys put off to the next round) | `kosmo-ui` | Framework core | A0 | [Measured leaves](features/framework/layout.md#measured-leaves) and [keys that wait](features/framework/runtime.md#keys-that-wait); tests in `framework/ui/src/measure/tests.rs`, `framework/ui/src/layout/tests.rs` and `framework/ui/src/layout/tests/`, `framework/ui/src/round/tests/defer.rs`, `framework/ui/src/access/tests.rs`, `framework/ui/src/shell/tests.rs` and `framework/ui/tests/measured_leaf.rs` |
+| Readings of what is kept between rounds (glyph masks, layouts, history, undo), their bounds and the call that drops the first two | `kosmo-ui`, `kosmo-scratchpad`, `kosmo-calc` | Framework core | A0 | [What is kept between rounds](features/framework/runtime.md#what-is-kept-between-rounds); tests in `framework/ui/tests/cache_readings.rs`, which compares the table of stores with the source, `framework/scratchpad/tests/undo.rs` and `desktop/calc/tests/long_results.rs` |
 | Static localization (compiled-in `.msg` catalogs, completeness validation, `qps-ploc` pseudo-localization, 5-key `LocaleData`, math non-localization) | `kosmo-ui` | Framework core | A0 | [Static localization](features/framework/localization.md); unit tests in `framework/ui/src/l10n.rs` and responsive pseudo-localized layout test in `framework/controls/tests/matrix.rs` |
 | Accessibility tree (AccessKit nodes and tree updates) and test queries | `kosmo-ui`, `kosmo-testkit` | Framework core | A0 | [Accessibility](features/framework/accessibility.md); tests in `framework/ui/src/access/` and `framework/ui/src/shell/tests.rs`, the unit test and the example of `find` in `framework/testkit/src/query.rs` and, on the headless backend, `framework/backend-headless/tests/accessibility.rs` |
 | Rendering (renderer interface, display lists and the update region of two of them, rasterization with vello_cpu, per-pixel reference implementation, wrapper of transcendental functions) | `kosmo-render` | Presentation | A0 | [Rendering](features/framework/rendering.md); tests in `framework/render/src/` and `framework/render/tests/` |
@@ -6467,8 +6484,8 @@ A component is a unit with its own role, contract and level.
 | Headless backend (no threads, a virtual clock that only the driver advances) | `kosmo-backend-headless` | Backend | A0, passing the platform conformance suite | [The headless backend](features/framework/platform-interface.md#the-headless-backend); the example of the crate documentation in `framework/backend-headless/src/lib.rs` and tests in `framework/backend-headless/tests/` |
 | Test support (script runner with checkpoint records, clock control, call probes, digests of pixels and data files) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
 | Basic controls (20 controls including buttons, separators, group boxes, progress indicators, grids, flex, fixed-height boxes, menus, 1-level submenus, menu rows, modal dialogs, single-line `TextInput`, and `CommandPalette` / `PaletteList` / `PaletteOption`) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 40 goldens, accessibility, appearance, menu/dialog, text-input/command-palette, and responsive matrix tests in `framework/controls/tests/`, optional `call-probes` (9 probes), and zero-literal static check in `xtask/src/layout/tokens.rs` |
-| Math controls (formula editing in two dimensions, result view, read-only formula) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control), [the result view](features/framework/controls.md#the-result-view) and [the read-only formula control](features/framework/controls.md#the-read-only-formula-control); tests in `framework/math-controls/src/` and `framework/math-controls/tests/`, and the static check of literals in `xtask/src/layout/tokens.rs` |
-| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/structured_results.rs`, `desktop/kosmo/tests/two_dimensional_input_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
+| Math controls (formula editing in two dimensions, result view with long results in lines, in part and scrolled, read-only formula) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control), [the result view](features/framework/controls.md#the-result-view) with [long results](features/framework/controls.md#long-results) and [the read-only formula control](features/framework/controls.md#the-read-only-formula-control); tests in `framework/math-controls/src/` and `framework/math-controls/tests/`, and the static check of literals in `xtask/src/layout/tokens.rs` |
+| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `long_results.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/structured_results.rs`, `desktop/kosmo/tests/two_dimensional_input_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
 | Display protocol v0 (provisional) codec and conformance suite | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |

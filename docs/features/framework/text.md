@@ -389,8 +389,9 @@ point that does not fit in an `Fx` or a mask larger than a buffer, and
 was. `FontSet::glyphs` gives the cache, read only, as the `GlyphCoverage` of
 the list for `Rasterizer::render`; a glyph whose mask it does not hold is a
 missing glyph there. `FontSet::clear_glyphs` drops every entry and keeps
-the number of the frame. `entries`, `bytes`, `frame` and `contains` read the
-state of the cache.
+the number of the frame; the shell calls it when [the font sizes
+change](runtime.md#what-is-kept-between-rounds). `entries`, `bytes`,
+`most_entries`, `most_bytes`, `frame` and `contains` read the state of the cache.
 
 ## The coverage of the interface strings
 

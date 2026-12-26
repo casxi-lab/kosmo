@@ -118,7 +118,13 @@ fn hashed(value: &impl Hash) -> Vec<u8> {
 /// of the layout before.
 fn measured(leaf: &Leaf, width: i32, previous: Option<&LaidLeaf>) -> Outcome {
     let mut fonts = font_set();
-    let mut cx = MeasureContext::new(Fx::from_units(width), &TOKENS, &mut fonts, previous);
+    let mut cx = MeasureContext::new(
+        Fx::from_units(width),
+        Fx::from_units(width),
+        &TOKENS,
+        &mut fonts,
+        previous,
+    );
     leaf.measure(FontSize::Body, &mut cx)
 }
 
@@ -299,7 +305,13 @@ fn content_reads_the_reduced_sizes_of_the_table_of_the_layout() {
         ),
     ] {
         let mut fonts = font_set();
-        let mut cx = MeasureContext::new(Fx::from_units(640), &tokens, &mut fonts, None);
+        let mut cx = MeasureContext::new(
+            Fx::from_units(640),
+            Fx::from_units(640),
+            &tokens,
+            &mut fonts,
+            None,
+        );
         let laid = Leaf::new(Sizes).measure(FontSize::Body, &mut cx).laid;
         assert_eq!(laid.get::<Sizes>(), Some((&Sizes, &sizes)));
     }

@@ -134,6 +134,14 @@ pub struct Paragraph {
     lines: Vec<Line>,
 }
 
+/// What a paragraph, a line and a glyph count in [`Paragraph::bytes`].
+const PARAGRAPH_BYTES: usize = 64;
+const LINE_BYTES: usize = 64;
+const GLYPH_BYTES: usize = 16;
+const _: () = assert!(size_of::<Paragraph>() <= PARAGRAPH_BYTES);
+const _: () = assert!(size_of::<Line>() <= LINE_BYTES);
+const _: () = assert!(size_of::<Glyph>() <= GLYPH_BYTES);
+
 impl Paragraph {
     /// Builds a paragraph from precomputed layout fields.
     ///
@@ -167,6 +175,14 @@ impl Paragraph {
     /// The lines, from the top.
     pub fn lines(&self) -> &[Line] {
         &self.lines
+    }
+
+    /// The bytes that the paragraph counts where layouts are kept: a fixed size
+    /// for itself, each line and each glyph, no smaller than what they take up.
+    pub fn bytes(&self) -> usize {
+        let lines = self.lines.iter();
+        let lines = lines.map(|line| LINE_BYTES + GLYPH_BYTES * line.glyphs.len());
+        PARAGRAPH_BYTES + lines.sum::<usize>()
     }
 
     /// The glyphs of every line, as one [`Command::Glyphs`] run of the

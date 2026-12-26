@@ -627,6 +627,16 @@ fn a_step_that_is_too_large_where_the_formula_is_shown_is_refused() {
     let refused = refused.refusing_last(&shorten(&refused)).unwrap();
     assert_eq!(places(&shorten(&refused)), [(90, true), (20, false)]);
     assert_eq!(refused.refusing_last(&shorten(&refused)), None);
+
+    // The step to refuse can be one before the last: it is the last one of those
+    // that are too large first.
+    opened.open(ids[1]);
+    assert_eq!(opened.first(0), Opened::new());
+    assert_eq!(opened.first(3), opened);
+    let two = opened.first(2);
+    assert_eq!(two.steps(), 2);
+    let refused = opened.refusing_last(&shorten(&two)).unwrap();
+    assert_eq!(places(&shorten(&refused)), [(80, true)]);
 }
 
 #[test]
@@ -672,6 +682,14 @@ fn a_note_stands_behind_each_mark() {
          5555555555... (30 digits)[30 Digits]5555555555"
     );
     assert_eq!(noted.root().count(), shown.tree().root().count() + 4);
+    // The row of a mark and its note names what is left out.
+    let NodeKind::Row(sum) = noted.root().kind() else {
+        panic!("a sum");
+    };
+    let NodeKind::Row(number) = sum[2].kind() else {
+        panic!("a shortened number");
+    };
+    assert_eq!(number[1].origin(), shown.omissions()[1].origin());
 
     // A mark that the formula had before is none of an omission.
     let mark = NodeKind::Ellipsis(Ellipsis::new(3, Elided::Terms));

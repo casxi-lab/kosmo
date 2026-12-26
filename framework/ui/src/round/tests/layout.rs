@@ -188,6 +188,24 @@ fn assert_whole_on(runtime: &Runtime<Board>, fonts: &mut FontSet, surface: (Surf
 }
 
 #[test]
+fn layouts_that_are_discarded_are_gone_until_the_round_lays_out() {
+    let (mut runtime, mut app, mut fonts) = board(text(0, "x"));
+    let size = size(100, 50);
+    let first = laid_out(&mut runtime, &mut app, Vec::new(), on(&mut fonts, size));
+    assert_eq!(first.frames.len(), 1);
+    let full = runtime.layout_reading();
+    assert!(full.entries > 0 && full.bytes > 0);
+
+    let mut round = runtime.round(&mut app, Input::new(MonoTime::ZERO));
+    round.discard_layouts();
+    let none = round.runtime.layout_reading();
+    assert_eq!((none.entries, none.bytes), (0, 0));
+    let again = round.finish_with(&app, on(&mut fonts, size));
+    assert_eq!(again.frames.len(), 1);
+    assert_eq!(runtime.layout_reading(), full);
+}
+
+#[test]
 fn each_surface_with_a_size_is_laid_out_under_it_in_the_order_of_the_surfaces() {
     let view = piece(0, Piece::Column)
         .child(text(0, "x"))

@@ -12,15 +12,17 @@ use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, Operation, OutcomeKind, Request, RequestReport,
     Submission,
 };
+use kosmo_sdk::kosmo_math_controls::note_of;
 use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_math_model::version::Versions;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
-use kosmo_sdk::kosmo_ui::MenuItem;
+use kosmo_sdk::kosmo_ui::{Catalog, Locale, MenuItem};
 
 use super::{
-    CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_LEFT, HID_KEY_LEFT_CTRL,
-    HID_KEY_LEFT_SHIFT, HID_KEY_M, HID_KEY_RIGHT, HID_KEY_UP, HID_KEY_Y, HID_KEY_Z, OUTPUT_HEIGHT,
-    OUTPUT_WIDTH, ServerProcess, drive_quiescent, inject_key_chord, type_expression,
+    CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_LEFT, HID_KEY_LEFT_ALT,
+    HID_KEY_LEFT_CTRL, HID_KEY_LEFT_SHIFT, HID_KEY_M, HID_KEY_N, HID_KEY_RIGHT, HID_KEY_UP,
+    HID_KEY_Y, HID_KEY_Z, OUTPUT_HEIGHT, OUTPUT_WIDTH, ServerProcess, drive_quiescent,
+    inject_key_with, type_expression,
 };
 
 /// A clock that always reads 0.
@@ -82,6 +84,7 @@ fn request(fields: &str) -> Request {
         Operation::Eval,
         Operation::Roots,
         Operation::Factor,
+        Operation::Expand,
         Operation::Fexpr,
         Operation::Ineq,
     ]
@@ -140,6 +143,24 @@ fn assert_submitted(calc: &CalcClient, expected: &[Expected]) {
     }
 }
 
+/// How much is left out at each place of the result that `calc` shows, the
+/// selected one in brackets.
+fn left_out(calc: &CalcClient) -> Option<String> {
+    let app = calc.shell.app();
+    let catalog = Catalog::builtin(Locale::En).unwrap();
+    let omissions = app.omissions().of(app.shown_result()?);
+    let notes = omissions.iter().map(|omission| {
+        let note = note_of(omission, &catalog);
+        if app.omissions().selected() == Some(omission.id()) {
+            format!("[{note}]")
+        } else {
+            note
+        }
+    });
+    let notes = notes.collect::<Vec<_>>().join(", ");
+    (!notes.is_empty()).then_some(notes)
+}
+
 /// The operations in the open submenu of `calc`, the highlighted one in
 /// brackets.
 fn submenu(calc: &CalcClient) -> Option<String> {
@@ -170,7 +191,10 @@ fn submenu(calc: &CalcClient) -> Option<String> {
 ///   text that is typed next, so that kalyx computes its result;
 /// - `submitted <count>` asserts how many requests the calculator has
 ///   submitted;
-/// - `checkpoint <label>` writes what the calculator shows.
+/// - `left-out <notes>` asserts what is left out of the result, and nothing is
+///   without notes;
+/// - `checkpoint <label>` writes what the calculator shows, and `same <label>`
+///   asserts that the frame is the one of that checkpoint.
 ///
 /// Every node of every accessibility tree of the calculator, also of a menu, has
 /// a role and a name, but for the pieces of a text, the containers that only
@@ -222,28 +246,36 @@ pub fn execute(script: &str) -> Ran {
                 }
             }
             ("key", &[key, ref times @ ..]) => {
-                let (modifier, usage) = match key {
-                    "ctrl+m" => (Some(HID_KEY_LEFT_CTRL), HID_KEY_M),
-                    "ctrl+y" => (Some(HID_KEY_LEFT_CTRL), HID_KEY_Y),
-                    "ctrl+z" => (Some(HID_KEY_LEFT_CTRL), HID_KEY_Z),
-                    "shift+left" => (Some(HID_KEY_LEFT_SHIFT), HID_KEY_LEFT),
-                    "up" => (None, HID_KEY_UP),
-                    "down" => (None, HID_KEY_DOWN),
-                    "left" => (None, HID_KEY_LEFT),
-                    "right" => (None, HID_KEY_RIGHT),
-                    "backspace" => (None, HID_KEY_BACKSPACE),
-                    "enter" => (None, HID_KEY_ENTER),
+                let mut keys: Vec<&str> = key.split('+').collect();
+                let usage = match keys.pop() {
+                    Some("m") => HID_KEY_M,
+                    Some("n") => HID_KEY_N,
+                    Some("y") => HID_KEY_Y,
+                    Some("z") => HID_KEY_Z,
+                    Some("up") => HID_KEY_UP,
+                    Some("down") => HID_KEY_DOWN,
+                    Some("left") => HID_KEY_LEFT,
+                    Some("right") => HID_KEY_RIGHT,
+                    Some("backspace") => HID_KEY_BACKSPACE,
+                    Some("enter") => HID_KEY_ENTER,
                     other => panic!("unsupported key {other:?}"),
                 };
+                let modifiers = keys.iter().map(|modifier| match *modifier {
+                    "ctrl" => HID_KEY_LEFT_CTRL,
+                    "alt" => HID_KEY_LEFT_ALT,
+                    "shift" => HID_KEY_LEFT_SHIFT,
+                    other => panic!("unsupported modifier {other:?}"),
+                });
+                let modifiers: Vec<u16> = modifiers.collect();
                 let times = times.first().map_or(1, |times| times.parse().unwrap());
                 for _ in 0..times {
-                    time_ns = inject_key_chord(
+                    time_ns = inject_key_with(
                         &server,
                         None,
                         &mut [&mut calc],
                         0,
                         time_ns,
-                        modifier,
+                        &modifiers,
                         usage,
                     );
                 }
@@ -254,18 +286,22 @@ pub fn execute(script: &str) -> Ran {
                 for line in calc.shell.app().record() {
                     let _ = writeln!(record, "calculator {line}");
                 }
+                if let Some(notes) = left_out(&calc) {
+                    let _ = writeln!(record, "left out {notes}");
+                }
                 if let Some(submenu) = submenu(&calc) {
                     let _ = writeln!(record, "submenu {submenu}");
                 }
-                let frame = server.lock().unwrap().read_back(0, 0).expect("a frame");
-                let _ = writeln!(
-                    pixels,
-                    "checkpoint {label} frame {}x{} stride={} xrgb8888 sha256={}",
-                    frame.width,
-                    frame.height,
-                    frame.stride,
-                    frame.hex()
-                );
+                let _ = writeln!(pixels, "checkpoint {label} {}", frame(&server));
+            }
+            ("left-out", _) => {
+                let notes = left_out(&calc).unwrap_or_default();
+                assert_eq!(notes, rest, "{line:?}");
+            }
+            ("same", &[label]) => {
+                drive_quiescent(&server, None, &mut [&mut calc], 0);
+                let frame = format!("checkpoint {label} {}", frame(&server));
+                assert!(pixels.lines().any(|shown| shown == frame), "{line:?}");
             }
             _ => panic!("unknown instruction {line:?}"),
         }
@@ -290,4 +326,16 @@ pub fn execute(script: &str) -> Ran {
     drop(calc);
     assert!(server.lock().unwrap().stop().success());
     Ran { record, pixels }
+}
+
+/// The size and the digest of the frame that `server` shows.
+fn frame(server: &Mutex<ServerProcess>) -> String {
+    let frame = server.lock().unwrap().read_back(0, 0).expect("a frame");
+    format!(
+        "frame {}x{} stride={} xrgb8888 sha256={}",
+        frame.width,
+        frame.height,
+        frame.stride,
+        frame.hex()
+    )
 }

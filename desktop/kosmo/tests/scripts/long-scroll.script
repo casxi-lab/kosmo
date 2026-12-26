@@ -1,0 +1,19 @@
+# 7^200 in the calculator, a number of 170 digits. Two steps open it until its 80
+# digits and the note between them are wider than the window, also one step
+# smaller, and the keys scroll it to its end.
+submits eval 7^200
+type 7^200
+key enter
+left-out 150 digits
+key alt+enter
+left-out [130 digits]
+key alt+enter
+left-out [90 digits]
+key alt+shift+right 20
+checkpoint end
+key alt+shift+right
+same end
+key alt+shift+left 20
+key alt+shift+right 20
+same end
+submitted 1

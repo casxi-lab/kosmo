@@ -397,8 +397,10 @@ rectangles that share no pixel. It is empty when the lists are equal, so a
 view that was rebuilt or a handler that took its state without a visible
 effect gives no frame. It is the whole surface when there is no latest
 drawing to compare with: on the surface's first frame, after another size,
-other tokens or another font set, after a drawing pass that failed, and
-after a driver showed a picture of its own through `Shell::present`.
+other tokens or another font set, after a drawing pass that failed,
+after a driver showed a picture of its own through `Shell::present`, and for
+another drawing after the latest was [dropped for its
+bytes](#what-is-kept-between-rounds).
 
 A surface whose update and pending regions are both empty has no frame,
 unless `LayoutInput::present` names it: then the region is the pixel at
@@ -677,6 +679,11 @@ are:
   size before, in which the key was pressed; the layout pass at the end of the
   round applies the new one.
 
+After a round that dropped the layouts because they were
+[larger than their limit](#what-is-kept-between-rounds), the first key that has a
+command waits for the next round before any handler sees it, so a handler finds
+the boxes that it would have found without the limit.
+
 A handler that cannot go on without the boxes calls `Context::defer`, which
 puts the key off to the next round. This is the handler of the control of the
 example in [measured leaves](layout.md#measured-leaves), whose presentation
@@ -893,8 +900,9 @@ formula-editing frontends share the same stack contract:
   limit follows from the content and not from the allocator. An edit past it
   evicts the oldest entries until the rest fits; the newest entry always stays,
   and undo and redo evict nothing. `bytes()` gives the present count.
-  `DEFAULT_UNDO_BYTES` is 4 MiB. Without the call there is only the depth
-  bound.
+  `DEFAULT_UNDO_BYTES` is 4 MiB, which `TextModel` uses: a step counts the
+  texts before and after it and 64 bytes for each. Without the call there is
+  only the depth bound.
 - **Time-window grouping and explicit boundaries**: consecutive mergeable
   single-step edits of the same `EditKind` (`InsertChar`, `DeleteBackward` or
   `DeleteForward`) merge into the active entry when the injected `MonoTime`
@@ -1119,8 +1127,8 @@ With the feature `call-probes`, which is off by default and only the
 command line turns on, as `--features kosmo-ui/call-probes`, `kosmo-ui`
 records its probes through `kosmo-testkit` (`run_round`, `deliver`,
 `finish_with`, `grid`, `measured_leaf`, `frame_clock`, `request_frame`,
-`timer_fire`, `appearance_switch`, `undo`, `redo`, `surface_open`,
-`focus_check`, `focus_nav`, `disabled_because`, `menu_execute`,
+`timer_fire`, `appearance_switch`, `discard_caches`, `undo`, `redo`,
+`surface_open`, `focus_check`, `focus_nav`, `disabled_because`, `menu_execute`,
 `palette_execute`, `l10n_format` and `clipboard_negotiate`), which tests of
 call relations check (see [call
 probes](../../../CONTRIBUTING.md#call-probes)).
@@ -1172,6 +1180,53 @@ and it is not in the [event handling record](#the-event-handling-record). The
 `laid` and `texts` of that record count something else, the controls and texts
 that were laid out again.
 
+## What is kept between rounds
+
+`Shell::readings()` says how much the shell and its application keep of four
+classes between rounds, as a `Reading` for each `StoreClass`: the entries, the
+bytes, and the most of both.
+
+| Class | What it holds | The most of it |
+| --- | --- | --- |
+| `Glyphs` | The masks of the [glyph cache](text.md#the-glyph-cache) | 4,096 masks and 4 MiB |
+| `Layouts` | The layout of each surface with its paragraphs and formulas, and its latest drawing | 4,096 controls on each of 8 surfaces, and 16 MiB, `MAX_LAYOUT_BYTES`, in all |
+| `History` | The entries of the [history](scratchpad.md#history), also the deleted ones that can come back | 32 entries and 4 MiB |
+| `Undo` | The steps that can be undone or made again, those of the line and those of the text field of a command palette | 100 steps and 4 MiB in each |
+
+- `App::reading(class)` adds what the application itself keeps, such as its
+  Scratchpad. It is nothing by default.
+- All bytes follow from the content: the pixels of a mask, the characters of a
+  text, and a fixed size for each box, line, glyph and command, which is no
+  smaller than what it takes up. Nothing asks the allocator, so a reading is the
+  same on every machine.
+- The four classes are not all that is kept. No reading counts the pixels of the
+  latest frame of each surface, four bytes for each pixel, so 8,294,400 bytes for
+  one of 1920 × 1080; the control tree and the accessibility tree of each surface
+  with their texts; the buffers of the rasterizer, which stay as large as the
+  largest frame needed them; and the data of at most 16 fonts that the text
+  layout library keeps. The trees of formulas do not count either.
+- The table `STORES` names every place in the source that keeps something of a
+  class. A test compares it with the source, so a new place without a line in it
+  does not pass the check. It finds a place by one of three signs: the name of a
+  type ends in `Cache`, a method without arguments gives a `Reading`, or a type is
+  declared with an `UndoStack` in it. A cache with none of them has to be entered
+  by whoever writes it.
+- When a round leaves more than `MAX_LAYOUT_BYTES`, the runtime drops the latest
+  drawings of all surfaces and keeps a hash of each and one of its layout, and
+  the layouts too when these alone are more than that. The next round makes them
+  again. When that gives the drawing of the same hash, the surface has no new
+  frame, so a window that shows a large result comes to rest. Another drawing
+  gives a frame of the whole surface.
+- While keys wait, the layouts stay even beyond the limit, since the first of
+  these keys may need them. They are dropped at the end of the first round after
+  which no key waits.
+- When a round comes with other font sizes than the round before, such as after
+  another font tier, the shell drops the masks and all layouts and drawings
+  before it lays anything out: none of them would be used again. Another contrast
+  drops nothing.
+- The readings are for tests and for whoever watches the memory of an
+  application. No window shows them, and there is no command that drops a cache.
+
 ## The event handling record
 
 `Output::record` is the event handling record of a round: UTF-8 text, one
@@ -1199,7 +1254,7 @@ are of these kinds:
 | `receipt rejected <rejection>` | A rejection |
 | `cancel answered <answer>` | The answer to a cancellation |
 | `key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t> <outcome>` | A key event and its outcome |
-| `deferred key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t>` | A key event that waits for the next round, without an outcome: one that a control put off, or a later key of the round. It has a line in each round in which it waits, and a `key` line in the round that decides it |
+| `deferred key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t>` | A key event that waits for the next round, without an outcome: one that a control put off, one that came when the layouts were [dropped for their bytes](#what-is-kept-between-rounds), or a later key of the round. It has a line in each round in which it waits, and a `key` line in the round that decides it |
 | `focus-in surface <s> epoch <e> generation <g>` | A focus in, followed by `no-region` when no region's root received it |
 | `focus-out surface <s> epoch <e> generation <g>` | A focus out, followed by `no-region` when no region's root received it; `focus-out ignored` for one with another stamp |
 | `region-focus surface <s> region-gen <r>` | A region focus advance, or `region-focus saturated surface <s>` when saturated at `u64::MAX` |
@@ -1950,7 +2005,10 @@ wall clock.
     `putting_off_a_focus_change_or_a_timer_does_nothing`,
     `a_key_of_another_surface_waits_behind_and_sees_the_boxes_of_its_own`,
     `the_repeat_and_the_release_of_a_key_that_waits_stay_behind_its_press`,
-    `a_batch_of_random_keys_ends_like_one_key_in_each_round`;
+    `a_batch_of_random_keys_ends_like_one_key_in_each_round`. A key that comes
+    when the layouts were dropped for their bytes waits in the same way:
+    `a_key_waits_for_layouts_that_were_dropped_for_their_bytes`,
+    `the_focus_moves_to_a_side_when_the_layouts_were_dropped`;
     `shell::tests::a_key_that_waits_for_the_next_round_does_not_block_its_wait`.
 36. A waiting key keeps its focus stamp and the region generation of the
     round that took it, and is dropped and counted when the focus left, the
@@ -1959,3 +2017,26 @@ wall clock.
     `a_key_that_waits_is_dropped_when_the_focus_left_meanwhile`,
     `a_key_that_waits_is_dropped_when_the_region_advanced_meanwhile`,
     `a_key_that_waits_is_dropped_when_its_surface_closed_or_was_lost_meanwhile`.
+37. What is kept between rounds is counted by class: a new glyph counts one mask
+    with its pixels, a new control one box and what it draws, in both the layout
+    and the drawing, a step of a text the texts before and after it, and a
+    surface that is closed nothing. The steps of a text and the layouts stay
+    within their bytes; dropped layouts are made again with the same drawing, and
+    a picture that a driver showed stays, and a change that waits for a tick
+    waits, also when the latest drawing was dropped.
+    The table of the places that keep something is the same as the one that the
+    source gives, and a new place without a line is found. Tests:
+    `tests/cache_readings.rs`:
+    `a_new_glyph_counts_one_entry_and_the_pixels_of_its_mask`,
+    `a_new_control_counts_one_box_and_what_it_draws`,
+    `a_step_of_a_text_counts_its_text_before_and_after`,
+    `a_closed_surface_counts_nothing`,
+    `the_steps_of_a_text_stay_within_their_bytes`,
+    `layouts_beyond_the_limit_are_dropped_and_made_again_with_the_same_drawing`,
+    `the_table_of_stores_names_every_place_in_the_source_that_keeps_something`,
+    `a_new_store_in_the_source_is_not_in_the_table`; `round::tests::layout::`
+    `layouts_that_are_discarded_are_gone_until_the_round_lays_out`;
+    `round::tests::draw::`
+    `a_pending_region_is_drawn_together_with_a_change_that_waits_for_a_tick`,
+    `a_leaf_with_other_content_in_the_same_box_is_drawn_again`;
+    `shell::tests::the_first_frame_after_a_direct_presentation_is_whole`.

@@ -137,8 +137,9 @@
 //! `kosmo-ui::run_round`, `kosmo-ui::deliver`, `kosmo-ui::finish_with`,
 //! `kosmo-ui::grid`, `kosmo-ui::measured_leaf`, `kosmo-ui::frame_clock`,
 //! `kosmo-ui::request_frame`, `kosmo-ui::timer_fire`,
-//! `kosmo-ui::appearance_switch`, `kosmo-ui::undo`, `kosmo-ui::redo`,
-//! `kosmo-ui::surface_open`, `kosmo-ui::focus_check`, `kosmo-ui::focus_nav`,
+//! `kosmo-ui::appearance_switch`, `kosmo-ui::discard_caches`,
+//! `kosmo-ui::undo`, `kosmo-ui::redo`, `kosmo-ui::surface_open`,
+//! `kosmo-ui::focus_check`, `kosmo-ui::focus_nav`,
 //! `kosmo-ui::disabled_because`, `kosmo-ui::menu_execute`,
 //! `kosmo-ui::palette_execute`, `kosmo-ui::l10n_format` and
 //! `kosmo-ui::clipboard_negotiate`. With it, `Runtime::layout_visits` also
@@ -186,7 +187,10 @@
 //! After the layout pass of a round, the control of each scroll container
 //! learns its offset through [`Control::scrolled`]; a control that keeps
 //! its request in its presentation state writes the offset back there,
-//! and by default a control writes nothing.
+//! and by default a control writes nothing. When a measured leaf has another
+//! place to [bring into view](Measure::reveal) than before, the scroll
+//! containers around it that have to move are told so through
+//! [`Control::reveal`].
 //!
 //! Containers take their spacing and padding only as [`Space`] tokens,
 //! fixed-height containers take a [`HeightSpec`] derived from [`FontSize`]
@@ -224,6 +228,7 @@ mod l10n;
 mod layout;
 mod measure;
 mod menu;
+mod meter;
 mod nav;
 mod paint;
 mod palette;
@@ -284,11 +289,12 @@ pub use layout::{
     LaidText, LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign,
     Scroll, Text, TreeBox, layout,
 };
-pub use measure::{Leaf, Measure, MeasureContext, Measured};
+pub use measure::{Leaf, Measure, MeasureContext, Measured, Reveal};
 pub use menu::{
     CommandState, MenuExecError, MenuItem, MenuModel, MenuModelError, MenuNavOutcome, MenuPath,
     MenuTarget, OpenMenu,
 };
+pub use meter::{Reading, Readings, STORES, Store, StoreClass};
 pub use nav::{
     FocusError, FocusManager, FocusNode, FocusTransition, FocusTree, ModalFocusTrap, NavDirection,
     NavPolicy, PageId, RegionId, ScopeId, ScopeWrap, check_focus_transfer, filter_focus_chain,
@@ -300,7 +306,7 @@ pub use palette::{
 };
 pub use port::{Effect, JobPort, Receipt, execute};
 pub use record::Record;
-pub use round::{Counts, Input, LayoutInput, Output, Round, Runtime, ViewPass};
+pub use round::{Counts, Input, LayoutInput, MAX_LAYOUT_BYTES, Output, Round, Runtime, ViewPass};
 pub use shell::{ExitReason, ExitStatus, RoundEnd, Shell, ShellError, run};
 pub use slot::{Delivered, ResultSlot, Shown, Tagged};
 pub use surfaces::{

@@ -105,16 +105,15 @@ and the questions for a glyph.
 ## Limits
 
 - A formula with more than 8,192 nodes, with more than 65,536 glyphs or with
-  more than 64 levels is not laid out. `layout` says which limit it is, and the
-  program shows the formula as a line of text.
-- No length is larger than $2^{18}$ pixels. What would be is cut there, so
-  metrics without sense do no harm. A formula that has to be broken and reaches
-  that, in one line to the right or in its lines down, is refused by `fit`, since
-  the parts beyond it would be drawn over each other.
+  more than 64 levels is not laid out. `layout` says which limit it is. The
+  result view and the read-only formula control then
+  [leave parts of it out](presentation-tree.md#long-formulas), and show text when
+  that does not help; the formula editing control shows a line of text.
+- No length is larger than $2^{18}$ pixels. `layout` cuts what would be there, so
+  metrics without sense do no harm. `fit` refuses a formula that reaches that to
+  the right or down, since the parts beyond it would be drawn over each other.
 - Nothing is broken inside a fraction, a root, brackets or bars, a script or a
   table, nor a long number or name.
-- No program breaks formulas with the engine yet: the calculator shows a formula
-  that is wider than its window as text.
 - Large operators such as ∑ and accents are not drawn yet. The [table of the
   rules](../../architecture.md#rules) says how they will be.
 - Letters are set as they are typed. There are no ligatures, and a character

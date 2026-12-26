@@ -14,8 +14,8 @@ use kosmo_sdk::kosmo_types::{
     ModSet, MonoTime, NamedKey, Rect,
 };
 use kosmo_sdk::kosmo_ui::{
-    Event, FontTier, Input, JOB_POLL_INTERVAL, JobPort, LayoutInput, Output, Receipt, Runtime,
-    Stamp, SurfaceId, TOKENS, TreeBox, UndoOutcome, execute,
+    Event, FontTier, Input, JOB_POLL_INTERVAL, JobPort, LayoutInput, Output, Receipt, RegionGen,
+    Runtime, Stamp, SurfaceId, TOKENS, TreeBox, UndoOutcome, execute,
 };
 
 use super::*;
@@ -333,6 +333,61 @@ fn only_the_first_result_of_a_submission_starts_at_its_top() {
     deliver(&mut app, &mut jobs);
     assert!(!app.has_running_job());
     assert_eq!(app.result_scroll.steps, [start, (2, ScrollStep::LineDown)]);
+}
+
+#[test]
+fn what_was_opened_is_forgotten_when_the_slot_shows_another_value() {
+    let (mut app, mut jobs) = calculator();
+    let number = "7".repeat(50);
+    submit(&mut app, &mut jobs, "1/3", value(&number), None);
+    deliver(&mut app, &mut jobs);
+    let shown = app.shown_result().unwrap().clone();
+    assert_eq!(app.omissions.of(&shown).len(), 1);
+    assert!(app.omissions.step(&shown, OmissionStep::More));
+    // It shows the value that it showed before.
+    app.keep_omissions_of(Some(&number));
+    assert!(app.omissions.of(&shown).is_empty());
+    // It showed another one before, or none.
+    for before in [Some("3"), None] {
+        app.omissions.step(&shown, OmissionStep::More);
+        app.keep_omissions_of(before);
+        assert_eq!(app.omissions.of(&shown).len(), 1);
+    }
+}
+
+#[test]
+fn the_steps_of_the_line_and_of_the_query_of_the_palette_are_counted_together() {
+    let (mut app, _jobs) = calculator();
+    let focus = EffectiveGen {
+        epoch: Epoch::new(1),
+        surface: FocusGen::new(1),
+        region: RegionGen::INITIAL,
+    };
+    let target = MenuTarget::new(SurfaceId::new(1), None, focus);
+    let undo = |app: &Calc| app.reading(StoreClass::Undo);
+    let empty = Reading {
+        entries: 0,
+        bytes: 0,
+        most_entries: 200,
+        most_bytes: 8 * 1024 * 1024,
+    };
+    assert_eq!(undo(&app), empty);
+    app.pad.insert_char('1').unwrap();
+    let line = undo(&app);
+    assert_eq!(line.entries, 1);
+    app.attach_command_palette(SurfaceId::new(2), target, KeyMapProfile::Host);
+    assert_eq!(undo(&app), line);
+    // A state of the query counts 64 bytes and its text.
+    let query = &mut app.active_palette.as_mut().unwrap().query;
+    query.insert("undo", MonoTime::ZERO);
+    let both = Reading {
+        entries: 2,
+        bytes: line.bytes + 2 * 64 + 4,
+        ..line
+    };
+    assert_eq!(undo(&app), both);
+    app.close_command_palette();
+    assert_eq!(undo(&app), line);
 }
 
 #[test]
@@ -988,12 +1043,15 @@ fn the_largest_frame_fits_one_display_list() {
         "error",
         rest.as_str(),
     );
-    // Each condition is a long number, a sign and a 0. A hundred items are
-    // left for the heads of the lines and for the value.
+    // Each condition is a long number, a sign and a 0. Three hundred items are
+    // left for the heads of the lines and for the value, of whose terms most are
+    // left out.
     let conditions = 24;
-    let digits = "1".repeat((MAX_MATH_ITEMS - 100) / conditions - 2);
+    let digits = "1".repeat((MAX_MATH_ITEMS - 300) / conditions - 2);
     let conditions = vec![format!("{digits} != 0"); conditions].join(", ");
-    let formula = format!("function-value\t1\tand({conditions})\t-");
+    let terms: Vec<String> = (2..102).map(|power| format!("x^{power}")).collect();
+    let terms = terms.join(" + ");
+    let formula = format!("function-value\t{terms}\tand({conditions})\t-");
 
     for (formula, least) in [(None, 58_000), (Some(formula), 60_000)] {
         let (mut app, mut jobs) = calculator();
@@ -1011,6 +1069,17 @@ fn the_largest_frame_fits_one_display_list() {
             deliver(&mut app, &mut jobs);
         }
         app.pad.clear().unwrap();
+        if formula.is_some() {
+            let _ = Runtime::new().dispatch_command(
+                &mut app,
+                &Command {
+                    id: NEXT_OMISSION,
+                    text: None,
+                },
+                MonoTime::ZERO,
+            );
+            assert!(app.omissions().selected().is_some());
+        }
         app.refusal = Some(Rejected::TooDeep);
         let fractions = empty_fractions(11).snapshot();
         let time = MonoTime::ZERO;
@@ -1600,10 +1669,10 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (13, 235), (18, 365)]),
+        (without, [(0, 0), (3, 0), (4, 1), (19, 391), (24, 521)]),
         (
             with_reasons,
-            [(0, 0), (3, 0), (4, 16), (13, 265), (18, 440)],
+            [(0, 0), (3, 0), (4, 16), (19, 421), (24, 596)],
         ),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);

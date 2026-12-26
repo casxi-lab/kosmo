@@ -1823,6 +1823,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-ui::request_frame` | `Shell::schedule_frame_requests` (via internal `schedule_frame_requests_at`), requesting the next platform frame for active animations |
   | `kosmo-ui::timer_fire` | `Runtime::round` firing a due `TimerTable` entry into `Control::timer` |
   | `kosmo-ui::appearance_switch` | `Shell::run_round` detecting an updated `Tokens::for_appearance(app.appearance())` table and marking views dirty |
+  | `kosmo-ui::discard_caches` | `Shell::run_round` dropping the glyph masks and all layouts when the font sizes changed |
   | `kosmo-ui::undo` | `UndoStack::undo`, stepping back one local undo group |
   | `kosmo-ui::redo` | `UndoStack::redo`, reapplying one undone local edit group |
   | `kosmo-ui::surface_open` | `SurfaceManager::{open_popup, open_dialog, open_overlay}`, opening a framework-managed auxiliary surface |
@@ -1859,7 +1860,8 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |
   | `kosmo-math-kalyx::read_output_line` | `read_output_line` (also via `RequestLines::read_output_line`), reading an output line of kalyx into a display item |
   | `kosmo-math-kalyx::run` | `<KalyxRunner as JobRunner>::run`, running the requests of a job with kalyx on the worker thread of the host stub |
-  | `kosmo-math-layout::layout` | `layout`, setting a presentation tree in two dimensions (probed at its only call site, in `kosmo-math-controls`) |
+  | `kosmo-math-layout::layout` | `layout`, setting a presentation tree in two dimensions, also as a part of `fit` (probed in `kosmo-math-controls`, which alone calls the engine) |
+  | `kosmo-math-layout::fit` | `fit`, setting the formulas of a result in one width, in lines and one step smaller where they need it (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-layout::caret` | `MathBoxes::caret`, giving the place of the cursor in a formula (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-layout::selection` | `MathBoxes::selection`, giving the rectangles behind a selection in a formula (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-layout::vertical` | `MathBoxes::vertical`, giving where the cursor of a formula goes when it moves up or down (probed at its only call site, in `kosmo-math-controls`) |

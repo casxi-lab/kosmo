@@ -548,3 +548,45 @@ fn a_length_is_rounded_to_the_nearest_unit_with_ties_up() {
     let pixels = [-65, -64, -63, 0, 1, 64, 65].map(pixels_up);
     assert_eq!(pixels, [-64, -64, 0, 0, 64, 64, 128]);
 }
+
+#[test]
+fn each_part_of_a_formula_counts_its_bytes() {
+    let bytes = |root: &Node| set(root.clone()).bytes();
+    // A digit is something to draw, in what the node draws and in the formula,
+    // and starts somewhere.
+    let digit = 64 + 40 + 4;
+    let one = number("1");
+    assert_eq!(bytes(&one), 320 + digit);
+    assert_eq!(bytes(&number("12")), 320 + 2 * digit);
+    // Two numbers in a row are three nodes, and a fraction draws a line as well.
+    let two = [one.clone(), number("2")];
+    let beside = bytes(&row(two.to_vec()));
+    assert_eq!(beside, 3 * 320 + 2 * digit);
+    let [above, below] = two;
+    assert_eq!(bytes(&fraction(above, below)), beside + 64 + 40);
+    // In a number that was typed there are places for a cursor: before it, after
+    // it, and one for all of those inside it.
+    let typed = |digits: &str| {
+        let items = Fragment::new(NodeId::new(0), 0..digits.len()).unwrap();
+        Node::new(NodeKind::Number(digits.into()), Origin::Fragment(items)).unwrap()
+    };
+    assert_eq!(bytes(&typed("1")), bytes(&one) + 2 * 96);
+    assert_eq!(bytes(&typed("123")), 320 + 3 * digit + 3 * 96);
+
+    // Of a sum that is broken the lines are counted as well.
+    let sum = PresentationTree::new(sum_of_two());
+    let mut font = Font::default();
+    let sizes = MathSizes::scaled(Fx::from_units(1000), &font);
+    let mut in_width = |width| {
+        let set = crate::fit(&[&sum], sizes, Fx::from_units(width), &mut font, &[]).unwrap();
+        (set.formulas[0].breaks(), set.formulas[0].bytes())
+    };
+    let (none, whole) = in_width(1 << 20);
+    let (one, broken) = in_width(1_200);
+    assert_eq!((none, one, broken), (0, 1, whole + 2 * 64));
+}
+
+/// The sum of two numbers.
+fn sum_of_two() -> Node {
+    row(vec![number("1"), infix(Symbol::Plus), number("2")])
+}

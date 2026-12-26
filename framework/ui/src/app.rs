@@ -9,6 +9,7 @@ use crate::access::TextRunA11y;
 use crate::command::{Binding, Command};
 use crate::layout::{LaidText, Node, TreeBox};
 use crate::measure::Measure;
+use crate::meter::{Reading, StoreClass};
 use crate::nav::{PageId, ScopeId};
 use crate::paint::PaintError;
 use crate::port::{Effect, JobPort};
@@ -81,6 +82,14 @@ pub trait App: Sized {
     /// table changes. Defaults to [`Appearance::STANDARD`].
     fn appearance(&self) -> Appearance {
         Appearance::STANDARD
+    }
+
+    /// What the application itself keeps of `class`, such as its history, with
+    /// the bounds. [`Shell::readings`](crate::Shell::readings) adds it to what
+    /// the shell keeps. The application keeps nothing by default.
+    fn reading(&self, class: StoreClass) -> Reading {
+        let _ = class;
+        Reading::default()
     }
 }
 
@@ -396,6 +405,15 @@ pub trait Control<A: App>: Clone {
     fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut Self::State) {
         let _ = (viewport, range);
         self.scrolled(offset, state);
+    }
+
+    /// Asks the control of a scroll container for the offset `offset`, at
+    /// which a [place](crate::Measure::reveal) in its content is in view. A
+    /// control that keeps its request in its presentation state writes the
+    /// offset there. Does nothing by default, and then the container stays
+    /// where it is.
+    fn reveal(&self, offset: Fx, state: &mut Self::State) {
+        let _ = (offset, state);
     }
 
     /// Optional surface identity this control is authorized to paint onto.

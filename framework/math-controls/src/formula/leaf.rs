@@ -16,7 +16,7 @@ use kosmo_ui::{
     ColorToken, DrawContext, FontSize, Measure, MeasureContext, Measured, SizeToken, Space, TOKENS,
 };
 
-use crate::math_view::{Drawing, Overhang, typeset};
+use crate::math_view::{Drawing, Overhang, typeset_line};
 
 /// The most nodes of the presentation tree of a formula that the formula
 /// editing control sets in two dimensions. It shows a longer one as a line of
@@ -146,7 +146,7 @@ impl Content {
             Shown::Formula { boxes, .. } => Some(&**boxes),
             Shown::Line { .. } => None,
         });
-        let boxes = typeset(tree, size, previous, cx)?;
+        let boxes = typeset_line(tree, size, previous, cx)?;
         let overhang = Overhang::of(&boxes, cx);
         let below = boxes.size().height().checked_sub(boxes.baseline())?;
         let line = LineBox::new(cx.font_size(size), boxes.baseline(), below)?;
@@ -277,6 +277,17 @@ impl Measure for Content {
             baseline: laid.as_ref().map_or(Fx::ZERO, |laid| laid.baseline),
             boxes: laid,
         }
+    }
+
+    fn bytes(&self, laid: &Option<Laid>) -> usize {
+        let shown = laid.as_ref().map_or(0, |laid| match &laid.shown {
+            Shown::Formula { boxes, drawing } => boxes.bytes() + drawing.bytes(),
+            Shown::Line { line, cells } => line.bytes() + size_of_val(cells.as_slice()),
+        });
+        size_of::<Content>()
+            + size_of::<Option<Laid>>()
+            + size_of_val(self.cells.as_slice())
+            + shown
     }
 }
 

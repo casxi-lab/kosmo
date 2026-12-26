@@ -24,7 +24,8 @@ use kosmo_text::{
 };
 use kosmo_types::MonoTime;
 
-use crate::undo::{EditKind, UndoOutcome, UndoStack};
+use crate::meter::Reading;
+use crate::undo::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
 
 /// Returns whether `ch` is a line-break character stripped by single-line text
 /// editing (`U+000A`, `U+000B`, `U+000C`, `U+000D`, `U+0085`, `U+2028`, or
@@ -112,6 +113,10 @@ pub struct TextSnapshot {
     selection: TextSelection,
 }
 
+/// What a snapshot counts in an undo history beside its text.
+const SNAPSHOT_BYTES: usize = 64;
+const _: () = assert!(size_of::<TextSnapshot>() <= SNAPSHOT_BYTES);
+
 impl TextSnapshot {
     /// Stored UTF-8 text of the snapshot.
     pub fn text(&self) -> &str {
@@ -122,6 +127,17 @@ impl TextSnapshot {
     pub const fn selection(&self) -> TextSelection {
         self.selection
     }
+
+    /// The bytes that the snapshot counts in an undo history: 64 and those of
+    /// its text.
+    pub fn bytes(&self) -> usize {
+        SNAPSHOT_BYTES + self.text.len()
+    }
+}
+
+/// `stack` with the byte limit of the undo history of a text.
+fn with_byte_limit(stack: UndoStack<TextSnapshot>) -> UndoStack<TextSnapshot> {
+    stack.with_byte_limit(DEFAULT_UNDO_BYTES, TextSnapshot::bytes)
 }
 
 /// Monotonic content version of a [`TextModel`].
@@ -187,7 +203,7 @@ impl<B: TextBuffer, G: GraphemeSegmenter> TextModel<B, G> {
             segmenter,
             selection: TextSelection::collapsed(end),
             version: TextVersion::default(),
-            undo: UndoStack::new(),
+            undo: with_byte_limit(UndoStack::new()),
         }
     }
 
@@ -210,7 +226,8 @@ impl<B: TextBuffer, G: GraphemeSegmenter> TextModel<B, G> {
     /// Replaces the local undo stack capacity, returning `None` if `capacity == 0`.
     pub fn with_undo_capacity(mut self, capacity: usize) -> Option<TextModel<B, G>> {
         let window_ns = self.undo.group_window_ns();
-        self.undo = UndoStack::with_capacity(capacity)?.with_group_window(window_ns);
+        let stack = UndoStack::with_capacity(capacity)?.with_group_window(window_ns);
+        self.undo = with_byte_limit(stack);
         Some(self)
     }
 
@@ -343,6 +360,12 @@ impl<B: TextBuffer, G: GraphemeSegmenter> TextModel<B, G> {
             text: self.buffer.text().into_owned(),
             selection: self.selection,
         }
+    }
+
+    /// The steps that can be undone or made again and the bytes that they
+    /// count, with their bounds.
+    pub fn undo_reading(&self) -> Reading {
+        Reading::of_steps(&self.undo)
     }
 
     /// Number of steps currently available to undo.

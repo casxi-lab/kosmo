@@ -181,6 +181,16 @@ impl GlyphCache {
         self.bytes
     }
 
+    /// The most entries that the cache holds.
+    pub const fn most_entries(&self) -> usize {
+        self.max_entries
+    }
+
+    /// The most bytes that the masks of the entries have together.
+    pub const fn most_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     /// The number of the last frame prepared, 0 before the first.
     pub fn frame(&self) -> u64 {
         self.frame

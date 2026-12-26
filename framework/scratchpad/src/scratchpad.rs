@@ -10,7 +10,7 @@ use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
 use kosmo_math_model::{EditBuffer, EditState, Fragment, Position, Rejected, Snapshot, Start};
 use kosmo_types::MonoTime;
-use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
+use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, Reading, UndoOutcome, UndoStack};
 
 use crate::back::{
     Back, BackColumn, BackInput, BackState, Cause, NoValue, NotAsked, Running, Wanted,
@@ -179,6 +179,24 @@ impl Scratchpad {
     /// The most edits of the current line that can be undone.
     pub const fn undo_capacity(&self) -> usize {
         self.undo.capacity()
+    }
+
+    /// The edits of the current line that can be undone or made again and the
+    /// bytes that they count, with their bounds.
+    pub fn undo_reading(&self) -> Reading {
+        Reading::of_steps(&self.undo)
+    }
+
+    /// The entries of the history, with the deleted ones that can still come
+    /// back, and the bytes that they count, with their bounds.
+    pub fn history_reading(&self) -> Reading {
+        let entries = || self.history.iter().chain(self.removed.entries());
+        Reading {
+            entries: entries().count(),
+            bytes: entries().map(Entry::bytes).sum(),
+            most_entries: self.capacity,
+            most_bytes: self.most_bytes,
+        }
     }
 
     /// Whether the active undo group is currently open for time-window merging.

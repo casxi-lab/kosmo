@@ -128,10 +128,18 @@ impl Opened {
         self.steps.len()
     }
 
-    /// The same steps for when `shown`, which was made with them, does not fit
-    /// where the formula is shown, although it is within the bounds: the last
-    /// step that is applied there is refused from now on, and what is opened
-    /// later is not. `None` when `shown` has no step applied.
+    /// The first `steps` of the steps.
+    pub fn first(&self, steps: usize) -> Opened {
+        Opened {
+            steps: self.steps.iter().take(steps).copied().collect(),
+        }
+    }
+
+    /// The same steps for when `shown`, which was made with them or with the
+    /// [first](Opened::first) of them, does not fit where the formula is shown,
+    /// although it is within the bounds: the last step that is applied there is
+    /// refused from now on, and what is opened later is not. `None` when `shown`
+    /// has no step applied.
     pub fn refusing_last(&self, shown: &Shortened) -> Option<Opened> {
         let mut opened = self.clone();
         opened.steps.get_mut(shown.last?)?.is_refused = true;
@@ -171,14 +179,14 @@ impl Shortened {
 
     /// The formula with a [`NodeKind::Badge`] behind the mark of each
     /// omission, which holds what `note` gives for it, such as the number of
-    /// parts and the word for them. The mark and its note are a row without a
-    /// source.
+    /// parts and the word for them. The mark and its note are a row that shows
+    /// what the mark does, so its box is that of both.
     pub fn with_notes(&self, mut note: impl FnMut(&Omission) -> String) -> PresentationTree {
         let mut omissions = self.omissions.iter().peekable();
         let noted = rewritten(self.tree.root(), |node| {
             let omission = omissions.next_if(|omission| is_same(&omission.mark, node))?;
             let note = leaf(NodeKind::Badge(note(omission)), Origin::Frame)?;
-            Node::new(NodeKind::Row(vec![node.clone(), note]), Origin::Frame).ok()
+            Node::new(NodeKind::Row(vec![node.clone(), note]), node.origin()).ok()
         });
         noted.map_or_else(|| self.tree.clone(), PresentationTree::new)
     }

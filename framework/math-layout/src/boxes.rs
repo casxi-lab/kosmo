@@ -1,6 +1,7 @@
 //! A formula that is laid out: the boxes of its nodes and what is drawn.
 
 use core::fmt::{self, Write as _};
+use core::mem;
 
 use kosmo_math_model::presentation::NodeKind;
 use kosmo_math_model::{Fragment, Origin};
@@ -118,6 +119,25 @@ pub struct MathBoxes {
     draws: Vec<MathDraw>,
     missing: usize,
 }
+
+/// What the parts of a formula count in [`MathBoxes::bytes`]: a node, a line,
+/// a place for a cursor, something to draw, a part of what a node draws, and
+/// where a character starts.
+const NODE_BYTES: usize = 320;
+const LINE_BYTES: usize = 64;
+const STOP_BYTES: usize = 96;
+const DRAW_BYTES: usize = 64;
+const PART_BYTES: usize = 40;
+const LEFT_BYTES: usize = 4;
+// A node has the three lengths of its lists beside its box.
+const _: () = assert!(mem::size_of::<NodeBox>() + 3 * mem::size_of::<usize>() <= NODE_BYTES);
+const _: () = assert!(mem::size_of::<Line>() <= LINE_BYTES);
+const _: () = assert!(mem::size_of::<Stop>() <= STOP_BYTES);
+const _: () = assert!(mem::size_of::<MathDraw>() <= DRAW_BYTES);
+const _: () = assert!(mem::size_of::<AssemblyPiece>() <= PART_BYTES);
+const _: () = assert!(mem::size_of::<Drawn>() <= PART_BYTES);
+const _: () = assert!(mem::size_of::<PlacedPiece>() <= PART_BYTES);
+const _: () = assert!(mem::size_of::<i32>() <= LEFT_BYTES);
 
 /// The box of one node: its cell, and the left end of its baseline.
 pub(crate) struct NodeBox {
@@ -296,6 +316,24 @@ impl MathBoxes {
     /// The number of glyphs that stand for characters without one.
     pub fn missing_glyphs(&self) -> usize {
         self.missing
+    }
+
+    /// The bytes that the formula counts where layouts are kept: a fixed size
+    /// for each node, line, sign and place for a cursor, no smaller than what
+    /// they take up. The tree does not count. The nodes are shared with whoever
+    /// keeps the tree that was laid out; when nobody does, only this keeps them.
+    pub fn bytes(&self) -> usize {
+        let pieces = self.draws.iter().map(|draw| match draw {
+            MathDraw::Assembly { pieces, .. } => pieces.len(),
+            _ => 0,
+        });
+        NODE_BYTES * self.boxes.len()
+            + LINE_BYTES * self.lines.iter().count()
+            + STOP_BYTES * self.stops.len()
+            + DRAW_BYTES * self.draws.len()
+            + PART_BYTES * (pieces.sum::<usize>() + self.lists.parts.len())
+            + PART_BYTES * self.lists.pieces.len()
+            + LEFT_BYTES * self.lists.lefts.len()
     }
 
     /// What it took to lay the formula out. This exists only with the feature

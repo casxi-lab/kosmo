@@ -18,7 +18,8 @@ mod support;
 use std::path::Path;
 
 use kosmo_calc::{
-    HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, RESULT_SCROLL_NAME, WINDOW_NAME,
+    HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, RESULT_SCROLL_NAME,
+    RESULT_SIDE_SCROLL_NAME, WINDOW_NAME,
 };
 use kosmo_sdk::kosmo_platform::PlatformTestHooks;
 use kosmo_sdk::kosmo_platform::accesskit::Role;
@@ -30,7 +31,7 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// The public framework entries that laying out the calculator's
 /// flex/scroll/grid view, evaluating a submission, and querying the
 /// accessibility tree reach, in lexicographical order.
-const ENTRIES: [&str; 35] = [
+const ENTRIES: [&str; 37] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
@@ -40,6 +41,7 @@ const ENTRIES: [&str; 35] = [
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
     "kosmo-math-layout::caret",
+    "kosmo-math-layout::fit",
     "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
@@ -49,6 +51,7 @@ const ENTRIES: [&str; 35] = [
     "kosmo-math-model::parse",
     "kosmo-math-model::parts",
     "kosmo-math-model::render",
+    "kosmo-math-model::shorten",
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-scratchpad::accept",
@@ -87,11 +90,14 @@ fn calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid() {
     find(tree, Role::TextInput, INPUT_NAME).unwrap();
     let result_id = find(tree, Role::Status, RESULT_NAME).unwrap();
     let result_scroll_id = find(tree, Role::ScrollView, RESULT_SCROLL_NAME).unwrap();
-    assert_eq!(
-        tree.node(result_scroll_id).unwrap().children(),
-        [result_id],
-        "the result must live inside its own scroll viewport"
-    );
+    let to_the_side = find(tree, Role::ScrollView, RESULT_SIDE_SCROLL_NAME).unwrap();
+    for (view, held) in [(result_scroll_id, to_the_side), (to_the_side, result_id)] {
+        assert_eq!(
+            tree.node(view).unwrap().children(),
+            [held],
+            "the result must live inside its own scroll viewports"
+        );
+    }
     let scroll_id = find(tree, Role::ScrollView, HISTORY_SCROLL_NAME).unwrap();
     let grid_id = find(tree, Role::Grid, HISTORY_NAME).unwrap();
     assert!(

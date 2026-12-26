@@ -63,7 +63,8 @@ pub const LARGEST_PARTS: [[usize; 2]; 4] = [
         MAX_SHOWN_ENTRIES * (escaped(MAX_ENTRY_BYTES) + 100),
         MAX_SHOWN_ENTRIES * 5,
     ],
-    // The reason of a refused edit, the progress bar and all other groups.
+    // The reason of a refused edit, the progress bar, what marks the selected
+    // place of the result, and all other groups.
     [REST, REST],
 ];
 

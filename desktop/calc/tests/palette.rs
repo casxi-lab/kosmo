@@ -12,11 +12,12 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CLEAR_LINE, CalcProgressAnimation, Calculator, Jobs, OP_DIFF, OP_EVAL, OP_EXPAND,
-    OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN,
-    SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT,
-    SURFACE_HEIGHT, SURFACE_WIDTH, SWITCH_OPERATION, headless_backend, main_surface, resources,
-    step_animated_round,
+    BINDINGS, CLEAR_LINE, CalcProgressAnimation, Calculator, Jobs, NEXT_OMISSION, OP_DIFF, OP_EVAL,
+    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, REUSE_INPUT,
+    REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN,
+    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP, SHOW_LESS, SHOW_MORE,
+    SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, SWITCH_OPERATION, headless_backend,
+    main_surface, resources, step_animated_round,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_controls::{
@@ -118,8 +119,8 @@ fn assert_palette_consistent_with_states_and_menus(
 
     // Every palette entry matches the owning command_states entry and
     // shortcut_for_profile (app BINDINGS searched before profile key map).
-    assert_eq!(palette_cmds.len(), 19);
-    assert_eq!(palette_model.commands().len(), 19);
+    assert_eq!(palette_cmds.len(), 25);
+    assert_eq!(palette_model.commands().len(), 25);
     for st in palette_model.commands() {
         let from_table = states
             .iter()
@@ -253,7 +254,7 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
             ("Switch Operation", true, None, Some("Ctrl+D"))
         );
 
-        // So do those of the scrolling of the result, which the menu leaves out.
+        // So do those of the moves in the result, which the menu leaves out.
         for (id, label, shortcut) in [
             (SCROLL_RESULT_UP, "Scroll Result Up", "Alt+Shift+Up"),
             (SCROLL_RESULT_DOWN, "Scroll Result Down", "Alt+Shift+Down"),
@@ -263,6 +264,16 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
                 "Scroll Result Page Down",
                 "Alt+PageDown",
             ),
+            (SCROLL_RESULT_LEFT, "Scroll Result Left", "Alt+Shift+Left"),
+            (
+                SCROLL_RESULT_RIGHT,
+                "Scroll Result Right",
+                "Alt+Shift+Right",
+            ),
+            (NEXT_OMISSION, "Next Omission", "Alt+N"),
+            (PREVIOUS_OMISSION, "Previous Omission", "Alt+B"),
+            (SHOW_MORE, "Show More", "Alt+Enter"),
+            (SHOW_LESS, "Show Less", "Alt+Shift+Enter"),
         ] {
             let scroll = find(id);
             assert_eq!(
@@ -863,7 +874,7 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
     assert!(focused);
     let target = MenuTarget::new(surface, Some(opener), eff_gen);
 
-    // Empty query lists exact 19 commands in CommandId Ord order and excludes
+    // Empty query lists exact 25 commands in CommandId Ord order and excludes
     // meta-commands, row-bound history actions, and every shell command.
     let model = calc.palette_model(KeyMapProfile::Host);
     let empty_ids: Vec<CommandId> = model.filter("").into_iter().map(|m| m.state.id).collect();
@@ -885,6 +896,12 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         SCROLL_RESULT_DOWN,
         SCROLL_RESULT_PAGE_UP,
         SCROLL_RESULT_PAGE_DOWN,
+        SCROLL_RESULT_LEFT,
+        SCROLL_RESULT_RIGHT,
+        NEXT_OMISSION,
+        PREVIOUS_OMISSION,
+        SHOW_MORE,
+        SHOW_LESS,
         TOGGLE_HIGH_CONTRAST,
         CYCLE_FONT_TIER,
     ];
