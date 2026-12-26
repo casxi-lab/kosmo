@@ -16,6 +16,7 @@ use crate::tree::{Key, Kind, Tree, View};
 
 mod cases;
 mod containers;
+mod list;
 mod random;
 
 use cases::*;
@@ -319,7 +320,7 @@ impl Slips {
 
 /// A control of the layout tests: a node of each kind. A scroll
 /// container's request is its presentation state, which `build` sets from
-/// the value that the view gives.
+/// the value that the view gives. A scroll list asks for the place in its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Part {
     Row(Row),
@@ -335,6 +336,7 @@ enum Part {
         align: Align,
     },
     FixedHeight(FixedHeight),
+    List(ScrollList),
     Text(String, Font, FontSize, ColorToken),
     Fixed(Size),
     Measured(Slip),
@@ -351,6 +353,7 @@ impl Control<Layouts> for Part {
             Part::Grid(_) => "grid",
             Part::Flex { .. } => "flex",
             Part::FixedHeight(_) => "fixed-height",
+            Part::List(_) => "list",
             Part::Text(..) => "text",
             Part::Fixed(_) => "fixed",
             Part::Measured(_) => "measured",
@@ -384,6 +387,7 @@ impl Control<Layouts> for Part {
                 Node::Flex(node)
             }
             Part::FixedHeight(fixed) => Node::FixedHeight(*fixed),
+            Part::List(list) => Node::ScrollList(*list),
             Part::Text(text, font, size, color) => {
                 Node::Text(Text::new(text, *font, *size).color(*color))
             }

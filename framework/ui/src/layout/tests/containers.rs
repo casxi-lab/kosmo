@@ -1,12 +1,13 @@
 //! Property tests for grid, flex and fixed-height containers mixed with rows,
-//! columns, scroll containers, text leaves, measured leaves and fixed-size
-//! leaves across all four font tiers from a fixed SplitMix64 seed.
+//! columns, scroll containers, scroll lists, text leaves, measured leaves and
+//! fixed-size leaves across all four font tiers from a fixed SplitMix64 seed.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, Size};
 
+use super::random::{check_list, check_skipped, list};
 use super::{Layouts, Part, Slips, Spec, build, changed_slip, fonts, random_slip, rebuild};
 use crate::hit::LayoutError;
 use crate::layout::{
@@ -215,6 +216,7 @@ fn part(rng: &mut SplitMix64, texts: &mut usize) -> Part {
             Part::Text(fragment(rng), font, font_size(rng), ColorToken::Text)
         }
         86..93 => Part::Measured(random_slip(rng)),
+        93..97 => Part::List(list(rng)),
         _ => Part::Fixed(Size::new(side(rng), side(rng)).unwrap()),
     }
 }
@@ -233,7 +235,11 @@ fn tree(rng: &mut SplitMix64) -> Vec<Draft> {
                 let draft = &drafts[index];
                 draft.depth < MAX_DEPTH
                     && match draft.part {
-                        Part::Row(_) | Part::Column(_) | Part::Grid(_) | Part::Flex { .. } => true,
+                        Part::Row(_)
+                        | Part::Column(_)
+                        | Part::Grid(_)
+                        | Part::Flex { .. }
+                        | Part::List(_) => true,
                         Part::Scroll(..) | Part::FixedHeight(_) => draft.children.is_empty(),
                         Part::Text(..) | Part::Fixed(_) | Part::Measured(_) => false,
                     }
@@ -277,11 +283,27 @@ fn root(rng: &mut SplitMix64) -> Constraint {
     )
 }
 
+/// The indices of the drafts that are in no scroll list, so that they are laid
+/// out.
+fn outside_lists(drafts: &[Draft]) -> Vec<usize> {
+    let mut outside = Vec::new();
+    let mut next = vec![0];
+    while let Some(index) = next.pop() {
+        outside.push(index);
+        if !matches!(drafts[index].part, Part::List(_)) {
+            next.extend(&drafts[index].children);
+        }
+    }
+    outside.sort_unstable();
+    outside
+}
+
 fn beyond(rng: &mut SplitMix64, drafts: &mut [Draft], constraint: &mut Constraint) -> Beyond {
     let past = Fx::from_units(MAX_LAYOUT_INPUT.units() + 1);
     let wanted = rng.below(6);
     if wanted == 2 {
-        let leaves: Vec<usize> = (0..drafts.len())
+        let leaves: Vec<usize> = outside_lists(drafts)
+            .into_iter()
             .filter(|&i| matches!(drafts[i].part, Part::Fixed(_)))
             .collect();
         if !leaves.is_empty() {
@@ -297,7 +319,8 @@ fn beyond(rng: &mut SplitMix64, drafts: &mut [Draft], constraint: &mut Constrain
         }
     }
     if wanted == 3 {
-        let scrolls: Vec<usize> = (0..drafts.len())
+        let scrolls: Vec<usize> = outside_lists(drafts)
+            .into_iter()
             .filter(|&i| matches!(drafts[i].part, Part::Scroll(..)))
             .collect();
         if !scrolls.is_empty() {
@@ -313,7 +336,8 @@ fn beyond(rng: &mut SplitMix64, drafts: &mut [Draft], constraint: &mut Constrain
         }
     }
     if wanted == 4 {
-        let grids: Vec<usize> = (0..drafts.len())
+        let grids: Vec<usize> = outside_lists(drafts)
+            .into_iter()
             .filter(|&i| matches!(drafts[i].part, Part::Grid(_)))
             .collect();
         if !grids.is_empty() {
@@ -327,7 +351,8 @@ fn beyond(rng: &mut SplitMix64, drafts: &mut [Draft], constraint: &mut Constrain
         }
     }
     if wanted == 5 {
-        let fixeds: Vec<usize> = (0..drafts.len())
+        let fixeds: Vec<usize> = outside_lists(drafts)
+            .into_iter()
             .filter(|&i| matches!(drafts[i].part, Part::FixedHeight(_)))
             .collect();
         if !fixeds.is_empty() {
@@ -429,6 +454,9 @@ fn check(tree: &LayoutTree, parts: &[&Part], tokens: &Tokens) -> Result<(), Stri
             return Err(format!("box {index} is outside its constraint"));
         }
         let kids = &children[index];
+        if check_skipped(laid, kids, part).map_err(|why| format!("box {index}: {why}"))? {
+            continue;
+        }
         let checked = match part {
             Part::Row(row) => check_lane(
                 laid,
@@ -446,6 +474,7 @@ fn check(tree: &LayoutTree, parts: &[&Part], tokens: &Tokens) -> Result<(), Stri
             Part::Grid(grid) => check_grid(laid, kids, *grid, tokens),
             Part::FixedHeight(fixed) => check_fixed_height(laid, kids, *fixed, tokens),
             Part::Scroll(axis, request) => check_scroll(laid, kids, *axis, *request),
+            Part::List(list) => check_list(laid, kids, list, tokens),
             Part::Fixed(natural) => {
                 let natural = lengths(*natural, Axis::X);
                 (laid.overflow == expected_overflow(natural, constraint))
@@ -853,6 +882,12 @@ fn mutate(
                 // over some of its lines before.
                 Part::Measured(slip) if rng.below(4) != 0 => {
                     Part::Measured(changed_slip(rng, slip))
+                }
+                // Mostly another place.
+                Part::List(old) if rng.below(4) != 0 => {
+                    let mut asked = list(rng);
+                    asked.spacing = old.spacing;
+                    Part::List(asked)
                 }
                 _ => part(rng, &mut texts),
             };
