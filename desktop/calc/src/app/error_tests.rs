@@ -278,12 +278,6 @@ fn an_edit_removes_the_mark_and_undoing_it_does_not_bring_it_back() {
 
 #[test]
 fn an_error_is_marked_only_for_the_versions_and_the_submission_that_it_is_of() {
-    let versions = |context, settings| {
-        let mut versions = Versions::default();
-        versions.context = ContextVersion::new(context);
-        versions.settings = SettingsVersion::new(settings);
-        versions
-    };
     // The versions of the result beside those of the calculator, 5 and 5.
     for (context, settings, shown) in [
         (5, 5, true),
@@ -293,8 +287,7 @@ fn an_error_is_marked_only_for_the_versions_and_the_submission_that_it_is_of() {
         (6, 5, false),
     ] {
         let (mut app, mut jobs) = calculator();
-        let current = versions(5, 5);
-        app.pad = Scratchpad::with_versions(current.context, current.settings);
+        app.pad = Scratchpad::with_versions(ContextVersion::new(5), SettingsVersion::new(5));
         type_keys(&mut app, LINE);
         let submission = submit_line(&mut app, &mut jobs, error(DIVISION), None);
         let source = app.pad.versions().source;
@@ -305,7 +298,8 @@ fn an_error_is_marked_only_for_the_versions_and_the_submission_that_it_is_of() {
         };
         let of_result = Versions {
             source,
-            ..versions(context, settings)
+            context: ContextVersion::new(context),
+            settings: SettingsVersion::new(settings),
         };
         let result = Tagged {
             value: DisplayItem {
