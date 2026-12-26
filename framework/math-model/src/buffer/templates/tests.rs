@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::buffer::LINE_START;
+use crate::buffer::{LINE_START, line_tree, most_levels};
 use crate::test_notation::{expand, formulas, read, results, rows, write};
 use crate::version::SourceVersion;
 use crate::{SlotRole, Snapshot};
@@ -594,6 +594,23 @@ fn the_cursor_passes_every_position_once() {
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
     assert_eq!(read, 628 + 489 + 4);
+}
+
+/// A line that has at most as many of these as its limit is never read for its
+/// depth, so no line may be deeper than their number.
+#[test]
+fn a_formula_is_no_deeper_than_its_templates_brackets_and_minus_signs() {
+    let mut read = 0;
+    for formula in formulas().chain(results()) {
+        let line = buffer(formula);
+        let content = line.structure.content();
+        for start in [Start::Input, Start::Condition] {
+            let depth = line_tree(content, start).depth();
+            assert!(depth <= most_levels(content), "{formula}: {depth}");
+        }
+        read += 1;
+    }
+    assert_eq!(read, 628 + 489);
 }
 
 #[test]

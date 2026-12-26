@@ -617,10 +617,22 @@ fn check_limits(content: &Content) -> Result<(), Rejected> {
     if content.count() > MAX_ITEMS {
         return Err(Rejected::TooManyItems);
     }
-    if line_tree(content, Start::Input).depth() > MAX_PARSE_DEPTH {
+    if most_levels(content) > MAX_PARSE_DEPTH
+        && line_tree(content, Start::Input).depth() > MAX_PARSE_DEPTH
+    {
         return Err(Rejected::TooDeep);
     }
     Ok(())
+}
+
+/// How deep `content` can nest at most: each level takes a template, a left
+/// bracket or a minus sign. Most lines have too few of them to be read for their
+/// depth.
+fn most_levels(content: &Content) -> usize {
+    let levels = content
+        .all_items()
+        .filter(|item| matches!(item, Item::Template(..) | Item::Char('(' | '-')));
+    levels.count()
 }
 
 /// An immutable capture of a line's content, cursor and selection for local

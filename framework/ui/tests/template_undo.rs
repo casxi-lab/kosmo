@@ -387,7 +387,7 @@ fn make(start: &EditBuffer, (name, select, edit, kind): Edit, copies: &Copies) -
 
 /// Makes the first of the edits and of the moves at every position of
 /// `formulas`. Gives the number of positions and the outcomes.
-fn edit_everywhere(formulas: &[String]) -> Checked<(usize, Outcomes)> {
+fn edit_everywhere<'a>(formulas: impl Iterator<Item = &'a String>) -> Checked<(usize, Outcomes)> {
     let copies = Copies::new()?;
     let mut positions = 0;
     let mut outcomes = [0; 3];
@@ -427,9 +427,13 @@ fn every_edit_at_every_position_of_a_small_formula_is_undone() {
     let mut positions = 0;
     let mut outcomes = [0; 3];
     thread::scope(|scope| {
-        let parts = formulas.chunks(formulas.len().div_ceil(WORKERS));
-        let workers: Vec<_> = parts
-            .map(|part| scope.spawn(|| edit_everywhere(part)))
+        // The later formulas are the larger ones, so each worker takes some of
+        // every size.
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|worker| {
+                let part = formulas.iter().skip(worker).step_by(WORKERS);
+                scope.spawn(move || edit_everywhere(part))
+            })
             .collect();
         for worker in workers {
             let (places, made) = worker.join().unwrap().unwrap();
