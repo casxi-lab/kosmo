@@ -52,6 +52,16 @@
 //! [`PresentationTree::of_line`] makes these trees, and
 //! [`DisplayItem::parts`](crate::display::DisplayItem::parts) those of results.
 //!
+//! # Long formulas
+//!
+//! [`PresentationTree::shortened`] gives a tree in which an
+//! [`NodeKind::Ellipsis`] stands for most of the terms of a long sum, of the
+//! factors of a long product, of the digits of a long number and of the levels
+//! of a deep formula, and [`shorten_value`] does this for a result. The mark
+//! has the origin of what it stands for, so the nodes of a row still lie end to
+//! end, and the digits of a number on both sides of a mark are a row with the
+//! origin of the number.
+//!
 //! # One node for each origin
 //!
 //! No two nodes of a tree have the same origin, so that a template and a
@@ -108,6 +118,7 @@ use crate::{HoleKind, Origin};
 
 mod block;
 mod cells;
+mod elide;
 mod from_tree;
 mod invisible;
 mod linear;
@@ -116,8 +127,9 @@ mod symbol;
 
 pub use block::{DisplayBlock, DisplayBlockError};
 pub use cells::{CharacterGrid, Charset};
+pub use elide::{Bounds, Omission, OmissionId, Opened, Shortened};
 pub use invisible::{is_invisible, visible_form};
-pub use result::{ResultPart, ResultRole};
+pub use result::{ResultPart, ResultRole, shorten_value};
 pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
 
 /// The most levels of nodes that a tree has, its leaves included.

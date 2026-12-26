@@ -279,3 +279,63 @@ fn a_control_character_in_any_part_is_an_error() {
     let long = item(Content::Value(sum(MAX_DISPLAY_BYTES) + "\n"));
     assert_eq!(last(&long).cut_from(), Some(65_537));
 }
+
+#[test]
+fn only_the_value_is_shortened() {
+    let sum = vec!["x"; 30].join(" + ");
+    let conditions = format!("and({sum} > 0, {})", vec!["x > 0"; 29].join(", "));
+    let assumptions = vec!["x: real"; 50].join(", ");
+    let long = answer(&sum, Some(&conditions), Some(&assumptions));
+    let parts = long.parts().unwrap();
+    let shown = shorten_value(&parts, &Opened::new()).unwrap();
+    assert_eq!(shown.omissions()[0].count(), 20);
+    // The other two parts have no shorter form: a list, and each assumption a
+    // text.
+    let rows = |part: &ResultPart| part.tree().root().children().count();
+    assert_eq!([rows(&parts[1]), rows(&parts[2])], [30, 50]);
+
+    // A condition alone that is as long as the value is not touched either.
+    let single = answer("x", Some(&format!("{sum} > 0")), None);
+    let parts = single.parts().unwrap();
+    let shown = shorten_value(&parts, &Opened::new()).unwrap();
+    assert!(shown.omissions().is_empty());
+    assert_eq!(parts[1].tree().linear_text(), format!("{sum} > 0"));
+}
+
+#[test]
+fn a_state_and_an_error_have_nothing_to_shorten() {
+    let long = format!("IterationLimit({})", vec!["x"; 1_000].join(" + "));
+    let error = Content::Error {
+        kind: ErrorKind::OutsideDomain,
+        place: Place::Line,
+    };
+    for content in [Content::State(long.clone()), error] {
+        let shown = item(content);
+        let before = shown.lines(Freshness::Current);
+        assert_eq!(shorten_value(&shown.parts().unwrap(), &Opened::new()), None);
+        assert_eq!(shown.lines(Freshness::Current), before);
+    }
+    // The state is written with the whole of its name.
+    let lines = item(Content::State(long.clone())).lines(Freshness::Current);
+    assert!(lines[0].ends_with(&long), "{lines:?}");
+}
+
+#[test]
+fn the_condition_takes_its_nodes_first() {
+    // A condition of `count` comparisons, four nodes each, in a list.
+    let of = |count: usize| {
+        let condition = format!("and({})", vec!["x > 0"; count].join(", "));
+        let result = answer("a + b", Some(&condition), None);
+        shorten_value(&result.parts().unwrap(), &Opened::new())
+    };
+    assert_eq!(of(1_022).unwrap().tree().linear_text(), "a + b");
+    // The sum has four nodes, and 4 * 1,023 + 1 are 4,093.
+    assert_eq!(of(1_023), None);
+    assert_eq!(of(1_024), None);
+
+    // A value without structure is shown as text, whatever stands beside it.
+    let text = "?".repeat(20_000);
+    let result = answer(&text, Some("x > 0"), None);
+    let shown = shorten_value(&result.parts().unwrap(), &Opened::new()).unwrap();
+    assert_eq!(shown.tree().root().kind(), &NodeKind::Text(text));
+}

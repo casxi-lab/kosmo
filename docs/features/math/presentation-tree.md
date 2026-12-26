@@ -9,9 +9,11 @@ of characters.
 
 The rules are in the architecture: [the kinds of nodes and their
 origins](../../architecture.md#presentation-tree), [what a presentation may
-rewrite](../../architecture.md#what-a-presentation-may-rewrite), [the display
-block of a result](../../architecture.md#display-block-of-a-result) and [the
-characters and the places of the grid](../../architecture.md#character-grid).
+rewrite](../../architecture.md#what-a-presentation-may-rewrite), [what a long
+formula leaves out](../../architecture.md#what-a-long-formula-leaves-out), [the
+display block of a result](../../architecture.md#display-block-of-a-result) and
+[the characters and the places of the
+grid](../../architecture.md#character-grid).
 The documentation of the module `presentation` states what holds for rows.
 
 ## Using it
@@ -39,8 +41,32 @@ notation. The line `(x + 1)/2 <= pi`, read as a condition, in both:
    2                 2
 ```
 
+### Long formulas
+
+`PresentationTree::shortened` gives the tree with parts of what is long left out,
+and `shorten_value` does this for the value among the parts of a result, within
+the nodes that its condition and its assumptions leave. `Shortened::omissions`
+lists the places in reading order, each with its number of parts and what they
+are. `Opened` holds what a reader opened: `open` with the name of a place shows
+more there, and `close` takes the last step back. Nothing is computed again.
+
+The sum of 41 terms that `(x + 1)^40` expands to, in its linear text, with
+nothing opened and with its place opened once:
+
+| Opened | Terms shown | The mark in the middle |
+| --- | --- | --- |
+| Nothing | The first 5 and the last 5 | `... (31 terms)` |
+| Once | The first 10 and the last 10 | `... (21 terms)` |
+| Twice | All 41 | None |
+
+`Shortened::with_notes` puts a badge behind each mark for whoever draws the tree,
+since a layout and a grid draw only the sign of the mark.
+
 ## Limits
 
+- Only sums, products, numbers and nested parts are shortened. A long list of
+  arguments, a long name and a number with a point are not. No program draws
+  shortened trees yet.
 - A tree has at most 65,536 nodes and 512 levels. A line that needs more is one
   text.
 - A value, its condition and its assumptions have at most 65,536 bytes
@@ -170,3 +196,32 @@ with kalyx 0.2.0.
 15. A value of the 16 kinds that are only shown is one row in both character
     sets and is not read back. Test: `tests/presented_results.rs`:
     `a_kind_that_is_only_shown_is_one_row_and_is_not_read_back`.
+16. A sum, a product, a number and a nested formula are whole up to their limit
+    and shortened with one part more. The number beside a mark is that of the
+    parts that its origin holds, also for what kalyx computes. The same tree
+    gives the same omissions. Tests in `elide::tests`:
+    `a_sum_of_more_than_twenty_terms_shows_five_at_each_end`,
+    `a_product_of_more_than_twenty_factors_shows_five_at_each_end`,
+    `a_number_of_more_than_forty_digits_shows_ten_at_each_end`,
+    `a_formula_of_more_than_sixteen_levels_shows_the_outer_eight`,
+    `only_brackets_that_are_typed_count_as_a_level`,
+    `a_part_that_is_left_out_is_not_looked_into`,
+    `every_kind_of_node_keeps_its_children`; `tests/presented_results.rs`:
+    `a_long_value_shows_its_ends_and_the_number_of_what_is_left_out`.
+17. No condition and no assumption is shortened. Tests:
+    `elide::tests::a_condition_beside_a_value_is_never_left_out`,
+    `result::tests::only_the_value_is_shortened`,
+    `result::tests::a_state_and_an_error_have_nothing_to_shorten`.
+18. Each step that opens a place shows more there and closing goes back step by
+    step. With every place opened the tree is that of the whole formula. Tests
+    in `elide::tests`: `each_step_doubles_what_is_shown`,
+    `closing_goes_back_step_by_step`,
+    `a_formula_that_is_opened_everywhere_is_the_whole_one`,
+    `a_note_stands_behind_each_mark`.
+19. What is shown stays within the bounds: less is shown of a formula that is
+    beyond them, and a step that does not fit is not taken and is marked. Tests
+    in `elide::tests`: `less_is_shown_when_the_formula_is_beyond_the_bounds`,
+    `a_sum_that_nearly_fills_a_display_text_is_shown_within_the_bounds`,
+    `a_formula_never_nests_deeper_than_the_bounds`,
+    `a_step_that_does_not_fit_where_the_formula_is_shown_is_refused`;
+    `result::tests::the_condition_takes_its_nodes_first`.

@@ -1,6 +1,8 @@
 //! The presentation trees of a result.
 
-use super::{DisplayBlock, DisplayBlockError, Node, NodeKind, PresentationTree};
+use super::{
+    Bounds, DisplayBlock, DisplayBlockError, Node, NodeKind, Opened, PresentationTree, Shortened,
+};
 use crate::display::{Content, DisplayItem, MAX_DISPLAY_BYTES, ValueKind, beginning, parts_of};
 use crate::{Fragment, Origin};
 
@@ -153,6 +155,33 @@ impl DisplayItem {
             .map(|((role, text), bound)| ResultPart::new(role, text, bound))
             .collect()
     }
+}
+
+/// The value among `parts`, the parts of one result, with parts of what is
+/// long left out as [`PresentationTree::shortened`] does it.
+///
+/// The formulas of all parts together are within [`Bounds::SHOWN`]. A condition
+/// and assumptions are never shortened, so their nodes count first. A value
+/// that is one [`NodeKind::Text`] is no formula: it stays whole and does not
+/// count. `None` when there is no value, or when the formulas are beyond the
+/// bounds also with as little of the value as can be shown; the lines of the
+/// result then show it.
+pub fn shorten_value(parts: &[ResultPart], opened: &Opened) -> Option<Shortened> {
+    let is_text = |part: &ResultPart| matches!(part.tree.root().kind(), NodeKind::Text(_));
+    let is_value = |part: &ResultPart| matches!(part.role, ResultRole::Value(_));
+    let others = parts
+        .iter()
+        .filter(|part| !is_value(part) && !is_text(part));
+    let others = others.map(|part| part.tree.root().count()).sum();
+    let bounds = Bounds {
+        nodes: Bounds::SHOWN.nodes.checked_sub(others)?,
+        ..Bounds::SHOWN
+    };
+    let value = parts.iter().find(|part| is_value(part))?;
+    if is_text(value) {
+        return Some(Shortened::whole(value.tree.clone()));
+    }
+    value.tree.shortened(opened, bounds)
 }
 
 /// What kalyx writes between two assumptions.
