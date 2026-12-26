@@ -222,14 +222,9 @@ impl Edit {
 /// ```
 pub struct Formula<M> {
     name: String,
-    written: LinearText,
-    tree: Option<PresentationTree>,
-    selection: Option<Fragment>,
-    /// The message that says where the cursor is, and its text.
+    source: Box<Source>,
+    /// The message that says where the cursor is.
     place: MessageId,
-    place_text: Option<String>,
-    /// What the error is that a part of the formula is marked for.
-    error: Option<String>,
     description: Option<String>,
     leaf: Leaf,
     marks: Marks,
@@ -237,6 +232,18 @@ pub struct Formula<M> {
     cursor: Position,
     version: SourceVersion,
     message: fn(Edit) -> M,
+}
+
+/// What the content and the description of a control are made of.
+#[derive(Clone)]
+struct Source {
+    written: LinearText,
+    tree: Option<PresentationTree>,
+    selection: Option<Fragment>,
+    /// The text that says where the cursor is.
+    place: Option<String>,
+    /// What the error is that a part of the formula is marked for.
+    error: Option<String>,
 }
 
 impl<M> Formula<M> {
@@ -260,17 +267,19 @@ impl<M> Formula<M> {
         Formula {
             name: name.into(),
             place: place_of(line, &written),
-            place_text: None,
-            error: None,
             description: None,
             leaf: Leaf::new(content),
             marks,
             start,
             cursor,
             version: line.version(),
-            tree,
-            selection,
-            written,
+            source: Box::new(Source {
+                written,
+                tree,
+                selection,
+                place: None,
+                error: None,
+            }),
             message,
         }
     }
@@ -296,7 +305,7 @@ impl<M> Formula<M> {
     /// # Ok::<(), kosmo_ui::L10nError>(())
     /// ```
     pub fn described(mut self, text: impl FnOnce(MessageId) -> String) -> Formula<M> {
-        self.place_text = Some(text(self.place));
+        self.source.place = Some(text(self.place));
         self.describe();
         self
     }
@@ -321,23 +330,23 @@ impl<M> Formula<M> {
     /// # Ok::<(), kosmo_math_model::Rejected>(())
     /// ```
     pub fn with_error(mut self, place: Place, text: impl Into<String>) -> Formula<M> {
-        let tree = self.tree.clone();
+        let source = &self.source;
         let (content, marks) = Content::new(
-            tree,
-            &self.written,
+            source.tree.clone(),
+            &source.written,
             self.cursor,
-            self.selection,
+            source.selection,
             Some(place),
         );
         (self.leaf, self.marks) = (Leaf::new(content), marks);
-        self.error = Some(text.into());
+        self.source.error = Some(text.into());
         self.describe();
         self
     }
 
     /// The error comes first: it is what is new.
     fn describe(&mut self) {
-        let parts = [&self.error, &self.place_text];
+        let parts = [&self.source.error, &self.source.place];
         let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
         self.description = (!parts.is_empty()).then(|| parts.join("\n"));
     }
@@ -350,7 +359,7 @@ impl<M> Formula<M> {
     /// The value of its accessibility node: the linear text of the line with
     /// U+25A1 for each hole.
     pub fn value(&self) -> &str {
-        self.written.text()
+        self.source.written.text()
     }
 
     /// The description of its accessibility node, which says what the error is
@@ -447,12 +456,8 @@ impl<M> Clone for Formula<M> {
     fn clone(&self) -> Formula<M> {
         Formula {
             name: self.name.clone(),
-            written: self.written.clone(),
-            tree: self.tree.clone(),
-            selection: self.selection,
+            source: self.source.clone(),
             place: self.place,
-            place_text: self.place_text.clone(),
-            error: self.error.clone(),
             description: self.description.clone(),
             leaf: self.leaf.clone(),
             marks: self.marks.clone(),
@@ -470,7 +475,7 @@ impl<M> fmt::Debug for Formula<M> {
             .field("name", &self.name)
             .field("value", &self.value())
             .field("place", &self.place)
-            .field("error", &self.error)
+            .field("error", &self.source.error)
             .field("leaf", &self.leaf)
             .field("marks", &self.marks)
             .finish_non_exhaustive()
@@ -521,7 +526,7 @@ impl<A: App> Control<A> for Formula<A::Message> {
         node.set_role(Role::TextInput);
         node.set_label(self.name.as_str());
         node.set_value(self.value());
-        if self.error.is_some() {
+        if self.source.error.is_some() {
             node.set_invalid(Invalid::True);
         }
         if let Some(description) = self.description() {
