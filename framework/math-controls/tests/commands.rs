@@ -216,7 +216,8 @@ fn the_keys_for_moving_and_selecting_become_edits_of_the_line() -> Checked {
     let on_device = of_both(ALT).to_vec();
 
     let mut fonts = font_set()?;
-    // The cursor is at the start of the denominator, between two holes.
+    // The cursor is behind the first character of the denominator, between two
+    // holes.
     let line = keyed("/→2←+*3→+←←←←")?;
     for (profile, table) in [
         (KeyMapProfile::Host, on_host),
