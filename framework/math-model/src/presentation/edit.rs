@@ -7,7 +7,7 @@
 //! operations that wait are a list, not calls inside each other.
 
 use alloc::collections::BTreeMap;
-use core::{iter, ops::Range};
+use core::{iter, mem, ops::Range};
 
 use super::from_tree::{characters, exactly, symbol_of};
 use super::{Identifier, Node, NodeKind, Notation, Operator, PresentationTree, Symbol};
@@ -34,7 +34,8 @@ impl PresentationTree {
     /// - each operation that is written with a sign or a name, unless it is
     ///   all that a pair of brackets holds: its nodes stand in the row of the
     ///   pair. The terms of a sum are one row, and so are the factors of a
-    ///   product, with a missing operator as one of its signs;
+    ///   product, with a missing operator as one of its signs, the operands of
+    ///   characters `^` one after the other, and those of such comparisons;
     /// - the base of a superscript, with what stands between the two.
     ///
     /// The tree of a complete formula without characters `/`, `^` and calls
@@ -105,6 +106,9 @@ struct Drawn {
     /// The items of its block that the nodes cover.
     range: Range<usize>,
     together: Together,
+    /// How many left brackets are without a partner whose hole is not among
+    /// the nodes yet.
+    open: usize,
 }
 
 /// An operation that is still to be drawn, with the items of its block and
@@ -130,25 +134,16 @@ struct Transform<'a> {
     /// Where each character that stands in no operation ends, by its block and
     /// where it starts.
     unread: BTreeMap<(NodeId, usize), usize>,
-    /// How many right brackets each block misses.
-    open: BTreeMap<NodeId, usize>,
 }
 
 impl<'a> Transform<'a> {
     fn of(tree: &'a OperationTree) -> Transform<'a> {
-        let mut open = BTreeMap::new();
-        for hole in tree.holes() {
-            if hole.kind == HoleKind::MissingRightBracket {
-                *open.entry(hole.position.block).or_insert(0) += 1;
-            }
-        }
         let unread = tree.unread().iter().filter_map(|&leaf| tree.range(leaf));
         Transform {
             tree,
             unread: unread
                 .map(|leaf| ((leaf.block(), leaf.start()), leaf.end()))
                 .collect(),
-            open,
         }
     }
 
@@ -290,6 +285,7 @@ impl<'a> Transform<'a> {
                     nodes: vec![Node::new(kind, self.tree.origin(operation)).ok()?],
                     range,
                     together: Together::Node,
+                    open: 0,
                 });
             }
         };
@@ -297,8 +293,7 @@ impl<'a> Transform<'a> {
     }
 
     /// The brackets of `task`, a group or a call, with `operands` in them. A
-    /// left one without its partner does not grow, and the hole of the partner
-    /// stands at the end of the block.
+    /// left one without its partner does not grow.
     fn pair(&self, task: Task<'a>, operands: Vec<Drawn>) -> Option<Drawn> {
         let brackets = self.tree.brackets(task.operation)?;
         let left = if brackets.right.is_some() {
@@ -328,8 +323,15 @@ impl<'a> Transform<'a> {
         if let Some(right) = brackets.right {
             let sign = Operator::closing(Symbol::RightBracket);
             row.leaf(NodeKind::Operator(sign), right.range())?;
+        } else {
+            row.open += 1;
         }
-        Some(row.drawn(Together::Brackets))
+        // A call that needs no argument can have a left bracket alone.
+        let together = match row.nodes.as_slice() {
+            [_] => Together::Node,
+            _ => Together::Brackets,
+        };
+        Some(row.drawn(together))
     }
 
     /// The template of `task`, made of its base, if it has one, and what its
@@ -393,40 +395,29 @@ impl<'a> Transform<'a> {
 
     /// `whole`, all operations of the block of `items`, with whatever stands
     /// beside them, as the one node of the block.
-    fn block(&self, items: Items<'a>, mut whole: Drawn) -> Option<Drawn> {
+    fn block(&self, items: Items<'a>, whole: Drawn) -> Option<Drawn> {
         let (block, end) = (items.block(), items.items().len());
-        let open = self.open.get(&block).copied().unwrap_or(0);
         let is_whole = whole.range == (0..end);
         let is_the_block = is_whole
-            && open == 0
+            && whole.open == 0
             && whole.together == Together::Node
             && matches!(whole.nodes.first()?.origin(), Origin::Fragment(_));
         if is_the_block {
             return Some(whole);
         }
-        // A comparison that the whole misses comes after the right brackets.
-        let misses_relation = whole.together == Together::Chain(Chain::Parts)
-            && *whole.nodes.last()?.kind() == NodeKind::Hole(HoleKind::MissingRelation);
-        let relation = if misses_relation && open > 0 {
-            whole.nodes.pop()
-        } else {
-            None
-        };
         let mut row = Row::new(self, items, 0);
-        if is_whole || relation.is_some() {
+        if is_whole || whole.together == Together::Chain(Chain::Parts) {
             row.nodes_of(whole)?;
         } else {
             row.part(whole)?;
         }
         row.fill(end)?;
-        for _ in 0..open {
-            row.hole(HoleKind::MissingRightBracket, end)?;
-        }
-        row.nodes.extend(relation);
+        row.close()?;
         Some(Drawn {
             nodes: vec![row_of(block, row.nodes, 0..end)?],
             range: 0..end,
             together: Together::Node,
+            open: 0,
         })
     }
 }
@@ -439,6 +430,8 @@ struct Row<'t, 'a> {
     start: usize,
     /// Where the last node ends.
     end: usize,
+    /// How many left brackets in it still need the hole of their partner.
+    open: usize,
 }
 
 impl<'t, 'a> Row<'t, 'a> {
@@ -449,6 +442,7 @@ impl<'t, 'a> Row<'t, 'a> {
             nodes: Vec::new(),
             start,
             end: start,
+            open: 0,
         }
     }
 
@@ -482,9 +476,25 @@ impl<'t, 'a> Row<'t, 'a> {
         Some(())
     }
 
+    /// Adds the holes of the right brackets that are missing so far. A left
+    /// bracket without its partner holds everything up to the end of the
+    /// block, so they are there, and only other holes come after them: what the
+    /// operations around the bracket miss.
+    fn close(&mut self) -> Option<()> {
+        if self.open > 0 {
+            let end = self.items.items().len();
+            self.fill(end)?;
+            for _ in 0..mem::take(&mut self.open) {
+                self.add(NodeKind::Hole(HoleKind::MissingRightBracket), end..end)?;
+            }
+        }
+        Some(())
+    }
+
     /// Adds a node without children for the items in `range`.
     fn leaf(&mut self, kind: NodeKind, range: Range<usize>) -> Option<()> {
         self.fill(range.start)?;
+        self.close()?;
         self.add(kind, range)
     }
 
@@ -510,7 +520,8 @@ impl<'t, 'a> Row<'t, 'a> {
     /// Adds `drawn` as one node.
     fn part(&mut self, drawn: Drawn) -> Option<()> {
         self.fill(drawn.range.start)?;
-        self.end = drawn.range.end;
+        self.close()?;
+        (self.end, self.open) = (drawn.range.end, drawn.open);
         let node = one_node(self.items.block(), drawn)?;
         self.nodes.push(node);
         Some(())
@@ -519,8 +530,14 @@ impl<'t, 'a> Row<'t, 'a> {
     /// Adds the nodes of `drawn` as if they stood in this row.
     fn nodes_of(&mut self, mut drawn: Drawn) -> Option<()> {
         self.fill(drawn.range.start)?;
-        self.end = drawn.range.end;
-        self.nodes.append(&mut drawn.nodes);
+        self.close()?;
+        (self.end, self.open) = (drawn.range.end, drawn.open);
+        if self.nodes.is_empty() {
+            // A long sum is made term by term, and each term adds two nodes.
+            self.nodes = drawn.nodes;
+        } else {
+            self.nodes.append(&mut drawn.nodes);
+        }
         Some(())
     }
 
@@ -555,6 +572,7 @@ impl<'t, 'a> Row<'t, 'a> {
             nodes: self.nodes,
             range: self.start..self.end,
             together,
+            open: self.open,
         }
     }
 }
