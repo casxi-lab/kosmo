@@ -28,7 +28,7 @@ use kosmo_math_controls::{Edit, Formula, MathView, Omissions, ResultView};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
-use kosmo_math_model::{EditBuffer, Item, Rejected};
+use kosmo_math_model::{EditBuffer, Item, Rejected, Start};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_text::FontSet;
 use kosmo_types::{
@@ -258,6 +258,9 @@ impl Default for Names {
 #[derive(Debug, Default)]
 pub struct Calc {
     pub line: EditBuffer,
+    /// The start symbol of the line when the formula editing control shows it
+    /// in two dimensions.
+    pub in_two_dimensions: Option<Start>,
     pub edits: Vec<(Edit, Result<(), Rejected>)>,
     pub commands: Vec<CommandId>,
     pub results: ResultSlot<DisplayItem, u64>,
@@ -278,6 +281,14 @@ impl Calc {
         Calc {
             line,
             ..Calc::default()
+        }
+    }
+
+    /// The application over `line`, shown in two dimensions.
+    pub fn editing(line: EditBuffer) -> Calc {
+        Calc {
+            in_two_dimensions: Some(Start::Input),
+            ..Calc::over(line)
         }
     }
 
@@ -338,7 +349,11 @@ impl App for Calc {
 
     fn view(&self) -> View<Part> {
         let unfocused = || {
-            let formula = Formula::new(self.names.formula, &self.line, Msg::Edit);
+            let (name, line) = (self.names.formula, &self.line);
+            let formula = match self.in_two_dimensions {
+                Some(start) => Formula::two_dimensional(name, line, start, Msg::Edit),
+                None => Formula::new(name, line, Msg::Edit),
+            };
             View::new(Key::new(0), Part::Formula(formula))
         };
         let formula = || unfocused().focused();
@@ -420,6 +435,27 @@ pub fn typed(text: &str) -> Checked<EditBuffer> {
     let mut line = EditBuffer::new();
     for c in text.chars() {
         line.insert_char(c).map_err(failed)?;
+    }
+    Ok(line)
+}
+
+/// The line in which `keys` were pressed in two dimensions: `←` and `→` move
+/// the cursor by one position, `⇐` and `⇒` extend the selection by one, `⇔`
+/// selects everything, and any other character is typed with
+/// `EditBuffer::type_char`.
+pub fn keyed(keys: &str) -> Checked<EditBuffer> {
+    let mut line = EditBuffer::new();
+    for key in keys.chars() {
+        match key {
+            '←' => line.move_left(),
+            '→' => line.move_right(),
+            '⇐' => line.extend_left(),
+            '⇒' => line.extend_right(),
+            '⇔' => line.select_all(),
+            c => line
+                .type_char(c)
+                .map_err(|error| format!("{keys}: {error}"))?,
+        }
     }
     Ok(line)
 }

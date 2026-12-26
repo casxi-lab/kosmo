@@ -583,9 +583,10 @@ errors.
 - The drawing pass does not compare the size of a glyph run with the font size
   token of its measured leaf: a leaf at `Body` can also draw at the reduced
   sizes of `Small` and `Large`.
-- `ColorToken::Selection` is the ground of the selected place of a [long
-  result](controls.md#long-results) and of nothing else yet. `TextInput` marks
-  its selection with `Accent` and draws the text in it in `AccentText`.
+- Only the formula editing control, in two dimensions, and the selected place of a
+  [long result](controls.md#long-results) draw `ColorToken::Selection`.
+  `TextInput` marks its selection with `Accent` and draws the text in it in
+  `AccentText`.
 - A leaf's children, and the children of a scroll or fixed-height container
   after its first, are laid out under the tight constraint of size zero and
   placed at the origin of their parent: they take no room, and the layout

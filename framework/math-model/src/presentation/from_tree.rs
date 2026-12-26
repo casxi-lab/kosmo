@@ -103,7 +103,7 @@ fn read(items: &Items<'_>, start: Start, listed: bool) -> PresentationTree {
 }
 
 /// The characters of the items in `range`.
-fn characters(items: &Items<'_>, range: Range<usize>) -> String {
+pub(super) fn characters(items: &Items<'_>, range: Range<usize>) -> String {
     let items = items.items().get(range).unwrap_or_default();
     let character = |item: &Item| match *item {
         Item::Char(c) => c,
@@ -529,7 +529,7 @@ impl<'a> Transform<'a> {
 }
 
 /// The operands, when there are `N` of them.
-fn exactly<const N: usize>(operands: Vec<Drawn>) -> Result<[Drawn; N], Vec<Drawn>> {
+pub(super) fn exactly<T, const N: usize>(operands: Vec<T>) -> Result<[T; N], Vec<T>> {
     operands.try_into()
 }
 
@@ -549,7 +549,7 @@ const fn row(nodes: Vec<Node>, origin: Origin, together: Together) -> Drawn {
     }
 }
 
-const fn symbol_of(relation: RelationOp) -> Symbol {
+pub(super) const fn symbol_of(relation: RelationOp) -> Symbol {
     match relation {
         RelationOp::Equal => Symbol::Equal,
         RelationOp::NotEqual => Symbol::NotEqual,

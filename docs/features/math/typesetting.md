@@ -9,12 +9,12 @@ selection covers. It knows no fonts and draws nothing.
 
 This page says what the library does and how to use it. The rules by which it
 places things, with the reasons, are in the
-[architecture](../../architecture.md#math-typesetting). Two controls set
+[architecture](../../architecture.md#math-typesetting). Three controls set
 formulas with it in the bundled font Fira Math: the [result
 view](../framework/controls.md#the-result-view), which shows the results of the
-calculator, and the [read-only formula
-control](../framework/controls.md#the-read-only-formula-control), which no
-program uses yet.
+calculator, and two that no program uses in this way yet, the [formula editing
+control](../framework/controls.md#in-two-dimensions) and the [read-only formula
+control](../framework/controls.md#the-read-only-formula-control).
 
 ## What it sets
 
@@ -132,7 +132,8 @@ to add up.
 4. Every position has one cursor, every point a closest one, and every node leads
    from its origin to its box and back. Tests: `tests/math_queries.rs`, over
    the 2,906 formulas of `1`, `x`, a minus sign and five operations that nest up
-   to three deep.
+   to three deep. `the_positions_of_typed_formulas_are_those_of_their_cursors`
+   does so for the 28,762 positions of as many formulas typed with their keys.
 5. The limits hold and nothing beyond them fails in another way; a formula of the
    greatest depth is laid out, asked and compared on a stack of 256 KB. Tests:
    `src/tests/limits.rs`; `the_deepest_formula_needs_little_stack`,

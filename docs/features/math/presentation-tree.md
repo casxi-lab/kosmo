@@ -3,7 +3,8 @@
 The presentation tree of `kosmo-math-model` in the `framework/` workspace is
 what a formula looks like in two dimensions, before it is laid out: fractions,
 superscripts, roots, tables and signs, each with the part of the source that it
-shows. It is made from a line of text or from a result. Whatever draws formulas
+shows. It is made from a formula that is being edited, from a line of text or
+from a result. Whatever draws formulas
 reads the tree and nothing else about them. The character grid draws it in rows
 of characters.
 
@@ -18,13 +19,17 @@ The documentation of the module `presentation` states what holds for rows.
 
 ## Using it
 
-`PresentationTree::of_line` takes the characters of a line and the start symbol
-that it is read from. `DisplayItem::parts` takes a result and gives a block of
+`PresentationTree::of_structure` takes the items of an [editing
+structure](two-dimensional-editing.md#storing-a-formula) with its templates, and
+`PresentationTree::of_line` the characters of a line, both with the start symbol
+that they are read from. `DisplayItem::parts` takes a result and gives a block of
 characters with its tree for the value, one for its condition and one for its
 assumptions.
 
 | Source | Tree |
 | --- | --- |
+| The typed keys `1/`, a fraction without a denominator | A fraction with a hole below its line |
+| The typed characters `sqrt(2)` | A name, two brackets and a number: only templates are drawn in two dimensions while you type |
 | The line `(x + 1)/2` | A fraction, without the brackets, whose numerator still names them as its source |
 | The line `1/`, which is not complete | One text |
 | The value `-2/3` | A fraction of −2 and 3 |
@@ -89,15 +94,18 @@ it fits. In 44 columns the sum above, with nothing opened and a note, is
 ## Limits
 
 - Only sums, products, numbers and nested parts are shortened. A long list of
-  arguments, a long name and a number with a point are not. Only the line-mode
-  terminal draws shortened trees so far, and nothing opens a place yet.
-- A tree has at most 65,536 nodes and 512 levels. A line that needs more is one
-  text.
+  arguments, a long name and a number with a point are not. The [result
+  view](../framework/controls.md#long-results) of the calculator opens the places
+  and closes them; the line-mode terminal has no command for it.
+- A tree has at most 65,536 nodes and 512 levels. A line of text that needs more
+  is one text. An editing structure never has so many nodes; one that needs more
+  levels, a chain of 256 superscripts, has no tree.
 - A value, its condition and its assumptions have at most 65,536 bytes
   together, as in the [lines of a
   result](formula-conversion.md#what-a-result-shows). What is cut is one text.
-- Trees are not made from [templates](two-dimensional-editing.md) yet. A line
-  that has some is one text, with U+FFFD for each of them.
+- `of_line` reads characters only. A line that has
+  [templates](two-dimensional-editing.md) is one text, with U+FFFD for each of
+  them.
 - A grid is drawn whole or not at all: when it needs more columns or rows than
   it is given, also in lines, there is none. What has no sign to break at, such
   as a wide fraction or a long number, stays in one line.
@@ -105,9 +113,10 @@ it fits. In 44 columns the sum above, with nothing opened and a note, is
 - The programs draw the trees of results only: the [line-mode
   terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions) in
   characters and the [calculator](../desktop/calculator.md#results) in the math
-  font. The [read-only formula
-  control](../framework/controls.md#the-read-only-formula-control) sets any
-  tree in the math font, and no program uses it yet.
+  font. No program uses the [read-only formula
+  control](../framework/controls.md#the-read-only-formula-control), which sets
+  any tree in the math font, or the trees of editing structures, which the
+  [formula editing control](../framework/controls.md#in-two-dimensions) sets.
 
 ## Requirements
 
@@ -221,7 +230,29 @@ with kalyx 0.2.0.
 15. A value of the 16 kinds that are only shown is one row in both character
     sets and is not read back. Test: `tests/presented_results.rs`:
     `a_kind_that_is_only_shown_is_one_row_and_is_not_read_back`.
-16. A sum, a product, a number and a nested formula are whole up to their limit
+16. The tree of an editing structure has one node for each block, each part
+    that was typed and each operation, but for those that stand in the row
+    around them, and it draws every item once and every hole at its position and
+    in the order of the [holes of the
+    line](one-line-editing.md#holes). For a complete formula of
+    fractions and superscripts its nodes are those of the tree of its linear
+    text, but for brackets. Tests: `tests/presentation_tree.rs`:
+    `each_part_of_a_typed_formula_has_one_node_and_the_nodes_of_its_text`, over
+    2,906 formulas typed with their keys, and
+    `the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole`,
+    over what is there after each of their keys and over lines that cannot be
+    read, from three start symbols; in `edit::tests`:
+    `a_slot_is_a_block_of_its_own`,
+    `a_superscript_covers_its_base_and_what_stands_between`,
+    `a_base_with_two_dimensions_gets_brackets_that_are_only_drawn`,
+    `operations_of_one_kind_stand_in_one_row`,
+    `names_and_relations_are_drawn_as_they_were_typed`,
+    `a_pair_of_brackets_is_a_row_of_what_it_holds`,
+    `a_left_bracket_alone_does_not_grow_and_its_hole_ends_the_block`,
+    `holes_stand_where_something_is_missing`,
+    `what_cannot_be_read_is_drawn_where_it_stands`,
+    `a_formula_with_too_many_superscripts_in_a_chain_has_no_tree`.
+17. A sum, a product, a number and a nested formula are whole up to their limit
     and shortened with one part more. The number beside a mark is that of the
     parts that its origin holds, also for what kalyx computes. The same tree
     gives the same omissions. Tests in `elide::tests`:
@@ -234,19 +265,19 @@ with kalyx 0.2.0.
     `a_sum_ends_at_a_relation_in_the_same_row`,
     `every_kind_of_node_keeps_its_children`; `tests/presented_results.rs`:
     `a_long_value_shows_its_ends_and_the_number_of_what_is_left_out`.
-17. No condition and no assumption is shortened, and the levels of a condition
-    leave out nothing of its value. Tests:
+18. No condition and no assumption is shortened, and the levels of a condition
+    do not count towards the 16 of its value. Tests:
     `elide::tests::a_condition_beside_a_value_is_never_left_out`,
     `elide::tests::a_condition_does_not_make_its_value_too_deep`,
     `result::tests::only_the_value_is_shortened`,
     `result::tests::a_state_and_an_error_have_nothing_to_shorten`.
-18. Each step that opens a place shows more there and closing goes back step by
+19. Each step that opens a place shows more there and closing goes back step by
     step. With every place opened the tree is that of the whole formula. Tests
     in `elide::tests`: `each_step_doubles_what_is_shown`,
     `closing_goes_back_step_by_step`,
     `a_formula_that_is_opened_everywhere_is_the_whole_one`,
     `a_note_stands_behind_each_mark`.
-19. What is shown stays within the bounds: less is shown of a formula that is
+20. What is shown stays within the bounds: less is shown of a formula that is
     beyond them, and a step that does not fit is not taken and is marked, while
     other places can still be opened. Tests in `elide::tests`:
     `less_is_shown_when_the_formula_is_beyond_the_bounds`,
@@ -257,16 +288,18 @@ with kalyx 0.2.0.
     `a_sum_that_nearly_fills_a_display_text_is_shown_within_the_bounds`,
     `a_formula_never_nests_deeper_than_the_bounds`,
     `a_step_that_does_not_fit_leaves_the_other_places_to_open`,
+    `a_number_that_is_opened_makes_no_room_for_a_step_before_it`,
     `a_step_that_is_too_large_where_the_formula_is_shown_is_refused`,
+    `a_place_with_a_refused_step_stays_open_when_another_step_does_not_fit`,
     `a_step_beyond_the_bounds_is_not_the_one_to_refuse`;
     `result::tests::the_condition_takes_its_nodes_first`.
-20. A formula has the same places to break at in the engine and in a grid: the
+21. A formula has the same places to break at in the engine and in a grid: the
     infix signs of relations, sums and products of the outermost row, and none
     in brackets or in any other node. Tests in `line_breaks::tests`:
     `a_line_ends_before_the_signs_of_the_outermost_row`,
     `each_condition_of_a_list_has_lines_of_its_own`,
     `every_infix_sign_starts_a_line_or_none`.
-21. A grid that fits is the same with and without lines. In one that is broken
+22. A grid that fits is the same with and without lines. In one that is broken
     no row is wider than the columns, each line ends before the last sign up to
     which it fits, and the next starts with that sign two columns to the right.
     Tests in `cells::tests`:

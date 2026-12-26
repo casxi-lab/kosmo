@@ -656,12 +656,12 @@ fn a_formula_of_forty_rows_is_drawn_and_a_taller_one_is_not() {
 
 /// The rows of the grid above the line of `text`, a value of the kind
 /// `function-value` that kalyx would not have to compute.
-fn grid_above(text: &str, charset: Charset) -> Vec<String> {
-    let written = written_for(text, charset).unwrap();
+fn grid_above(text: &str, charset: Charset) -> Checked<Vec<String>> {
+    let written = written_for(text, charset)?;
     let mut lines: Vec<String> = written.lines().map(str::to_string).collect();
     let line = format!("function-value (source 1, settings 0): {text}");
     assert_eq!(lines.pop(), Some(line));
-    lines
+    Ok(lines)
 }
 
 #[test]
@@ -670,7 +670,7 @@ fn a_formula_with_many_levels_shows_the_outer_ones() {
     // them are drawn, and of more the outer eight with the number of the others.
     let tower = |exponents: usize| {
         let text = "a".to_string() + &"^a".repeat(exponents);
-        grid_above(&text, Charset::Ascii)
+        grid_above(&text, Charset::Ascii).unwrap()
     };
     let row = |column: usize, text: &str| " ".repeat(column) + text;
     let rows = |from: usize| (0..from).rev().map(move |column| row(column, "a"));
@@ -708,11 +708,11 @@ fn a_long_product_shows_its_ends() {
     let factors: Vec<String> = (1..=30).map(|index| format!("x{index}")).collect();
     let text = factors.join("*");
     assert_eq!(
-        grid_above(&text, Charset::Ascii),
+        grid_above(&text, Charset::Ascii).unwrap(),
         ["x1*x2*x3*x4*x5*... [20 factors]*x26*x27*x28*x29*x30"]
     );
     assert_eq!(
-        grid_above(&text, Charset::Unicode),
+        grid_above(&text, Charset::Unicode).unwrap(),
         ["x1⋅x2⋅x3⋅x4⋅x5⋅⋯ [20 factors]⋅x26⋅x27⋅x28⋅x29⋅x30"]
     );
 }
@@ -735,9 +735,12 @@ fn a_long_integer_is_shortened_and_a_long_condition_only_broken() {
     assert_eq!(written.lines().collect::<Vec<_>>(), lines);
     // A number of 80 digits is left as it is, since one row says nothing new.
     let digits = &digits[..80];
-    assert_eq!(grid_above(digits, Charset::Ascii), Vec::<String>::new());
+    assert_eq!(
+        grid_above(digits, Charset::Ascii).unwrap(),
+        Vec::<String>::new()
+    );
     let digits = digits.to_string() + "1";
-    let grid = grid_above(&digits, Charset::Ascii);
+    let grid = grid_above(&digits, Charset::Ascii).unwrap();
     assert_eq!(grid, ["1234567890... [61 digits]2345678901"]);
 }
 

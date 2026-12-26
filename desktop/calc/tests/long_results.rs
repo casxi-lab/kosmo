@@ -9,6 +9,7 @@
 // the command line turns on, this file compiles empty.
 #![cfg(all(feature = "test-hooks", feature = "call-probes"))]
 #![allow(
+    clippy::panic,
     clippy::unwrap_used,
     reason = "integration test helpers construct known valid calculator states"
 )]

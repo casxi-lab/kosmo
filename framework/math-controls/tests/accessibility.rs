@@ -6,7 +6,7 @@
 
 mod support;
 
-use kosmo_math_model::display::DisplayItem;
+use kosmo_math_model::display::Content;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Snapshot, Start};
@@ -16,7 +16,7 @@ use kosmo_text::MATH;
 use kosmo_types::Point;
 use support::golden::tree;
 use support::results::conditioned;
-use support::{Calc, Checked, HEIGHT, Names, Ran, Shows, WIDTH, failed, font_set, typed};
+use support::{Calc, Checked, HEIGHT, Names, Ran, Shows, WIDTH, failed, font_set, keyed, typed};
 
 /// The role, the name and the value of the control's node in the first
 /// round over the line `text`.
@@ -116,28 +116,53 @@ fn a_template_is_written_as_the_characters_that_it_stands_for() -> Checked {
 }
 
 #[test]
+fn a_formula_in_two_dimensions_is_the_same_node() -> Checked {
+    for keys in ["", "(1/2x", "x^2→+1/3⇐"] {
+        let line = keyed(keys)?;
+        let set = node_of(Calc::editing(line.clone()))?;
+        assert_eq!(set, node_of(Calc::over(line))?, "{keys}");
+    }
+    // Read as a condition, the line misses a comparison too.
+    let condition = Calc {
+        in_two_dimensions: Some(Start::Condition),
+        ..Calc::over(keyed("x^2")?)
+    };
+    assert_eq!(node_of(condition)?.2.as_deref(), Some("x^2\u{25a1}"));
+    Ok(())
+}
+
+#[test]
 fn a_result_is_a_status_with_the_same_lines_in_two_dimensions_and_as_text() -> Checked {
-    let lines = "function-value (source 0, settings 0): log(x)\n\
-                 condition (source 0, settings 0): x != 0\n\
-                 assumptions (source 0, settings 0): x: real";
     let mut fonts = font_set()?;
-    // On the wide surface the value and its condition are formulas. The narrow
-    // one has no room for them.
-    for (width, formulas) in [(1_000, true), (20, false)] {
-        let item: DisplayItem = conditioned();
+    // The value is a formula, broken into lines on the narrow surface, and so is
+    // the condition with one root. One with 70 nests too deep and is a text.
+    for (roots, is_formula) in [(1, true), (70, false)] {
+        let condition = format!("{}x{} != 0", "sqrt(".repeat(roots), ")".repeat(roots));
+        let mut item = conditioned();
+        if let Content::Answer(answer) = &mut item.content {
+            answer.condition = Some(condition.clone());
+        }
+        let lines = format!(
+            "function-value (source 0, settings 0): log(x)\n\
+             condition (source 0, settings 0): {condition}\n\
+             assumptions (source 0, settings 0): x: real"
+        );
         let app = || Calc::with_result(item.clone(), Versions::default(), Shows::Result);
-        let (_, output) = Ran::first_on(app()?, width, 200, &mut fonts)?;
-        let [(_, list, _)] = output.frames.as_slice() else {
-            return Err(format!("not one frame: {:?}", output.record.lines()));
-        };
-        let drawn = list
-            .commands()
-            .iter()
-            .any(|command| matches!(command, Command::Glyphs { font, .. } if *font == MATH));
-        assert_eq!(drawn, formulas, "{width}");
-        let (role, name, value) = node_on(app()?, width, 200)?;
-        assert_eq!((role, name.as_deref()), (Role::Status, Some("Result")));
-        assert_eq!(value.as_deref(), Some(lines), "{width}");
+        for width in [1_000, 20] {
+            let (_, output) = Ran::first_on(app()?, width, 200, &mut fonts)?;
+            let [(_, list, _)] = output.frames.as_slice() else {
+                return Err(format!("not one frame: {:?}", output.record.lines()));
+            };
+            let signs = list.commands().iter().map(|command| match command {
+                Command::Glyphs { font, glyphs, .. } if *font == MATH => glyphs.len(),
+                _ => 0,
+            });
+            // The six signs of the value are always there.
+            assert_eq!(signs.sum::<usize>() > 6, is_formula, "{roots} {width}");
+            let (role, name, value) = node_on(app()?, width, 200)?;
+            assert_eq!((role, name.as_deref()), (Role::Status, Some("Result")));
+            assert_eq!(value.as_deref(), Some(&*lines), "{roots} {width}");
+        }
     }
     Ok(())
 }
