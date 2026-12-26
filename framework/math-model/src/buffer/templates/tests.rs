@@ -632,6 +632,23 @@ fn the_cursor_passes_every_position_once() {
     assert_eq!(read, 693 + 553 + 4);
 }
 
+#[test]
+fn a_function_is_completed_only_directly_behind_its_bracket() {
+    for formula in [
+        "sqrt@", "sqrt)@", "sqrt+@", "sqrt(x@", "sqrt((@", "sqrt (@", "(@", "@sqrt(", "#sqrt(@",
+        "sqrt(@x#",
+    ] {
+        let mut line = buffer(formula);
+        let version = line.version();
+        assert_eq!(line.typed_function(), None, "{formula}");
+        assert_eq!(line.complete_function(), Ok(()), "{formula}");
+        assert_eq!(written(&line), formula);
+        assert_eq!(line.version(), version, "{formula}");
+    }
+    let line = buffer("2+rootn(@x");
+    assert_eq!(line.typed_function(), Some(TemplateKind::NthRoot));
+}
+
 /// A line that has at most as many of these as its limit is never read for its
 /// depth, so no line may be deeper than their number.
 #[test]

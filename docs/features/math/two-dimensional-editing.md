@@ -456,6 +456,7 @@ formula at each place, which its
     `(`, and `)` and `,` leave a slot only for an open bracket to its left or
     where a function has them. Tests:
     `buffer::templates::tests::formulas_are_typed_key_by_key`,
+    `buffer::templates::tests::a_function_is_completed_only_directly_behind_its_bracket`,
     `buffer::templates::tests::a_fraction_takes_in_the_operand_before_the_cursor`,
     `buffer::templates::tests::a_selection_is_the_base_itself_or_in_brackets`,
     `buffer::templates::tests::a_closing_sign_leaves_the_nearest_slot_that_it_cannot_close`.

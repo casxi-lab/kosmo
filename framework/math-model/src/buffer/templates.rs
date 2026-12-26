@@ -4,7 +4,6 @@
 use std::ops::Range;
 
 use super::{Edge, EditBuffer, Rejected, in_character_set, tree_of};
-use crate::TokenKind;
 use crate::linear_text::brackets_pair;
 use crate::parse::{is_blank, parse, tokens_of};
 use crate::structure::{Content, Item, NodeId, Position};
@@ -150,11 +149,8 @@ impl EditBuffer {
         let (&Item::Char('('), before) = before.split_last()? else {
             return None;
         };
-        let last = tokens_of(self.cursor.block, before).pop()?;
-        if last.kind != TokenKind::Name || last.fragment.end() != before.len() {
-            return None;
-        }
-        let start = last.fragment.start();
+        // With the spaces behind it, so that a name before them is none.
+        let start = tokens_of(self.cursor.block, before).pop()?.fragment.start();
         let name = before.get(start..)?.iter().map(|&item| match item {
             Item::Char(c) => Some(c),
             Item::Template(..) => None,
