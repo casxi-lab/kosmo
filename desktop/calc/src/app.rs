@@ -9,12 +9,14 @@ use kosmo_sdk::kosmo_controls::{
     Submenu, TextEdit, TextInput,
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
-use kosmo_sdk::kosmo_math_controls::{Edit, Formula, OmissionStep, Omissions, ResultView};
+use kosmo_sdk::kosmo_math_controls::{
+    Edit, Formula, OmissionStep, Omissions, ResultView, explanation_of, explanation_of_invalid,
+};
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start};
-use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
+use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, TextPlace};
 use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
 use kosmo_sdk::kosmo_math_model::{
-    Fragment, Items, Position, Rejected, Snapshot, Start, Writing, linear_text,
+    Fragment, Invalid, Items, Place, Position, Rejected, Snapshot, Start, Writing, linear_text,
 };
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
@@ -704,6 +706,9 @@ pub struct Calculator<B> {
     last_clipboard_media_type: Option<String>,
     /// Why the line rejected the last edit, until the next key.
     refusal: Option<Rejected>,
+    /// What was wrong with the line when it was to be calculated last, and the
+    /// version of it that was not submitted for this.
+    wrong: Option<(SourceVersion, Invalid)>,
     backend: PhantomData<fn() -> B>,
 }
 
@@ -750,6 +755,7 @@ impl<B: JobBackend> Calculator<B> {
             last_paste_error: None,
             last_clipboard_media_type: None,
             refusal: None,
+            wrong: None,
             backend: PhantomData,
         }
     }
@@ -2069,14 +2075,52 @@ impl<B: JobBackend> Calculator<B> {
     /// The formula editing control over the input line.
     fn input(&self) -> Formula<Action> {
         let start = self.operation.start();
-        Formula::new(INPUT_NAME, self.pad.line(), start, Action::Edit)
-            .described(|id| texts(self.locale)(id, ""))
+        let input = Formula::new(INPUT_NAME, self.pad.line(), start, Action::Edit)
+            .described(|id| texts(self.locale)(id, ""));
+        match self.error_in_line() {
+            Some((place, text)) => input.with_error(place, text),
+            None => input,
+        }
     }
 
-    /// The line below the input that says why the last edit was rejected.
-    fn refusal(&self) -> Option<Label> {
-        let text = texts(self.locale)(refusal_message(self.refusal?), "");
+    /// The line below the input: why the last edit was rejected, or else what is
+    /// wrong with the line.
+    fn below_input(&self) -> Option<Label> {
+        let refusal = self.refusal.map(refusal_message);
+        let wrong = || Some(explanation_of_invalid(self.wrong()?.kind));
+        let text = texts(self.locale)(refusal.or_else(wrong)?, "");
         Some(Label::new(text).color(ColorToken::Error))
+    }
+
+    /// The first thing that is wrong with the line as it is now, if that is why
+    /// it was not submitted.
+    fn wrong(&self) -> Option<Invalid> {
+        let (version, invalid) = self.wrong?;
+        (version == self.pad.line().version()).then_some(invalid)
+    }
+
+    /// The error that the input marks, by its place in the line and its text: what
+    /// is wrong with the line, or else the error that is the current result.
+    fn error_in_line(&self) -> Option<(Place, String)> {
+        let text = |id| texts(self.locale)(id, "");
+        if let Some(Invalid { kind, fragment }) = self.wrong() {
+            return Some((
+                Place::Fragment(fragment),
+                text(explanation_of_invalid(kind)),
+            ));
+        }
+        let shown = self
+            .slot
+            .shown(self.pad.versions(), self.pad.latest().as_ref());
+        let Shown::Current(item) = shown else {
+            return None;
+        };
+        let (kind, place) = place_of_error(&item.content)?;
+        let text = match explanation_of(kind) {
+            Some(id) => format!("{}: {}", kind.name(), text(id)),
+            None => kind.name().to_owned(),
+        };
+        Some((place, text))
     }
 
     /// The result view of the slot's display value.
@@ -2270,12 +2314,16 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(SWITCH_OPERATION, time, out);
             }
             kosmo_ui::Message::Own(Action::Execute) => {
-                // The key shows where an unfinished line goes on; a line that is
-                // wrong stays as it is, because no hole is what is wrong with it.
+                // The key shows where an unfinished line goes on, and in one that
+                // is wrong the first thing that is.
                 let start = self.operation.start();
-                let converted = convert_from(&self.pad.line().snapshot(), start);
-                if matches!(converted, Err(NotConverted::Incomplete(_))) {
-                    self.pad.move_to_first_hole(start);
+                let line = self.pad.line();
+                let version = line.version();
+                self.wrong = None;
+                match convert_from(&line.snapshot(), start) {
+                    Err(NotConverted::Incomplete(_)) => _ = self.pad.move_to_first_hole(start),
+                    Err(NotConverted::Invalid(invalid)) => self.wrong = Some((version, invalid)),
+                    _ => {}
                 }
                 self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
             }
@@ -2560,8 +2608,8 @@ impl<B: JobBackend> App for Calculator<B> {
         };
         let input = View::new(Key::new(0), Part::Input(self.input())).focused();
         let mut children = vec![input];
-        if let Some(refusal) = self.refusal() {
-            children.push(View::new(Key::new(4), Part::Label(refusal)));
+        if let Some(text) = self.below_input() {
+            children.push(View::new(Key::new(4), Part::Label(text)));
         }
         let result_at = children.len();
         children.push(result);
@@ -2690,9 +2738,7 @@ impl<B: JobBackend> Calculator<B> {
             }
             UNDO => self.refusal = self.pad.undo().err(),
             REDO => self.refusal = self.pad.redo().err(),
-            SWITCH_OPERATION => {
-                self.operation = self.operation.switched();
-            }
+            SWITCH_OPERATION => self.switch_to(self.operation.switched()),
             CLEAR_LINE => {
                 if self.active_dialog.is_none() {
                     self.dialog_open_requested = true;
@@ -2721,9 +2767,18 @@ impl<B: JobBackend> Calculator<B> {
                     self.move_in_result(to);
                 }
                 if let Some(operation) = Operation::selected_by(id) {
-                    self.operation = operation;
+                    self.switch_to(operation);
                 }
             }
+        }
+    }
+
+    /// Makes `operation` the current one. What was wrong with the line for
+    /// another can be right for it.
+    fn switch_to(&mut self, operation: Operation) {
+        if self.operation != operation {
+            self.operation = operation;
+            self.wrong = None;
         }
     }
 }
@@ -3109,6 +3164,28 @@ fn read_line(text: &str, start: Start) -> Result<Snapshot, NotPasted> {
     Err(reason)
 }
 
+/// The kind of the error that `content` is, and the place in the line that it is
+/// about: all of it for an error in another text than the line, such as a
+/// condition that kalyx made. None for an error that nothing in the line is the
+/// cause of.
+fn place_of_error(content: &Content) -> Option<(&ErrorKind, Place)> {
+    let (kind, place) = match content {
+        Content::Error { kind, place, .. }
+        | Content::ErrorAt {
+            kind,
+            place: TextPlace::Input(place),
+            ..
+        } => (kind, *place),
+        Content::ErrorAt { kind, .. } => (kind, Place::Line),
+        _ => return None,
+    };
+    let is_of_the_line = !matches!(
+        kind,
+        ErrorKind::Cancelled | ErrorKind::DeadlineExceeded | ErrorKind::Internal
+    );
+    (is_of_the_line || place != Place::Line).then_some((kind, place))
+}
+
 /// The message that says why the line rejected an edit.
 fn refusal_message(rejected: Rejected) -> MessageId {
     match rejected {
@@ -3210,5 +3287,7 @@ fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {
 
 #[cfg(test)]
 mod clipboard_tests;
+#[cfg(test)]
+mod error_tests;
 #[cfg(test)]
 mod tests;
