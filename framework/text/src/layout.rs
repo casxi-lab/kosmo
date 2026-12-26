@@ -138,6 +138,9 @@ pub struct Paragraph {
 const PARAGRAPH_BYTES: usize = 64;
 const LINE_BYTES: usize = 64;
 const GLYPH_BYTES: usize = 16;
+const _: () = assert!(size_of::<Paragraph>() <= PARAGRAPH_BYTES);
+const _: () = assert!(size_of::<Line>() <= LINE_BYTES);
+const _: () = assert!(size_of::<Glyph>() <= GLYPH_BYTES);
 
 impl Paragraph {
     /// Builds a paragraph from precomputed layout fields.

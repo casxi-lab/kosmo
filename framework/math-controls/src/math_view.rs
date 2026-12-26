@@ -51,14 +51,19 @@ const FRAME_ITEMS: usize = 5;
 /// The formulas `trees` of one control at the font size token `size`, broken
 /// into lines where they are wider than the room for lines, and all of them one
 /// step smaller where that is not enough. Only what cannot be broken is wider
-/// than the room then. `None` when one nests too deep or is too large.
-/// `previous` are the layouts that were in their places before, which save work.
+/// than the room then. `None` when they have more than [`MAX_MATH_NODES`] nodes
+/// together, and when one nests too deep or is too large. `previous` are the
+/// layouts that were in their places before, which save work.
 pub(crate) fn typeset(
     trees: &[&PresentationTree],
     size: FontSize,
     previous: &[&MathBoxes],
     cx: &mut MeasureContext<'_>,
 ) -> Option<Vec<MathBoxes>> {
+    let nodes = trees.iter().map(|tree| tree.root().count());
+    if nodes.sum::<usize>() > MAX_MATH_NODES {
+        return None;
+    }
     let sizes = MathSizes::new([
         cx.font_size(size),
         cx.reduced_size(size, Reduction::First),
@@ -446,9 +451,6 @@ impl Content {
         size: FontSize,
         cx: &mut MeasureContext<'_>,
     ) -> Option<Measured<Shown>> {
-        if tree.root().count() > MAX_MATH_NODES {
-            return None;
-        }
         let previous = match cx.previous::<Content>() {
             Some((_, Shown::Formula { boxes, .. })) => Some(&**boxes),
             _ => None,

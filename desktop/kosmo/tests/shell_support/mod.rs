@@ -69,6 +69,7 @@ pub const HID_PAGE_KEYBOARD: u16 = 0x07;
 pub const HID_KEY_A: u16 = 0x0004;
 pub const HID_KEY_C: u16 = 0x0006;
 pub const HID_KEY_M: u16 = 0x0010;
+pub const HID_KEY_N: u16 = 0x0011;
 pub const HID_KEY_P: u16 = 0x0013;
 pub const HID_KEY_V: u16 = 0x0019;
 pub const HID_KEY_X: u16 = 0x001B;
@@ -103,6 +104,7 @@ pub const HID_KEY_DOWN: u16 = 0x0051;
 pub const HID_KEY_UP: u16 = 0x0052;
 pub const HID_KEY_LEFT_CTRL: u16 = 0x00E0;
 pub const HID_KEY_LEFT_SHIFT: u16 = 0x00E1;
+pub const HID_KEY_LEFT_ALT: u16 = 0x00E2;
 
 const MAX_SYNC_STEP_ROUNDS: usize = 50_000;
 
@@ -1663,22 +1665,40 @@ pub fn type_expression(
 /// press before and release after) and drives the server/clients to quiescence.
 pub fn inject_key_chord(
     server: &Arc<Mutex<ServerProcess>>,
+    shell: Option<&mut ShellClient<HostClientTransport>>,
+    calcs: &mut [&mut CalcClient],
+    extra_sent_msgs: u64,
+    time_ns: u64,
+    modifier: Option<u16>,
+    usage: u16,
+) -> u64 {
+    let modifiers = modifier.as_slice();
+    inject_key_with(
+        server,
+        shell,
+        calcs,
+        extra_sent_msgs,
+        time_ns,
+        modifiers,
+        usage,
+    )
+}
+
+/// Does what [`inject_key_chord`] does, with each of `modifiers` held.
+pub fn inject_key_with(
+    server: &Arc<Mutex<ServerProcess>>,
     mut shell: Option<&mut ShellClient<HostClientTransport>>,
     calcs: &mut [&mut CalcClient],
     extra_sent_msgs: u64,
     mut time_ns: u64,
-    modifier: Option<u16>,
+    modifiers: &[u16],
     usage: u16,
 ) -> u64 {
     let mut steps: Vec<(u16, bool)> = Vec::new();
-    if let Some(m) = modifier {
-        steps.push((m, true));
-    }
+    steps.extend(modifiers.iter().map(|modifier| (*modifier, true)));
     steps.push((usage, true));
     steps.push((usage, false));
-    if let Some(m) = modifier {
-        steps.push((m, false));
-    }
+    steps.extend(modifiers.iter().rev().map(|modifier| (*modifier, false)));
     for (u, pressed) in steps {
         time_ns += 500_000;
         inject_key_packet(

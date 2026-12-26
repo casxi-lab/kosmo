@@ -330,6 +330,9 @@ of a back-computation replaces the approximate or the polar column.
   items, and an output line at most the larger of 65,536 bytes and the
   `max_output_bytes` of its job's limits, which is 65,536 by default. So only
   very long lines and results come to the 4 MiB before the 32 entries.
+- `history_reading()` gives the entries and the bytes that are kept, with the two
+  bounds, and `undo_reading()` the steps of the line, as the [readings of the
+  runtime](runtime.md#what-is-kept-between-rounds) need them.
 - The jobs of an evicted entry are not cancelled. They run to their ends and
   count toward the job layer's live jobs until their terminal states are
   taken; delivering such a terminal state counts toward the discard count.
@@ -891,3 +894,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     again, and a deletion without an entry is gone. Tests: `tests/undo.rs`:
     `an_undo_brings_back_what_the_bound_has_left`,
     `an_evicted_entry_leaves_the_deletions_that_can_be_redone`.
+33. The readings count each entry of the history, one that was deleted and can
+    come back as well, and each step of the line, one that was undone as well,
+    with their bytes and bounds. Test: `tests/undo.rs`:
+    `the_readings_count_each_entry_each_deleted_one_and_each_step`.

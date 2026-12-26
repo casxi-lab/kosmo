@@ -2066,8 +2066,14 @@ impl<B: JobBackend> Calculator<B> {
             .explained(|id| texts(self.locale)(id, ""))
     }
 
+    /// What the user opened in the result that is shown, and the place in it
+    /// that is selected.
+    pub const fn omissions(&self) -> &Omissions {
+        &self.omissions
+    }
+
     /// The result that the slot shows, if there is one.
-    fn shown_result(&self) -> Option<&DisplayItem> {
+    pub fn shown_result(&self) -> Option<&DisplayItem> {
         let shown = self
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref());

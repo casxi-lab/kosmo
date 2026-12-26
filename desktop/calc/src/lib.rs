@@ -261,12 +261,12 @@ pub const BINDINGS: &[Binding] = &[
         command: PREVIOUS_OMISSION,
     },
     Binding {
-        trigger: Trigger::Named(NamedKey::ENTER),
+        trigger: Trigger::Named(NamedKey::EXECUTE),
         mods: Mods::ALT,
         command: SHOW_MORE,
     },
     Binding {
-        trigger: Trigger::Named(NamedKey::ENTER),
+        trigger: Trigger::Named(NamedKey::EXECUTE),
         mods: Mods::ALT.union(Mods::SHIFT),
         command: SHOW_LESS,
     },

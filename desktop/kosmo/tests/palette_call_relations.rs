@@ -36,7 +36,7 @@ use kosmo_sdk::kosmo_testkit::probes;
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, PixelFormat,
 };
-use kosmo_sdk::kosmo_ui::{ContrastMode, KeyMapProfile, Shell};
+use kosmo_sdk::kosmo_ui::{ContrastMode, FontTier, KeyMapProfile, Shell};
 
 use shell_support::{
     CalcClient, HID_KEY_ENTER, HID_KEY_ESC, HID_KEY_LEFT_CTRL, OUTPUT_HEIGHT, OUTPUT_WIDTH,
@@ -46,11 +46,14 @@ use shell_support::{
 
 const HID_KEY_A: u16 = 0x0004;
 const HID_KEY_B: u16 = 0x0005;
+const HID_KEY_F: u16 = 0x0009;
 const HID_KEY_G: u16 = 0x000A;
 const HID_KEY_H: u16 = 0x000B;
 const HID_KEY_I: u16 = 0x000C;
+const HID_KEY_N: u16 = 0x0011;
 const HID_KEY_O: u16 = 0x0012;
 const HID_KEY_P: u16 = 0x0013;
+const HID_KEY_T: u16 = 0x0017;
 
 /// The eight framework and controls call probes covering single-line text
 /// input, command palette rendering and execution, the reasons of disabled
@@ -268,6 +271,27 @@ fn palette_text_input_appearance_blink_and_shell_overlay_focus_reach_all_probes(
     );
     assert_eq!(probes::check(&["kosmo-ui::palette_execute"]), Ok(()));
     assert_eq!(probes::check(&["kosmo-ui::appearance_switch"]), Ok(()));
+
+    // Another contrast drops no cache. Another font size does: open the palette
+    // again, filter "font" and execute CycleFontTier.
+    assert!(probes::check(&["kosmo-ui::discard_caches"]).is_err());
+    t = inject_key_chord(
+        &srv,
+        Some(&mut shell),
+        &mut [&mut calc1],
+        0,
+        t,
+        Some(HID_KEY_LEFT_CTRL),
+        HID_KEY_P,
+    );
+    for key in [HID_KEY_F, HID_KEY_O, HID_KEY_N, HID_KEY_T, HID_KEY_ENTER] {
+        t = inject_key_chord(&srv, Some(&mut shell), &mut [&mut calc1], 0, t, None, key);
+    }
+    assert_eq!(
+        calc1.shell.app().appearance().font_tier,
+        FontTier::Standard.next()
+    );
+    assert_eq!(probes::check(&["kosmo-ui::discard_caches"]), Ok(()));
 
     // Open Shell CommandPalette on ShellSurface v2 Overlay (acquires server focus
     // via ShellRequest::FocusView), type "abo" via server routing, execute

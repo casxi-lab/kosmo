@@ -107,8 +107,6 @@ and the questions for a glyph.
   metrics without sense do no harm.
 - Nothing is broken inside a fraction, a root, brackets or bars, a script or a
   table, nor a long number or name.
-- No program breaks formulas with the engine yet: the calculator shows a formula
-  that is wider than its window as text.
 - Large operators such as ∑ and accents are not drawn yet. The [table of the
   rules](../../architecture.md#rules) says how they will be.
 - Letters are set as they are typed. There are no ligatures, and a character

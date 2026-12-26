@@ -2607,7 +2607,9 @@ against the new version instead of being shown as current and at once as stale.
   several surfaces lay it out, the smallest of theirs, through
   `Control::scrolled`; a control that keeps its request in its presentation
   state writes the offset back there, so that requests beyond the range do
-  not add up. The default writes nothing.
+  not add up. The default writes nothing. Through `Control::reveal` it tells the
+  controls of the containers around a measured leaf the offsets at which a place
+  in the leaf is in view, once for each move of the user to it.
 - Overflow is marked in the layout result, along each axis where a box's
   natural size exceeds its maximum size, never clipped silently; the box then
   takes its maximum size, and its children keep theirs.
@@ -2637,7 +2639,12 @@ mathematical type.
 pub trait Measure: Debug + Eq + Send + Sync + 'static {
     type Boxes: Debug + Eq + Send + Sync + 'static;
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
+    /// The place that the user moved to, which the scroll containers around the leaf bring into view once.
+    fn reveal(&self, boxes: &Self::Boxes) -> Option<Reveal>;         // `None` by default
+    /// What the content and the boxes count among the layouts that are kept.
+    fn bytes(&self, boxes: &Self::Boxes) -> usize;                   // the size of both values by default
 }
+pub struct Reveal { pub rect: Rect, pub turn: u64 }                  // another number is another move
 pub struct Measured<B> { pub size: Size, pub baseline: Fx, pub boxes: B }
 pub struct Leaf { /* a shared, type-erased `Measure` value */ }
 impl Leaf { pub fn new<T: Measure>(content: T) -> Leaf; }            // `==`: the same allocation, or the same type and value
@@ -2645,6 +2652,9 @@ pub enum Node<'a> { /* … */ Measured { leaf: &'a Leaf, size: FontSize } }
 
 impl<'a> MeasureContext<'a> {
     pub fn max_width(&self) -> Fx;
+    /// The width for line breaks: `max_width`, or that of the viewport in a container that scrolls to the side
+    /// and wraps its content.
+    pub fn wrap_width(&self) -> Fx;
     pub fn fonts(&mut self) -> &mut FontSet;
     pub fn font_size(&self, size: FontSize) -> Fx;
     /// The value of the font size token reduced by `step`: a size of the next section.
@@ -3878,6 +3888,8 @@ Besides the rules above:
 - **Caches.** Each cache counts its own entries and bytes, each entry knowing
   its size, without the global allocator's statistics, and is bounded. Dropping
   a cache that can be rebuilt and rebuilding it gives byte-identical pixels.
+  [The readings](features/framework/runtime.md#what-is-kept-between-rounds) name
+  every place in the source that keeps something between rounds.
 - **Finite values.** Layout trees, display lists and their serialization contain
   no NaN and no infinity, which are rejected at entry; the sign of a NaN is not
   deterministic.

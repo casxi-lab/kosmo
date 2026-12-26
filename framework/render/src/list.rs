@@ -475,6 +475,9 @@ impl DisplayList {
 /// What a command and an item count in [`DisplayList::bytes`].
 const COMMAND_BYTES: usize = 64;
 const ITEM_BYTES: usize = 32;
+const _: () = assert!(size_of::<Command>() <= COMMAND_BYTES);
+const _: () = assert!(size_of::<Glyph>() <= ITEM_BYTES);
+const _: () = assert!(size_of::<PathElement>() <= ITEM_BYTES);
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,25 @@
+# (x+1)^40 multiplied out in the calculator: 41 terms, of which 10 are shown in
+# lines, with the place of the other 31 selected. Two steps show all of them, and
+# two steps back lead to the first picture. No step submits anything.
+submits expand x (x+1)^40
+type (x+1)^40
+key ctrl+m
+key down 5
+key right
+key down 4
+key enter
+key enter
+submitted 1
+left-out 31 terms
+key alt+n
+checkpoint broken
+key alt+enter
+left-out [21 terms]
+key alt+enter
+left-out
+checkpoint whole
+key alt+shift+enter
+left-out [21 terms]
+key alt+shift+enter
+same broken
+submitted 1

@@ -1,6 +1,7 @@
 //! A formula that is laid out: the boxes of its nodes and what is drawn.
 
 use core::fmt::{self, Write as _};
+use core::mem;
 
 use kosmo_math_model::presentation::NodeKind;
 use kosmo_math_model::{Fragment, Origin};
@@ -128,6 +129,15 @@ const STOP_BYTES: usize = 96;
 const DRAW_BYTES: usize = 64;
 const PART_BYTES: usize = 40;
 const LEFT_BYTES: usize = 4;
+// A node has the three lengths of its lists beside its box.
+const _: () = assert!(mem::size_of::<NodeBox>() + 3 * mem::size_of::<usize>() <= NODE_BYTES);
+const _: () = assert!(mem::size_of::<Line>() <= LINE_BYTES);
+const _: () = assert!(mem::size_of::<Stop>() <= STOP_BYTES);
+const _: () = assert!(mem::size_of::<MathDraw>() <= DRAW_BYTES);
+const _: () = assert!(mem::size_of::<AssemblyPiece>() <= PART_BYTES);
+const _: () = assert!(mem::size_of::<Drawn>() <= PART_BYTES);
+const _: () = assert!(mem::size_of::<PlacedPiece>() <= PART_BYTES);
+const _: () = assert!(mem::size_of::<i32>() <= LEFT_BYTES);
 
 /// The box of one node: its cell, and the left end of its baseline.
 pub(crate) struct NodeBox {

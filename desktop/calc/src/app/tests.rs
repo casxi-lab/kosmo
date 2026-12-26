@@ -1212,10 +1212,10 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (13, 235), (18, 365)]),
+        (without, [(0, 0), (3, 0), (4, 1), (19, 391), (24, 521)]),
         (
             with_reasons,
-            [(0, 0), (3, 0), (4, 16), (13, 265), (18, 440)],
+            [(0, 0), (3, 0), (4, 16), (19, 421), (24, 596)],
         ),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);

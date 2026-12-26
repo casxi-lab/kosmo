@@ -1,6 +1,7 @@
 //! Results that are more than one line of an expression, end to end: roots, a
 //! factorization, a value with its condition, an error with its explanation,
-//! values that are drawn in two dimensions, and the solutions of an inequality.
+//! values that are drawn in two dimensions, also long ones, of which parts are
+//! left out, and the solutions of an inequality.
 //!
 //! Each script gives its keys to a calculator that is a client of a
 //! `kosmo-server-headless` process, where the context menu chooses the
@@ -33,15 +34,16 @@ use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, Operation, OutcomeKind, Request, RequestReport,
     Submission,
 };
+use kosmo_sdk::kosmo_math_controls::note_of;
 use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_math_model::version::Versions;
 use kosmo_sdk::kosmo_scratchpad::Scratchpad;
-use kosmo_sdk::kosmo_ui::MenuItem;
+use kosmo_sdk::kosmo_ui::{Catalog, Locale, MenuItem};
 
 use shell_support::{
-    CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_LEFT, HID_KEY_LEFT_CTRL,
-    HID_KEY_M, HID_KEY_RIGHT, OUTPUT_HEIGHT, OUTPUT_WIDTH, ServerProcess, drive_quiescent,
-    inject_key_chord, type_expression,
+    CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_LEFT, HID_KEY_LEFT_ALT,
+    HID_KEY_LEFT_CTRL, HID_KEY_LEFT_SHIFT, HID_KEY_M, HID_KEY_N, HID_KEY_RIGHT, OUTPUT_HEIGHT,
+    OUTPUT_WIDTH, ServerProcess, drive_quiescent, inject_key_with, type_expression,
 };
 
 /// A clock that always reads 0.
@@ -102,6 +104,7 @@ fn request(fields: &str) -> Request {
         Operation::Eval,
         Operation::Roots,
         Operation::Factor,
+        Operation::Expand,
         Operation::Fexpr,
         Operation::Ineq,
     ]
@@ -160,6 +163,24 @@ fn assert_submitted(calc: &CalcClient, expected: &[Expected]) {
     }
 }
 
+/// How much is left out at each place of the result that `calc` shows, the
+/// selected one in brackets.
+fn left_out(calc: &CalcClient) -> Option<String> {
+    let app = calc.shell.app();
+    let catalog = Catalog::builtin(Locale::En).unwrap();
+    let omissions = app.omissions().of(app.shown_result()?);
+    let notes = omissions.iter().map(|omission| {
+        let note = note_of(omission, &catalog);
+        if app.omissions().selected() == Some(omission.id()) {
+            format!("[{note}]")
+        } else {
+            note
+        }
+    });
+    let notes = notes.collect::<Vec<_>>().join(", ");
+    (!notes.is_empty()).then_some(notes)
+}
+
 /// The operations in the open submenu of `calc`, the highlighted one in
 /// brackets.
 fn submenu(calc: &CalcClient) -> Option<String> {
@@ -190,7 +211,10 @@ fn submenu(calc: &CalcClient) -> Option<String> {
 ///   text that is typed next, so that kalyx computes its result;
 /// - `submitted <count>` asserts how many requests the calculator has
 ///   submitted;
-/// - `checkpoint <label>` writes what the calculator shows.
+/// - `left-out <notes>` asserts what is left out of the result, and nothing is
+///   without notes;
+/// - `checkpoint <label>` writes what the calculator shows, and `same <label>`
+///   asserts that the frame is the one of that checkpoint.
 fn execute(script: &str) -> Ran {
     let mut typed = String::new();
     for line in script.lines() {
@@ -238,24 +262,33 @@ fn execute(script: &str) -> Ran {
                 }
             }
             ("key", &[key, ref times @ ..]) => {
-                let (modifier, usage) = match key {
-                    "ctrl+m" => (Some(HID_KEY_LEFT_CTRL), HID_KEY_M),
-                    "down" => (None, HID_KEY_DOWN),
-                    "left" => (None, HID_KEY_LEFT),
-                    "right" => (None, HID_KEY_RIGHT),
-                    "backspace" => (None, HID_KEY_BACKSPACE),
-                    "enter" => (None, HID_KEY_ENTER),
+                let mut keys: Vec<&str> = key.split('+').collect();
+                let usage = match keys.pop() {
+                    Some("m") => HID_KEY_M,
+                    Some("n") => HID_KEY_N,
+                    Some("down") => HID_KEY_DOWN,
+                    Some("left") => HID_KEY_LEFT,
+                    Some("right") => HID_KEY_RIGHT,
+                    Some("backspace") => HID_KEY_BACKSPACE,
+                    Some("enter") => HID_KEY_ENTER,
                     other => panic!("unsupported key {other:?}"),
                 };
+                let modifiers = keys.iter().map(|modifier| match *modifier {
+                    "ctrl" => HID_KEY_LEFT_CTRL,
+                    "alt" => HID_KEY_LEFT_ALT,
+                    "shift" => HID_KEY_LEFT_SHIFT,
+                    other => panic!("unsupported modifier {other:?}"),
+                });
+                let modifiers: Vec<u16> = modifiers.collect();
                 let times = times.first().map_or(1, |times| times.parse().unwrap());
                 for _ in 0..times {
-                    time_ns = inject_key_chord(
+                    time_ns = inject_key_with(
                         &server,
                         None,
                         &mut [&mut calc],
                         0,
                         time_ns,
-                        modifier,
+                        &modifiers,
                         usage,
                     );
                 }
@@ -266,18 +299,22 @@ fn execute(script: &str) -> Ran {
                 for line in calc.shell.app().record() {
                     let _ = writeln!(record, "calculator {line}");
                 }
+                if let Some(notes) = left_out(&calc) {
+                    let _ = writeln!(record, "left out {notes}");
+                }
                 if let Some(submenu) = submenu(&calc) {
                     let _ = writeln!(record, "submenu {submenu}");
                 }
-                let frame = server.lock().unwrap().read_back(0, 0).expect("a frame");
-                let _ = writeln!(
-                    pixels,
-                    "checkpoint {label} frame {}x{} stride={} xrgb8888 sha256={}",
-                    frame.width,
-                    frame.height,
-                    frame.stride,
-                    frame.hex()
-                );
+                let _ = writeln!(pixels, "checkpoint {label} {}", frame(&server));
+            }
+            ("left-out", _) => {
+                let notes = left_out(&calc).unwrap_or_default();
+                assert_eq!(notes, rest, "{line:?}");
+            }
+            ("same", &[label]) => {
+                drive_quiescent(&server, None, &mut [&mut calc], 0);
+                let frame = format!("checkpoint {label} {}", frame(&server));
+                assert!(pixels.lines().any(|shown| shown == frame), "{line:?}");
             }
             _ => panic!("unknown instruction {line:?}"),
         }
@@ -299,8 +336,20 @@ fn execute(script: &str) -> Ran {
     Ran { record, pixels }
 }
 
+/// The size and the digest of the frame that `server` shows.
+fn frame(server: &Mutex<ServerProcess>) -> String {
+    let frame = server.lock().unwrap().read_back(0, 0).expect("a frame");
+    format!(
+        "frame {}x{} stride={} xrgb8888 sha256={}",
+        frame.width,
+        frame.height,
+        frame.stride,
+        frame.hex()
+    )
+}
+
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 7] = [
+const SCRIPTS: [&str; 9] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
@@ -308,6 +357,8 @@ const SCRIPTS: [&str; 7] = [
     "two-dimensional-eval",
     "two-dimensional-conditions",
     "solve-inequality",
+    "long-expand",
+    "long-scroll",
 ];
 
 /// Runs the script `stem` twice and compares what it gave with the expected
@@ -529,4 +580,26 @@ fn an_inequality_is_solved_once_its_comparison_is_there() {
             &format!("entry 1 job 1: ineq x (x-1)*(x-2) > 0 => {result}"),
         ]
     );
+}
+
+#[test]
+fn a_long_expansion_is_shown_in_lines_and_opens_step_by_step() {
+    let ran = check("long-expand");
+    // The text has all 41 terms, whatever is left out of the formula.
+    let results = ["broken", "whole"].map(|label| result_at(&ran, label));
+    assert_eq!(results[0], results[1]);
+    let text = results[0][0].strip_prefix("value (source 8, settings 0): ");
+    assert_eq!(text.unwrap().split(" + ").count(), 41);
+    let left = |label| shown_at(&ran, label).last().copied();
+    assert_eq!(left("broken"), Some("left out [31 terms]"));
+    assert!(left("whole").unwrap().starts_with("entry 1 job 1: "));
+}
+
+#[test]
+fn a_number_that_is_wider_than_the_window_is_scrolled_to_its_end() {
+    let ran = check("long-scroll");
+    let digits = result_at(&ran, "end")[0].rsplit(' ').next().unwrap();
+    assert_eq!(digits.len(), 170);
+    let left = shown_at(&ran, "end").last().copied();
+    assert_eq!(left, Some("left out [90 digits]"));
 }

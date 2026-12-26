@@ -88,7 +88,7 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
 
 /// The framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 31] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
@@ -97,6 +97,7 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::fit",
     "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
@@ -104,6 +105,7 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
     "kosmo-math-model::of_line",
     "kosmo-math-model::parts",
     "kosmo-math-model::render",
+    "kosmo-math-model::shorten",
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-scratchpad::accept",
@@ -122,7 +124,7 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 29] = [
 
 /// All client-side call probes, those of the display stack and of the
 /// framework, in lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 31] = [
+const ALL_CLIENT_ENTRIES: [&str; 33] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
     "kosmo-jobs::open_session",
@@ -133,6 +135,7 @@ const ALL_CLIENT_ENTRIES: [&str; 31] = [
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
+    "kosmo-math-layout::fit",
     "kosmo-math-layout::layout",
     "kosmo-math-model::edit",
     "kosmo-math-model::judge",
@@ -140,6 +143,7 @@ const ALL_CLIENT_ENTRIES: [&str; 31] = [
     "kosmo-math-model::of_line",
     "kosmo-math-model::parts",
     "kosmo-math-model::render",
+    "kosmo-math-model::shorten",
     "kosmo-render::finish",
     "kosmo-render::render",
     "kosmo-scratchpad::accept",

@@ -694,7 +694,7 @@ fn stacked(levels: usize) -> Node {
 const LINE: usize = 4_096;
 
 #[test]
-fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
+fn a_formula_beyond_a_bound_without_something_long_is_one_line_of_text() -> Checked {
     let mut fonts = font_set()?;
     let text = |characters: usize| {
         let text = NodeKind::Text("a".repeat(characters));
@@ -703,7 +703,6 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
     for (what, last, beyond) in [
         ("nodes", ones(MAX_MATH_NODES - 1)?, ones(MAX_MATH_NODES)?),
         ("items", text(MAX_MATH_ITEMS)?, text(MAX_MATH_ITEMS + 1)?),
-        ("levels", stacked(64), stacked(65)),
     ] {
         let last = drawn_formula(last, TOKENS, &mut fonts)?;
         assert!(!is_a_line_of_text(&last), "{what}");
@@ -716,7 +715,15 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
             }
         }
     }
-    // It stays one line, in which each character can be seen.
+    // Of what nests too deep the outer levels are shown.
+    for levels in [64, 65] {
+        let shown = drawn_formula(stacked(levels), TOKENS, &mut fonts)?;
+        assert!(!is_a_line_of_text(&shown), "{levels}");
+        let lines = shown.iter();
+        let lines = lines.filter(|command| matches!(command, Command::FillRect { .. }));
+        assert_eq!(lines.count(), if levels == 64 { 64 } else { 8 });
+    }
+    // The line is one, in which each character can be seen.
     let hidden = format!("\n\u{202e}{}", "a".repeat(MAX_MATH_ITEMS));
     let hidden = Node::new(NodeKind::Text(hidden), Origin::Frame).map_err(failed)?;
     let shown = format!("\\u{{a}}\\u{{202e}}{}", "a".repeat(LINE));
@@ -732,7 +739,7 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
 }
 
 #[test]
-fn a_formula_with_more_commands_than_the_bound_is_one_line_of_text() -> Checked {
+fn a_formula_with_more_commands_than_the_bound_is_shown_in_part() -> Checked {
     // Roots in roots have as many commands as nodes, and more where the sign of
     // a root is assembled from parts. Such a sign has many items: with deeper
     // roots the items reach their bound first, and with flatter ones the nodes.
@@ -774,6 +781,9 @@ fn a_formula_with_more_commands_than_the_bound_is_one_line_of_text() -> Checked 
     });
     let items: usize = items.sum();
     assert!(items + "+√2".chars().count() <= MAX_MATH_ITEMS, "{items}");
-    assert!(is_a_line_of_text(&drawn(&beyond)?));
+    // Ten of its terms are left, and the outer levels of each.
+    let shown = drawn(&beyond)?;
+    assert!(!is_a_line_of_text(&shown));
+    assert!(shown.len() < 200, "{}", shown.len());
     Ok(())
 }

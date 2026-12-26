@@ -1091,7 +1091,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 59] = [
+        let simple_expected: [(MessageId, &str, &str); 65] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1294,8 +1294,8 @@ mod tests {
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
-        // Five counts and two messages about progress have placeholders.
-        assert_eq!(simple_expected.len() + 5 + 2, MessageId::ALL.len());
+        // Nine counts and two messages about progress have placeholders.
+        assert_eq!(simple_expected.len() + 9 + 2, MessageId::ALL.len());
         for (id, want_en, want_de) in simple_expected {
             assert_eq!(id.expected_placeholders(), &[] as &[&str]);
             assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));

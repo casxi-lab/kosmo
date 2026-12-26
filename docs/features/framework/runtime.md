@@ -870,8 +870,9 @@ formula-editing frontends share the same stack contract:
   limit follows from the content and not from the allocator. An edit past it
   evicts the oldest entries until the rest fits; the newest entry always stays,
   and undo and redo evict nothing. `bytes()` gives the present count.
-  `DEFAULT_UNDO_BYTES` is 4 MiB. Without the call there is only the depth
-  bound.
+  `DEFAULT_UNDO_BYTES` is 4 MiB, which `TextModel` uses: a step counts the
+  texts before and after it and 64 bytes for each. Without the call there is
+  only the depth bound.
 - **Time-window grouping and explicit boundaries**: consecutive mergeable
   single-step edits of the same `EditKind` (`InsertChar`, `DeleteBackward` or
   `DeleteForward`) merge into the active entry when the injected `MonoTime`
@@ -1096,8 +1097,8 @@ With the feature `call-probes`, which is off by default and only the
 command line turns on, as `--features kosmo-ui/call-probes`, `kosmo-ui`
 records its probes through `kosmo-testkit` (`run_round`, `deliver`,
 `finish_with`, `grid`, `measured_leaf`, `frame_clock`, `request_frame`,
-`timer_fire`, `appearance_switch`, `undo`, `redo`, `surface_open`,
-`focus_check`, `focus_nav`, `disabled_because`, `menu_execute`,
+`timer_fire`, `appearance_switch`, `discard_caches`, `undo`, `redo`,
+`surface_open`, `focus_check`, `focus_nav`, `disabled_because`, `menu_execute`,
 `palette_execute`, `l10n_format` and `clipboard_negotiate`), which tests of
 call relations check (see [call
 probes](../../../CONTRIBUTING.md#call-probes)).
@@ -1148,6 +1149,39 @@ The count is a number of the runtime and no name in the record of call probes,
 and it is not in the [event handling record](#the-event-handling-record). The
 `laid` and `texts` of that record count something else, the controls and texts
 that were laid out again.
+
+## What is kept between rounds
+
+`Shell::readings()` says how much the shell and its application keep between
+rounds, as a `Reading` for each `StoreClass`: the entries, the bytes, and the
+most of both.
+
+| Class | What it holds | The most of it |
+| --- | --- | --- |
+| `Glyphs` | The masks of the [glyph cache](text.md#the-glyph-cache) | 4,096 masks and 4 MiB |
+| `Layouts` | The layout of each surface with its paragraphs and formulas, and its latest drawing | 4,096 controls on each of 8 surfaces, and 16 MiB, `MAX_LAYOUT_BYTES`, in all |
+| `History` | The entries of the [history](scratchpad.md#history), also the deleted ones that can come back | 32 entries and 4 MiB |
+| `Undo` | The steps that can be undone or made again, those of the line and those of the text field of a command palette | 100 steps and 4 MiB in each |
+
+- `App::reading(class)` adds what the application itself keeps, such as its
+  Scratchpad. It is nothing by default.
+- All bytes follow from the content: the pixels of a mask, the characters of a
+  text, and a fixed size for each box, line, glyph and command, which is no
+  smaller than what it takes up. Nothing asks the allocator, so a reading is the
+  same on every machine.
+- The table `STORES` names every place in the source that keeps something of a
+  class. A test compares it with the source, so a cache without a line in it does
+  not pass the check. The text layout library keeps data of at most 16 fonts of
+  its own, which it does not show; it is not in a reading.
+- When a round leaves more than `MAX_LAYOUT_BYTES`, the runtime drops the latest
+  drawings of all surfaces, and the layouts too when these alone are more than
+  that. The next round makes them again and draws the same.
+- When a round comes with other font sizes than the round before, such as after
+  another font tier, the shell drops the masks and all layouts and drawings
+  before it lays anything out: none of them would be used again. Another contrast
+  drops nothing.
+- The readings are for tests and for whoever watches the memory of an
+  application. No window shows them, and there is no command that drops a cache.
 
 ## The event handling record
 
@@ -1934,3 +1968,19 @@ wall clock.
     `a_key_that_waits_is_dropped_when_the_focus_left_meanwhile`,
     `a_key_that_waits_is_dropped_when_the_region_advanced_meanwhile`,
     `a_key_that_waits_is_dropped_when_its_surface_closed_or_was_lost_meanwhile`.
+37. What is kept between rounds is counted by class: a new glyph counts one mask
+    with its pixels, a new control one box and what it draws, in both the layout
+    and the drawing, a step of a text the texts before and after it, and a
+    surface that is closed nothing. The steps of a text and the layouts stay
+    within their bytes; dropped layouts are made again with the same drawing.
+    The table of the places that keep something is the same as the one that the
+    source gives, and a new place without a line is found. Tests:
+    `tests/cache_readings.rs`:
+    `a_new_glyph_counts_one_entry_and_the_pixels_of_its_mask`,
+    `a_new_control_counts_one_box_and_what_it_draws`,
+    `a_step_of_a_text_counts_its_text_before_and_after`,
+    `a_closed_surface_counts_nothing`,
+    `the_steps_of_a_text_stay_within_their_bytes`,
+    `layouts_beyond_the_limit_are_dropped_and_made_again_with_the_same_drawing`,
+    `the_table_of_stores_names_every_place_in_the_source_that_keeps_something`,
+    `a_new_store_in_the_source_is_not_in_the_table`.

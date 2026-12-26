@@ -468,7 +468,7 @@ fn set_each(
     cx: &mut MeasureContext<'_>,
 ) -> Vec<Option<MathBoxes>> {
     let mut trees = trees.to_vec();
-    let mut all = |trees: &[Option<&PresentationTree>], cx: &mut MeasureContext<'_>| {
+    let all = |trees: &[Option<&PresentationTree>], cx: &mut MeasureContext<'_>| {
         let formulas: Vec<_> = trees.iter().flatten().copied().collect();
         typeset(&formulas, size, previous, cx)
     };

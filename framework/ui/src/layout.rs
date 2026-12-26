@@ -764,6 +764,14 @@ pub struct LayoutTree {
 /// What a box of a control counts in the reading of what layouts keep, with the
 /// shape of its node and its place in the index.
 const BOX_BYTES: usize = 640;
+// The index can have as much room again as its entries take.
+const _: () = assert!(
+    size_of::<TreeBox>()
+        + size_of::<Shape>()
+        + size_of::<usize>()
+        + 2 * size_of::<(WidgetId, usize)>()
+        <= BOX_BYTES
+);
 
 impl LayoutTree {
     /// The boxes in preorder.
@@ -1136,7 +1144,9 @@ impl Kept {
 
     /// The scroll containers around the control `id` that have to move so that
     /// the place its measured leaf brings into view is seen, each with its new
-    /// offset. A place that is longer than a viewport is seen from its start.
+    /// offset in whole pixels, so that a leaf that draws on whole pixels does not
+    /// move against the viewport. A place that is longer than a viewport is seen
+    /// from its start.
     pub(crate) fn revealing(&self, id: WidgetId) -> Vec<(WidgetId, Fx)> {
         let mut moves = Vec::new();
         let boxes = &self.tree.boxes;
@@ -1160,9 +1170,10 @@ impl Kept {
                 let content = self.children(at).next().and_then(|child| boxes.get(child));
                 let range = content.map_or(0, |child| length(child.size) - viewport);
                 let before = along(laid.scroll, axis);
+                let end = *start + length(rect.size());
                 let after = before
-                    .max(*start + length(rect.size()) - viewport)
-                    .min(*start)
+                    .max((end - viewport + 63).div_euclid(64) * 64)
+                    .min(start.div_euclid(64) * 64)
                     .min(range)
                     .max(0);
                 // An offset is at most the length of the content.

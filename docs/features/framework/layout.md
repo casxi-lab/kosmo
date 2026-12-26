@@ -313,6 +313,24 @@ keeps follow the requests written back. The default writes nothing. A
 change of the request alone moves only the container's content and lays
 nothing out.
 
+`Scroll::wrapping()` is for a container along `Axis::X` whose content has lines
+that can be broken. A text in it breaks its lines at the container's own largest
+width instead of nowhere, and `MeasureContext::wrap_width()` gives a measured
+leaf the same width, while `max_width()` stays `MAX_LAYOUT_INPUT`. So only what
+cannot be broken is wider than the container and makes it scroll. In a container
+along `Axis::Y` it changes nothing.
+
+`Measure::reveal(boxes)` names a place in a measured leaf that the user moved to,
+as a `Reveal`: its rectangle in the coordinates of the leaf, and the number
+`turn` of the move. When a round lays out a leaf with another number than in the
+round before, the runtime computes for each scroll container around the leaf the
+offset at which the place is in the viewport, moving it as little as possible, in
+whole pixels, and gives it to the container's control through
+`Control::reveal(offset, state)`. A place that is longer than the viewport is
+shown from its start. Each move scrolls once, so a user who scrolls away from the
+place afterwards stays there. `Control::reveal` does nothing by default; a
+control that keeps its request in its presentation state writes the offset there.
+
 ## Grids, flex, fixed-height containers, bands and frames
 
 - **Weighted grids (`Node::Grid`)**: divide bounded width (minus padding and
@@ -565,8 +583,9 @@ errors.
 - The drawing pass does not compare the size of a glyph run with the font size
   token of its measured leaf: a leaf at `Body` can also draw at the reduced
   sizes of `Small` and `Large`.
-- No control draws `ColorToken::Selection` yet. `TextInput` marks its selection
-  with `Accent` and draws the text in it in `AccentText`.
+- `ColorToken::Selection` is the ground of the selected place of a [long
+  result](controls.md#long-results) and of nothing else yet. `TextInput` marks
+  its selection with `Accent` and draws the text in it in `AccentText`.
 - A leaf's children, and the children of a scroll or fixed-height container
   after its first, are laid out under the tight constraint of size zero and
   placed at the origin of their parent: they take no room, and the layout

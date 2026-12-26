@@ -111,10 +111,10 @@ pub struct Store {
 /// Every place in the source that keeps something of a class.
 ///
 /// A new cache gets a line here and is counted in the reading of its class. The
-/// source has a cache where a type is named `Cache` at the end, where a
-/// function gives a [`Reading`] and where a type has an [`UndoStack`]. The text
-/// layout library keeps the data of a few fonts of its own, at most 16 of each
-/// kind, which it does not show.
+/// source has such a place where the name of a type ends in `Cache`, where a
+/// method without arguments gives a [`Reading`] and where a type has an
+/// [`UndoStack`]. The text layout library keeps the data of a few fonts of its
+/// own, at most 16 of each kind, which it does not show.
 pub const STORES: [Store; 5] = [
     Store {
         class: StoreClass::Glyphs,

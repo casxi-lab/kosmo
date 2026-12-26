@@ -137,8 +137,9 @@
 //! `kosmo-ui::run_round`, `kosmo-ui::deliver`, `kosmo-ui::finish_with`,
 //! `kosmo-ui::grid`, `kosmo-ui::measured_leaf`, `kosmo-ui::frame_clock`,
 //! `kosmo-ui::request_frame`, `kosmo-ui::timer_fire`,
-//! `kosmo-ui::appearance_switch`, `kosmo-ui::undo`, `kosmo-ui::redo`,
-//! `kosmo-ui::surface_open`, `kosmo-ui::focus_check`, `kosmo-ui::focus_nav`,
+//! `kosmo-ui::appearance_switch`, `kosmo-ui::discard_caches`,
+//! `kosmo-ui::undo`, `kosmo-ui::redo`, `kosmo-ui::surface_open`,
+//! `kosmo-ui::focus_check`, `kosmo-ui::focus_nav`,
 //! `kosmo-ui::disabled_because`, `kosmo-ui::menu_execute`,
 //! `kosmo-ui::palette_execute`, `kosmo-ui::l10n_format` and
 //! `kosmo-ui::clipboard_negotiate`. With it, `Runtime::layout_visits` also

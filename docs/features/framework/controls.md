@@ -74,7 +74,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `PaletteList` | `PaletteList::new(name)`; `spacing` | `palette-list` | A column of its `PaletteOption` children | `Xs` for the spacing unless set | `Role::ListBox`, named by its name |
 | `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `disabled`, `checked`, `shortcut`, `reason`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children and the reason of a disabled option, painted when highlighted | `Xs`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::ListBoxOption`, named by its label and described by the reason that it shows (selected, disabled, `Toggled`, shortcut) |
 | `ProgressIndicator` | `ProgressIndicator::determinate(name, pct)`, `steps(name, cur, total)`, `indeterminate(name, phase)` | `progress-indicator` | A horizontal painted `Band` sized by `SizeToken::ProgressHeight` | `ProgressHeight`, `CornerRadius`, `BorderWidth`; `Surface`, `Accent`, `Border` | `Role::ProgressIndicator`, named (with `min`/`max`/`value` when determinate) |
-| `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request` and `steps` | `scroll` | A scroll container over its first child | None | `Role::ScrollView`, named by its name |
+| `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request`, `steps` and `wrapping` | `scroll` | A scroll container over its first child | None | `Role::ScrollView`, named by its name |
 | `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `SeparatorThickness`; `Border` | `Role::Splitter` without a name, with `Orientation` |
 | `Stack` | `Stack::row()` or `Stack::column()`, without spacing or padding; `spacing` and `padding` give spacing tokens | `stack` | A row or a column of its children | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
 | `Submenu` | `Submenu::new(name)`; depth-1 submenu panel beside or below a parent `Menu` | `submenu` | A bordered painted `Frame` over submenu `MenuRow` / `Separator` children | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Background`, `FocusRing` | `Role::Menu`, named by its name |
@@ -165,6 +165,13 @@ own constraint.
   with a number, and the view takes the steps whose number it has not had yet.
   `ScrollStep::Start` takes it back to the offset 0, as when its content is
   another one.
+- A view along `x` that is `wrapping` gives its content its own width for the
+  line breaks: text in it, and a measured leaf that asks for
+  [`wrap_width`](layout.md#scroll-containers), break their lines as they would
+  without the view, and only what is wider than that scrolls.
+- When a [measured leaf](layout.md#measured-leaves) in it has a place to show,
+  `Control::reveal` gives the view the offset at which the place is in view, and
+  the view shows that offset from the next round on.
 
 ### Menus, submenus, and modal dialogs
 
@@ -217,7 +224,7 @@ own constraint.
   `command_palette`; and `kosmo-controls::command_reason` when a row gives the
   label of its reason. The same feature of `kosmo-math-controls` records the
   drawing of the formula editing control and of the result view, and each call
-  of the layout engine as `kosmo-math-layout::layout` (see
+  of the layout engine as `kosmo-math-layout::layout` or `::fit` (see
   [call probes](../../../CONTRIBUTING.md#call-probes)).
 
 ## Math controls
@@ -230,7 +237,7 @@ condition, assumptions or an explanation.
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
 | [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
-| [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Status` | The name given to `ResultView::new` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
+| [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error`, `Selection` | `Role::Status` | The name given to `ResultView::new` or `ResultView::reading` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
 | [`MathView`](#the-read-only-formula-control) | `Body`; `BorderWidth`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
 
 ## The formula editing control
@@ -304,7 +311,9 @@ value that the region's `ResultSlot::shown` gives: `Shown::Empty`,
 `Shown::Current` or `Shown::Stale` with a `DisplayItem` of the display model
 of `kosmo-math-model`. The view takes nothing else: the slot has judged the
 result against the region's versions, and the view reads neither the
-versions nor the line being edited.
+versions nor the line being edited. `ResultView::reading(name, shown, omissions,
+locale)` builds the same view for a reader who opens and closes the [places where
+parts are left out](#long-results).
 
 The text of the view is the lines of the item as the display model writes
 them, one for the value, the state or the error and then one each for the
@@ -340,12 +349,14 @@ condition and the assumptions of a value that has them:
   it, so the condition of a long value is always among the lines. The bound
   applies to the result's own texts before escaping, and `L` is their length.
   It bounds bytes and not height: a view that is taller than its room is cut
-  off at the bottom, where the condition is, unless a scroll view holds it.
+  off at the bottom, where the condition is, unless a scroll view holds it. A
+  text without a place to break it can be wider than the view as well.
   The display model holds up to `MAX_DISPLAY_BYTES`, 65,536 bytes, of text,
   which `DisplayItem::lines` shows, as the [line-mode
   terminal](../desktop/line-mode-terminal.md#output) does; the view shows
   fewer so that every glyph of a result fits one display list. The bound is
-  about text alone: a formula is never cut.
+  about text alone: a formula is not cut, but [parts of a long
+  one](#long-results) are left out.
 - Every character outside 0x20 to 0x7E is written as `\u{h}`, its code
   point in lowercase hexadecimal digits, as the line-mode terminal writes
   its lines, so a name with a control character, such as U+0085, or a
@@ -361,17 +372,18 @@ it on the same baseline:
   formula control](#the-read-only-formula-control) sets a formula, so `1/2` is
   a fraction, `sqrt(2)` a root, and several conditions stand below each other.
 - A formula that has no room beside its head starts at the left edge below it.
-  One that is wider than the view is shown as its line of text, which is broken
-  into lines, since a formula is not and would be cut off.
+  One that is wider than the view is broken [into lines](#long-results).
 - A line is text as well when its part has no structure in two dimensions: a
   value of a [kind that is not read
   back](../math/formula-conversion.md#what-a-result-shows), such as the
   relation that solves an inequality; one assumption; a part that does not read
   back as a complete line; and a part that is longer than `MAX_DISPLAY_BYTES`.
-  So is a part that nests deeper than the 64 levels of the engine.
-- The view as a whole is text when all its formulas together have more than
-  `MAX_MATH_NODES` nodes, or when it would draw more than `MAX_MATH_COMMANDS`
-  commands or `MAX_MATH_ITEMS` items, its heads and lines of text included.
+  So is a condition that nests deeper than the 64 levels of the engine.
+- The view draws at most `MAX_MATH_NODES` nodes in all its formulas together,
+  `MAX_MATH_COMMANDS` commands and `MAX_MATH_ITEMS` items, its heads and lines of
+  text included. As much of the value as it takes is left out for that. When the
+  condition alone is beyond a bound, the view as a whole is text, because a
+  condition is always whole.
 - There is an eighth of an em above and below each formula, so a fraction does
   not touch the next line. The baselines of the lines are whole pixels apart,
   and so all of them are on whole pixels.
@@ -400,6 +412,42 @@ it on the same baseline:
   dimensions; for an empty slot it has no value.
 - The view keeps nothing in its presentation state and handles no
   command.
+
+### Long results
+
+What a long formula leaves out, where a line of it ends and what happens when a
+line is too wide follow the rules for [what a long formula leaves
+out](../../architecture.md#what-a-long-formula-leaves-out) and for [breaking a
+formula into lines](../../architecture.md#breaking-a-formula-into-lines). In the
+view they look like this:
+
+- A mark `⋯` stands where parts are missing, with their number behind it in the
+  language of the interface, such as `31 terms`. `note_of` gives this note. At a
+  place where no more fits it says `31 more terms do not fit`.
+- `Omissions` holds what the reader opened and which place is selected. The
+  application keeps it beside the result, applies an `OmissionStep` to it for
+  each command, and clears it when another value is shown. The steps are:
+
+  | Step | What it does |
+  | --- | --- |
+  | `Next`, `Previous` | Selects the next place or the one before in reading order, from the last one the first and the other way round |
+  | `More` | Shows more at the selected place, or at the first one when none is selected. When nothing is missing there any more, the next place is selected |
+  | `Less` | Takes the last `More` back and selects its place |
+
+- The mark of the selected place and its note stand on a ground in
+  `ColorToken::Selection`. After each step the scroll views around the result
+  bring the place into view once, so a reader who then scrolls away stays there.
+- The formulas are broken at `MeasureContext::wrap_width`, which is the width of
+  the view or, in a [wrapping scroll view](#scroll-views), of that. A formula in
+  lines stands below its head. When one of its lines is too wide, all formulas of
+  the result are one step smaller, and what is too wide even then makes the view
+  wider, so that the scroll view around it scrolls. A wider view never needs more
+  lines while the size is the same.
+- A place that is opened within the bounds of the tree can still be too much to
+  draw. The view then shows as much as before that step, and the place says that
+  no more fits.
+- None of this changes the text of the view, its accessibility value or what is
+  copied, and nothing is computed again.
 
 ## The read-only formula control
 
@@ -437,19 +485,23 @@ fn half() -> Result<MathView, TooDeep> {
   in one line, such as `1/2`, which `MathView::name` gives. The name is whole and
   has every character as it is, also one that cannot be seen. The node has no
   value.
-- A formula is one line of text in Fira Sans instead when it nests deeper than
-  the 64 levels of the engine, or is beyond one of three bounds:
+- A formula has three bounds besides the 64 levels of the engine:
   `MAX_MATH_NODES`, 4,096 nodes; `MAX_MATH_COMMANDS`, 4,096 commands of a
   display list; and `MAX_MATH_ITEMS`, 16,384 items of a display list, which are
-  glyphs and elements of paths. The bounds leave room for the rest of a window,
+  glyphs and elements of paths. Of one that is beyond a bound [parts are left
+  out](#long-results), as in a result with nothing opened, with their number in
+  the language that `MathView::in_language` gives, English without it. When
+  that does not help, it is one line of text in Fira Sans. The bounds leave room
+  for the rest of a window,
   whose display list is refused as a whole when it is too long. They are for one
   control: a window with several large formulas has to keep their sum within the
   [limits of a display list](rendering.md#display-lists). In the line,
   control characters and characters that cannot be seen are written as their
   code points, and it is cut after 4,096 characters, far beyond the right edge
   of the widest surface.
-- What is wider or higher than the box is cut off: the control breaks no
-  formula into lines and does not scroll.
+- A formula that is wider than the control is broken into lines and set one step
+  smaller, as in a result. What is wider or higher than the box even then is cut
+  off, unless a scroll view holds it.
 - The control keeps nothing in its presentation state and handles no command.
   It has no cursor and no selection.
 
@@ -492,7 +544,11 @@ describes the files and the commands that write and verify them.
   rest of a longer result cannot be shown, selected or expanded in the view.
   Its accessibility value has the same bound, also for a longer result that is
   drawn whole in two dimensions.
-- The result view breaks no formula into lines and shortens none.
+- A fraction, a root and what stands between brackets or bars are not broken
+  into lines. A part of a result cannot be selected, only a place where parts are
+  left out.
+- When a step is too much to draw, the view alone knows it. The application
+  counts the step, so `Less` has to take it back before it closes what is shown.
 - The formula editing control handles only the four commands of its keys:
   there is no key to move to the start or the end of the line, to select
   or to delete forwards, the selection of a line is not drawn and the
@@ -830,8 +886,9 @@ clock.
     lies between whole pixels. Ink beyond the ends of a formula is in its box,
     and all that the formula draws goes with it. A bar that is assembled from
     parts has no seam, and the rule of a root meets its hook. Twelve formulas
-    match their goldens, each golden scene has room for its formula, and a
-    formula beyond a bound is one line of text. Each constant of the math font is
+    match their goldens, and each golden scene has room for its formula. Parts of
+    a formula beyond a bound are left out, and one that has nothing to leave out
+    is one line of text. Each constant of the math font is
     the one that the layout engine asks for. The node is a `Role::Math` named by
     the formula written in one line. Tests: `kosmo-math-controls`
     `metrics::tests::each_constant_is_the_one_of_its_name`;
@@ -841,8 +898,8 @@ clock.
     `ink_beyond_the_ends_of_a_formula_is_in_its_box_and_moves_all_of_it`,
     `a_bar_of_parts_has_no_seam`,
     `the_rule_of_a_root_meets_its_hook`,
-    `a_formula_beyond_a_bound_is_one_line_of_text`,
-    `a_formula_with_more_commands_than_the_bound_is_one_line_of_text`;
+    `a_formula_beyond_a_bound_without_something_long_is_one_line_of_text`,
+    `a_formula_with_more_commands_than_the_bound_is_shown_in_part`;
     `tests/golden.rs`:
     `a_fraction_matches_its_golden`,
     `a_fraction_of_sums_in_high_contrast_matches_its_golden`,
@@ -861,28 +918,42 @@ clock.
     `a_read_only_formula_is_named_by_the_formula_written_in_one_line`.
 
 26. The formula of a value stands behind its head, below it when one pixel of
-    the room beside it is missing or the head has two lines, and is text when it
-    is one pixel wider than the view; all of its ink is in the view. The other
-    parts of the same result stay formulas then. A value of 4,096 nodes, one that
-    draws 4,096 commands, one that draws 16,384 items and one of 64 levels are
-    set in two dimensions, and one more of each is text; the nodes of a value and
-    of its condition count together. A value that comes after another is drawn as
-    it is alone. A scroll view that is as large as such a value takes nothing
-    off it, at its upper edge and, where it starts on a whole pixel, at its
-    right one. Tests: `kosmo-math-controls`
+    the room beside it is missing or the head has two lines, and is one step
+    smaller when a part that cannot be broken is one pixel wider than the view;
+    all of its ink is in the view, or in the scroll view around it. A part of a
+    result that is not set is text, and the other parts stay formulas. A result
+    whose condition alone has 4,096 nodes, draws 4,096 commands or draws 16,384
+    items is set in two dimensions, and one more of each is text; the nodes of a
+    value and of its condition count together. A value that comes after another
+    is drawn as it is alone. A scroll view that is as large as such a value takes
+    nothing off it, at its upper edge and, where it starts on a whole pixel, at
+    its right one. Tests: `kosmo-math-controls`
     `result::tests::a_width_goes_up_to_a_whole_pixel_within_the_room`;
     `tests/result_view.rs`:
     `a_scroll_view_between_whole_pixels_cuts_nothing_off_a_formula`,
     `a_scroll_view_as_wide_as_the_result_dims_nothing_at_its_right_edge`,
-    `a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text`,
-    `one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn`,
+    `a_formula_stands_behind_its_head_or_below_it_or_is_smaller`,
+    `one_pixel_decides_where_a_formula_stands_and_whether_it_is_broken`,
     `a_formula_stands_below_a_head_of_two_lines`,
-    `a_part_without_room_is_text_and_the_other_stays_a_formula`,
-    `a_value_with_more_nodes_than_the_bound_is_text`,
-    `a_value_that_draws_more_commands_than_the_bound_is_text`,
-    `a_value_that_draws_more_items_than_the_bound_is_text`,
-    `a_value_that_nests_deeper_than_64_levels_is_text`,
+    `a_part_that_is_not_set_is_text_and_the_other_stays_a_formula`,
+    `a_result_whose_condition_leaves_no_room_for_its_value_is_text`,
+    `a_result_that_draws_more_commands_than_the_bound_is_text`,
+    `a_result_that_draws_more_items_than_the_bound_is_text`,
     `a_value_after_another_is_drawn_as_it_is_alone`.
+27. A long result fits, is broken into lines, is one step smaller, or is scrolled
+    to the side, in this order as the view gets narrower, and its text is always
+    broken at the width of the view. A sum of 65,000 characters is shown in part
+    at once, within 4,096 nodes. Each place says how much is missing, and when no
+    more fits; the places open and close step by step, one after the other, and
+    a step that is too much to draw changes nothing but the note. The selected
+    place comes into view once for each step. The accessibility value is the
+    same whatever is open. Tests: `kosmo-math-controls` `tests/long_results.rs`:
+    `a_result_is_broken_then_smaller_and_then_scrolled_to_the_side`,
+    `the_text_of_a_result_is_broken_at_the_width_of_the_window`,
+    `a_sum_at_the_bound_of_a_display_text_is_shown_in_part_at_once`,
+    `a_place_that_is_too_much_to_draw_stays_closed_and_says_so`,
+    `the_selected_place_comes_into_view_once`,
+    `steps_open_places_one_after_the_other_and_close_them_again`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

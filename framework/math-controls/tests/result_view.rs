@@ -2,7 +2,7 @@
 //! what it draws of it and in which colour token, a value in two dimensions
 //! with its condition and its assumptions below it, where a formula stands
 //! when there is little room or at the edge of a scroll view, and the bounds
-//! beyond which a value is text;
+//! beyond which a result is text;
 //! the explanation of an error in both languages, the bound of a long
 //! result, the escape of control characters, an empty slot, a stale error
 //! beside the formula editing control, and its accessibility node, named by
@@ -28,7 +28,7 @@ use support::results::{
     after_one_insertion, conditioned, control_characters, division_by_zero, error, iteration_limit,
     long_value, long_value_shown, one_half,
 };
-use support::{Calc, Checked, Names, Ran, Shows, font_set, golden, typed};
+use support::{Calc, Checked, Names, Ran, SMALLER, Shows, font_set, golden, typed};
 
 /// The width of the surface of the rounds, in pixels: wide enough for each
 /// result but the long ones on one line.
@@ -282,7 +282,7 @@ fn value(text: impl Into<String>) -> DisplayItem {
 const HEAD: usize = "value (source 0, settings 0):".len();
 
 #[test]
-fn a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text() -> Checked {
+fn a_formula_stands_behind_its_head_or_below_it_or_is_smaller() -> Checked {
     let mut fonts = font_set()?;
     let mut at_width = |width: u32| -> Checked<Vec<Command>> {
         let app = Calc::with_result(value("111111111111/2"), Versions::default(), Shows::Result)?;
@@ -320,14 +320,18 @@ fn a_formula_stands_behind_its_head_or_below_it_or_the_value_is_text() -> Checke
     let line = corner(&drawn).ok_or("no fraction line")?;
     assert!(line.x < Fx::from_units(em), "{line:?}");
     assert!(line.y.units() > baseline + em, "{line:?}");
-    // A formula that is wider than the view would be cut, and text is broken
-    // into lines instead.
-    let drawn = at_width(80)?;
-    assert_eq!(corner(&drawn), None);
-    assert!(runs_in(&drawn, MATH).is_empty());
-    // A space where a line is broken has a glyph too.
-    assert_eq!(runs(&drawn).len(), 1);
-    assert_eq!(runs(&drawn)[0].1, HEAD + " 111111111111/2".len());
+    // A fraction is not broken, so with less room it is one step smaller.
+    let size = |drawn: &[Command]| {
+        drawn.iter().find_map(|command| match command {
+            Command::Glyphs { font, size, .. } if *font == MATH => Some(*size),
+            _ => None,
+        })
+    };
+    let body = TOKENS.font_size(FontSize::Body);
+    assert_eq!(size(&drawn), Some(body));
+    let drawn = at_width(90)?;
+    assert_eq!(size(&drawn), Some(SMALLER));
+    assert!(corner(&drawn).is_some_and(|line| line.x < Fx::from_units(em)));
     Ok(())
 }
 
@@ -416,7 +420,7 @@ fn pixels(length: i32) -> Checked<u32> {
 }
 
 #[test]
-fn one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn() -> Checked {
+fn one_pixel_decides_where_a_formula_stands_and_whether_it_is_broken() -> Checked {
     let mut fonts = font_set()?;
     // The ink of the first letter reaches beyond the left end of the formula,
     // and that of the last one ends close to the right end. The formula alone
@@ -433,12 +437,17 @@ fn one_pixel_decides_where_a_formula_stands_and_whether_it_is_drawn() -> Checked
     let shown = at_width(Some(beside))?.ok_or("no formula beside the head")?;
     assert_eq!((shown.start, &shown.head), (free.start, &free.head));
     assert_eq!(shown.head[0].0, shown.baseline);
+    let mut one_line = 0;
     for width in [beside - 1, alone] {
         let shown = at_width(Some(width))?.ok_or("no formula below the head")?;
         assert!(shown.is_below_its_head(), "{width}: {shown:?}");
         assert_eq!(shown.head.len(), 1, "{width}");
+        one_line = shown.baseline;
     }
-    assert_eq!(at_width(Some(alone - 1))?, None);
+    // The last line of the formula is lower, and nothing of it is cut.
+    let shown = at_width(Some(alone - 1))?.ok_or("no broken formula")?;
+    assert!(shown.is_below_its_head(), "{shown:?}");
+    assert!(shown.baseline > one_line, "{shown:?}");
     Ok(())
 }
 
@@ -464,21 +473,32 @@ fn a_formula_stands_below_a_head_of_two_lines() -> Checked {
 }
 
 #[test]
-fn a_part_without_room_is_text_and_the_other_stays_a_formula() -> Checked {
+fn a_part_that_is_not_set_is_text_and_the_other_stays_a_formula() -> Checked {
     let mut fonts = font_set()?;
-    let mut item = conditioned();
-    if let Content::Answer(answer) = &mut item.content {
-        answer.text = "1".repeat(500);
-        answer.assumptions = None;
+    // Each division is a fraction one level deeper than the next, which has it
+    // as its numerator. The engine sets 64 levels.
+    let head = "condition (source 0, settings 0):";
+    for (levels, is_set) in [(64, true), (65, false)] {
+        let condition = "1".to_string() + &"/2".repeat(levels) + " != 0";
+        let item = with_condition("x", &condition);
+        let (_, output) = first(item, Versions::default(), Shows::ResultInRow, &mut fonts)?;
+        let drawn = commands(&output)?;
+        let lengths = runs_in(drawn, SANS).into_iter().map(|(count, ..)| count);
+        let value = "function-value (source 0, settings 0):".len();
+        let below = if is_set {
+            head.len()
+        } else {
+            head.len() + 1 + condition.len()
+        };
+        assert_eq!(lengths.collect::<Vec<_>>(), [value, below], "{levels}");
+        let formulas = runs_in(drawn, MATH).into_iter().map(|(count, ..)| count);
+        let digits = if is_set {
+            levels + 1 + "≠0".chars().count()
+        } else {
+            0
+        };
+        assert_eq!(formulas.sum::<usize>(), "x".len() + digits, "{levels}");
     }
-    let app = Calc::with_result(item, Versions::default(), Shows::Result)?;
-    let (_, output) = Ran::first_on(app, 464, HEIGHT, &mut fonts)?;
-    let drawn = commands(&output)?;
-    let lengths = |font| runs_in(drawn, font).into_iter().map(|(count, ..)| count);
-    let value = "function-value (source 0, settings 0): ".len() + 500;
-    let head = "condition (source 0, settings 0):".len();
-    assert_eq!(lengths(SANS).collect::<Vec<_>>(), [value, head]);
-    assert_eq!(lengths(MATH).sum::<usize>(), "x≠0".chars().count());
     Ok(())
 }
 
@@ -493,10 +513,21 @@ struct Drawn {
     formulas: bool,
 }
 
-/// What the result view draws of the value `text` in a row, which gives it as
-/// much width as it takes.
-fn drawn(text: &str, fonts: &mut FontSet) -> Checked<Drawn> {
-    let (_, output) = first(value(text), Versions::default(), Shows::ResultInRow, fonts)?;
+/// The value `text` of a function that holds under `condition`.
+fn with_condition(text: &str, condition: &str) -> DisplayItem {
+    let mut item = conditioned();
+    if let Content::Answer(answer) = &mut item.content {
+        answer.text = text.to_string();
+        answer.condition = Some(condition.to_string());
+        answer.assumptions = None;
+    }
+    item
+}
+
+/// What the result view draws of `item` in a row, which gives it as much width
+/// as it takes.
+fn drawn(item: DisplayItem, fonts: &mut FontSet) -> Checked<Drawn> {
+    let (_, output) = first(item, Versions::default(), Shows::ResultInRow, fonts)?;
     let mut drawn = Drawn {
         commands: 0,
         items: 0,
@@ -518,74 +549,50 @@ fn drawn(text: &str, fonts: &mut FontSet) -> Checked<Drawn> {
     Ok(drawn)
 }
 
-/// How many nodes the tree of the value `text` has.
-fn nodes(text: &str) -> Checked<usize> {
-    let parts = value(text).parts().map_err(support::failed)?;
-    let [part] = parts.as_slice() else {
-        return Err(format!("{} parts", parts.len()));
-    };
-    Ok(part.tree().root().count())
+/// How many nodes the trees of the parts of `item` have together.
+fn nodes(item: &DisplayItem) -> Checked<usize> {
+    let parts = item.parts().map_err(support::failed)?;
+    Ok(parts.iter().map(|part| part.tree().root().count()).sum())
 }
 
 #[test]
-fn a_value_with_more_nodes_than_the_bound_is_text() -> Checked {
+fn a_result_whose_condition_leaves_no_room_for_its_value_is_text() -> Checked {
     let mut fonts = font_set()?;
-    // A node for each number and each sign, and one for the row.
-    let ones = |count: usize| vec!["1"; count].join("+");
-    let most = ones(2_048);
+    // A condition is always whole. Its nodes are one for each number and each
+    // sign, and one for the row.
+    let condition = vec!["1"; 2_045].join("+") + " != 0";
+    let most = with_condition("sqrt(sqrt(x))", &condition);
     assert_eq!(nodes(&most)?, MAX_MATH_NODES);
-    assert!(drawn(&most, &mut fonts)?.formulas);
-    // The root is a node around its number.
-    let beyond = ones(2_047) + "+sqrt(1)";
+    assert!(drawn(most, &mut fonts)?.formulas);
+    let beyond = with_condition("sqrt(sqrt(sqrt(x)))", &condition);
     assert_eq!(nodes(&beyond)?, MAX_MATH_NODES + 1);
-    let text = drawn(&beyond, &mut fonts)?;
+    let text = drawn(beyond, &mut fonts)?;
     assert!(!text.formulas);
     // The text is cut at its own bound.
-    assert!(text.items <= 4_146, "{text:?}");
-
-    // The nodes of a value and of its condition count together.
-    let mut formulas = |count: usize| -> Checked<bool> {
-        let mut item = conditioned();
-        if let Content::Answer(answer) = &mut item.content {
-            answer.text = ones(count);
-            answer.condition = Some(ones(count) + " != 0");
-            answer.assumptions = None;
-        }
-        let parts = item.parts().map_err(support::failed)?;
-        let each = parts.iter().map(|part| part.tree().root().count());
-        assert!(each.clone().all(|nodes| nodes <= MAX_MATH_NODES));
-        let within = each.sum::<usize>() <= MAX_MATH_NODES;
-        let (_, output) = first(item, Versions::default(), Shows::ResultInRow, &mut fonts)?;
-        assert_eq!(!runs_in(commands(&output)?, MATH).is_empty(), within);
-        Ok(within)
-    };
-    assert!(formulas(1_000)?);
-    assert!(!formulas(1_100)?);
+    assert!(text.items <= 4_196, "{text:?}");
     Ok(())
 }
 
+/// The characters of the heads of a value of a function and of its condition.
+const HEADS: usize =
+    "function-value (source 0, settings 0):".len() + "condition (source 0, settings 0):".len();
+
 #[test]
-fn a_value_that_draws_more_items_than_the_bound_is_text() -> Checked {
+fn a_result_that_draws_more_items_than_the_bound_is_text() -> Checked {
     let mut fonts = font_set()?;
-    // A glyph for each digit and for each character of the head. The line
-    // between the numbers has no items.
-    let digits = |count: usize| format!("{}/{}", "1".repeat(count - 8_000), "1".repeat(8_000));
-    let most = digits(MAX_MATH_ITEMS - HEAD);
-    assert_eq!(
-        drawn(&most, &mut fonts)?,
-        Drawn {
-            commands: 3,
-            items: MAX_MATH_ITEMS,
-            formulas: true
-        }
-    );
-    let beyond = digits(MAX_MATH_ITEMS - HEAD + 1);
-    assert!(!drawn(&beyond, &mut fonts)?.formulas);
+    // A glyph for each digit and for each character of the heads.
+    let digits = |more: usize| {
+        let others = HEADS + "x".len() + "≠0".chars().count();
+        "1".repeat(MAX_MATH_ITEMS - others + more) + " != 0"
+    };
+    let most = drawn(with_condition("x", &digits(0)), &mut fonts)?;
+    assert_eq!((most.items, most.formulas), (MAX_MATH_ITEMS, true));
+    assert!(!drawn(with_condition("x", &digits(1)), &mut fonts)?.formulas);
     Ok(())
 }
 
 #[test]
-fn a_value_that_draws_more_commands_than_the_bound_is_text() -> Checked {
+fn a_result_that_draws_more_commands_than_the_bound_is_text() -> Checked {
     let mut fonts = font_set()?;
     // A root is a node with a line above its number, so roots in each other
     // have as many commands as nodes, and more where a radical sign is
@@ -593,13 +600,16 @@ fn a_value_that_draws_more_commands_than_the_bound_is_text() -> Checked {
     // items reach their bound first, and with flatter ones the nodes.
     let roots = format!("{}2{}", "sqrt(".repeat(18), ")".repeat(18));
     let base = vec![format!("{roots}/{roots}"); 99].join("+");
-    let with = |more: usize| base.clone() + &"+sqrt(2)".repeat(more);
-    let least = drawn(&base, &mut fonts)?;
+    let with = |more: usize| {
+        let condition = base.clone() + &"+sqrt(2)".repeat(more) + " != 0";
+        with_condition("x", &condition)
+    };
+    let least = drawn(with(0), &mut fonts)?;
     assert!(least.formulas);
     let more = MAX_MATH_COMMANDS
         .checked_sub(least.commands)
         .ok_or_else(|| format!("too many commands: {least:?}"))?;
-    let most = drawn(&with(more), &mut fonts)?;
+    let most = drawn(with(more), &mut fonts)?;
     assert_eq!((most.commands, most.formulas), (MAX_MATH_COMMANDS, true));
     // One more root is within the two other bounds.
     let beyond = with(more + 1);
@@ -608,18 +618,7 @@ fn a_value_that_draws_more_commands_than_the_bound_is_text() -> Checked {
         most.items + "+√2".chars().count() <= MAX_MATH_ITEMS,
         "{most:?}"
     );
-    assert!(!drawn(&beyond, &mut fonts)?.formulas);
-    Ok(())
-}
-
-#[test]
-fn a_value_that_nests_deeper_than_64_levels_is_text() -> Checked {
-    let mut fonts = font_set()?;
-    // Each division is a fraction one level deeper than the next, which has
-    // it as its numerator.
-    let levels = |count: usize| "1".to_string() + &"/2".repeat(count);
-    assert!(drawn(&levels(64), &mut fonts)?.formulas);
-    assert!(!drawn(&levels(65), &mut fonts)?.formulas);
+    assert!(!drawn(beyond, &mut fonts)?.formulas);
     Ok(())
 }
 

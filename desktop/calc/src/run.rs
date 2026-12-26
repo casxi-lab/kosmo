@@ -2548,7 +2548,7 @@ mod tests {
             (List::Submenu, [(0, 0, None), (3, 3, None), (3, 6, None)]),
             (
                 List::Palette,
-                [(0, 0, empty), (5, 5, None), (13, 18, no_undo)],
+                [(0, 0, empty), (5, 5, None), (19, 24, no_undo)],
             ),
         ] {
             for tier in FontTier::ALL {

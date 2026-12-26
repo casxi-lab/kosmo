@@ -154,10 +154,11 @@ which [call probes](../../../CONTRIBUTING.md#call-probes) describes.
 ## The window and its controls
 
 The view is a vertical flex column (`Flex::column().weights([0, 0, 1])`) at
-the root of the calculator's region: the input line, the result in a scroll
-viewport that is as high as the result while there is room for it, and a weighted
-vertical scroll viewport over the history grid. [Scrolling](#scrolling) says how
-the two viewports share the height. Each control
+the root of the calculator's region: the input line, the result in a vertical
+scroll viewport that is as high as the result while there is room for it, with
+another one in it that scrolls to the side, and a weighted vertical scroll
+viewport over the history grid. [Scrolling](#scrolling) says how
+the vertical viewports share the height. Each control
 has an accessibility node with a role and a name, the names given by constants
 of `kosmo-calc`:
 
@@ -166,6 +167,7 @@ of `kosmo-calc`:
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The line, with `□` for each hole |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
+| The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
 | The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
 | The history scroll viewport | `Role::ScrollView` | `History scroll`, `HISTORY_SCROLL_NAME` | None |
@@ -192,8 +194,8 @@ directory.
 
 ## Keys
 
-The calculator's binding table adds `Ctrl+D` and the four keys that scroll the
-result to the [minimal key map](../framework/runtime.md#commands-and-key-bindings):
+The calculator's binding table adds `Ctrl+D` and the ten keys for the result, all
+with `Alt`, to the [minimal key map](../framework/runtime.md#commands-and-key-bindings):
 
 | Key | Command | What it does |
 | --- | --- | --- |
@@ -211,6 +213,9 @@ result to the [minimal key map](../framework/runtime.md#commands-and-key-binding
 | `Up`, `Down`, `PageUp`, `PageDown` | `SCROLL_UP`, `SCROLL_DOWN`, `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history viewport (and navigates menu rows via `MENU_NAV_BINDINGS` while a menu is open) |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
 | `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
+| `Alt+Shift+Left`, `Alt+Shift+Right` | `calc.ScrollResultLeft`, `calc.ScrollResultRight`; `SCROLL_RESULT_LEFT`, `SCROLL_RESULT_RIGHT` | Scrolls a result that is wider than the window to the side, by a line step |
+| `Alt+N`, `Alt+B` | `calc.NextOmission`, `calc.PreviousOmission`; `NEXT_OMISSION`, `PREVIOUS_OMISSION` | Selects the next or the previous place where [parts of the result are left out](#long-results) |
+| `Alt+Enter`, `Alt+Shift+Enter` | `calc.ShowMore`, `calc.ShowLess`; `SHOW_MORE`, `SHOW_LESS` | Shows more at the selected place, or takes the last step back |
 | Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
 | Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else the newest of the older ones that still run (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
@@ -327,10 +332,11 @@ text, broken into lines where the window ends:
 
 - an error or a state, and a value that is no expression, such as a list of
   roots or the solution of an inequality;
-- a value or a condition that is wider than the window or nested deeper than 64
-  levels, while the other lines of the same result stay formulas;
-- all of a result that has more than 4,096 numbers, names, signs and other
-  parts, or that would take [too much of a frame](#the-history-list).
+- a condition that is nested deeper than 64 levels, while the other lines of the
+  same result stay formulas;
+- all of a result whose condition alone has more than 4,096 numbers, names, signs
+  and other parts, or would take [too much of a frame](#the-history-list). Of a
+  value that does, [parts are left out](#long-results).
 
 The text that a screen reader gets, that a copy takes and that the [view model
 record](#the-view-model-record) has is the same in both forms. The history shows
@@ -355,6 +361,28 @@ takes the value with its condition:
   the kind `term`, does not read back, such as a very long one.
 - A text longer than 4,096 bytes is not copied: the clipboard keeps what it
   holds.
+
+### Long results
+
+A long result is a formula like a short one. The result view leaves parts of it
+out, breaks it into lines, sets it smaller and is scrolled to the side, as [its
+page](../framework/controls.md#long-results) describes:
+
+- `Expand in x` of `(x+1)^40` gives 41 terms. The calculator shows the first and
+  the last five of them in lines, with `⋯ 31 terms` between. The
+  [terminal](line-mode-terminal.md#formulas-in-two-dimensions) leaves out the
+  same terms.
+- `Alt+N` and `Alt+B` go through the places where something is left out, and the
+  result scrolls to the selected one. `Alt+Enter` shows more there: in the
+  example ten terms at each end, then all 41. Without a selected place it begins
+  at the first. `Alt+Shift+Enter` takes the last step back.
+- What was opened stays open when the line is edited and when the text size or
+  the contrast changes. Another result begins closed.
+- When a part does not fit into the window, such as a number with 80 digits, the
+  result is set one step smaller. When it does not fit then either, the result is
+  scrolled to the side with `Alt+Shift+Left` and `Alt+Shift+Right`.
+- Nothing of this submits a job or changes the text of the result, which is
+  copied and read out as a whole.
 
 ## The history list
 
@@ -405,7 +433,8 @@ bounds, the drawing pass would refuse the frame of enough long entries.
 
 The input line stays at the top of the window. Below it the result and the
 history each have a vertical `ScrollView`, and scrolling one does not move the
-other:
+other. In that of the result is one along `Axis::X`, which is
+[wrapping](../framework/controls.md#scroll-views):
 
 - The result is as high as its content while that leaves at least one line of
   text to the history. A higher one gets the height that remains but that line,
@@ -416,9 +445,10 @@ other:
   single-column weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`).
 - The keys `Up`, `Down`, `PageUp` and `PageDown` scroll the history, and
   [the same with `Alt`](#keys) the result, the first two with `Shift` as well.
-  The command palette has the four commands of the result too; the context menu
-  does not.
-- The result of a new submission starts at its top. An edit, which makes the
+  `Alt+Shift+Left` and `Alt+Shift+Right` scroll the result to the side. The
+  command palette has the [ten commands](#keys) of the result too; the context
+  menu does not.
+- The result of a new submission starts at its top, at the left. An edit, which makes the
   result stale, a change of the contrast and one of the text size leave it where
   it is, as far as its new height allows.
 
@@ -638,16 +668,17 @@ records do not depend on the host that runs the check.
 - It has the seven [operations](#operations) of the table and always takes `x`
   as their variable.
 - Only the result is shown in two dimensions: the input line and the entries of
-  the history are text. A formula is not broken into lines and not shortened;
-  one that is wider than the window is [shown as text](#results). The parts of a
-  result cannot be selected.
+  the history are text. No line of a result ends within a fraction, a root or
+  brackets. The parts of a result cannot be selected, only the places where parts
+  are [left out](#long-results).
 - The result and the history [scroll](#scrolling) by keys and commands only,
   not with a pointer.
 - In the [host preview window](../display/host-backend.md) the result and the
   history cannot be scrolled yet, and the menu, the command palette and the
   dialog do not open: this window speaks version 1 of the [display
   protocol](../display/proto.md), which knows neither the keys `Up`, `Down`,
-  `PageUp` and `PageDown` nor popups.
+  `PageUp` and `PageDown` nor popups. It does know `Left`, `Right` and Enter, so
+  the keys of a [long result](#long-results) work there.
 - There is no recall of earlier lines, no reuse of an entry's input or result in
   the line, no command that deletes an entry and no document-level undo,
   although the Scratchpad can reuse and delete entries and undo a deletion; the
@@ -883,7 +914,7 @@ subprocess startup and shutdown timeouts.
     command palette), single-line query
     editing and caret blink (`TimerTable` + `FrameClock`), localized labels
     (`Catalog::format`), and end-to-end call probes (`kosmo-ui::{timer_fire,
-    appearance_switch, palette_execute, l10n_format}`,
+    appearance_switch, discard_caches, palette_execute, l10n_format}`,
     `kosmo-controls::{text_input, command_palette}`, and
     `kosmo-ui::frame_clock`) pass deterministically across independent runs.
     Tests: `desktop/calc/tests/palette.rs`,
@@ -1013,3 +1044,29 @@ subprocess startup and shutdown timeouts.
     `app::tests::only_the_first_result_of_a_submission_starts_at_its_top`,
     `app::tests::a_result_that_comes_too_late_does_not_move_the_one_that_is_shown`,
     `app::tests::only_the_last_scroll_steps_are_kept`.
+31. A long result is broken into lines, with parts of it left out, the same ones
+    as in the terminal. Its keys select a place, open and close it without a new
+    job, and scroll to it and to the side; the copied text, the accessibility
+    value and their bounds do not depend on what is open. Another result begins
+    closed, and an edit changes nothing. The scripts `long-expand.script`, with
+    41 terms, and `long-scroll.script`, with 170 digits, in
+    `desktop/kosmo/tests/scripts/` run twice, with kalyx and the display server,
+    and what they show equals the expected records, with the digests of the
+    frames. Tests: in `desktop/kosmo`, `tests/structured_results.rs`:
+    `a_long_expansion_is_shown_in_lines_and_opens_step_by_step`,
+    `a_number_that_is_wider_than_the_window_is_scrolled_to_its_end`;
+    `tests/long_results.rs`:
+    `a_long_result_opens_in_steps_and_closes_again_without_a_new_job`,
+    `another_result_forgets_what_was_opened_and_an_edit_does_not`,
+    `the_result_leaves_out_what_the_terminal_does`,
+    `a_text_beyond_its_bound_is_cut_and_not_copied_whatever_is_opened`,
+    `the_selected_place_comes_into_view`.
+32. A change of the text size drops the masks of glyphs and the layouts, and the
+    window then looks like one that never had another size; a change of the
+    contrast drops no masks. What the calculator [keeps between
+    rounds](../framework/runtime.md#what-is-kept-between-rounds) is the same after
+    each of 20 changes of the text size and back, of 20 ways through the history
+    and back, and of 20 submissions with a full history. Tests:
+    `tests/long_results.rs`:
+    `another_text_size_drops_the_caches_and_another_contrast_does_not`,
+    `what_is_kept_does_not_grow_when_the_same_is_done_again`.
