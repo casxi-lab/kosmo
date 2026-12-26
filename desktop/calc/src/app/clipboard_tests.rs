@@ -1201,6 +1201,95 @@ fn a_line_with_templates_is_copied_as_its_characters() {
 }
 
 #[test]
+fn the_templates_of_the_functions_are_copied_and_pasted_as_calls() {
+    for text in [
+        "sqrt(x+1)",
+        "rootn(x, 3)",
+        "abs(-x)",
+        "piecewise(x > 0, x, -x)",
+        "sqrt(1/2)^abs(x)",
+    ] {
+        let mut h = CalcHarness::new();
+        insert_templates(&mut h, text);
+        let line = h.shell.app().scratchpad().line().snapshot();
+        assert_eq!(h.shell.app().input().value(), text);
+        assert_eq!(copied(&mut h), text);
+        assert_eq!(
+            h.platform.clipboard_offer_types(),
+            [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+        );
+        h.shell.app_mut().pad.clear().unwrap();
+        h.press_char(h.main, 'v', 0x01);
+        assert_eq!(h.shell.app().last_paste_error(), None);
+        let pasted = h.shell.app().scratchpad().line().snapshot();
+        assert_eq!(h.shell.app().input().value(), text);
+        assert_eq!(pasted.items().len(), line.items().len(), "{text}");
+    }
+}
+
+/// Selects the condition, of `items` items, of the piecewise value before the
+/// cursor.
+fn select_condition(h: &mut CalcHarness, items: usize) {
+    let pad = &mut h.shell.app_mut().pad;
+    // To the end of the last value, to its start and into the condition.
+    for _ in 0..3 {
+        pad.move_left();
+    }
+    for _ in 0..items {
+        pad.extend_left();
+    }
+}
+
+/// A condition can go from one piecewise value to another, whatever the
+/// operation is, but into no value.
+#[test]
+fn a_slot_is_copied_and_pasted_as_the_slot_is_read() {
+    // An inequality still misses its comparison behind the piecewise value.
+    for (operation, hole) in [(Operation::Eval, ""), (Operation::IneqX, "□")] {
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().operation = operation;
+        insert_templates(&mut h, "piecewise(y > 0, x, 1)");
+        select_condition(&mut h, 5);
+        // A fraction takes the place of `y`.
+        let pad = &mut h.shell.app_mut().pad;
+        pad.move_left();
+        pad.extend_right();
+        insert_templates(&mut h, "true/2");
+        let pad = &mut h.shell.app_mut().pad;
+        for _ in 0..4 {
+            pad.move_right();
+        }
+        for _ in 0..5 {
+            pad.extend_left();
+        }
+        // In a condition the word `true` would be all of it.
+        assert_eq!(copied(&mut h), "(true/2) > 0");
+        assert_eq!(
+            h.platform.clipboard_offer_types(),
+            [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+        );
+
+        h.shell.app_mut().pad.clear().unwrap();
+        insert_templates(&mut h, "piecewise(y>1, 2, 3)");
+        select_condition(&mut h, 3);
+        h.press_char(h.main, 'v', 0x01);
+        assert_eq!(h.shell.app().last_paste_error(), None);
+        let value = format!("piecewise((true/2) > 0, 2, 3){hole}");
+        assert_eq!(h.shell.app().input().value(), value);
+
+        // The value is read before the condition.
+        h.shell.app_mut().pad.move_to_start();
+        h.shell.app_mut().pad.move_right();
+        h.press_char(h.main, 'v', 0x01);
+        assert_eq!(
+            h.shell.app().last_paste_error(),
+            Some(PasteError::ReadBackFailed)
+        );
+        assert_eq!(h.shell.app().input().value(), value);
+    }
+}
+
+#[test]
 fn a_selection_with_templates_is_copied_as_its_characters() {
     let mut h = CalcHarness::new();
     h.shell.app_mut().pad.insert_text("2*").unwrap();
@@ -1213,18 +1302,24 @@ fn a_selection_with_templates_is_copied_as_its_characters() {
 
 #[test]
 fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
-    let mut h = CalcHarness::new();
-    insert_templates(&mut h, "(x+1)/3");
-    let id = submit_without_end(&mut h);
-    let app = h.shell.app();
-    // The job has no result yet, so its input is copied.
-    let (text, _) = app.history_entry_copy_payload(id).unwrap();
-    assert_eq!(text, "(x+1)/3");
-    let entries = shown_entries(app.scratchpad().history());
-    let [(_, shown)] = entries.as_slice() else {
-        panic!("{entries:?}");
-    };
-    assert!(shown.contains(" (x+1)/3 => "), "{shown}");
+    for line in [
+        "(x+1)/3",
+        "sqrt(rootn(abs(x), 3))",
+        "piecewise(x > 0, 1/x, x^2)",
+    ] {
+        let mut h = CalcHarness::new();
+        insert_templates(&mut h, line);
+        let id = submit_without_end(&mut h);
+        let app = h.shell.app();
+        // The job has no result yet, so its input is copied.
+        let (text, _) = app.history_entry_copy_payload(id).unwrap();
+        assert_eq!(text, line);
+        let entries = shown_entries(app.scratchpad().history());
+        let [(_, shown)] = entries.as_slice() else {
+            panic!("{entries:?}");
+        };
+        assert!(shown.contains(&format!(" {line} => ")), "{shown}");
+    }
 }
 
 #[test]
@@ -1418,10 +1513,7 @@ fn a_refused_paste_or_cut_is_explained_before_the_next_key() {
     for (text, reason) in [
         // One item more than there is room for beside the first 1.
         ("1".repeat(MAX_ITEMS), "The line would be too long"),
-        (
-            deep,
-            "The formula is nested too deep",
-        ),
+        (deep, "The formula is nested too deep"),
     ] {
         let mut h = CalcHarness::new();
         h.type_text(h.main, "1");

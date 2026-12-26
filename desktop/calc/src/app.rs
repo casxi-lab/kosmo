@@ -1494,7 +1494,7 @@ impl<B: JobBackend> Calculator<B> {
         {
             let line = self.pad.line().snapshot();
             let selected = line.content_of(sel.fragment());
-            let start = self.operation.start();
+            let start = self.start_at_cursor();
             let text = selected.map_or_else(String::new, |items| formula_items_text(&items, start));
             let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
             return build_formula_write_request(text, start, cut, guard, time);
@@ -1669,7 +1669,7 @@ impl<B: JobBackend> Calculator<B> {
             | ClipboardTarget::ResultView
             | ClipboardTarget::HistoryEntry(_) => {
                 let before = self.pad.line().version();
-                let inserted = read_line(text, self.operation.start()).and_then(|line| {
+                let inserted = read_line(text, self.start_at_cursor()).and_then(|line| {
                     let inserted = self.pad.insert_fragment_at(&line, line.line(), time);
                     inserted.map_err(NotPasted::Rejected)
                 });
@@ -2057,6 +2057,13 @@ impl<B: JobBackend> Calculator<B> {
             lines.extend(text.lines().map(|line| format!("entry {k} {line}")));
         }
         lines
+    }
+
+    /// The start symbol from which what stands at the cursor is read: in a slot
+    /// that of the slot, and else that of the current operation.
+    fn start_at_cursor(&self) -> Start {
+        let line = self.pad.line();
+        line.start_at_cursor(self.operation.start())
     }
 
     /// The formula editing control over the input line.
@@ -3086,9 +3093,9 @@ enum NotPasted {
     Rejected(Rejected),
 }
 
-/// The line that `text` is, with a fraction for each division and a superscript
-/// for each power, read from `start` or else as an expression, which can be a
-/// part of every line.
+/// The line that `text` is, with a template for each division, power, root,
+/// absolute value and piecewise value, read from `start` or else as an
+/// expression, which can be a part of every line.
 fn read_line(text: &str, start: Start) -> Result<Snapshot, NotPasted> {
     let mut reason = NotPasted::Incomplete;
     for start in [start, Start::Input] {
