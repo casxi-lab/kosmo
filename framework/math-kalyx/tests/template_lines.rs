@@ -93,7 +93,8 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
         );
         // What the error says counts the characters of the line, not its items.
         let start = text.find(shown).ok_or("a part of the text")?;
-        let item = read_output_line(error.as_bytes(), Versions::default(), &snapshot);
+        let line = format!("{error}\n");
+        let item = read_output_line(line.as_bytes(), Versions::default(), &snapshot);
         let said = item.render(Freshness::Current);
         let place = format!(" at items {start}..{}", start + shown.len());
         assert!(said.ends_with(&place), "{keys}: {said}");
