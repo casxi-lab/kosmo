@@ -187,6 +187,8 @@ pub(crate) struct Parts<'a> {
     pub(crate) template: Option<NodeId>,
     /// Whether it is a template with which a condition starts.
     pub(crate) starts_condition: bool,
+    /// What the line misses in its place.
+    pub(crate) missing: Option<HoleKind>,
     pub(crate) sign: Option<Fragment>,
     pub(crate) brackets: Option<Brackets>,
     pub(crate) commas: &'a [Fragment],
@@ -201,6 +203,7 @@ struct Node {
     range: Fragment,
     template: Option<NodeId>,
     starts_condition: bool,
+    missing: Option<HoleKind>,
     /// The characters of a name, also that of a call or a binding, or of a
     /// number.
     name: Option<(usize, usize)>,
@@ -539,6 +542,14 @@ impl OperationTree {
         self.node(node).is_some_and(|node| node.starts_condition)
     }
 
+    /// The hole that a [`OpKind::Missing`] `node` stands for: that of an
+    /// operand, or between two operands that of the operator. `None` when
+    /// something stands between the two that nothing can read, and for the
+    /// value and what its condition misses, where the second has the hole.
+    pub(crate) fn missing(&self, node: OpId) -> Option<HoleKind> {
+        self.node(node)?.missing
+    }
+
     /// The characters of the name or the number of `node`.
     fn text(&self, node: OpId) -> Option<&str> {
         let (start, end) = self.node(node)?.name?;
@@ -654,6 +665,17 @@ impl OperationTree {
         self.add(kind, range, Parts::default())
     }
 
+    /// Adds the leaf of an operand that is missing at `at`, whose hole is of
+    /// the kind `kind`.
+    pub(crate) fn missing_leaf(&mut self, kind: HoleKind, at: usize) -> OpId {
+        let range = self.part(at, at);
+        let parts = Parts {
+            missing: Some(kind),
+            ..Parts::default()
+        };
+        self.add(OpKind::Missing, range, parts)
+    }
+
     /// Adds the leaf of a name or a number that `text` spells from `start` on.
     pub(crate) fn spelled_leaf(&mut self, kind: OpKind, text: &[char], start: usize) -> OpId {
         let range = self.part(start, start + text.len());
@@ -707,6 +729,7 @@ impl OperationTree {
             range,
             template: parts.template,
             starts_condition: parts.starts_condition,
+            missing: parts.missing,
             name,
             children: (first_child, self.links.len()),
             commas: (first_comma, self.commas.len()),
