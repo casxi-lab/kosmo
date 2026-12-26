@@ -333,7 +333,11 @@ impl Calc {
     /// The control that shows the formula of `math`.
     fn formula_view(&self, math: &Placed) -> MathView {
         match self.most {
-            Some(most) => MathView::within(math.tree.clone(), self.locale, most),
+            Some(most) => {
+                let tree = math.tree.clone();
+                let name = tree.linear_text();
+                MathView::within(tree, name, self.locale, most)
+            }
             None => MathView::new(math.tree.clone()),
         }
     }

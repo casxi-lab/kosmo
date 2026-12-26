@@ -179,7 +179,7 @@ pub use stack::Stack;
 pub use text_input::{CARET_BLINK_PERIOD_NS, TextEdit, TextInput, TextInputMetrics};
 
 use kosmo_types::{Fx, Point};
-use kosmo_ui::{ColorToken, DrawContext, FontSize};
+use kosmo_ui::{ColorToken, DrawContext, FontSize, ListPlace};
 
 /// Where a control aims whose cursor moves up and down: it stays as close as it
 /// can to the place across the line at which it started, also behind a line that
@@ -192,6 +192,16 @@ pub struct Goal {
     /// Where the cursor went with this goal, in numbers that the control
     /// chooses. The goal holds while the cursor is still there.
     pub at: [u64; 3],
+}
+
+/// What a control keeps that is a [scroll list](kosmo_ui::ScrollList).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ListState {
+    /// Where the latest layout pass put the children of the list.
+    pub place: ListPlace,
+    /// The number of the last scroll step that is in this place, or `None`
+    /// before the first layout pass.
+    pub last_step: Option<u64>,
 }
 
 /// The presentation state of the controls of this crate.
@@ -217,6 +227,7 @@ pub struct State {
     blink_suppressed: bool,
     blink_gen: u64,
     goal: Option<Goal>,
+    list: ListState,
 }
 
 impl State {
@@ -261,6 +272,16 @@ impl State {
     /// forgets the one that is there.
     pub const fn set_goal(&mut self, goal: Option<Goal>) {
         self.goal = goal;
+    }
+
+    /// What a scroll list keeps, as [`set_list`](State::set_list) wrote it last.
+    pub const fn list(self) -> ListState {
+        self.list
+    }
+
+    /// Keeps `list` for the next layout of a scroll list.
+    pub const fn set_list(&mut self, list: ListState) {
+        self.list = list;
     }
 
     /// Pending scroll request written by [`ScrollView`] command handling

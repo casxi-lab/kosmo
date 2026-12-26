@@ -117,16 +117,20 @@
 
 mod app;
 mod entry;
+mod history;
 mod part;
 mod port;
 mod run;
 
 pub use app::{
     Action, ActiveDialog, ActiveMenu, ActivePalette, Calculator, ClipboardPasteRequest,
-    ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget, ClipboardWriteRequest, Operation,
-    ResultMove,
+    ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget, ClipboardWriteRequest,
+    HistoryMove, Operation, ResultMove,
 };
-pub use entry::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+pub use entry::{
+    LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS,
+};
+pub use history::{HistoryEntry, HistoryList};
 pub use part::Part;
 pub use port::{JobReport, Jobs};
 pub use run::{
@@ -160,10 +164,7 @@ pub const RESULT_SCROLL_NAME: &str = "Result scroll";
 /// The name of the viewport in it that scrolls the result to the side.
 pub const RESULT_SIDE_SCROLL_NAME: &str = "Result scroll to the side";
 
-/// The name of the history scroll viewport.
-pub const HISTORY_SCROLL_NAME: &str = "History scroll";
-
-/// The name of the history grid.
+/// The name of the list of the history.
 pub const HISTORY_NAME: &str = "History";
 
 /// The calculator's own command, which [switches](Operation::switched) the

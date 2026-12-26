@@ -445,8 +445,8 @@ impl Drawing {
 /// [`MathView::within`] gives one that draws much less, for a formula that is
 /// one of many.
 ///
-/// Its accessibility node is a `Role::Math` that is named by the formula
-/// written in one line. The control has no presentation state of its own and
+/// Its accessibility node is a `Role::Math` with its name, which is the formula
+/// written in one line unless it was given another one. The control has no presentation state of its own and
 /// handles no command.
 ///
 /// ```
@@ -476,25 +476,35 @@ impl MathView {
     /// The control that shows `tree`, with the notes beside what is left out in
     /// the language `locale`.
     pub fn in_language(tree: PresentationTree, locale: Locale) -> MathView {
-        MathView::with(tree, locale, None)
+        let name = tree.linear_text();
+        MathView::with(tree, name, locale, None)
     }
 
-    /// The control that shows `tree` as one of many formulas, with the notes
-    /// beside what is left out in the language `locale`.
+    /// The control named `name` that shows `tree` as one of many formulas, with
+    /// the notes beside what is left out in the language `locale`.
     ///
     /// It draws at most `most` in the group of the control. Parts of what is long
     /// are left out as in a result, also when the formula would be within the
     /// bounds without that: a sum of more than 20 terms, for instance, shows 10.
     /// When it draws more than `most` even so, more is left out, in at most three
-    /// steps. When that is not enough, it is text in Fira Sans of at most
+    /// steps. When that is not enough, it is its name in Fira Sans, of at most
     /// `most.items` characters, which is broken into lines and ends with ` ...`
     /// when it is cut. Conditions are never left out.
-    pub fn within(tree: PresentationTree, locale: Locale, most: DrawBounds) -> MathView {
-        MathView::with(tree, locale, Some(most))
+    pub fn within(
+        tree: PresentationTree,
+        name: impl Into<String>,
+        locale: Locale,
+        most: DrawBounds,
+    ) -> MathView {
+        MathView::with(tree, name.into(), locale, Some(most))
     }
 
-    fn with(tree: PresentationTree, locale: Locale, most: Option<DrawBounds>) -> MathView {
-        let name = tree.linear_text();
+    fn with(
+        tree: PresentationTree,
+        name: String,
+        locale: Locale,
+        most: Option<DrawBounds>,
+    ) -> MathView {
         MathView {
             leaf: Leaf::new(Content {
                 tree,
@@ -506,7 +516,8 @@ impl MathView {
         }
     }
 
-    /// The formula written in one line, the name of its accessibility node.
+    /// The name of its accessibility node, which is the formula written in one
+    /// line unless it was given another one.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -516,7 +527,7 @@ impl MathView {
 #[derive(Debug, PartialEq, Eq)]
 struct Content {
     tree: PresentationTree,
-    /// The formula written in one line.
+    /// The name of the control.
     line: String,
     /// The language of the notes beside what is left out.
     locale: Locale,

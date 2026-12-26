@@ -19,7 +19,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use super::*;
-use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_ITEMS};
 
 /// The clock of the job layer, which the calculator's submissions, without
 /// a time limit, never make it read.
@@ -420,9 +420,9 @@ fn only_the_last_scroll_steps_are_kept() {
 }
 
 #[test]
-fn the_list_shows_the_newest_entries_newest_first() {
+fn the_list_shows_every_entry_of_the_history_newest_first() {
     let (mut app, mut jobs) = calculator();
-    let total = MAX_SHOWN_ENTRIES + 2;
+    let total = MAX_HISTORY_ENTRIES + 2;
     for n in 1..=total {
         submit(
             &mut app,
@@ -434,15 +434,16 @@ fn the_list_shows_the_newest_entries_newest_first() {
         deliver(&mut app, &mut jobs);
     }
     let record = app.record();
-    assert_eq!(record[3], format!("history {MAX_SHOWN_ENTRIES}"));
+    assert_eq!(record[3], format!("history {MAX_HISTORY_ENTRIES}"));
     let entries: Vec<&str> = record[4..].iter().map(String::as_str).collect();
-    assert_eq!(entries.len(), MAX_SHOWN_ENTRIES);
+    assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
+    assert_eq!(app.entries.len(), MAX_HISTORY_ENTRIES);
     assert!(
         entries[0].starts_with(&format!("entry 1 job {total}: eval {total} => ")),
         "{entries:?}"
     );
     assert!(
-        entries[MAX_SHOWN_ENTRIES - 1].starts_with("entry 8 job 3: eval 3 => "),
+        entries[MAX_HISTORY_ENTRIES - 1].starts_with("entry 32 job 3: eval 3 => "),
         "{entries:?}"
     );
 }
@@ -592,9 +593,15 @@ fn an_error_is_explained_below_the_result_in_the_language_of_the_interface() {
 /// surface: the widest buffer, of four bytes per pixel, as high as the
 /// buffer limits allow, 8,192 by 2,048.
 fn largest_frame(app: &mut Calc) -> (usize, usize) {
+    frame_of(app, MAX_BUFFER_SIDE)
+}
+
+/// The items and the commands of the one frame of `app` on a surface `width`
+/// pixels wide and as high as the buffer limits allow.
+fn frame_of(app: &mut Calc, width: u32) -> (usize, usize) {
     let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
-    let height = MAX_BUFFER_BYTES / 4 / MAX_BUFFER_SIDE;
-    let size = PixelSize::new(MAX_BUFFER_SIDE, height).unwrap();
+    let height = MAX_BUFFER_BYTES / 4 / width;
+    let size = PixelSize::new(width, height).unwrap();
     let surface = SurfaceId::new(1);
     let mut runtime = Runtime::new();
     let output = runtime.round(app, Input::new(MonoTime::ZERO)).finish_with(
@@ -995,13 +1002,14 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
     let (mut app, mut jobs) = calculator();
     let long = "1".repeat(20_000);
     let fields = format!("function-value\t{long}\t{long} != 0\tx: real");
-    for _ in 0..MAX_SHOWN_ENTRIES {
+    const ENTRIES: usize = 8;
+    for _ in 0..ENTRIES {
         submit(&mut app, &mut jobs, "x", answer(&fields), None);
         deliver(&mut app, &mut jobs);
     }
     let record = app.record();
     // The result has three lines and so has each entry.
-    assert_eq!(record.len(), 3 + 3 + 3 * MAX_SHOWN_ENTRIES);
+    assert_eq!(record.len(), 3 + 3 + 3 * ENTRIES);
     let entries: Vec<&str> = record[6..].iter().map(String::as_str).collect();
     for entry in entries.chunks(3) {
         assert!(entry[0].contains(" => function-value ("), "{}", entry[0]);
@@ -1020,18 +1028,17 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
     assert!(commands <= MAX_COMMANDS, "{commands} commands");
 }
 
-/// The largest model's frame fits one display list: the history list
-/// shows its most entries, each cut at its bound, the result view its
-/// result at its bound, and the input line a formula at its own, half as many
-/// empty fractions as a line can hold. A line full of them is shown as text.
-/// Every result in the history is a
-/// resource limit whose parameter name is made of U+07FF, two bytes that are
-/// escaped as seven characters, the most glyphs for a byte that an output
-/// line of kalyx can give, since it holds no ASCII control character. The
-/// result view shows the last one of them as text, and then a condition in
-/// two dimensions that draws nearly the most items that a formula may. The
-/// surface is the widest within the buffer limits and high enough that every
-/// control is visible and drawn; a control draws all of its text, also
+/// The largest model's frame fits one display list: the history has its most
+/// entries, each with a formula, a value and a condition that draw nearly what
+/// they may, the result view shows a result at its bound, and the input line a
+/// formula at its own, half as many empty fractions as a line can hold. A line
+/// full of them is shown as text.
+/// The result view shows first a resource limit whose parameter name is made of
+/// U+07FF, two bytes that are escaped as seven characters, the most glyphs for a
+/// byte that an output line of kalyx can give, since it holds no ASCII control
+/// character, and then a condition in two dimensions that draws nearly the most
+/// items that a formula may. The surface is as large as a buffer can be, and high
+/// enough that every entry is in view; a control draws all of its text, also
 /// beyond the right edge of the surface, where the frame clips it.
 #[test]
 fn the_largest_frame_fits_one_display_list() {
@@ -1053,19 +1060,27 @@ fn the_largest_frame_fits_one_display_list() {
     let terms = terms.join(" + ");
     let formula = format!("function-value\t{terms}\tand({conditions})\t-");
 
-    for (formula, least) in [(None, 58_000), (Some(formula), 60_000)] {
+    // An entry with the name of its operation, a formula and a value of 279 items
+    // and a condition of 170 with the word before it.
+    let sum = vec!["1234567890123"; 20].join("+");
+    let digits = "1".repeat(165);
+    let entry = format!("function-value\t{sum}\t{digits} != 0\t-");
+    // They all stand on one line each.
+    const ENTRY: usize = 279 + 279 + 170;
+    const _: () = assert!(ENTRY < MAX_ENTRY_ITEMS);
+
+    for (formula, least) in [(None, 54_000), (Some(formula), 56_000)] {
         let (mut app, mut jobs) = calculator();
-        if let Some(formula) = &formula {
-            submit(&mut app, &mut jobs, "x", answer(formula), None);
-            deliver(&mut app, &mut jobs);
-        }
-        for _ in 0..MAX_SHOWN_ENTRIES {
-            submit(&mut app, &mut jobs, "x", limit, None);
-            if formula.is_some() {
-                // The result comes too late for this line, so only the entry
-                // has it.
-                app.pad.insert_text("x").unwrap();
-            }
+        match &formula {
+            Some(formula) => submit(&mut app, &mut jobs, "x", answer(formula), None),
+            None => submit(&mut app, &mut jobs, "x", limit, None),
+        };
+        deliver(&mut app, &mut jobs);
+        app.operation = Operation::DiffX;
+        for _ in 0..MAX_HISTORY_ENTRIES {
+            submit(&mut app, &mut jobs, &sum, answer(&entry), None);
+            // The result comes too late for this line, so only the entry has it.
+            app.pad.insert_text("x").unwrap();
             deliver(&mut app, &mut jobs);
         }
         app.pad.clear().unwrap();
@@ -1090,11 +1105,7 @@ fn the_largest_frame_fits_one_display_list() {
         add(&mut app);
         let record = app.record();
         let results = if formula.is_some() { 2 } else { 1 };
-        assert_eq!(record.len(), 3 + results + MAX_SHOWN_ENTRIES);
-        // Each entry is cut and escaped: most of its 896 bytes are U+07FF.
-        for line in &record[3 + results..] {
-            assert!(line.len() > 3 * MAX_ENTRY_BYTES, "{}", line.len());
-        }
+        assert_eq!(record.len(), 3 + results + 2 * MAX_HISTORY_ENTRIES);
         if formula.is_some() {
             assert!(
                 record[2].starts_with("result function-value ("),
@@ -1105,11 +1116,12 @@ fn the_largest_frame_fits_one_display_list() {
         }
 
         let [most_items, most_commands] = LARGEST_FRAME;
-        let (items, commands) = largest_frame(&mut app);
+        let (items, commands) = frame_of(&mut app, 4_096);
         assert!(items <= most_items, "{items} items");
         assert!(commands <= most_commands, "{commands} commands");
         // Every control was drawn: the glyphs of the texts, those of the
-        // formula and the marks of the holes.
+        // formulas and the marks of the holes.
+        assert!(items > MAX_HISTORY_ENTRIES * ENTRY, "{items} items");
         assert!(items > least, "{items} items, not {least}");
         // A line, two frames and the sign between two of them for each fraction.
         assert!(commands > 4 * 2_048, "{commands} commands");
@@ -1118,7 +1130,7 @@ fn the_largest_frame_fits_one_display_list() {
         add(&mut app);
         let line = app.pad.line().items().len();
         assert_eq!(line, kosmo_sdk::kosmo_math_model::MAX_ITEMS);
-        let (items, commands) = largest_frame(&mut app);
+        let (items, commands) = frame_of(&mut app, 4_096);
         assert!(items <= most_items, "{items} items");
         assert!(commands <= most_commands, "{commands} commands");
     }
@@ -1181,9 +1193,9 @@ fn a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_n
         let [(_, list, _)] = &output.frames[..] else {
             panic!("{step:?}: {} frames", output.frames.len());
         };
-        // The input line and the result are drawn in the math font. The last run
-        // is that of the 1 and the 2 of the fraction, which the result would not
-        // have as a line of text.
+        // The input line, the result and the entry of the history are drawn in the
+        // math font. The second run is that of the 1 and the 2 of the fraction,
+        // which the result would not have as a line of text.
         let runs: Vec<_> = list
             .commands()
             .iter()
@@ -1197,7 +1209,7 @@ fn a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_n
                 _ => None,
             })
             .collect();
-        let [.., (size, color, 2)] = runs[..] else {
+        let [_, (size, color, 2), ..] = runs[..] else {
             panic!("{step:?}: {runs:?}");
         };
         digits.push((size, color));

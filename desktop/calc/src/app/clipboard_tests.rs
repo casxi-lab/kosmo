@@ -1220,10 +1220,10 @@ fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
     // The job has no result yet, so its input is copied.
     let (text, _) = app.history_entry_copy_payload(id).unwrap();
     assert_eq!(text, "(x+1)/3");
-    let entries = shown_entries(app.scratchpad().history());
-    let [(_, shown)] = entries.as_slice() else {
-        panic!("{entries:?}");
+    let [entry] = app.scratchpad().history() else {
+        panic!("{:?}", app.record());
     };
+    let shown = entry::text(entry);
     assert!(shown.contains(" (x+1)/3 => "), "{shown}");
 }
 
@@ -1249,10 +1249,10 @@ fn an_entry_is_shown_and_copied_as_its_own_operation_reads_it() {
         read.completeness() == Completeness::Complete && read.same_operations(&submitted)
     };
 
-    let entries = shown_entries(app.scratchpad().history());
-    let [(_, shown)] = entries.as_slice() else {
-        panic!("{entries:?}");
+    let [entry] = app.scratchpad().history() else {
+        panic!("{:?}", app.record());
     };
+    let shown = entry::text(entry);
     let shown = shown
         .strip_prefix("job 1: ineq x ")
         .and_then(|shown| shown.strip_suffix(" => pending"))

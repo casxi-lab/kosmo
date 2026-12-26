@@ -1,27 +1,26 @@
 //! The calculator's controls.
 
 use kosmo_sdk::kosmo_controls::{
-    Button, CommandPalette, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow,
-    PaletteList, PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu,
-    TextInput,
+    Button, CommandPalette, Dialog, Flex, GroupBox, Label, Menu, MenuRow, PaletteList,
+    PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu, TextInput,
 };
 use kosmo_sdk::kosmo_jobs::JobBackend;
-use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
+use kosmo_sdk::kosmo_math_controls::{Formula, MathView, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
-use kosmo_sdk::kosmo_scratchpad::GroupId;
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
-    Binding, Command, Context, Control, DrawContext, Handling, Kind, Node, Phase, TextRunA11y,
-    TimerLabel,
+    Binding, Command, Context, Control, DrawContext, Handling, Kind, ListPlace, Node, Phase,
+    TextRunA11y, TimerLabel,
 };
 
 use crate::WINDOW_NAME;
 use crate::app::{Action, Calculator};
+use crate::history::{HistoryEntry, HistoryList};
 
 /// A control of the calculator's view: one of the basic controls of
-/// `kosmo-controls` or the math controls of `kosmo-math-controls`, to which
-/// it delegates its kind, bindings, handling of commands, focus and timer
-/// callbacks, layout, scroll offset write-back, accessibility node (including
+/// `kosmo-controls`, the math controls of `kosmo-math-controls` or one of its
+/// own for the history, to which it delegates its kind, bindings, handling of commands, focus and timer
+/// callbacks, layout, the write-back of scroll offsets and places, accessibility node (including
 /// `Role::TextRun` data for `TextInput`) and drawing. The root window closes
 /// the active undo group when focus leaves the surface. All of them share the
 /// presentation state `kosmo_controls::State`, which is the state of this
@@ -32,8 +31,9 @@ pub enum Part {
     /// accessibility node is a `Role::Window` named [`WINDOW_NAME`], where a
     /// flex container has no name of its own.
     Window(Flex),
-    /// The input line, the focused control.
-    Input(Formula<Action>),
+    /// The input line, the focused control unless an entry of the history is
+    /// selected, and whether one is.
+    Input(Formula<Action>, bool),
     /// The result view.
     Result(ResultView),
     /// The indeterminate progress bar driven by `FrameClock` while a job runs.
@@ -43,16 +43,14 @@ pub enum Part {
     /// The horizontal scroll viewport in it, at whose width the result breaks
     /// its lines.
     ResultSideScroll(ScrollView),
-    /// The vertical scroll viewport bounding the history grid.
-    HistoryScroll(ScrollView),
     /// The vertical scroll viewport bounding an interactive context menu popup.
     MenuScroll(ScrollView),
-    /// The history grid.
-    History(Grid),
-    /// An entry of the history grid, paired with its identity, that of its
-    /// submission group, so
-    /// gaining or losing focus emits `Action::SelectHistoryEntry`.
-    Entry(GroupId, ListItem),
+    /// The list of the history.
+    History(HistoryList),
+    /// An entry in it.
+    Entry(HistoryEntry),
+    /// A formula of an entry.
+    Math(MathView),
     /// Context menu panel rendered on a popup surface.
     Menu(Menu),
     /// Single-level cascading submenu panel rendered beside or below its parent
@@ -89,15 +87,15 @@ macro_rules! each {
     ($part:expr, $control:ident => $call:expr) => {
         match $part {
             Part::Window($control) => $call,
-            Part::Input($control) => $call,
+            Part::Input($control, _) => $call,
             Part::Result($control) => $call,
             Part::Progress($control) => $call,
             Part::ResultScroll($control) => $call,
             Part::ResultSideScroll($control) => $call,
-            Part::HistoryScroll($control) => $call,
             Part::MenuScroll($control) => $call,
             Part::History($control) => $call,
-            Part::Entry(_, $control) => $call,
+            Part::Entry($control) => $call,
+            Part::Math($control) => $call,
             Part::Menu($control) => $call,
             Part::Submenu($control) => $call,
             Part::MenuRow($control) => $call,
@@ -144,8 +142,8 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
     }
 
     fn receives_focused_notifications(&self) -> bool {
-        if matches!(self, Part::Entry(_, _)) {
-            return true;
+        if let Part::Input(_, is_entry_selected) = self {
+            return *is_entry_selected;
         }
         each!(self, c => Control::<Calculator<B>>::receives_focused_notifications(c))
     }
@@ -154,8 +152,8 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         if matches!(self, Part::Window(_)) && !holds {
             cx.message(Action::FocusLost);
         }
-        if let Part::Entry(id, _) = self {
-            cx.message(Action::SelectHistoryEntry(holds.then_some(*id)));
+        if matches!(self, Part::Input(_, true)) && holds {
+            cx.message(Action::SelectHistoryEntry(None));
         }
         each!(self, c => Control::<Calculator<B>>::focus(c, holds, cx));
     }
@@ -174,6 +172,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
 
     fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut State) {
         each!(self, c => Control::<Calculator<B>>::scrolled_metrics(c, offset, viewport, range, state))
+    }
+
+    fn listed(&self, place: ListPlace, state: &mut State) {
+        each!(self, c => Control::<Calculator<B>>::listed(c, place, state))
     }
 
     fn reveal(&self, offset: Fx, state: &mut State) {

@@ -11,29 +11,27 @@ use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::{Place, Writing, linear_text};
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
-use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
+use kosmo_sdk::kosmo_scratchpad::{Entry, MAX_HISTORY_ENTRIES};
 
-/// The most entries that the history list shows: the newest of the
-/// Scratchpad's history, which holds up to 32.
+/// The most items of a display list that an entry of the history draws, its
+/// formulas, the ground of the selected one and all groups together.
 ///
-/// With [`MAX_ENTRY_BYTES`] it bounds what the list draws, so that the
-/// list, the result view at its bound and the input line at its own fit the
-/// items of one display list together.
-pub const MAX_SHOWN_ENTRIES: usize = 8;
+/// With [`MAX_ENTRY_COMMANDS`] it bounds what the history draws: all entries at
+/// these bounds, the input line at that of a formula that is edited, and the
+/// result view at that of a result draw no more than one display list holds. The
+/// build of this crate checks it.
+pub const MAX_ENTRY_ITEMS: usize = 808;
 
-/// The most bytes of the text of an entry before it is escaped. The texts
+/// The most commands of a display list that an entry of the history draws.
+pub const MAX_ENTRY_COMMANDS: usize = 100;
+
+/// The most bytes of the text of an entry, which names it and stands in the
+/// record, before it is escaped. The texts
 /// of the condition and the assumptions of its result take at most half of
 /// them, and its first line takes the rest. A longer text keeps its longest
 /// beginning that ends on a UTF-8 character boundary within its part,
 /// followed by ` ... (L bytes)` with its length `L`, as the result view
 /// bounds the texts of its result.
-///
-/// The bound is 896 bytes so that the largest frame fits one display
-/// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
-/// that the escape writes with the most glyphs for a byte, an input line at
-/// the bound of a formula that is edited, and the result view at that of a
-/// result in two dimensions draw no more than a display list holds. The build
-/// of this crate checks it.
 pub const MAX_ENTRY_BYTES: usize = 896;
 
 /// The most glyphs of `bytes` bytes of an escaped text: a character of two
@@ -57,11 +55,10 @@ pub const LARGEST_PARTS: [[usize; 2]; 4] = [
         },
         MAX_MATH_COMMANDS,
     ],
-    // The history. The lines that are cut in an entry have at most 100 glyphs
-    // more to say so. An entry has at most three lines and a group around them.
+    // The history.
     [
-        MAX_SHOWN_ENTRIES * (escaped(MAX_ENTRY_BYTES) + 100),
-        MAX_SHOWN_ENTRIES * 5,
+        MAX_HISTORY_ENTRIES * MAX_ENTRY_ITEMS,
+        MAX_HISTORY_ENTRIES * MAX_ENTRY_COMMANDS,
     ],
     // The reason of a refused edit, the progress bar, what marks the selected
     // place of the result, and all other groups.
@@ -84,22 +81,11 @@ pub const LARGEST_FRAME: [usize; 2] = {
 
 const _: () = assert!(LARGEST_FRAME[0] <= MAX_ITEMS && LARGEST_FRAME[1] <= MAX_COMMANDS);
 
-/// The entries that the history list shows, newest first, each with the
-/// identity of its group and its text.
-pub(crate) fn shown_entries(history: &[Entry]) -> Vec<(GroupId, String)> {
-    history
-        .iter()
-        .rev()
-        .take(MAX_SHOWN_ENTRIES)
-        .map(|entry| (entry.id(), text(entry)))
-        .collect()
-}
-
-/// The text of `entry` in the history list: the line
+/// The text of `entry`, which names it and stands in the record: the line
 /// `job <n>: <operation> <input> => <outcome>`, then the lines of the
 /// condition and the assumptions of its result, cut to
 /// [`MAX_ENTRY_BYTES`] together, each escaped and separated by line feeds.
-fn text(entry: &Entry) -> String {
+pub(crate) fn text(entry: &Entry) -> String {
     let operation = entry.operation();
     let start = input_start(operation);
     let input = linear_text(&entry.input().content(), start, Writing::Shown);
@@ -131,7 +117,7 @@ fn text(entry: &Entry) -> String {
 /// line of its result; for a job that ended without one,
 /// `internal error (source S, settings T): ` with its versions and the
 /// reason, by its terminal state; or `pending` before its job has ended.
-fn outcome(entry: &Entry) -> String {
+pub(crate) fn outcome(entry: &Entry) -> String {
     let Some(outcome) = entry.outcome() else {
         return "pending".to_string();
     };
@@ -190,7 +176,7 @@ fn cut(text: &str, bound: usize) -> String {
 /// `text` with every character outside 0x20 to 0x7E written as `\u{h}`,
 /// its code point in lowercase hexadecimal digits, as the result view
 /// writes its text.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
         if (' '..='~').contains(&c) {

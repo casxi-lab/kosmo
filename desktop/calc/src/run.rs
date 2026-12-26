@@ -19,7 +19,7 @@ use kosmo_sdk::kosmo_types::{DamageRect, Fx, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, Appearance, ExitReason, ExitStatus, FocusManager, FocusNode,
     FocusTree, FontTier, Key, LayoutTree, MenuItem, MenuModel, MenuTarget, PageId, PasteError,
-    RegionId, RoundEnd, ScopeId, Shell, ShellError, SurfaceManager, WidgetId,
+    RegionId, RoundEnd, ScopeId, Shell, ShellError, SurfaceManager, Tree, WidgetId,
 };
 
 use crate::app::{Calculator, ClipboardTarget, MenuHeights};
@@ -207,14 +207,6 @@ pub fn preferred_popup_size(
 /// menu (`Popup`), command palette (`Popup`), and modal `"Clear Input"`
 /// (`Dialog`) surfaces across [`run_to_idle`], [`step_animated_round`],
 /// [`run_animated`], and display server clients.
-type MainNavSignature = (
-    WidgetId,
-    WidgetId,
-    WidgetId,
-    WidgetId,
-    Vec<(WidgetId, GroupId)>,
-);
-
 #[derive(Debug)]
 pub struct CalcAuxSurfaces {
     surface_manager: SurfaceManager,
@@ -223,7 +215,7 @@ pub struct CalcAuxSurfaces {
     palette_surface: Option<SurfaceId>,
     dialog_surface: Option<SurfaceId>,
     dialog_buttons: Option<(WidgetId, WidgetId)>,
-    main_nav_sig: Option<MainNavSignature>,
+    focus_places: Option<FocusPlaces>,
     popup_size_override: Option<(u32, u32)>,
     palette_size_override: Option<(u32, u32)>,
     dialog_size: (u32, u32),
@@ -239,7 +231,7 @@ impl CalcAuxSurfaces {
             palette_surface: None,
             dialog_surface: None,
             dialog_buttons: None,
-            main_nav_sig: None,
+            focus_places: None,
             popup_size_override: None,
             palette_size_override: None,
             dialog_size: DEFAULT_DIALOG_SIZE,
@@ -335,6 +327,8 @@ impl CalcAuxSurfaces {
 /// - opening and destroying context menu `Popup` surfaces (`OPEN_CONTEXT_MENU`);
 /// - opening, modal focus-tree attaching, button focus-ring syncing, and
 ///   destroying modal `"Clear Input"` `Dialog` surfaces (`CLEAR_LINE`);
+/// - moving the focus of the main surface to the selected entry of the history
+///   or back to the input line;
 /// - scrolling an open menu or palette, once for each selection, when the
 ///   layout does not show the whole selected row.
 ///
@@ -366,7 +360,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
                 shell.forget_surface(dlg_id);
             }
             aux.dialog_buttons = None;
-            aux.main_nav_sig = None;
+            aux.focus_places = None;
             aux.registered_main = None;
             shell.app_mut().clear_all_aux_on_main_lost();
             shell.runtime_mut().mark_view_dirty();
@@ -495,93 +489,9 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         }
     }
 
-    // 3c. Attach/sync main-surface `FocusTree` once history entries exist so
-    //     Tab (`FOCUS_NEXT`/`FOCUS_PREV`) and spatial navigation move focus
-    //     between `Part::Input` and `Part::Entry` rows and drive
-    //     `Part::focus` -> `Action::SelectHistoryEntry`.
-    if let Some((stamp, _)) = shell.runtime().focus(main_surface) {
-        let sig = {
-            let tree = shell.runtime().tree();
-            tree.root().and_then(|root| {
-                let root_children = tree.children(root);
-                let input_w = *root_children.first()?;
-                let scroll_w = root_children
-                    .iter()
-                    .copied()
-                    .find(|&id| matches!(tree.control(id), Some(Part::HistoryScroll(_))))?;
-                let grid_w = *tree.children(scroll_w).first()?;
-                let entries: Vec<(WidgetId, GroupId)> = tree
-                    .children(grid_w)
-                    .iter()
-                    .copied()
-                    .filter_map(|w| match tree.control(w) {
-                        Some(Part::Entry(id, _)) => Some((w, *id)),
-                        _ => None,
-                    })
-                    .collect();
-                (!entries.is_empty()).then_some((root, input_w, scroll_w, grid_w, entries))
-            })
-        };
-        if let Some(sig) = sig {
-            let (root, input_w, scroll_w, grid_w) = (sig.0, sig.1, sig.2, sig.3);
-            let current_nav_focused = shell
-                .runtime()
-                .focus_manager(main_surface)
-                .and_then(|m| m.focused());
-            let app_focused_entry = shell.app().focused_history_entry();
-            let need_reset_to_input =
-                app_focused_entry.is_none() && current_nav_focused != Some(input_w);
-            let tree_changed = aux.main_nav_sig.as_ref() != Some(&sig);
-            if tree_changed || need_reset_to_input {
-                let (mp, ms, mr) = (PageId::new(1), ScopeId::new(1), RegionId::new(1));
-                let mut ftree = FocusTree::new();
-                let mut ok = ftree
-                    .push(FocusNode::new(root, Key::new(0), None, mp, mr, ms).with_focusable(false))
-                    .is_ok();
-                ok &= ftree
-                    .push(FocusNode::new(input_w, Key::new(0), Some(root), mp, mr, ms))
-                    .is_ok();
-                ok &= ftree
-                    .push(
-                        FocusNode::new(scroll_w, Key::new(2), Some(root), mp, mr, ms)
-                            .with_focusable(false),
-                    )
-                    .is_ok();
-                ok &= ftree
-                    .push(
-                        FocusNode::new(grid_w, Key::new(0), Some(scroll_w), mp, mr, ms)
-                            .with_focusable(false),
-                    )
-                    .is_ok();
-                for &(entry_w, group) in &sig.4 {
-                    ok &= ftree
-                        .push(FocusNode::new(
-                            entry_w,
-                            Key::new(group.first().get().saturating_add(1)),
-                            Some(grid_w),
-                            mp,
-                            mr,
-                            ms,
-                        ))
-                        .is_ok();
-                }
-                if ok {
-                    let mut fmgr = FocusManager::new(mp, ms, stamp);
-                    let _ = fmgr.reconcile(&ftree);
-                    shell
-                        .runtime_mut()
-                        .attach_focus_nav(main_surface, ftree, fmgr);
-                    if tree_changed
-                        && let Some(id) = app_focused_entry
-                        && !sig.4.iter().any(|&(_, jid)| jid == id)
-                    {
-                        shell.app_mut().set_focused_history_entry(None);
-                    }
-                    aux.main_nav_sig = Some(sig);
-                }
-            }
-        }
-    }
+    // 3c. Let the focus follow the selected entry of the history, or go back to
+    //     the input line without one.
+    follow_selection(aux, shell, main_surface);
 
     // 4. Open a Popup surface when `OPEN_CONTEXT_MENU` was triggered.
     if shell.app_mut().take_menu_open_request()
@@ -842,6 +752,112 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
     }
 
     progress
+}
+
+/// The controls of the main surface that can have the focus: the input line and
+/// the entries of the history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FocusPlaces {
+    root: WidgetId,
+    input: WidgetId,
+    list: WidgetId,
+    entries: Vec<(WidgetId, GroupId)>,
+}
+
+impl FocusPlaces {
+    fn of<B: JobBackend>(tree: &Tree<Calculator<B>>) -> Option<FocusPlaces> {
+        let root = tree.root()?;
+        let children = tree.children(root);
+        let is_list = |id: &WidgetId| matches!(tree.control(*id), Some(Part::History(_)));
+        let list = children.iter().copied().find(is_list)?;
+        let entries = tree.children(list).iter();
+        let entries = entries.filter_map(|&id| match tree.control(id) {
+            Some(Part::Entry(entry)) => Some((id, entry.id())),
+            _ => None,
+        });
+        Some(FocusPlaces {
+            root,
+            input: *children.first()?,
+            list,
+            entries: entries.collect(),
+        })
+    }
+
+    /// The control of the entry `selected`, or the input line.
+    fn of_selection(&self, selected: Option<GroupId>) -> WidgetId {
+        let mut entries = self.entries.iter();
+        let entry = entries.find(|(_, id)| Some(*id) == selected);
+        entry.map_or(self.input, |(widget, _)| *widget)
+    }
+
+    /// The focus tree with these places, all in `page`, `region` and `scope`.
+    fn tree(&self, page: PageId, region: RegionId, scope: ScopeId) -> Option<FocusTree> {
+        let mut tree = FocusTree::new();
+        let node = |widget, key, parent| {
+            FocusNode::new(widget, Key::new(key), parent, page, region, scope)
+        };
+        let around = |node: FocusNode| node.with_focusable(false);
+        tree.push(around(node(self.root, 0, None))).ok()?;
+        tree.push(node(self.input, 0, Some(self.root))).ok()?;
+        tree.push(around(node(self.list, 2, Some(self.root))))
+            .ok()?;
+        for &(widget, id) in &self.entries {
+            let key = id.first().get().saturating_add(1);
+            tree.push(node(widget, key, Some(self.list))).ok()?;
+        }
+        Some(tree)
+    }
+}
+
+/// Keeps the focus tree of the main surface as the entries of the history come
+/// and go, moves the focus to the selected entry, or to the input line without
+/// one, and tells the calculator where the history was laid out.
+fn follow_selection<B: JobBackend>(
+    aux: &mut CalcAuxSurfaces,
+    shell: &mut Shell<Calculator<B>>,
+    main_surface: SurfaceId,
+) {
+    let runtime = shell.runtime();
+    let Some(places) = FocusPlaces::of(runtime.tree()) else {
+        return;
+    };
+    if let Some(Part::History(list)) = runtime.tree().control(places.list)
+        && let Some(state) = runtime.tree().state(places.list)
+    {
+        let (place, selected) = (state.list().place, list.selected());
+        shell.app_mut().history_laid_out(&place, selected);
+    }
+    let Some((stamp, _)) = shell.runtime().focus(main_surface) else {
+        return;
+    };
+    let is_attached = shell.runtime().focus_manager(main_surface).is_some();
+    if aux.focus_places.as_ref() != Some(&places) || !is_attached {
+        // Without an entry the input line has the focus as it is.
+        if places.entries.is_empty() && !is_attached {
+            return;
+        }
+        let (page, scope, region) = (PageId::new(1), ScopeId::new(1), RegionId::new(1));
+        let Some(tree) = places.tree(page, region, scope) else {
+            return;
+        };
+        if let Some(attached) = shell.runtime_mut().focus_tree_mut(main_surface) {
+            *attached = tree;
+            let _ = shell.runtime_mut().reconcile_focus(main_surface);
+        } else {
+            let mut manager = FocusManager::new(page, scope, stamp);
+            let _ = manager.reconcile(&tree);
+            let runtime = shell.runtime_mut();
+            runtime.attach_focus_nav(main_surface, tree, manager);
+        }
+        aux.focus_places = Some(places.clone());
+    }
+    let wanted = places.of_selection(shell.app().focused_history_entry());
+    let manager = shell.runtime().focus_manager(main_surface);
+    if manager.and_then(FocusManager::focused) != Some(wanted) {
+        let runtime = shell.runtime_mut();
+        let _ = runtime.request_focus(main_surface, places.root, wanted);
+    }
+    shell.app_mut().focus_followed();
 }
 
 /// Compares the child `row` of the control of the kind `list` with the layout
