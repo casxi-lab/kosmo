@@ -316,9 +316,10 @@ fn a_place_can_be_opened_after_another_one_that_is_too_much_to_draw() -> Checked
 #[test]
 fn a_step_with_which_a_value_is_too_long_to_be_broken_is_not_shown() -> Checked {
     let mut fonts = font_set()?;
-    // As many nodes as there may be, and one character less. In one line it is
-    // longer than the largest coordinate only at twice the font size.
-    let item = value(vec!["mmmmm"; 2_048].join("+"));
+    // Close to as many nodes and characters as there may be. In one line it is
+    // longer than the largest coordinate only at twice the font size. The
+    // condition is a formula at every size.
+    let item = with_condition(&vec!["mmmmm"; 2_040].join("+"), "x != 0");
     let mut omissions = Omissions::new();
     for _ in 0..8 {
         omissions.step(&item, OmissionStep::More);
@@ -331,9 +332,10 @@ fn a_step_with_which_a_value_is_too_long_to_be_broken_is_not_shown() -> Checked 
         let (_, output) = Ran::first_with_tokens(app, 900, 300, tokens, &mut fonts)?;
         Ok(Seen::of(&output, &mut fonts)?.glyphs)
     };
-    assert_eq!(glyphs(FontTier::Standard)?, 2_048 * 5 + 2_047);
-    let note = letters("1408 more terms do not fit");
-    assert_eq!(glyphs(FontTier::Double)?, 640 * 6 + 1 + note);
+    let condition = letters("x≠0");
+    assert_eq!(glyphs(FontTier::Standard)?, 2_040 * 5 + 2_039 + condition);
+    let note = letters("1400 more terms do not fit");
+    assert_eq!(glyphs(FontTier::Double)?, 640 * 6 + 1 + note + condition);
     Ok(())
 }
 
