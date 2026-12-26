@@ -1207,7 +1207,9 @@ than one row.
 
 The engine breaks a formula after it is laid out in one line. What is on a later
 line moves to the left and down as a whole, so the parts of the formula have the
-same shapes in every width.
+same shapes in every width. Since every length is cut at $2^{18}$ pixels, which
+are 16,384 em at 16 pixels, `fit` refuses a formula that has to be broken and
+reaches that in one line, or down in its lines.
 
 `fit` sets all formulas of a result in one width. When a line of one of them is
 too wide also when it is broken, all of them are set one step smaller, in the
@@ -6382,9 +6384,10 @@ in the core libraries.
   [character grid](#character-grid) of each of its parts, when that has more
   than one row and fits 80 columns and 40 rows. Parts of a
   long value are [left out](#what-a-long-formula-leaves-out), and what is wider
-  is [broken into lines](#lines-of-a-long-formula). A grid with one row is drawn
-  only when the text of its part has more than 80 characters. ASCII is the default character
-  set, and only an argument of the program chooses the other one: the width and
+  is [broken into lines](#lines-of-a-long-formula). A value from which nothing can
+  be left out, since the condition has taken the nodes, is drawn whole if it fits
+  into that. A grid with one row is drawn only when the text of its part has more
+  than 80 characters. ASCII is the default character set, and only an argument of the program chooses the other one: the width and
   the character set of the host's terminal are not known, and its environment is
   not read, so that the same input gives the same output everywhere.
 - It produces no event records and uses neither the shared types crate nor the
