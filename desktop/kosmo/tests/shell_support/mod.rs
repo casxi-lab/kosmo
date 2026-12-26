@@ -17,7 +17,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use kosmo_calc::{CalcAuxSurfaces, Calculator, Jobs, main_surface, resources, step_aux_surfaces};
+use kosmo_calc::{
+    CalcAuxSurfaces, Calculator, Jobs, Part, main_surface, resources, step_aux_surfaces,
+};
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_client::{
     ClientEvent, ClientSession, DamageRectList, HostClientTransport, ObjectId, RawDamageRect,
@@ -882,7 +884,8 @@ pub struct CalcClient {
     keys_received: u64,
     last_main_a11y: Option<TreeUpdate>,
     /// The nodes of the accessibility trees, those of the pop-ups too, that lack
-    /// a role or a name, but for the pieces of a text.
+    /// a role or a name, but for the pieces of a text, the containers that only
+    /// place others, and separators.
     pub unnamed: Vec<String>,
     applied_reports: usize,
     sync_mode: Arc<AtomicBool>,
@@ -1256,6 +1259,10 @@ impl CalcClient {
             .shell
             .run_round(&mut self.backend, deadline)
             .expect("shell.run_round");
+        // The controls of a pop-up are there until the driver closes it.
+        for (surface, update) in &end.output.accessibility {
+            self.take_tree(*surface, update);
+        }
 
         // Delegate all Popup/Dialog auxiliary surface lifecycle handling to
         // the production `kosmo_calc::step_aux_surfaces` driver.
@@ -1277,9 +1284,6 @@ impl CalcClient {
             .filter(|line| line.starts_with("key "))
             .count() as u64;
         self.keys_received = self.keys_received.saturating_add(delivered_keys);
-        for (surface, update) in &end.output.accessibility {
-            self.take_tree(*surface, update);
-        }
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
         let msgs_after = self.messages_sent();
@@ -1294,9 +1298,22 @@ impl CalcClient {
     /// keeps it when that is the main surface. A tree has the nodes of the
     /// updates before it and of its own.
     fn take_tree(&mut self, surface: SurfaceId, update: &TreeUpdate) {
+        let runtime = self.shell.runtime();
+        let tree = runtime
+            .surface_tree(surface)
+            .unwrap_or_else(|| runtime.tree());
+        let controls = tree.preorder();
         for (id, node) in &update.nodes {
-            let named = node.label().is_some_and(|name| !name.is_empty());
-            if node.role() == Role::Unknown || !named && node.role() != Role::TextRun {
+            let control = controls.iter().find(|control| control.to_bits() == id.0);
+            // Of the controls only these have no name: a container that places
+            // others, and the line between the groups of a menu.
+            let only_places = control.is_some_and(|&control| {
+                let part = tree.control(control);
+                matches!(part, Some(Part::Flex(_) | Part::Separator(_)))
+            });
+            let is_named = node.label().is_some_and(|name| !name.is_empty());
+            let needs_name = !only_places && node.role() != Role::TextRun;
+            if node.role() == Role::Unknown || needs_name && !is_named {
                 self.unnamed.push(format!("{id:?} {:?}", node.role()));
             }
         }

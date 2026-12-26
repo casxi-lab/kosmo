@@ -172,8 +172,9 @@ fn submenu(calc: &CalcClient) -> Option<String> {
 ///   submitted;
 /// - `checkpoint <label>` writes what the calculator shows.
 ///
-/// Every node of every accessibility tree of the calculator has a role and a
-/// name, but for the pieces of a text.
+/// Every node of every accessibility tree of the calculator, also of a menu, has
+/// a role and a name, but for the pieces of a text, the containers that only
+/// place others, and separators.
 pub fn execute(script: &str) -> Ran {
     let mut typed = String::new();
     for line in script.lines() {

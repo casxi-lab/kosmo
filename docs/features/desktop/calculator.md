@@ -1119,8 +1119,9 @@ subprocess startup and shutdown timeouts.
     again, and the rest of `(1/2)^2+1/3`, whose result is `7/12`. The record
     names the place of the cursor at each checkpoint, two runs of
     `two-dimensional-input.script` give the expected record and digests, and
-    every node of every accessibility tree has a role and a name, but for the
-    pieces of a text. The script reaches the editing structure, its operation
+    every node of every accessibility tree, those of the menus too, has a role
+    and a name, but for the pieces of a text, the containers that only place
+    others, and separators. The script reaches the editing structure, its operation
     tree, its presentation tree, the layout engine and its questions about the
     cursor, the selection and the lines above and below, the math font and the
     measured leaf; typing one digit reaches neither the question about a
