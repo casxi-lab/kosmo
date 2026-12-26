@@ -148,7 +148,7 @@ fn read_text(line: &mut EditBuffer, text: &str) -> Result<(), Rejected> {
 
 #[test]
 fn the_deletions_of_the_table() {
-    check_rows("backspace", 131, |line, _| line.delete_backward());
+    check_rows("backspace", 132, |line, _| line.delete_backward());
     check_rows("delete", 52, |line, _| line.delete_forward());
 }
 
@@ -567,7 +567,7 @@ fn the_cursor_passes_every_position_once() {
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
-    assert_eq!(read, 626 + 488 + 4);
+    assert_eq!(read, 628 + 489 + 4);
 }
 
 #[test]

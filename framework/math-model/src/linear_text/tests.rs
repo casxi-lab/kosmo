@@ -25,7 +25,7 @@ fn assert_reads_back(items: &Items<'_>, text: &str) {
 #[test]
 fn the_shown_texts_of_the_table() {
     let rows = rows("display");
-    assert_eq!(rows.len(), 34);
+    assert_eq!(rows.len(), 35);
     for [case, before, _, after, _] in rows {
         let formula = read(before);
         let text = linear_text(&formula.items(), Start::Input, Writing::Shown);
@@ -449,7 +449,7 @@ fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
             Completeness::Invalid(_) => states[2] += 1,
         }
     }
-    assert_eq!(states, [599, 493, 22]);
+    assert_eq!(states, [599, 494, 24]);
 }
 
 #[test]

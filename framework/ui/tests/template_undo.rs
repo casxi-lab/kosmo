@@ -1,8 +1,8 @@
 //! Undo of edits in two dimensions, with `kosmo_ui::UndoStack` over the states
 //! of `kosmo_math_model::EditBuffer`: each edit of the structure is one step,
-//! and undoing it brings back the same formula, cursor and selection. Every
-//! edit is made at every position of every formula of a bounded size, and
-//! random edits follow one another.
+//! and undoing it brings back the same formula, cursor and selection. Twelve
+//! edits are made at every position of every formula of a bounded size, and
+//! these and others follow one another at random.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
