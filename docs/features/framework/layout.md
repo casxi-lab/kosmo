@@ -908,6 +908,14 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `the_debug_form_shows_the_content_and_the_boxes`;
     `tests/measured_leaf.rs`:
     `a_leaf_gives_its_boxes_only_for_the_type_of_its_content`.
+23. In a scroll container that wraps, a text and a measured leaf break their
+    lines at the width of the viewport, and in another one along `x` they have no
+    such limit. A place in a measured leaf that the user moved to comes into view
+    in all containers around it, once for each move, with offsets in whole pixels
+    that move the content as little as possible; a place that is longer than the
+    viewport is shown from its start. Tests: `tests/scroll.rs`:
+    `content_breaks_its_lines_at_the_width_of_a_container_that_wraps`,
+    `a_place_in_a_leaf_comes_into_view_once_for_each_move`.
 
 ## Running the tests
 
