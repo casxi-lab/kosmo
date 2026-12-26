@@ -1,8 +1,6 @@
 //! A formula set in two dimensions: its layout with the math font, what it
 //! draws, and the read-only control that shows one.
 
-use std::collections::BTreeMap;
-
 use kosmo_controls::State;
 use kosmo_math_layout::{Fitted, Ink, MathBoxes, MathDraw, MathMetrics, MathSizes, fit, layout};
 use kosmo_math_model::presentation::{
@@ -189,11 +187,11 @@ impl Overhang {
             _ => None,
         });
         // A formula has few different glyphs.
-        let glyphs: BTreeMap<_, _> = glyphs
-            .map(|(font, id, glyph)| ((font, id), glyph))
-            .collect();
+        let mut glyphs: Vec<_> = glyphs.collect();
+        glyphs.sort_unstable_by_key(|&(font, id, _)| (font, id));
+        glyphs.dedup_by_key(|&mut (font, id, _)| (font, id));
         let (mut left, mut right) = (0, 0);
-        for glyph in glyphs.into_values() {
+        for (_, _, glyph) in glyphs {
             let ink = metrics.ink(glyph, size);
             let start = ink.origin().x.units();
             let end = i64::from(start + ink.size().width().units());
