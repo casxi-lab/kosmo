@@ -140,10 +140,17 @@ text input, memory pressure and pointer events are not returned:
 | `Configure { surface, size }` | The surface has the size in pixels |
 | `Released { surface }` | The buffer that the surface presented last is given back, so `buffer` hands it out again |
 | `Frame { surface, hint }` | The backend is ready for the next frame on `surface`, carrying `FrameHint { target_time, interval_ns }` |
-| `PresentationFeedback { surface, commit_seq, outcome }` | Feedback for a committed frame on `surface` with monotonic `commit_seq`, counted from 1, and `PresentationOutcome::Presented { time }` or `PresentationOutcome::Discarded`; `Discarded` with `commit_seq` 0 is about no one commit: the backend lost events and does not know what the surface shows, so the caller draws it whole again |
+| `PresentationFeedback { surface, commit_seq, outcome }` | Feedback for the commit with the number `commit_seq` on `surface`: `PresentationOutcome::Presented { time }` or `PresentationOutcome::Discarded`; `Discarded` with `commit_seq` 0 is about no one commit: the backend lost events and does not know what the surface shows, so the caller draws it whole again |
 | `SurfaceClosed { surface }` | An auxiliary surface was closed by the platform or its parent |
 | `SurfaceLost { surface, new_epoch }` | The surface was lost after a server restart or reconnection under `new_epoch`; the caller destroys it, recreates it and redraws whole |
 | `CapsChanged { caps }` | The backend's output size or accepted pixel formats changed to `caps` |
+
+A backend numbers the commits of each surface on its own. The first successful
+`present` of a surface is commit 1, and each later one is 1 more, with no number
+left out. A `present` that returns an error takes no number. So a caller that
+counts its successful `present`s of a surface knows which one a feedback is
+about. The feedback of a commit can still be missing, when the backend lost
+events.
 
 A `Stamp` is the epoch of the display server and the focus generation of the
 surface. `PlatformError` is `#[non_exhaustive]`, and an operation that

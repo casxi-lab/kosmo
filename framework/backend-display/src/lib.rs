@@ -66,8 +66,8 @@ use kosmo_types::{BufferDesc, DamageRect, Epoch, MAX_BUFFER_BYTES, MonoTime, Pix
 const PROTOCOL_SESSION_VERSION: u32 = 2;
 const MAX_LOCAL_FRAME_CREDITS: u32 = 2;
 const FALLBACK_FRAME_INTERVAL_NS: u64 = 16_666_667;
-/// The commit number of a `Discarded` that is about no one commit. A
-/// [`ClientSession`] numbers its commits from 1.
+/// The commit number of a `Discarded` that is about no one commit. A surface
+/// numbers its commits from 1.
 const NO_COMMIT: u64 = 0;
 
 const CANONICAL_FORMATS: [PixelFormat; 4] = [
@@ -154,6 +154,11 @@ struct DisplaySurface {
     frame_pending_in_queue: bool,
     last_frame_target: MonoTime,
     last_input_trace: Option<u64>,
+    /// The number of its next commit in `PlatformEvent::PresentationFeedback`,
+    /// from 1. The wire numbers the commits of the whole session instead.
+    next_commit_seq: u64,
+    /// The feedback objects without an answer, by the surface's own number of
+    /// their commit.
     pending_feedbacks: BTreeMap<u64, ObjectId>,
     tree: Option<AccessibilityTree>,
     #[cfg(feature = "test-hooks")]
@@ -194,6 +199,7 @@ pub struct DisplayBackend<T: ClientTransport> {
     surface_by_shell_surface: BTreeMap<ObjectId, SurfaceId>,
     surface_by_buffer: BTreeMap<ObjectId, SurfaceId>,
     surface_by_credit: BTreeMap<ObjectId, SurfaceId>,
+    /// The surface of a feedback object and its own number of the commit.
     surface_by_feedback: BTreeMap<ObjectId, (SurfaceId, u64)>,
     retired_buffers: BTreeSet<ObjectId>,
     next_surface: u32,
@@ -974,13 +980,8 @@ impl<T: ClientTransport> DisplayBackend<T> {
                         }
                     }
                 }
-                ClientEvent::PresentationPresented {
-                    feedback,
-                    commit_seq,
-                    time,
-                    ..
-                } => {
-                    if let Some((sid, _)) = self.surface_by_feedback.remove(&feedback) {
+                ClientEvent::PresentationPresented { feedback, time, .. } => {
+                    if let Some((sid, commit_seq)) = self.surface_by_feedback.remove(&feedback) {
                         self.reclaim_older_feedbacks(sid, commit_seq);
                         if self.surfaces.contains_key(&sid) {
                             self.queue.push_back(Queued {
@@ -996,12 +997,8 @@ impl<T: ClientTransport> DisplayBackend<T> {
                         }
                     }
                 }
-                ClientEvent::PresentationDiscarded {
-                    feedback,
-                    commit_seq,
-                    ..
-                } => {
-                    if let Some((sid, _)) = self.surface_by_feedback.remove(&feedback) {
+                ClientEvent::PresentationDiscarded { feedback, .. } => {
+                    if let Some((sid, commit_seq)) = self.surface_by_feedback.remove(&feedback) {
                         // Do NOT reclaim older feedbacks on `Discarded`: a zero-credit
                         // backpressure discard for commit `N+1` may arrive before
                         // `Presented` for an earlier latched commit `N`.
@@ -1707,6 +1704,7 @@ impl<T: ClientTransport> SurfacePort for DisplayBackend<T> {
                 frame_pending_in_queue: false,
                 last_frame_target: MonoTime::ZERO,
                 last_input_trace: None,
+                next_commit_seq: 1,
                 pending_feedbacks: BTreeMap::new(),
                 tree: None,
                 #[cfg(feature = "test-hooks")]
@@ -2103,13 +2101,14 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         if self.lost_surfaces.contains(&s) {
             return Ok(());
         }
-        let (surface_obj, buffer_obj, desc, in_flight) = {
+        let (surface_obj, buffer_obj, desc, in_flight, commit_seq) = {
             let surface = self.surfaces.get(&s).ok_or(PlatformError::StaleHandle)?;
             (
                 surface.surface_obj,
                 surface.buffer_obj,
                 surface.desc,
                 surface.in_flight,
+                surface.next_commit_seq,
             )
         };
         if in_flight {
@@ -2126,6 +2125,7 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
         if damage.iter().any(outside) {
             return Err(PlatformError::InvalidArgument);
         }
+        let next_commit_seq = commit_seq.checked_add(1).ok_or(PlatformError::Exhausted)?;
 
         let mut wire_damage = DamageRectList::new();
         for rect in damage {
@@ -2142,8 +2142,8 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
             .to_vec();
 
         if self.session.welcome().session_version >= 2 {
-            let next_seq = self.session.next_commit_seq();
-            let fb_obj = match self.session.request_feedback(surface_obj, next_seq, None) {
+            let wire_seq = self.session.next_commit_seq();
+            let fb_obj = match self.session.request_feedback(surface_obj, wire_seq, None) {
                 Ok(id) => id,
                 Err(err) => {
                     let mapped = self.handle_session_err(err);
@@ -2154,9 +2154,9 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
                     return Err(mapped);
                 }
             };
-            self.surface_by_feedback.insert(fb_obj, (s, next_seq));
+            self.surface_by_feedback.insert(fb_obj, (s, commit_seq));
             if let Some(surface) = self.surfaces.get_mut(&s) {
-                surface.pending_feedbacks.insert(next_seq, fb_obj);
+                surface.pending_feedbacks.insert(commit_seq, fb_obj);
             }
             let trace = self
                 .surfaces
@@ -2169,7 +2169,7 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
             {
                 self.surface_by_feedback.remove(&fb_obj);
                 if let Some(surface) = self.surfaces.get_mut(&s) {
-                    surface.pending_feedbacks.remove(&next_seq);
+                    surface.pending_feedbacks.remove(&commit_seq);
                 }
                 let _ = self.session.destroy_feedback(fb_obj);
                 let mapped = self.handle_session_err(err);
@@ -2198,6 +2198,7 @@ impl<T: ClientTransport> Presenter for DisplayBackend<T> {
 
         if let Some(surface) = self.surfaces.get_mut(&s) {
             surface.in_flight = true;
+            surface.next_commit_seq = next_commit_seq;
             #[cfg(feature = "test-hooks")]
             {
                 surface.presented = Some((snapshot, damage.to_vec()));

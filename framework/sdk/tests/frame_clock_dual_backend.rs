@@ -22,8 +22,8 @@ use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_client::{ChannelServerEnd, ChannelServerMemory, ChannelTransport};
 use kosmo_sdk::kosmo_platform::{
-    PixelSize, Platform, PlatformCaps, PlatformEvent, PlatformTestHooks, PresentationOutcome,
-    ResourceId, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
+    PixelSize, Platform, PlatformCaps, PlatformError, PlatformEvent, PlatformTestHooks,
+    PresentationOutcome, ResourceId, SurfaceId, SurfacePort, SurfaceRequest, SurfaceRole, WaitEnd,
 };
 use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
 use kosmo_sdk::kosmo_types::{
@@ -396,7 +396,10 @@ impl MockProtocolPeer {
                         self.surface_credits.remove(&surf);
                     }
                 }
-                Request::AppViewDestroy | Request::KeyboardDestroy | Request::SeatDestroy => {
+                Request::AppViewDestroy
+                | Request::PopupDestroy
+                | Request::KeyboardDestroy
+                | Request::SeatDestroy => {
                     let _ = self.table.remove(decoded.object);
                 }
                 Request::Pong { .. } => {}
@@ -524,6 +527,37 @@ impl MockProtocolPeer {
                         &Event::AppViewConfigure {
                             width: WIDTH,
                             height: HEIGHT,
+                        },
+                    );
+                }
+                Request::CreatePopup {
+                    new_id,
+                    version,
+                    anchor_x,
+                    anchor_y,
+                    width,
+                    height,
+                    ..
+                } => {
+                    self.table
+                        .insert_client(new_id, InterfaceId::Popup, version)
+                        .expect("insert popup");
+                    Self::send_reply(
+                        srv,
+                        ObjectId::SESSION,
+                        &Event::Reply {
+                            status: ReplyStatus::Ok,
+                            detail: 0,
+                        },
+                    );
+                    Self::post_event(
+                        srv,
+                        new_id,
+                        &Event::PopupConfigure {
+                            x: anchor_x,
+                            y: anchor_y,
+                            width,
+                            height,
                         },
                     );
                 }
@@ -664,6 +698,20 @@ fn new_headless() -> (HeadlessBackend, SurfaceId) {
         })
         .expect("headless main surface");
     (backend, surface)
+}
+
+/// Creates a popup over the top left corner of `parent`.
+fn open_popup(platform: &mut impl Platform, parent: SurfaceId) -> SurfaceId {
+    platform
+        .create_surface(SurfaceRequest {
+            role: SurfaceRole::Popup {
+                parent,
+                anchor: DamageRect::new(0, 0, 8, 8).unwrap(),
+            },
+            size: PixelSize::new(WIDTH, HEIGHT).unwrap(),
+            format: PixelFormat::Rgba8Premul,
+        })
+        .expect("popup")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1197,6 +1245,82 @@ fn an_animation_throttled_to_every_4th_or_8th_tick_does_not_stop() {
         assert_eq!(without_tick, 0, "stride {stride}");
         assert!(without_drawing < 8, "stride {stride}: {without_drawing}");
     }
+}
+
+/// Presents `main` and a popup in turns and checks the commit numbers of their
+/// feedback.
+fn check_commit_numbers(platform: &mut impl Platform, main: SurfaceId) {
+    let popup = open_popup(platform, main);
+    let corner = [DamageRect::new(0, 0, 1, 1).unwrap()];
+    let mut numbers = Vec::new();
+    for surface in [main, popup, popup, main, main] {
+        platform.present(surface, &corner).unwrap();
+        // The buffer is not given back yet, so this one takes no number.
+        assert_eq!(platform.present(surface, &corner), Err(PlatformError::Busy));
+        let mut events = Vec::new();
+        while platform.wait(Some(MonoTime::ZERO), &mut events).unwrap() == WaitEnd::Events {}
+        numbers.extend(events.iter().filter_map(|event| match event {
+            PlatformEvent::PresentationFeedback {
+                surface,
+                commit_seq,
+                ..
+            } => Some((*surface, *commit_seq)),
+            _ => None,
+        }));
+    }
+    assert_eq!(
+        numbers,
+        [(main, 1), (popup, 1), (popup, 2), (main, 2), (main, 3)]
+    );
+}
+
+#[test]
+fn both_backends_number_the_commits_of_each_surface_from_1() {
+    let (mut headless, main) = new_headless();
+    check_commit_numbers(&mut headless, main);
+    headless.shutdown().unwrap();
+
+    let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    check_commit_numbers(&mut harness.backend, harness.surface);
+    harness.backend.shutdown().unwrap();
+}
+
+/// A popup has presented, so the wire's commit numbers run ahead of those of
+/// the main surface. When dropped frames slow the animation of the main
+/// surface down, frames in time still make it fast again: the frame clock
+/// finds the draw of a feedback by the surface's own number.
+#[test]
+fn a_throttled_animation_recovers_after_a_popup_has_presented() {
+    let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
+    let surface = harness.surface;
+    let mut shell = Shell::new(AnimatedApp::default(), NoopPort);
+    harness.run_until_quiet(&mut shell);
+    let popup = open_popup(&mut harness.backend, surface);
+    let drawn = harness.run_until_quiet(&mut shell);
+    assert!(drawn.iter().any(|(drawn, _)| *drawn == popup), "{drawn:?}");
+
+    // The first tick and the whole redraw that follows it are dropped.
+    {
+        let mut peer = harness.peer.lock().unwrap();
+        peer.discard_commits = BTreeSet::from([peer.commits + 1, peer.commits + 2]);
+    }
+    let spec = AnimationSpec::repeating(MonoTime::ZERO, 1_000 * FRAME_INTERVAL_NS);
+    let id = shell.frame_clock_mut().start(surface, spec).unwrap();
+    shell.app_mut().slots.push(id);
+    shell.schedule_frame_requests(&mut harness.backend).unwrap();
+
+    let mut strides = Vec::new();
+    for vblank in 1..=64 {
+        let now = MonoTime::from_nanos(vblank * FRAME_INTERVAL_NS);
+        harness.backend.advance_to(now).unwrap();
+        harness.emit_vblank();
+        harness.run_until_quiet(&mut shell);
+        strides.push(shell.frame_clock().throttle_stride(surface));
+    }
+    assert_eq!(harness.peer.lock().unwrap().wire_discarded_sent, 2);
+    assert_eq!(strides[0], 4, "{strides:?}");
+    assert_eq!(strides[63], 1, "{strides:?}");
+    harness.backend.shutdown().unwrap();
 }
 
 #[test]

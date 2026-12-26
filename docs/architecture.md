@@ -3049,8 +3049,10 @@ it; their constructors and inherent methods are only for whoever builds them.
   - `PresentationFeedback { surface, commit_seq, outcome: PresentationOutcome }`,
     where `#[non_exhaustive] PresentationOutcome` has
     `Presented { time: MonoTime }` and `Discarded` (omitting device-only
-    hardware fields on hosts); `Discarded` with `commit_seq` 0 is about no one
-    commit and asks for a whole redraw after the backend lost events;
+    hardware fields on hosts). `commit_seq` counts the successful `present`s of
+    that one surface, from 1 and without a gap, whatever numbers the display
+    protocol gives them; `Discarded` with `commit_seq` 0 is about no one commit
+    and asks for a whole redraw after the backend lost events;
   - `SurfaceClosed { surface: SurfaceId }`, notifying closure or dismissal of a
     surface;
   - `SurfaceLost { surface: SurfaceId, new_epoch: Epoch }`, emitted per

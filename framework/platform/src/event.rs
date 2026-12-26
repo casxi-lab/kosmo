@@ -115,10 +115,13 @@ pub enum PlatformEvent {
     PresentationFeedback {
         /// The surface.
         surface: SurfaceId,
-        /// Monotonic commit sequence assigned by the backend, from 1. A
-        /// `Discarded` with 0 is about no one commit: the backend lost events
-        /// and does not know what the surface shows, so the caller draws it
-        /// whole again.
+        /// The number of the commit, which the backend counts for each surface
+        /// on its own: the first successful
+        /// [`Presenter::present`](crate::Presenter::present) of a surface is
+        /// 1, and each later one is 1 more, with no number left out. A
+        /// `present` that returns an error takes no number. A `Discarded` with
+        /// 0 is about no one commit: the backend lost events and does not know
+        /// what the surface shows, so the caller draws it whole again.
         commit_seq: u64,
         /// Whether the frame was presented or discarded.
         outcome: PresentationOutcome,
