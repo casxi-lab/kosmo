@@ -142,6 +142,18 @@ pub enum MessageId {
     ErrorContradictoryAssumptions,
     /// Explanation of the error `InvalidBinding` (`error.invalid_binding`).
     ErrorInvalidBinding,
+    /// How many digits of a formula are left out, with cardinal pluralization
+    /// (`math.omitted_digits`).
+    MathOmittedDigits,
+    /// How many factors of a formula are left out, with cardinal pluralization
+    /// (`math.omitted_factors`).
+    MathOmittedFactors,
+    /// How many levels of a formula are left out, with cardinal pluralization
+    /// (`math.omitted_levels`).
+    MathOmittedLevels,
+    /// How many terms of a formula are left out, with cardinal pluralization
+    /// (`math.omitted_terms`).
+    MathOmittedTerms,
     /// Calculator context menu accessible name (`menu.calculator`).
     MenuCalculator,
     /// Clipboard menu title (`menu.clipboard`).
@@ -186,7 +198,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 62] = [
+    pub const ALL: [MessageId; 66] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -230,6 +242,10 @@ impl MessageId {
         MessageId::ErrorInvalidInterval,
         MessageId::ErrorContradictoryAssumptions,
         MessageId::ErrorInvalidBinding,
+        MessageId::MathOmittedDigits,
+        MessageId::MathOmittedFactors,
+        MessageId::MathOmittedLevels,
+        MessageId::MathOmittedTerms,
         MessageId::MenuCalculator,
         MessageId::MenuClipboard,
         MessageId::MenuHistoryEntry,
@@ -297,6 +313,10 @@ impl MessageId {
             MessageId::ErrorInvalidInterval => "error.invalid_interval",
             MessageId::ErrorContradictoryAssumptions => "error.contradictory_assumptions",
             MessageId::ErrorInvalidBinding => "error.invalid_binding",
+            MessageId::MathOmittedDigits => "math.omitted_digits",
+            MessageId::MathOmittedFactors => "math.omitted_factors",
+            MessageId::MathOmittedLevels => "math.omitted_levels",
+            MessageId::MathOmittedTerms => "math.omitted_terms",
             MessageId::MenuCalculator => "menu.calculator",
             MessageId::MenuClipboard => "menu.clipboard",
             MessageId::MenuHistoryEntry => "menu.history_entry",
@@ -327,7 +347,11 @@ impl MessageId {
     /// The placeholder names expected by this message.
     pub const fn expected_placeholders(self) -> &'static [&'static str] {
         match self {
-            MessageId::CalcHistoryCount => &["count"],
+            MessageId::CalcHistoryCount
+            | MessageId::MathOmittedDigits
+            | MessageId::MathOmittedFactors
+            | MessageId::MathOmittedLevels
+            | MessageId::MathOmittedTerms => &["count"],
             MessageId::ProgressPercent => &["percent"],
             MessageId::ProgressStep => &["current", "total"],
             _ => &[],
@@ -1194,13 +1218,46 @@ mod tests {
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
-        assert_eq!(simple_expected.len() + 3, MessageId::ALL.len());
+        // Five counts and two messages about progress have placeholders.
+        assert_eq!(simple_expected.len() + 5 + 2, MessageId::ALL.len());
         for (id, want_en, want_de) in simple_expected {
             assert_eq!(id.expected_placeholders(), &[] as &[&str]);
             assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));
             assert_eq!(de.format(id, &[]), Ok(want_de.to_string()));
         }
 
+        let counted: [(MessageId, [&str; 2], [&str; 2]); 4] = [
+            (
+                MessageId::MathOmittedDigits,
+                ["1 digit", "31 digits"],
+                ["1 Ziffer", "31 Ziffern"],
+            ),
+            (
+                MessageId::MathOmittedFactors,
+                ["1 factor", "31 factors"],
+                ["1 Faktor", "31 Faktoren"],
+            ),
+            (
+                MessageId::MathOmittedLevels,
+                ["1 level", "31 levels"],
+                ["1 Ebene", "31 Ebenen"],
+            ),
+            (
+                MessageId::MathOmittedTerms,
+                ["1 term", "31 terms"],
+                ["1 Summand", "31 Summanden"],
+            ),
+        ];
+        for (id, want_en, want_de) in counted {
+            assert_eq!(id.expected_placeholders(), &["count"]);
+            for (catalog, want) in [(&en, want_en), (&de, want_de)] {
+                let format = |count| catalog.format_count(id, ("count", count), &[]);
+                assert_eq!(
+                    [format(1), format(31)],
+                    want.map(|text| Ok(text.to_string()))
+                );
+            }
+        }
         assert_eq!(
             MessageId::CalcHistoryCount.expected_placeholders(),
             &["count"]
@@ -1451,7 +1508,11 @@ mod tests {
         let mut pairs: Vec<(&'static str, String, String)> = Vec::new();
         for id in MessageId::ALL {
             match id {
-                MessageId::CalcHistoryCount => {
+                MessageId::CalcHistoryCount
+                | MessageId::MathOmittedDigits
+                | MessageId::MathOmittedFactors
+                | MessageId::MathOmittedLevels
+                | MessageId::MathOmittedTerms => {
                     for count in [1u64, 3u64] {
                         pairs.push((
                             id.key(),

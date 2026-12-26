@@ -2,6 +2,7 @@
 //! 1000 a design unit of that font is 1/64 pixel, so the expected numbers
 //! are sums of its values; the scripts are set at 700 and 550.
 
+mod break_lines;
 mod constants;
 mod font;
 mod heights;
@@ -142,7 +143,12 @@ struct Place {
 /// The place of the node `index`, counted in reading order from the root.
 fn place(boxes: &MathBoxes, index: usize) -> Place {
     let text = boxes.text();
-    let line = text.lines().nth(index + 2).unwrap();
+    // The lines of a broken formula are listed before the nodes.
+    let mut nodes = text
+        .lines()
+        .skip(2)
+        .filter(|line| !line.starts_with("line "));
+    let line = nodes.nth(index).unwrap();
     let (start, end) = line.split_once(" at ").unwrap();
     assert!(start.starts_with(&format!("{index} parent ")), "{line}");
     let numbers: Vec<i32> = end

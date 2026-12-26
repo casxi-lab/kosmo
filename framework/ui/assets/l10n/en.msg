@@ -42,6 +42,10 @@ error.variable_mismatch = The operands do not belong together, such as elements 
 error.invalid_interval = The operation cannot use this interval or width, for example because the ends are in the wrong order
 error.contradictory_assumptions = The assumptions contradict each other
 error.invalid_binding = A name is given a value twice or cannot have one, or the value is not written as name = value
+math.omitted_digits = {count|one:1 digit|other:{count} digits}
+math.omitted_factors = {count|one:1 factor|other:{count} factors}
+math.omitted_levels = {count|one:1 level|other:{count} levels}
+math.omitted_terms = {count|one:1 term|other:{count} terms}
 menu.calculator = Calculator menu
 menu.clipboard = Clipboard
 menu.history_entry = History Entry

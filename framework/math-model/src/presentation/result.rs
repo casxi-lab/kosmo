@@ -168,7 +168,13 @@ impl DisplayItem {
 /// not count. `None` when there is no value, or when the formulas are beyond the
 /// bounds also with as little of the value as can be shown; the lines of the
 /// result then show it.
+///
+/// With the feature `call-probes`, which only the command line turns on, each
+/// call records the call probe `kosmo-math-model::shorten` of `kosmo-testkit`;
+/// without it no probe code is compiled.
 pub fn shorten_value(parts: &[ResultPart], opened: &Opened) -> Option<Shortened> {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-model::shorten");
     let is_text = |part: &ResultPart| matches!(part.tree.root().kind(), NodeKind::Text(_));
     let is_value = |part: &ResultPart| matches!(part.role, ResultRole::Value(_));
     let others = parts

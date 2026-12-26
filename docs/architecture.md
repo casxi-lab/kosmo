@@ -1103,7 +1103,9 @@ engine. There are two character sets: the printable characters of ASCII, and
 the signs of mathematical notation with box-drawing characters. Some of those
 are of ambiguous width in Unicode, such as `≤` and `─`; a terminal that is set
 to draw them in two cells needs the ASCII set. A tree that needs more columns or
-rows than it is given is not drawn. The signs are:
+rows than it is given is not drawn. `CharacterGrid::draw_lines` breaks a formula
+that needs more columns [into lines](#lines-of-a-long-formula) first. The signs
+are:
 
 | Sign | Unicode | ASCII | Spaces |
 | --- | --- | --- | --- |
@@ -1181,6 +1183,42 @@ never more than one space between two parts.
   it by its code point. A piece of text from a result is the only place where
   one can occur.
 
+### Lines of a long formula
+
+A formula that is wider than its place is broken into lines, by the layout engine
+and in the character grid at the same places. `PresentationTree::line_breaks`
+gives these places:
+
+- They are before the infix signs =, ≠, <, ≤, >, ≥, the = of `x = 2`, ≈, +,
+  −, ±, ⋅ and × of the outermost row. A row that stands in the outermost row
+  counts as a part of it, so a line can also end within a term, before one of its
+  multiplication signs. Each condition of a list has an outermost row of its own.
+- A sign between a pair of brackets or bars, or in a fraction, a root, a script or
+  a table, is no such place. Nor is a comma, a connective or a multiplication
+  that is not drawn.
+
+A line ends before the last of these signs up to which it fits. When it does not
+fit up to any, it ends before the first one and is too wide. So a formula never
+needs more lines when it gets more room. The sign starts the next line, one em to
+the right of the first line, or two columns in a grid, with its space on the
+right only. The lines are as far apart as the conditions of a list are: in the
+engine by the height of an x between the ink of both, rounded up to a whole
+pixel, and in a grid with a blank row between them only when one of them has more
+than one row.
+
+The engine breaks a formula after it is laid out in one line. What is on a later
+line moves to the left and down as a whole, so the parts of the formula have the
+same shapes in every width at the same sizes. Since every length is cut at
+$2^{18}$ pixels, which are 16,384 em at 16 pixels, `fit` refuses a formula that
+has to be broken and reaches that in one line, or down in its lines.
+
+`fit` sets all formulas of a result in one width. When a line of one of them is
+too wide also when it is broken, all of them are set one step smaller, in the
+sizes (first, second, second) of `MathSizes`, and are broken anew. When a line is
+too wide even then, the control scrolls to the side. The smaller size can put
+more on a line, so the number of lines falls with the width only as long as the
+sizes are the same.
+
 ### Units and rounding
 
 A length in design units becomes 26.6 in one way only, with $d$ in design
@@ -1235,7 +1273,7 @@ rule in each; the tests are named after them.
 | `accent_placement` | Accents align their attachment points and sit on the baseline rule of OpenType; no accent is drawn yet |
 | `script_glyph_alternates` | Level 1 takes the first script alternate of a glyph and level 2 the second, or the only one; delimiters and radical signs take none |
 | `missing_font_constants` | There is no table of defaults: a font without a readable MATH table is refused as a math font. Only the data of a single glyph may be missing: an italic correction or a kern is then 0, and an accent attachment is half the advance |
-| `line_breaking` | A long formula breaks only in its outermost row, before an infix relation, plus, minus or multiplication sign, which starts the next line without left space, indented by 1 em; each line takes the last break that fits. Nothing breaks inside fractions, roots, brackets, absolute values, tables and superscripts |
+| `line_breaking` | A long formula breaks only in its outermost row, before an infix relation, plus, minus or multiplication sign, which starts the next line without left space, indented by 1 em; each line takes the last break that fits. Nothing breaks inside fractions, roots, brackets, absolute values, tables and superscripts. [Lines of a long formula](#lines-of-a-long-formula) states the rest |
 
 An italic correction counts once. Inside a row every item but the last is
 followed by its own; the last one only reports it. A superscript, a subscript, a
@@ -1440,6 +1478,16 @@ pub fn layout(
     metrics: &mut dyn MathMetrics,
     previous: Option<&MathBoxes>,
 ) -> Result<MathBoxes, TooLarge>;
+/// The formulas of a result in one width: those that are wider are broken into lines, and all are set smaller
+/// when that is not enough. `previous` has an earlier result for each of the first ones, of any width.
+pub fn fit(
+    trees: &[&PresentationTree],
+    sizes: MathSizes,
+    width: Fx,
+    metrics: &mut dyn MathMetrics,
+    previous: &[&MathBoxes],
+) -> Result<Fitted, TooLarge>;
+pub struct Fitted { pub formulas: Vec<MathBoxes>, pub is_smaller: bool, pub is_wider: bool }
 /// Points are relative to the top left corner of the formula, y down.
 impl MathBoxes {
     pub fn size(&self) -> Size;
@@ -1452,6 +1500,7 @@ impl MathBoxes {
     pub fn origin_at(&self, point: Point) -> Option<Origin>;
     pub fn draws(&self) -> &[MathDraw];                              // what to draw, in order
     pub fn missing_glyphs(&self) -> usize;                           // the glyphs drawn as `.notdef`
+    pub fn breaks(&self) -> usize;                                   // the places where a line ends and one more starts
     pub fn text(&self) -> String;                                    // all of the above as text, for goldens
 }
 #[non_exhaustive]
@@ -1499,9 +1548,6 @@ pub trait MathMetrics {
   advances and line metrics, never outlines.
 - `MathConstant` lists the constants that the rules above read, not all 56 of
   the MATH table.
-- A result that is set one step smaller because it is too wide gets the sizes
-  (first, second, second) of `MathSizes`; the rules of the engine stay the
-  same.
 - Up and Down in a formula ask `vertical` first and keep the x coordinate
   through consecutive presses; any other key clears it. When it answers `None`,
   the control leaves the key unhandled, and the calculator scrolls its history
@@ -1528,7 +1574,7 @@ pub trait MathMetrics {
 A line of a formula is what stands side by side on one baseline: the items of a
 row, those of the rows in it, and the base of a script. A numerator, an
 exponent, a radicand, a cell and a condition of a list each have a line of their
-own. The list has none: a cursor at an end of it is that of the condition there,
+own, and a formula that is [broken](#lines-of-a-long-formula) has several. The list has none: a cursor at an end of it is that of the condition there,
 even when the `and(` or the `)` of the list is in between. A point there and the
 way up or down lead to the position in the condition.
 
@@ -1549,6 +1595,8 @@ way up or down lead to the position in the condition.
   is wider than that, but typed spaces take nothing.
 - In a tree that was read from a line of text, a position between two characters
   that are not drawn, such as inside `sqrt(`, has no cursor.
+- Where a formula is broken, the position between two nodes on different lines
+  has its cursor at the end of the first of these lines.
 - **`hit`** answers the cursor with the shortest distance to the point, as a
   line of its height. Of two that are as close it takes the one whose middle is
   closer in height, and then the first in reading order. So the middle of a
@@ -1560,7 +1608,8 @@ way up or down lead to the position in the condition.
   base. If there is none, it goes outwards from the slot of the cursor. At each
   level it takes another slot of the same template on that side, and then the
   line around the template if this is on that side. The conditions of a list are
-  the slots of one template. A degree and its radicand are not above each other.
+  the slots of one template. Before it leaves a formula that is broken, it takes
+  another of its lines on that side. A degree and its radicand are not above each other.
   The side goes by the baseline of the line that the cursor comes from, at every
   level. Of several lines of one template the one
   with the closest baseline counts, and of its positions the one closest to `x`,
@@ -1574,14 +1623,16 @@ way up or down lead to the position in the condition.
   nodes do, and is as high as the nodes and a cursor. Of a base with scripts
   that is selected without the base only the scripts count, and a number of
   which a part is selected counts in its whole height. The items of one block
-  are always on one line; only a tree that was read from a line of text gives
-  more than one rectangle.
+  are on one line unless the formula is broken; otherwise only a tree that was
+  read from a line of text gives more than one rectangle.
 - **`boxes_of`** gives the boxes of the nodes with this origin, as wide as the
   node and as high as its ink. Where a row and a node in it have the same
-  origin, it is that of the row; every hole at one position has its own box.
+  origin, it is that of the row; every hole at one position has its own box. A
+  node that is broken has a box on each of its lines.
 - **`origin_at`** answers the innermost node at the point, and of two that lie
   over each other, as an exponent with a negative kern does over its base, the
-  one that is drawn later. On a part without a source it is the node around it.
+  one that is drawn later. On a part without a source it is the node around it,
+  and between two lines of a formula it is the formula.
 
 ### Laying out again
 
@@ -1610,6 +1661,8 @@ node that is not drawn, such as a typed space.
   is new.
 - With other sizes nothing is the same. The font is not part of the boxes, so
   after a change of the font the caller gives no earlier result.
+- In another width everything is the same, since a formula is broken after it is
+  laid out.
 
 After a change of one leaf this computes the leaf, the nodes around it and, in
 the rows around it, the signs that grow and the rows and marks that give way.
@@ -6337,10 +6390,15 @@ in the core libraries.
   result arrives relative to the next input line; the wait fixes that.
 - A result in two dimensions stands above its line, which does not change: the
   [character grid](#character-grid) of each of its parts, when that has more
-  than one row and fits 80 columns and 40 rows. ASCII is the default character
-  set, and only an argument of the program chooses the other one: the width and
-  the character set of the host's terminal are not known, and its environment is
-  not read, so that the same input gives the same output everywhere.
+  than one row and fits 80 columns and 40 rows. Parts of a long value are
+  [left out](#what-a-long-formula-leaves-out), and what is wider is
+  [broken into lines](#lines-of-a-long-formula). A value from which nothing can
+  be left out, since the condition has taken the nodes, is drawn whole if it fits
+  into that. A grid with one row is drawn only when the text of its part has more
+  than 80 characters. ASCII is the default character set, and only an argument of
+  the program chooses the other one: the width and the character set of the
+  host's terminal are not known, and its environment is not read, so that the same
+  input gives the same output everywhere.
 - It produces no event records and uses neither the shared types crate nor the
   framework runtime. The `kosmo` package has no direct external dependency,
   uses neither `std::os` nor `libc`, and neither reads nor changes terminal
@@ -6393,7 +6451,7 @@ A component is a unit with its own role, contract and level.
 | Presentation tree (node kinds, origins, linear text, the trees of editing structures, of lines of text and of results, the character grid) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree), those of the [character grid](#character-grid) among them; tests in `framework/math-model/src/presentation/`, `framework/math-model/tests/presentation_tree.rs` and `framework/math-model/tests/character_grids.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back, whose origins cover the line and whose grids all differ; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
-| Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | [Typesetting formulas](features/math/typesetting.md); tests in `framework/math-layout/src/tests/` and `framework/math-layout/tests/`, with goldens of 48 formulas and bounded exhaustive enumerations of small formulas for the queries and for laying out again; the metrics of the bundled font in `framework/math-controls/src/metrics.rs` |
+| Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | [Typesetting formulas](features/math/typesetting.md); tests in `framework/math-layout/src/tests/` and `framework/math-layout/tests/`, with goldens of 48 formulas in one line and 8 in a width and bounded exhaustive enumerations of small formulas for the queries and for laying out again; the metrics of the bundled font in `framework/math-controls/src/metrics.rs` |
 | Scratchpad (line, versions, reuse, delivery) | `kosmo-scratchpad` | Composition | A0 | [Scratchpad](features/framework/scratchpad.md); tests in `framework/scratchpad/src/` and `framework/scratchpad/tests/` |
 | Submission groups, back-computations and undo of the history | `kosmo-scratchpad` | Data-structure core | A1 | [Scratchpad](features/framework/scratchpad.md) and the [rules of the groups](#submission-groups); tests in `framework/scratchpad/src/group.rs`, `framework/scratchpad/src/scratchpad/tests.rs`, `framework/scratchpad/src/back/tests.rs`, `framework/scratchpad/tests/history.rs` and `framework/scratchpad/tests/undo.rs`, with bounded exhaustive enumerations against reference models in `framework/scratchpad/tests/group_orders.rs` and `framework/scratchpad/tests/history_undo.rs` |
 | SDK facade (re-exports only, with the features `call-probes` and `test-hooks` for tests) | `kosmo-sdk` | Facade | A0 | [The SDK facade](features/desktop/line-mode-terminal.md#the-sdk-facade); the example of the crate documentation in `framework/sdk/src/lib.rs`, the layout and deps steps of `cargo xtask check`, the probe pass of the framework, which builds it with its call probes, and the probe pass of `desktop/`, whose tests of the calculator, its test of call relations among them, use both features, and review for holding only re-exports |

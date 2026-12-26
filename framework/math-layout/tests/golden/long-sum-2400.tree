@@ -1,0 +1,209 @@
+math-boxes 1
+size 80360 1178 baseline 922
+0 parent - kind Row origin items 0 0 164 level 0 display at 0 922 width 80360 ink 893 0
+1 parent 0 kind Superscript origin items 0 0 4 level 0 display at 0 922 width 1462 ink 893 0
+2 parent 1 kind Identifier origin items 0 0 1 level 0 display at 0 922 width 553 ink 512 0
+3 parent 1 kind Number origin items 0 2 4 level 1 compact at 584 538 width 832 ink 509 0
+4 parent 0 kind Operator origin items 0 5 6 level 0 display at 1690 922 width 614 ink 512 0
+5 parent 0 kind Row origin items 0 7 20 level 0 display at 2532 922 width 6675 ink 893 0
+6 parent 5 kind Number origin items 0 7 15 level 0 display at 2532 922 width 4584 ink 717 0
+7 parent 5 kind Operator origin items 0 15 16 level 0 display at 7287 922 width 287 ink 307 -205
+8 parent 5 kind Superscript origin items 0 16 20 level 0 display at 7745 922 width 1462 ink 893 0
+9 parent 8 kind Identifier origin items 0 16 17 level 0 display at 7745 922 width 553 ink 512 0
+10 parent 8 kind Number origin items 0 18 20 level 1 compact at 8329 538 width 832 ink 509 0
+11 parent 0 kind Operator origin items 0 21 22 level 0 display at 9435 922 width 614 ink 287 -225
+12 parent 0 kind Row origin items 0 23 35 level 0 display at 10277 922 width 6259 ink 893 0
+13 parent 12 kind Number origin items 0 23 31 level 0 display at 10277 922 width 4584 ink 717 0
+14 parent 12 kind Operator origin items 0 31 32 level 0 display at 15032 922 width 287 ink 307 -205
+15 parent 12 kind Superscript origin items 0 32 35 level 0 display at 15490 922 width 1046 ink 893 0
+16 parent 15 kind Identifier origin items 0 32 33 level 0 display at 15490 922 width 553 ink 512 0
+17 parent 15 kind Number origin items 0 34 35 level 1 compact at 16074 538 width 416 ink 509 0
+18 parent 0 kind Operator origin items 0 36 37 level 0 display at 16764 922 width 614 ink 512 0
+19 parent 0 kind Row origin items 0 38 50 level 0 display at 17606 922 width 6259 ink 893 0
+20 parent 19 kind Number origin items 0 38 46 level 0 display at 17606 922 width 4584 ink 717 0
+21 parent 19 kind Operator origin items 0 46 47 level 0 display at 22361 922 width 287 ink 307 -205
+22 parent 19 kind Superscript origin items 0 47 50 level 0 display at 22819 922 width 1046 ink 893 0
+23 parent 22 kind Identifier origin items 0 47 48 level 0 display at 22819 922 width 553 ink 512 0
+24 parent 22 kind Number origin items 0 49 50 level 1 compact at 23403 538 width 416 ink 509 0
+25 parent 0 kind Operator origin items 0 51 52 level 0 display at 24093 922 width 614 ink 287 -225
+26 parent 0 kind Row origin items 0 53 65 level 0 display at 24935 922 width 6259 ink 893 0
+27 parent 26 kind Number origin items 0 53 61 level 0 display at 24935 922 width 4584 ink 717 0
+28 parent 26 kind Operator origin items 0 61 62 level 0 display at 29690 922 width 287 ink 307 -205
+29 parent 26 kind Superscript origin items 0 62 65 level 0 display at 30148 922 width 1046 ink 893 0
+30 parent 29 kind Identifier origin items 0 62 63 level 0 display at 30148 922 width 553 ink 512 0
+31 parent 29 kind Number origin items 0 64 65 level 1 compact at 30732 538 width 416 ink 509 0
+32 parent 0 kind Operator origin items 0 66 67 level 0 display at 31422 922 width 614 ink 512 0
+33 parent 0 kind Row origin items 0 68 80 level 0 display at 32264 922 width 6259 ink 893 0
+34 parent 33 kind Number origin items 0 68 76 level 0 display at 32264 922 width 4584 ink 717 0
+35 parent 33 kind Operator origin items 0 76 77 level 0 display at 37019 922 width 287 ink 307 -205
+36 parent 33 kind Superscript origin items 0 77 80 level 0 display at 37477 922 width 1046 ink 893 0
+37 parent 36 kind Identifier origin items 0 77 78 level 0 display at 37477 922 width 553 ink 512 0
+38 parent 36 kind Number origin items 0 79 80 level 1 compact at 38061 538 width 416 ink 509 0
+39 parent 0 kind Operator origin items 0 81 82 level 0 display at 38751 922 width 614 ink 287 -225
+40 parent 0 kind Row origin items 0 83 95 level 0 display at 39593 922 width 6259 ink 893 0
+41 parent 40 kind Number origin items 0 83 91 level 0 display at 39593 922 width 4584 ink 717 0
+42 parent 40 kind Operator origin items 0 91 92 level 0 display at 44348 922 width 287 ink 307 -205
+43 parent 40 kind Superscript origin items 0 92 95 level 0 display at 44806 922 width 1046 ink 893 0
+44 parent 43 kind Identifier origin items 0 92 93 level 0 display at 44806 922 width 553 ink 512 0
+45 parent 43 kind Number origin items 0 94 95 level 1 compact at 45390 538 width 416 ink 509 0
+46 parent 0 kind Operator origin items 0 96 97 level 0 display at 46080 922 width 614 ink 512 0
+47 parent 0 kind Row origin items 0 98 110 level 0 display at 46922 922 width 6259 ink 893 0
+48 parent 47 kind Number origin items 0 98 106 level 0 display at 46922 922 width 4584 ink 717 0
+49 parent 47 kind Operator origin items 0 106 107 level 0 display at 51677 922 width 287 ink 307 -205
+50 parent 47 kind Superscript origin items 0 107 110 level 0 display at 52135 922 width 1046 ink 893 0
+51 parent 50 kind Identifier origin items 0 107 108 level 0 display at 52135 922 width 553 ink 512 0
+52 parent 50 kind Number origin items 0 109 110 level 1 compact at 52719 538 width 416 ink 509 0
+53 parent 0 kind Operator origin items 0 111 112 level 0 display at 53409 922 width 614 ink 287 -225
+54 parent 0 kind Row origin items 0 113 125 level 0 display at 54251 922 width 6259 ink 893 0
+55 parent 54 kind Number origin items 0 113 121 level 0 display at 54251 922 width 4584 ink 717 0
+56 parent 54 kind Operator origin items 0 121 122 level 0 display at 59006 922 width 287 ink 307 -205
+57 parent 54 kind Superscript origin items 0 122 125 level 0 display at 59464 922 width 1046 ink 893 0
+58 parent 57 kind Identifier origin items 0 122 123 level 0 display at 59464 922 width 553 ink 512 0
+59 parent 57 kind Number origin items 0 124 125 level 1 compact at 60048 538 width 416 ink 509 0
+60 parent 0 kind Operator origin items 0 126 127 level 0 display at 60738 922 width 614 ink 512 0
+61 parent 0 kind Row origin items 0 128 140 level 0 display at 61580 922 width 6259 ink 893 0
+62 parent 61 kind Number origin items 0 128 136 level 0 display at 61580 922 width 4584 ink 717 0
+63 parent 61 kind Operator origin items 0 136 137 level 0 display at 66335 922 width 287 ink 307 -205
+64 parent 61 kind Superscript origin items 0 137 140 level 0 display at 66793 922 width 1046 ink 893 0
+65 parent 64 kind Identifier origin items 0 137 138 level 0 display at 66793 922 width 553 ink 512 0
+66 parent 64 kind Number origin items 0 139 140 level 1 compact at 67377 538 width 416 ink 509 0
+67 parent 0 kind Operator origin items 0 141 142 level 0 display at 68067 922 width 614 ink 287 -225
+68 parent 0 kind Row origin items 0 143 153 level 0 display at 68909 922 width 5766 ink 717 0
+69 parent 68 kind Number origin items 0 143 151 level 0 display at 68909 922 width 4584 ink 717 0
+70 parent 68 kind Operator origin items 0 151 152 level 0 display at 73664 922 width 287 ink 307 -205
+71 parent 68 kind Identifier origin items 0 152 153 level 0 display at 74122 922 width 553 ink 512 0
+72 parent 0 kind Operator origin items 0 154 155 level 0 display at 74934 922 width 614 ink 512 0
+73 parent 0 kind Number origin items 0 156 164 level 0 display at 75776 922 width 4584 ink 717 0
+glyph 0:223 size 1024 at 0 922 text
+glyph 0:1051 size 717 at 584 538 text
+glyph 0:1051 size 717 at 1000 538 text
+glyph 0:4 size 1024 at 1690 922 text
+glyph 0:51 size 1024 at 2532 922 text
+glyph 0:50 size 1024 at 3105 922 text
+glyph 0:50 size 1024 at 3678 922 text
+glyph 0:50 size 1024 at 4251 922 text
+glyph 0:50 size 1024 at 4824 922 text
+glyph 0:50 size 1024 at 5397 922 text
+glyph 0:51 size 1024 at 5970 922 text
+glyph 0:59 size 1024 at 6543 922 text
+glyph 0:7 size 1024 at 7287 922 text
+glyph 0:223 size 1024 at 7745 922 text
+glyph 0:1051 size 717 at 8329 538 text
+glyph 0:1050 size 717 at 8745 538 text
+glyph 0:5 size 1024 at 9435 922 text
+glyph 0:52 size 1024 at 10277 922 text
+glyph 0:50 size 1024 at 10850 922 text
+glyph 0:50 size 1024 at 11423 922 text
+glyph 0:50 size 1024 at 11996 922 text
+glyph 0:50 size 1024 at 12569 922 text
+glyph 0:50 size 1024 at 13142 922 text
+glyph 0:50 size 1024 at 13715 922 text
+glyph 0:53 size 1024 at 14288 922 text
+glyph 0:7 size 1024 at 15032 922 text
+glyph 0:223 size 1024 at 15490 922 text
+glyph 0:1059 size 717 at 16074 538 text
+glyph 0:4 size 1024 at 16764 922 text
+glyph 0:53 size 1024 at 17606 922 text
+glyph 0:50 size 1024 at 18179 922 text
+glyph 0:50 size 1024 at 18752 922 text
+glyph 0:50 size 1024 at 19325 922 text
+glyph 0:50 size 1024 at 19898 922 text
+glyph 0:50 size 1024 at 20471 922 text
+glyph 0:50 size 1024 at 21044 922 text
+glyph 0:51 size 1024 at 21617 922 text
+glyph 0:7 size 1024 at 22361 922 text
+glyph 0:223 size 1024 at 22819 922 text
+glyph 0:1058 size 717 at 23403 538 text
+glyph 0:5 size 1024 at 24093 922 text
+glyph 0:54 size 1024 at 24935 922 text
+glyph 0:50 size 1024 at 25508 922 text
+glyph 0:50 size 1024 at 26081 922 text
+glyph 0:50 size 1024 at 26654 922 text
+glyph 0:50 size 1024 at 27227 922 text
+glyph 0:50 size 1024 at 27800 922 text
+glyph 0:50 size 1024 at 28373 922 text
+glyph 0:53 size 1024 at 28946 922 text
+glyph 0:7 size 1024 at 29690 922 text
+glyph 0:223 size 1024 at 30148 922 text
+glyph 0:1057 size 717 at 30732 538 text
+glyph 0:4 size 1024 at 31422 922 text
+glyph 0:55 size 1024 at 32264 922 text
+glyph 0:50 size 1024 at 32837 922 text
+glyph 0:50 size 1024 at 33410 922 text
+glyph 0:50 size 1024 at 33983 922 text
+glyph 0:50 size 1024 at 34556 922 text
+glyph 0:50 size 1024 at 35129 922 text
+glyph 0:51 size 1024 at 35702 922 text
+glyph 0:57 size 1024 at 36275 922 text
+glyph 0:7 size 1024 at 37019 922 text
+glyph 0:223 size 1024 at 37477 922 text
+glyph 0:1056 size 717 at 38061 538 text
+glyph 0:5 size 1024 at 38751 922 text
+glyph 0:56 size 1024 at 39593 922 text
+glyph 0:50 size 1024 at 40166 922 text
+glyph 0:50 size 1024 at 40739 922 text
+glyph 0:50 size 1024 at 41312 922 text
+glyph 0:50 size 1024 at 41885 922 text
+glyph 0:50 size 1024 at 42458 922 text
+glyph 0:51 size 1024 at 43031 922 text
+glyph 0:51 size 1024 at 43604 922 text
+glyph 0:7 size 1024 at 44348 922 text
+glyph 0:223 size 1024 at 44806 922 text
+glyph 0:1055 size 717 at 45390 538 text
+glyph 0:4 size 1024 at 46080 922 text
+glyph 0:57 size 1024 at 46922 922 text
+glyph 0:50 size 1024 at 47495 922 text
+glyph 0:50 size 1024 at 48068 922 text
+glyph 0:50 size 1024 at 48641 922 text
+glyph 0:50 size 1024 at 49214 922 text
+glyph 0:50 size 1024 at 49787 922 text
+glyph 0:52 size 1024 at 50360 922 text
+glyph 0:57 size 1024 at 50933 922 text
+glyph 0:7 size 1024 at 51677 922 text
+glyph 0:223 size 1024 at 52135 922 text
+glyph 0:1054 size 717 at 52719 538 text
+glyph 0:5 size 1024 at 53409 922 text
+glyph 0:58 size 1024 at 54251 922 text
+glyph 0:50 size 1024 at 54824 922 text
+glyph 0:50 size 1024 at 55397 922 text
+glyph 0:50 size 1024 at 55970 922 text
+glyph 0:50 size 1024 at 56543 922 text
+glyph 0:50 size 1024 at 57116 922 text
+glyph 0:52 size 1024 at 57689 922 text
+glyph 0:53 size 1024 at 58262 922 text
+glyph 0:7 size 1024 at 59006 922 text
+glyph 0:223 size 1024 at 59464 922 text
+glyph 0:1053 size 717 at 60048 538 text
+glyph 0:4 size 1024 at 60738 922 text
+glyph 0:59 size 1024 at 61580 922 text
+glyph 0:50 size 1024 at 62153 922 text
+glyph 0:50 size 1024 at 62726 922 text
+glyph 0:50 size 1024 at 63299 922 text
+glyph 0:50 size 1024 at 63872 922 text
+glyph 0:50 size 1024 at 64445 922 text
+glyph 0:54 size 1024 at 65018 922 text
+glyph 0:59 size 1024 at 65591 922 text
+glyph 0:7 size 1024 at 66335 922 text
+glyph 0:223 size 1024 at 66793 922 text
+glyph 0:1052 size 717 at 67377 538 text
+glyph 0:5 size 1024 at 68067 922 text
+glyph 0:51 size 1024 at 68909 922 text
+glyph 0:50 size 1024 at 69482 922 text
+glyph 0:50 size 1024 at 70055 922 text
+glyph 0:50 size 1024 at 70628 922 text
+glyph 0:50 size 1024 at 71201 922 text
+glyph 0:50 size 1024 at 71774 922 text
+glyph 0:57 size 1024 at 72347 922 text
+glyph 0:59 size 1024 at 72920 922 text
+glyph 0:7 size 1024 at 73664 922 text
+glyph 0:223 size 1024 at 74122 922 text
+glyph 0:4 size 1024 at 74934 922 text
+glyph 0:51 size 1024 at 75776 922 text
+glyph 0:52 size 1024 at 76349 922 text
+glyph 0:53 size 1024 at 76922 922 text
+glyph 0:54 size 1024 at 77495 922 text
+glyph 0:55 size 1024 at 78068 922 text
+glyph 0:56 size 1024 at 78641 922 text
+glyph 0:57 size 1024 at 79214 922 text
+glyph 0:58 size 1024 at 79787 922 text
+fit 153600 smaller false wider false

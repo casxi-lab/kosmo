@@ -24,7 +24,7 @@ use formulas::FORMULAS;
 #[cfg(feature = "call-probes")]
 use kosmo_math_layout::MathWork;
 use kosmo_math_layout::{
-    MAX_DEPTH, MAX_GLYPHS, MathBoxes, MathConstant, MathDraw, MathSizes, TooLarge, layout,
+    MAX_DEPTH, MAX_GLYPHS, MathBoxes, MathConstant, MathDraw, MathSizes, TooLarge, fit, layout,
 };
 use kosmo_math_model::Origin;
 use kosmo_math_model::presentation::{
@@ -468,6 +468,65 @@ fn in_other_sizes_everything_is_laid_out() {
         // bars. There are 8 digits in five fractions, and 1/x + and the bars.
         assert_eq!(previous.work(), work(nodes, nodes - 3, 15));
         assert_eq!(again.work(), work(2 * nodes, 0, 0));
+    }
+}
+
+#[test]
+fn an_earlier_layout_in_another_width_changes_nothing() {
+    let mut font = Font::default();
+    let sizes = MathSizes::scaled(Fx::from_units(1024), &font);
+    for formula in &FORMULAS {
+        let tree = PresentationTree::new((formula.tree)());
+        let whole = layout(&tree, sizes, &mut font, None).unwrap();
+        let whole = whole.size().width().units();
+        let mut set = |width: i32, previous: &[&MathBoxes]| {
+            let width = Fx::from_units(width);
+            fit(&[&tree], sizes, width, &mut font, previous).unwrap()
+        };
+        // From a wide window to a narrow one and back.
+        let widths = [whole, whole - 64, whole / 2, whole / 4, whole / 2, whole];
+        let mut last: Option<MathBoxes> = None;
+        for width in widths {
+            let previous: Vec<&MathBoxes> = last.iter().collect();
+            let after = set(width, &previous);
+            assert_eq!(after, set(width, &[]), "{} in {width}", formula.name);
+            last = after.formulas.into_iter().next();
+        }
+        assert_eq!(last, set(whole, &[]).formulas.into_iter().next());
+    }
+}
+
+/// A layout in another width takes all shapes from the one before, when the
+/// sizes are the same.
+#[cfg(feature = "call-probes")]
+#[test]
+fn another_width_lays_nothing_out_again() {
+    let sum = |count: usize| {
+        let mut parts = vec![Expr::Token("37")];
+        for _ in 1..count {
+            parts.extend([Expr::Sign(Symbol::Plus), Expr::Token("37")]);
+        }
+        PresentationTree::new(line(parts))
+    };
+    let tree = sum(8);
+    let mut font = Font::default();
+    let sizes = MathSizes::scaled(Fx::from_units(SIZE), &font);
+    let narrow = Fx::from_units(6000);
+    let first = fit(&[&tree], sizes, narrow, &mut font, &[]).unwrap();
+    assert!(first.formulas[0].breaks() > 0 && !first.is_smaller);
+    let wide = Fx::from_units(9000);
+    let after = fit(&[&tree], sizes, wide, &mut font, &[&first.formulas[0]]).unwrap();
+    assert!(after.formulas[0].breaks() > 0);
+    let work = after.formulas[0].work();
+    assert_eq!((work.laid_out, work.glyphs), (0, 0));
+
+    // Of several formulas each has the one in its place.
+    let two = [&sum(3), &tree];
+    let first = fit(&two, sizes, narrow, &mut font, &[]).unwrap().formulas;
+    let previous: Vec<&MathBoxes> = first.iter().collect();
+    let after = fit(&two, sizes, wide, &mut font, &previous).unwrap();
+    for boxes in &after.formulas {
+        assert_eq!((boxes.work().laid_out, boxes.work().glyphs), (0, 0));
     }
 }
 

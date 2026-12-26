@@ -322,7 +322,11 @@ fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Ch
     for (idx, id) in MessageId::ALL.into_iter().enumerate() {
         let key = idx as u64;
         let text = match id {
-            MessageId::CalcHistoryCount => catalog
+            MessageId::CalcHistoryCount
+            | MessageId::MathOmittedDigits
+            | MessageId::MathOmittedFactors
+            | MessageId::MathOmittedLevels
+            | MessageId::MathOmittedTerms => catalog
                 .format_count(id, ("count", 42), &[])
                 .map_err(|e| e.to_string())?,
             MessageId::ProgressPercent => catalog

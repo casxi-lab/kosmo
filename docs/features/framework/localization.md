@@ -24,13 +24,15 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 62
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 66
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
 states](runtime.md#menus-and-command-states) describes. The messages `error.*`
 explain an error under its result, as [what a result
-shows](../math/formula-conversion.md#what-a-result-shows) describes:
+shows](../math/formula-conversion.md#what-a-result-shows) describes. The
+messages `math.omitted_*` say how much of a [long
+formula](../math/presentation-tree.md#long-formulas) is left out:
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
 | --- | --- | --- | --- | --- |
@@ -77,6 +79,10 @@ shows](../math/formula-conversion.md#what-a-result-shows) describes:
 | `ErrorInvalidInterval` | `error.invalid_interval` | — | `The operation cannot use this interval or width, for example because the ends are in the wrong order` | `Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind` |
 | `ErrorContradictoryAssumptions` | `error.contradictory_assumptions` | — | `The assumptions contradict each other` | `Die Annahmen widersprechen einander` |
 | `ErrorInvalidBinding` | `error.invalid_binding` | — | `A name is given a value twice or cannot have one, or the value is not written as name = value` | `Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert` |
+| `MathOmittedDigits` | `math.omitted_digits` | `count` | `1 digit` / `{count} digits` | `1 Ziffer` / `{count} Ziffern` |
+| `MathOmittedFactors` | `math.omitted_factors` | `count` | `1 factor` / `{count} factors` | `1 Faktor` / `{count} Faktoren` |
+| `MathOmittedLevels` | `math.omitted_levels` | `count` | `1 level` / `{count} levels` | `1 Ebene` / `{count} Ebenen` |
+| `MathOmittedTerms` | `math.omitted_terms` | `count` | `1 term` / `{count} terms` | `1 Summand` / `{count} Summanden` |
 | `MenuCalculator` | `menu.calculator` | — | `Calculator menu` | `Rechnermenü` |
 | `MenuClipboard` | `menu.clipboard` | — | `Clipboard` | `Zwischenablage` |
 | `MenuHistoryEntry` | `menu.history_entry` | — | `History Entry` | `Verlaufseintrag` |
@@ -134,7 +140,7 @@ shows](../math/formula-conversion.md#what-a-result-shows) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-62 pseudo-localized messages inside a `640 × 360` viewport across all four font
+66 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -181,7 +187,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 62 messages (including cardinal plural counts `0`,
+   other, and format all 66 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -195,9 +201,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 62 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 66 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 62 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 66 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

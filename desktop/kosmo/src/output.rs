@@ -4,14 +4,19 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use kosmo_sdk::kosmo_jobs::{Operation, StopReason, TerminalState};
+use kosmo_sdk::kosmo_math_controls::note_of;
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
-use kosmo_sdk::kosmo_math_model::presentation::{CharacterGrid, Charset};
+use kosmo_sdk::kosmo_math_model::presentation::{
+    CharacterGrid, Charset, Opened, PresentationTree, ResultPart, ResultRole, Shortened,
+    shorten_value,
+};
 use kosmo_sdk::kosmo_math_model::version::Versions;
 use kosmo_sdk::kosmo_math_model::{
     HoleKind, InvalidKind, Place, Snapshot, Start, Writing, linear_text,
 };
 use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId, NotPrepared};
+use kosmo_sdk::kosmo_ui::{Catalog, Locale};
 
 use crate::enter::NotEntered;
 
@@ -201,8 +206,7 @@ pub(crate) fn outcome(entry: &Entry, freshness: Freshness) -> Vec<String> {
 
 /// What is written for `entry` once its job has ended: the lines of
 /// [`outcome`], and before the line of a value, a condition or assumptions
-/// their formula in the characters of `charset`, if it has more than one row
-/// and fits [`MAX_COLUMNS`] and [`MAX_ROWS`].
+/// their formula in the characters of `charset`, if [`drawn`] draws it.
 pub(crate) fn result(entry: &Entry, freshness: Freshness, charset: Charset) -> Vec<Written> {
     let item = entry.outcome().and_then(|outcome| outcome.item());
     let mut grids = item
@@ -221,11 +225,42 @@ fn grids(item: &DisplayItem, charset: Charset) -> Vec<Option<CharacterGrid>> {
     // A text with a control character in it has no parts. kalyx writes none,
     // and the line shows it escaped.
     let parts = item.parts().unwrap_or_default();
-    let draw = |tree| CharacterGrid::draw(tree, charset, MAX_COLUMNS, MAX_ROWS);
+    // The terminal has no command that opens what is left out: the line below
+    // a grid says all of it.
+    let value = shorten_value(&parts, &Opened::new());
+    let value = value.as_ref().map(noted);
+    // Beside a condition with too many nodes nothing can be left out of the
+    // value, which is then drawn whole if it fits.
+    let tree_of = |part: &ResultPart| match (part.role(), &value) {
+        (ResultRole::Value(_), Some(value)) => value.clone(),
+        _ => part.tree().clone(),
+    };
     parts
         .iter()
-        .map(|part| draw(part.tree()).filter(|grid| grid.rows().len() > 1))
+        .map(|part| drawn(&tree_of(part), part.block().text(), charset))
         .collect()
+}
+
+/// `value` with how much is left out beside each mark, in English like every
+/// line of the terminal.
+fn noted(value: &Shortened) -> PresentationTree {
+    if value.omissions().is_empty() {
+        return value.tree().clone();
+    }
+    // The built-in catalogs are whole, which their tests check.
+    Catalog::builtin(Locale::En).map_or_else(
+        |_| value.tree().clone(),
+        |catalog| value.with_notes(|omission| note_of(omission, &catalog)),
+    )
+}
+
+/// The grid of `tree`, which shows `text`, in lines of at most [`MAX_COLUMNS`]
+/// columns, if it has at most [`MAX_ROWS`] rows. One row says what `text` does,
+/// so it is drawn only when `text` alone does not fit into a line.
+fn drawn(tree: &PresentationTree, text: &str, charset: Charset) -> Option<CharacterGrid> {
+    let grid = CharacterGrid::draw_lines(tree, charset, MAX_COLUMNS, MAX_ROWS)?;
+    let is_wide = text.chars().nth(MAX_COLUMNS).is_some();
+    (grid.rows().len() > 1 || is_wide).then_some(grid)
 }
 
 fn internal(versions: Versions, reason: &str) -> String {

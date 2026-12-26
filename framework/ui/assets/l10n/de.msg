@@ -42,6 +42,10 @@ error.variable_mismatch = Die Operanden passen nicht zusammen, etwa Elemente zwe
 error.invalid_interval = Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind
 error.contradictory_assumptions = Die Annahmen widersprechen einander
 error.invalid_binding = Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert
+math.omitted_digits = {count|one:1 Ziffer|other:{count} Ziffern}
+math.omitted_factors = {count|one:1 Faktor|other:{count} Faktoren}
+math.omitted_levels = {count|one:1 Ebene|other:{count} Ebenen}
+math.omitted_terms = {count|one:1 Summand|other:{count} Summanden}
 menu.calculator = Rechnermenü
 menu.clipboard = Zwischenablage
 menu.history_entry = Verlaufseintrag

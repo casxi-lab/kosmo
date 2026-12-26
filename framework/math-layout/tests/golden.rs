@@ -22,9 +22,8 @@ use support::formulas::{self, FORMULAS};
 use support::golden::{self, matches_golden};
 
 /// The rules that no unit test is named after: two about signs and accents
-/// that no formula has, and one about long lines, which the engine does not
-/// break.
-const UNTESTED: [&str; 3] = ["large_operator_axis", "accent_placement", "line_breaking"];
+/// that no formula has.
+const UNTESTED: [&str; 2] = ["large_operator_axis", "accent_placement"];
 
 #[test]
 fn a_sum_and_a_difference_matches_its_golden() -> Checked {
@@ -264,6 +263,80 @@ fn an_error_mark_around_a_part_of_a_sum_matches_its_golden() -> Checked {
 #[test]
 fn a_text_with_a_character_that_cannot_be_seen_matches_its_golden() -> Checked {
     matches_golden("continued-text")
+}
+
+#[test]
+fn a_long_sum_in_a_wide_window_matches_its_golden() -> Checked {
+    matches_golden("long-sum-2400")
+}
+
+#[test]
+fn a_long_sum_in_a_middle_window_matches_its_golden() -> Checked {
+    matches_golden("long-sum-1080")
+}
+
+#[test]
+fn a_long_sum_in_a_small_window_matches_its_golden() -> Checked {
+    matches_golden("long-sum-480")
+}
+
+#[test]
+fn a_long_sum_that_just_fits_matches_its_golden() -> Checked {
+    matches_golden("long-sum-exact")
+}
+
+#[test]
+fn a_long_sum_in_one_pixel_less_matches_its_golden() -> Checked {
+    matches_golden("long-sum-one-less")
+}
+
+#[test]
+fn a_long_sum_in_less_than_a_number_matches_its_golden() -> Checked {
+    matches_golden("long-sum-narrow")
+}
+
+#[test]
+fn a_wide_fraction_that_is_set_smaller_matches_its_golden() -> Checked {
+    matches_golden("long-fraction-smaller")
+}
+
+#[test]
+fn a_wide_root_that_is_too_wide_when_smaller_matches_its_golden() -> Checked {
+    matches_golden("long-root-smaller")
+}
+
+/// The goldens in a width are what their names say.
+#[test]
+fn each_width_shows_what_it_is_for() -> Checked {
+    // The width of the one that just fits is that of the formula in one line.
+    let wide = golden::fitted(&golden::FITTED[0])?;
+    let size = format!("size {} ", golden::FITTED[3].width);
+    assert!(wide.contains(&size), "{:?}", wide.lines().nth(1));
+    let mut found = Vec::new();
+    for line in &golden::FITTED {
+        let text = golden::fitted(line)?;
+        let lines = text.lines().filter(|line| line.starts_with("line "));
+        let is = |what: &str| text.ends_with(&format!("{what}\n"));
+        let fits = [
+            ("in its size", "smaller false wider false"),
+            ("smaller", "smaller true wider false"),
+            ("too wide", "smaller true wider true"),
+        ];
+        let how = fits.iter().find(|(_, end)| is(end)).map(|(how, _)| *how);
+        found.push((line.name, lines.count().max(1), how.unwrap_or("?")));
+    }
+    let expected = [
+        ("long-sum-2400", 1, "in its size"),
+        ("long-sum-1080", 2, "in its size"),
+        ("long-sum-480", 3, "in its size"),
+        ("long-sum-exact", 1, "in its size"),
+        ("long-sum-one-less", 2, "in its size"),
+        ("long-sum-narrow", 22, "too wide"),
+        ("long-fraction-smaller", 1, "smaller"),
+        ("long-root-smaller", 1, "too wide"),
+    ];
+    assert_eq!(found, expected);
+    Ok(())
 }
 
 #[test]
