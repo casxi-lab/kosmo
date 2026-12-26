@@ -143,6 +143,10 @@ fn a_character_with_ctrl_has_no_binding_and_gives_no_frame() -> Checked {
     Ok(())
 }
 
+/// A key with its modifiers, the name of its command, the edit that it becomes
+/// and the method of the line that the edit names.
+type KeyRow = (KeyMeaning, u16, &'static str, Edit, fn(&mut EditBuffer));
+
 #[test]
 fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions() -> Checked {
     // Bits 0 to 3 of the HID modifiers are the left Ctrl, Shift, Alt and GUI
@@ -153,8 +157,7 @@ fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions
     const GUI: u16 = 8;
     let left = KeyMeaning::Named(NamedKey::LEFT);
     let right = KeyMeaning::Named(NamedKey::RIGHT);
-    // The method of `EditBuffer` that each edit names.
-    let of_both = |with_letters| -> [(KeyMeaning, u16, &str, Edit, fn(&mut EditBuffer)); 7] {
+    let of_both = |with_letters| -> [KeyRow; 7] {
         [
             (
                 left,
