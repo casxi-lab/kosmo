@@ -199,6 +199,64 @@ fn a_condition_beside_a_value_is_never_left_out() {
 }
 
 #[test]
+fn a_condition_does_not_make_its_value_too_deep() {
+    // Nine levels around the value, and nine more in the condition beside it.
+    let of = |roots: usize| {
+        let condition = nested(9, "(", "x", ")") + " > 0";
+        let value = format!("piecewise({condition}, x, 0)");
+        read(&nested(roots, "sqrt(", &value, ")"))
+    };
+    assert_eq!(short(&of(8)).tree(), &of(8));
+    assert_eq!(short(&of(15)).tree(), &of(15));
+    // The seventeenth level is that of the cells.
+    let counts: Vec<usize> = short(&of(16))
+        .omissions()
+        .iter()
+        .map(Omission::count)
+        .collect();
+    assert_eq!(counts, [9]);
+}
+
+#[test]
+fn a_sum_ends_at_a_relation_in_the_same_row() {
+    // The line of an input can have all its signs in one row.
+    let of = |sign: Symbol| {
+        let name = |text: &str| leaf(NodeKind::Identifier(text.into()), Origin::Frame).unwrap();
+        let infix = |sign| {
+            let sign = NodeKind::Operator(Operator::infix(sign));
+            leaf(sign, Origin::Frame).unwrap()
+        };
+        let sum = |text: &str, count: usize| {
+            let mut nodes = vec![name(text)];
+            for _ in 1..count {
+                nodes.extend([infix(Symbol::Plus), name(text)]);
+            }
+            nodes
+        };
+        let nodes = [sum("a", 12), vec![infix(sign)], sum("b", 22)].concat();
+        PresentationTree::new(Node::new(NodeKind::Row(nodes), Origin::Frame).unwrap())
+    };
+    for sign in Symbol::ALL {
+        let is_end = ends_a_sum(*sign);
+        let counts: Vec<usize> = short(&of(*sign))
+            .omissions()
+            .iter()
+            .map(Omission::count)
+            .collect();
+        // Twelve and twenty-two terms, or one more or less than both together.
+        let expected = match sign {
+            Symbol::Plus | Symbol::Minus => 34 - 10,
+            _ if is_end => 22 - 10,
+            _ => 33 - 10,
+        };
+        assert_eq!(counts, [expected], "{sign:?}");
+    }
+    let equal = short(&of(Symbol::Equal)).tree().linear_text();
+    let whole = format!("{} == b", ["a"; 12].join(" + "));
+    assert!(equal.starts_with(&whole), "{equal}");
+}
+
+#[test]
 fn each_step_doubles_what_is_shown() {
     let hidden = |tree: &PresentationTree, steps| -> Vec<usize> {
         let shown = after(tree, steps);
@@ -231,7 +289,7 @@ fn closing_goes_back_step_by_step() {
     let mut seen = Vec::new();
     for place in [1, 0, 0] {
         let shown = shorten(&opened);
-        assert_eq!(shown.applied(), opened.steps());
+        assert!(shown.omissions().iter().all(|place| !place.is_full()));
         opened.open(shown.omissions()[place].id());
         seen.push(shown);
     }
@@ -242,15 +300,7 @@ fn closing_goes_back_step_by_step() {
         assert!(opened.close().is_some());
         assert_eq!(shorten(&opened), before);
     }
-    assert_eq!(opened.close(), None);
-
-    let id = shorten(&opened).omissions()[0].id();
-    opened.open(id);
-    opened.open(id);
-    opened.keep(1);
-    assert_eq!(opened.steps(), 1);
-    opened.keep(1);
-    assert_eq!(opened.steps(), 1);
+    assert_eq!((opened.close(), opened.steps()), (None, 0));
 }
 
 /// `tree` with every place opened until nothing is left out.
@@ -263,10 +313,10 @@ fn opened_wide(tree: &PresentationTree) -> Shortened {
     let mut opened = Opened::new();
     loop {
         let shown = tree.shortened(&opened, bounds).unwrap();
-        assert_eq!(shown.applied(), opened.steps());
         let Some(first) = shown.omissions().first() else {
             return shown;
         };
+        assert!(!first.is_full());
         opened.open(first.id());
     }
 }
@@ -315,7 +365,7 @@ fn a_sum_that_nearly_fills_a_display_text_is_shown_within_the_bounds() {
         steps += 1;
     };
     // The last step does not fit: 2,560 terms have 5,119 nodes.
-    assert_eq!((steps, full.applied()), (8, 7));
+    assert_eq!(steps, 8);
     assert_eq!(full.omissions()[0].count(), 32_600 - 1_280);
     opened.close();
     assert!(!tree.shortened(&opened, Bounds::SHOWN).unwrap().omissions()[0].is_full());
@@ -338,9 +388,44 @@ fn less_is_shown_when_the_formula_is_beyond_the_bounds() {
     assert!(counts.iter().all(|count| *count == 15), "{counts:?}");
     assert!(shown.omissions().len() > 7);
 
-    // Arguments are not left out.
-    let call = read(&format!("f({})", names(3_000, ", ")));
-    assert_eq!(call.shortened(&Opened::new(), Bounds::SHOWN), None);
+    // Arguments are not left out: this many have as many nodes as there may be.
+    let call = |count| read(&format!("f({})", names(count, ", ")));
+    assert_eq!(call(2_046).root().count(), Bounds::SHOWN.nodes);
+    assert_eq!(short(&call(2_046)).tree(), &call(2_046));
+    assert_eq!(call(2_047).shortened(&Opened::new(), Bounds::SHOWN), None);
+}
+
+#[test]
+fn the_note_beside_each_mark_counts_too() {
+    // Each argument is a row of three nodes with a note of two, and a comma.
+    let call = |count| read(&format!("f({})", vec!["1".repeat(41); count].join(", ")));
+    let shown = short(&call(584));
+    let noted = shown.with_notes(|_| "21 digits".into());
+    assert_eq!(noted.root().count(), 584 * 7 + 4);
+    assert_eq!(call(585).shortened(&Opened::new(), Bounds::SHOWN), None);
+}
+
+#[test]
+fn as_little_as_four_parts_and_two_levels_are_shown() {
+    let shorten = |text: &str, characters, levels| {
+        let bounds = Bounds {
+            characters,
+            levels,
+            ..Bounds::SHOWN
+        };
+        let shown = read(text).shortened(&Opened::new(), bounds)?;
+        let counts = shown.omissions().iter().map(Omission::count);
+        Some(counts.collect::<Vec<_>>())
+    };
+    // Six characters are two terms with four signs around them, or less.
+    assert_eq!(shorten("a+b+c+d+e", 9, 64), Some(vec![]));
+    assert_eq!(shorten("a+b+c+d+e", 6, 64), Some(vec![3]));
+    assert_eq!(shorten("a+b+c+d+e", 3, 64), None);
+    let roots = |count| nested(count, "sqrt(", "x", ")");
+    assert_eq!(shorten(&roots(5), 12, 5), Some(vec![]));
+    assert_eq!(shorten(&roots(5), 12, 4), Some(vec![3]));
+    assert_eq!(shorten(&roots(3), 12, 2), Some(vec![2]));
+    assert_eq!(shorten(&roots(3), 12, 0), None);
 }
 
 #[test]
@@ -354,9 +439,15 @@ fn less_is_shown_when_the_characters_are_too_many() {
     let shorten = |characters| number.shortened(&Opened::new(), bounds(characters));
     assert_eq!(shorten(30).unwrap().tree(), &number);
     assert_eq!(shorten(29).unwrap().omissions()[0].count(), 20);
-    assert_eq!(shorten(9).unwrap().omissions()[0].count(), 25);
+    // Of five digits the odd one is at the start.
+    let five = shorten(9).unwrap().tree().linear_text();
+    assert_eq!(five, "111... (25 digits)11");
     assert_eq!(shorten(4).unwrap().omissions()[0].count(), 26);
     assert_eq!(shorten(3), None);
+    // A name counts by its characters too, and is never cut.
+    let name = |length| read(&"n".repeat(length)).shortened(&Opened::new(), Bounds::SHOWN);
+    assert!(name(12_288).is_some_and(|name| name.omissions().is_empty()));
+    assert_eq!(name(12_289), None);
 
     // Twenty terms of twenty numbers of forty digits have few nodes, and
     // 16,000 digits with 399 signs.
@@ -395,9 +486,27 @@ fn less_is_shown_when_signs_nest_too_deep_for_a_layout() {
     // layout but not for what is long.
     let of = |signs: usize| read(&nested(16, &format!("{}(", "-".repeat(signs)), "x", ")"));
     assert_eq!(short(&of(3)).tree(), &of(3));
-    let deeper = short(&of(4));
-    let counts: Vec<usize> = deeper.omissions().iter().map(Omission::count).collect();
-    assert_eq!(counts, [12]);
+    let counts = |tree: &PresentationTree| -> Vec<usize> {
+        short(tree)
+            .omissions()
+            .iter()
+            .map(Omission::count)
+            .collect()
+    };
+    assert_eq!(counts(&of(4)), [12]);
+    // These are 64 levels, and one more sign is too much.
+    let one_more = read(&format!("-{}", of(3).linear_text()));
+    assert_eq!(counts(&one_more), [12]);
+
+    // The signs of a condition count, which cannot be shortened.
+    let not = |count: usize| {
+        let condition = nested(count, "not(", "x > 0", ")");
+        read(&format!("piecewise({condition}, x, 0)"))
+    };
+    let shorten = |count| not(count).shortened(&Opened::new(), Bounds::SHOWN);
+    // The cells are a level too.
+    assert!(shorten(63).is_some_and(|shown| shown.tree() == &not(63)));
+    assert!(shorten(64).is_none());
 }
 
 #[test]
@@ -416,32 +525,84 @@ fn a_formula_never_nests_deeper_than_the_bounds() {
     assert_eq!(full.omissions()[0].count(), 100 - 32);
 }
 
-#[test]
-fn a_step_that_does_not_fit_where_the_formula_is_shown_is_refused() {
-    let tree = read(&names(100, "+"));
-    let mut opened = Opened::new();
-    assert_eq!(opened.refusing_one_more(), None);
-    let id = short(&tree).omissions()[0].id();
-    opened.open(id);
-    opened.open(id);
-    let refused = opened.refusing_one_more().unwrap();
-    let shown = tree.shortened(&refused, Bounds::SHOWN).unwrap();
-    assert_eq!(shown.applied(), 1);
-    assert_eq!(shown.omissions()[0].count(), 80);
-    assert!(shown.omissions()[0].is_full());
-    let none = refused.refusing_one_more().unwrap();
-    assert_eq!(none.refusing_one_more(), None);
-    let shown = tree.shortened(&none, Bounds::SHOWN).unwrap();
-    assert_eq!((shown.applied(), shown.omissions()[0].count()), (0, 90));
+/// How many parts each omission stands for, and whether it is full.
+fn places(shown: &Shortened) -> Vec<(usize, bool)> {
+    let omissions = shown.omissions().iter();
+    omissions
+        .map(|omission| (omission.count(), omission.is_full()))
+        .collect()
+}
 
-    // The step that was refused is the first one to go.
-    let mut refused = refused;
+#[test]
+fn a_step_that_does_not_fit_leaves_the_other_places_to_open() {
+    let numerator = vec!["1"; 5_000].join("+");
+    let tree = read(&format!("({numerator})/({})", names(30, "+")));
+    let shorten = |opened: &Opened| tree.shortened(opened, Bounds::SHOWN).unwrap();
+    let ids: Vec<OmissionId> = short(&tree).omissions().iter().map(Omission::id).collect();
+    let mut opened = Opened::new();
+    while !shorten(&opened).omissions()[0].is_full() {
+        opened.open(ids[0]);
+    }
+    assert_eq!(opened.steps(), 8);
+    let full = shorten(&opened);
+    assert_eq!(places(&full), [(5_000 - 1_280, true), (20, false)]);
+    // One more there changes nothing.
+    opened.open(ids[0]);
+    assert_eq!(shorten(&opened), full);
+    opened.open(ids[1]);
+    let other = shorten(&opened);
+    assert_eq!(places(&other), [(5_000 - 1_280, true)]);
+    assert!(other.tree().root().count() < Bounds::SHOWN.nodes);
+    assert_eq!(opened.close(), Some(ids[1]));
+    assert_eq!(shorten(&opened), full);
+}
+
+#[test]
+fn a_step_that_is_too_large_where_the_formula_is_shown_is_refused() {
+    let sum = names(100, "+");
+    let tree = read(&format!("({sum})/({})", names(30, "+")));
+    let shorten = |opened: &Opened| tree.shortened(opened, Bounds::SHOWN).unwrap();
+    let mut opened = Opened::new();
+    let whole = shorten(&opened);
+    assert_eq!(opened.refusing_last(&whole), None);
+    let ids: Vec<OmissionId> = whole.omissions().iter().map(Omission::id).collect();
+    opened.open(ids[0]);
+    let once = shorten(&opened);
+    opened.open(ids[0]);
+    assert_eq!(places(&shorten(&opened)), [(60, false), (20, false)]);
+    let mut refused = opened.refusing_last(&shorten(&opened)).unwrap();
+    assert_eq!(places(&shorten(&refused)), [(80, true), (20, false)]);
+    assert_eq!(shorten(&refused).tree(), once.tree());
+
+    // What is opened later is another place, or the same one, which stays full.
+    refused.open(ids[1]);
+    assert_eq!(places(&shorten(&refused)), [(80, true)]);
     refused.close();
-    let shown = tree.shortened(&refused, Bounds::SHOWN).unwrap();
-    assert_eq!(
-        (shown.applied(), shown.omissions()[0].is_full()),
-        (1, false)
-    );
+    refused.open(ids[0]);
+    assert_eq!(places(&shorten(&refused)), [(80, true), (20, false)]);
+    refused.close();
+    refused.close();
+    assert_eq!(shorten(&refused), once);
+
+    // When that is too large as well, the step before it is refused.
+    let refused = opened.refusing_last(&shorten(&opened)).unwrap();
+    let refused = refused.refusing_last(&shorten(&refused)).unwrap();
+    assert_eq!(places(&shorten(&refused)), [(90, true), (20, false)]);
+    assert_eq!(refused.refusing_last(&shorten(&refused)), None);
+}
+
+#[test]
+fn a_step_beyond_the_bounds_is_not_the_one_to_refuse() {
+    let tree = read(&vec!["1"; 32_600].join("+"));
+    let shorten = |opened: &Opened| tree.shortened(opened, Bounds::SHOWN).unwrap();
+    let id = short(&tree).omissions()[0].id();
+    let mut opened = Opened::new();
+    for _ in 0..8 {
+        opened.open(id);
+    }
+    assert_eq!(places(&shorten(&opened)), [(32_600 - 1_280, true)]);
+    let refused = opened.refusing_last(&shorten(&opened)).unwrap();
+    assert_eq!(places(&shorten(&refused)), [(32_600 - 640, true)]);
 }
 
 #[test]
@@ -458,7 +619,7 @@ fn a_note_stands_behind_each_mark() {
 
     // A mark that the formula had before is none of an omission.
     let mark = NodeKind::Ellipsis(Ellipsis::new(3, Elided::Terms));
-    let nodes = vec![
+    let mut nodes = vec![
         leaf(mark, Origin::Frame).unwrap(),
         leaf(
             NodeKind::Operator(Operator::infix(Symbol::Plus)),
@@ -467,8 +628,16 @@ fn a_note_stands_behind_each_mark() {
         .unwrap(),
         leaf(NodeKind::Identifier(Identifier::from("x")), Origin::Frame).unwrap(),
     ];
-    let tree = PresentationTree::new(Node::new(NodeKind::Row(nodes), Origin::Frame).unwrap());
+    let of = |nodes| PresentationTree::new(Node::new(NodeKind::Row(nodes), Origin::Frame).unwrap());
+    let tree = of(nodes.clone());
     assert_eq!(short(&tree).with_notes(|_| "note".into()), tree);
+    nodes.push(nodes[1].clone());
+    nodes.push(leaf(NodeKind::Number("5".repeat(50)), Origin::Frame).unwrap());
+    let noted = short(&of(nodes)).with_notes(|_| "note".into());
+    assert_eq!(
+        noted.linear_text(),
+        "... (3 terms) + x + 5555555555... (30 digits)[note]5555555555"
+    );
 }
 
 #[test]

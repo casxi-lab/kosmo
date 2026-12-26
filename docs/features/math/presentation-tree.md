@@ -48,7 +48,11 @@ and `shorten_value` does this for the value among the parts of a result, within
 the nodes that its condition and its assumptions leave. `Shortened::omissions`
 lists the places in reading order, each with its number of parts and what they
 are. `Opened` holds what a reader opened: `open` with the name of a place shows
-more there, and `close` takes the last step back. Nothing is computed again.
+more there, and `close` takes the last step back. Nothing is computed again. The
+names are those of one formula, so for the next one start with a new `Opened`.
+A step that does not fit is not applied, and `Omission::is_full` says so. The
+bounds do not know a display, so `Opened::refusing_last` takes back the last step
+that a program could not draw.
 
 The sum of 41 terms that `(x + 1)^40` expands to, in its linear text, with
 nothing opened and with its place opened once:
@@ -206,10 +210,13 @@ with kalyx 0.2.0.
     `a_formula_of_more_than_sixteen_levels_shows_the_outer_eight`,
     `only_brackets_that_are_typed_count_as_a_level`,
     `a_part_that_is_left_out_is_not_looked_into`,
+    `a_sum_ends_at_a_relation_in_the_same_row`,
     `every_kind_of_node_keeps_its_children`; `tests/presented_results.rs`:
     `a_long_value_shows_its_ends_and_the_number_of_what_is_left_out`.
-17. No condition and no assumption is shortened. Tests:
+17. No condition and no assumption is shortened, and the levels of a condition
+    leave out nothing of its value. Tests:
     `elide::tests::a_condition_beside_a_value_is_never_left_out`,
+    `elide::tests::a_condition_does_not_make_its_value_too_deep`,
     `result::tests::only_the_value_is_shortened`,
     `result::tests::a_state_and_an_error_have_nothing_to_shorten`.
 18. Each step that opens a place shows more there and closing goes back step by
@@ -219,11 +226,16 @@ with kalyx 0.2.0.
     `a_formula_that_is_opened_everywhere_is_the_whole_one`,
     `a_note_stands_behind_each_mark`.
 19. What is shown stays within the bounds: less is shown of a formula that is
-    beyond them, and a step that does not fit is not taken and is marked. Tests
-    in `elide::tests`: `less_is_shown_when_the_formula_is_beyond_the_bounds`,
+    beyond them, and a step that does not fit is not taken and is marked, while
+    other places can still be opened. Tests in `elide::tests`:
+    `less_is_shown_when_the_formula_is_beyond_the_bounds`,
+    `the_note_beside_each_mark_counts_too`,
+    `as_little_as_four_parts_and_two_levels_are_shown`,
     `less_is_shown_when_the_characters_are_too_many`,
     `less_is_shown_when_signs_nest_too_deep_for_a_layout`,
     `a_sum_that_nearly_fills_a_display_text_is_shown_within_the_bounds`,
     `a_formula_never_nests_deeper_than_the_bounds`,
-    `a_step_that_does_not_fit_where_the_formula_is_shown_is_refused`;
+    `a_step_that_does_not_fit_leaves_the_other_places_to_open`,
+    `a_step_that_is_too_large_where_the_formula_is_shown_is_refused`,
+    `a_step_beyond_the_bounds_is_not_the_one_to_refuse`;
     `result::tests::the_condition_takes_its_nodes_first`.

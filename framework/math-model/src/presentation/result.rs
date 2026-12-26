@@ -160,10 +160,12 @@ impl DisplayItem {
 /// The value among `parts`, the parts of one result, with parts of what is
 /// long left out as [`PresentationTree::shortened`] does it.
 ///
-/// The formulas of all parts together are within [`Bounds::SHOWN`]. A condition
-/// and assumptions are never shortened, so their nodes count first. A value
-/// that is one [`NodeKind::Text`] is no formula: it stays whole and does not
-/// count. `None` when there is no value, or when the formulas are beyond the
+/// The formulas of all parts together have at most as many nodes as
+/// [`Bounds::SHOWN`] allows. A condition and assumptions are never shortened,
+/// so their nodes count first. The other two bounds are for the value alone: a
+/// condition can have more characters or levels, and whoever draws it finds out.
+/// A value that is one [`NodeKind::Text`] is no formula: it stays whole and does
+/// not count. `None` when there is no value, or when the formulas are beyond the
 /// bounds also with as little of the value as can be shown; the lines of the
 /// result then show it.
 pub fn shorten_value(parts: &[ResultPart], opened: &Opened) -> Option<Shortened> {

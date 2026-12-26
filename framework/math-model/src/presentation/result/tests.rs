@@ -289,17 +289,21 @@ fn only_the_value_is_shortened() {
     let parts = long.parts().unwrap();
     let shown = shorten_value(&parts, &Opened::new()).unwrap();
     assert_eq!(shown.omissions()[0].count(), 20);
-    // The other two parts have no shorter form: a list, and each assumption a
-    // text.
+    // The conditions and the assumptions have no shorter form.
+    for part in &parts[1..] {
+        let whole = part.tree().shortened(&Opened::new(), Bounds::SHOWN);
+        assert_eq!(whole.unwrap().tree(), part.tree());
+    }
     let rows = |part: &ResultPart| part.tree().root().children().count();
     assert_eq!([rows(&parts[1]), rows(&parts[2])], [30, 50]);
 
-    // A condition alone that is as long as the value is not touched either.
-    let single = answer("x", Some(&format!("{sum} > 0")), None);
+    // A single condition could be shortened like a value, but the value is.
+    let single = answer(&sum, Some(&format!("{sum} > 0")), None);
     let parts = single.parts().unwrap();
     let shown = shorten_value(&parts, &Opened::new()).unwrap();
-    assert!(shown.omissions().is_empty());
-    assert_eq!(parts[1].tree().linear_text(), format!("{sum} > 0"));
+    let value = parts[0].tree().shortened(&Opened::new(), Bounds::SHOWN);
+    assert_eq!(Some(shown), value);
+    assert_ne!(value.unwrap().tree(), parts[0].tree());
 }
 
 #[test]
@@ -332,6 +336,25 @@ fn the_condition_takes_its_nodes_first() {
     // The sum has four nodes, and 4 * 1,023 + 1 are 4,093.
     assert_eq!(of(1_023), None);
     assert_eq!(of(1_024), None);
+
+    // So do the assumptions, each a node: these and the sum are 4,096.
+    let of = |count: usize| {
+        let assumptions = vec!["x: real"; count].join(", ");
+        let result = answer("a + b", None, Some(&assumptions));
+        shorten_value(&result.parts().unwrap(), &Opened::new())
+    };
+    assert_eq!(of(4_091).unwrap().tree().linear_text(), "a + b");
+    assert_eq!(of(4_092), None);
+
+    // More characters or levels than a value may have are no reason: that is
+    // up to whoever draws the condition.
+    let digits = format!("x > {}", "1".repeat(20_000));
+    let brackets = format!("{}x{} > 0", "(".repeat(70), ")".repeat(70));
+    for condition in [digits, brackets] {
+        let result = answer("a + b", Some(&condition), None);
+        let shown = shorten_value(&result.parts().unwrap(), &Opened::new());
+        assert_eq!(shown.unwrap().tree().linear_text(), "a + b");
+    }
 
     // A value without structure is shown as text, whatever stands beside it.
     let text = "?".repeat(20_000);

@@ -36,11 +36,12 @@ impl Bounds {
 }
 
 /// The name of a place where parts of a formula are left out. It stays the
-/// same while other places, or this one, are opened and closed.
+/// same while other places, or this one, are opened and closed. In another
+/// formula it names nothing, or another place by chance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OmissionId {
-    /// The number of the node in the whole tree, in reading order, from which
-    /// parts are left out.
+    /// The number, in the whole tree and in reading order, of the number of
+    /// which digits are left out, or of the first node of what is long.
     node: usize,
     what: Elided,
 }
@@ -77,61 +78,64 @@ impl Omission {
         self.mark.origin()
     }
 
-    /// Whether the reader opened the place once more than the bounds allow,
-    /// so that whoever shows the formula says that no more fits.
+    /// Whether a step that opens the place is not applied, since the formula
+    /// would be too large with it, so that whoever shows the formula says that
+    /// no more fits.
     pub const fn is_full(&self) -> bool {
         self.is_full
     }
 }
 
 /// The places that a reader opened, in the order in which they did.
+///
+/// They are places of one formula: whoever shows another one, such as the next
+/// result, starts again with [`Opened::new`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Opened {
-    places: Vec<OmissionId>,
-    /// How many of the last ones are not to be applied.
-    refused: usize,
+    steps: Vec<Opening>,
+}
+
+/// A step that opens a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Opening {
+    place: OmissionId,
+    /// Whether what it shows was too large where the formula is shown.
+    is_refused: bool,
 }
 
 impl Opened {
     /// Nothing is opened.
     pub const fn new() -> Opened {
-        Opened {
-            places: Vec::new(),
-            refused: 0,
-        }
+        Opened { steps: Vec::new() }
     }
 
     /// Opens `place` one step further.
     pub fn open(&mut self, place: OmissionId) {
-        self.places.push(place);
+        self.steps.push(Opening {
+            place,
+            is_refused: false,
+        });
     }
 
     /// Takes back the last step and gives the place that it opened, or `None`
     /// when nothing is opened.
     pub fn close(&mut self) -> Option<OmissionId> {
-        self.refused = self.refused.saturating_sub(1);
-        self.places.pop()
+        self.steps.pop().map(|step| step.place)
     }
 
-    /// The number of steps.
+    /// The number of steps, with those that are not applied.
     pub fn steps(&self) -> usize {
-        self.places.len()
+        self.steps.len()
     }
 
-    /// Takes back all steps after the first `steps`.
-    pub fn keep(&mut self, steps: usize) {
-        while self.places.len() > steps {
-            self.close();
-        }
-    }
-
-    /// The same steps, of which the last one that was applied does not fit
-    /// where the formula is shown. `None` when there is no step to refuse.
-    pub fn refusing_one_more(&self) -> Option<Opened> {
-        (self.refused < self.places.len()).then(|| Opened {
-            places: self.places.clone(),
-            refused: self.refused + 1,
-        })
+    /// The same steps for when `shown`, which was made with them, does not fit
+    /// where the formula is shown, although it is within the bounds: the last
+    /// step that is applied there is refused from now on, and what is opened
+    /// later is not. `None` when `shown` has no step applied.
+    pub fn refusing_last(&self, shown: &Shortened) -> Option<Opened> {
+        let mut opened = self.clone();
+        opened.steps.get_mut(shown.last?)?.is_refused = true;
+        Some(opened)
     }
 }
 
@@ -140,7 +144,8 @@ impl Opened {
 pub struct Shortened {
     tree: PresentationTree,
     omissions: Vec<Omission>,
-    applied: usize,
+    /// The number of the last step of what the reader opened that is applied.
+    last: Option<usize>,
 }
 
 impl Shortened {
@@ -149,7 +154,7 @@ impl Shortened {
         Shortened {
             tree,
             omissions: Vec::new(),
-            applied: 0,
+            last: None,
         }
     }
 
@@ -162,11 +167,6 @@ impl Shortened {
     /// The places where parts are left out, in reading order.
     pub fn omissions(&self) -> &[Omission] {
         &self.omissions
-    }
-
-    /// How many steps of what the reader opened are applied, the first ones.
-    pub const fn applied(&self) -> usize {
-        self.applied
     }
 
     /// The formula with a [`NodeKind::Badge`] behind the mark of each
@@ -192,15 +192,23 @@ impl PresentationTree {
     /// A sum of more than 20 terms, a product of more than 20 factors and a
     /// number of more than 40 digits show half as many, those at both ends,
     /// and a formula that nests more than 16 levels shows the outer 8. Each
-    /// step of `opened` doubles what a sum, a product or a number shows, and
-    /// shows a nested part as if it were a formula of its own. Conditions are
-    /// never left out: not the list of a result nor those beside the values of
-    /// a piecewise value.
+    /// step of `opened` doubles both numbers of a sum, a product or a number at
+    /// its place, and shows a nested part as if it were a formula of its own.
+    ///
+    /// The tree is one of a value. The conditions of a [list] and those beside
+    /// the values of a piecewise value are shown whole, and their levels do not
+    /// count, but they go with a part that is left out. A single condition looks
+    /// like a value, so whoever has the parts of a result calls
+    /// [`shorten_value`] instead.
     ///
     /// When the formula is beyond `bounds` without anything opened, all four
-    /// numbers are halved, up to three times. The last steps of `opened` that
-    /// do not fit are not applied, and the omissions at their places are
-    /// [full](Omission::is_full).
+    /// numbers are halved, up to three times, but terms and factors not below 4
+    /// and digits not below 8. A step of `opened` with which the formula would
+    /// be beyond them is not applied, and the omission at its place is
+    /// [full](Omission::is_full); the steps after it are applied when they fit.
+    ///
+    /// [list]: NodeKind::ConditionList
+    /// [`shorten_value`]: super::shorten_value
     ///
     /// ```
     /// use kosmo_math_model::presentation::{Bounds, Opened, PresentationTree};
@@ -222,24 +230,53 @@ impl PresentationTree {
     /// ```
     pub fn shortened(&self, opened: &Opened, bounds: Bounds) -> Option<Shortened> {
         let outline = Outline::of(self.root());
-        let build = |limits, applied: &[OmissionId], refused: &[OmissionId]| {
+        let build = |limits, applied: &[OmissionId]| {
             let builder = Builder {
                 outline: &outline,
                 limits,
                 applied,
-                refused,
                 omissions: Vec::new(),
             };
             builder.build().filter(|short| short.is_within(bounds))
         };
-        let limits = Limits::ALL
+        let (limits, mut shown) = Limits::ALL
             .into_iter()
-            .find(|limits| build(*limits, &[], &[]).is_some())?;
-        let most = opened.places.len().saturating_sub(opened.refused);
-        (0..=most).rev().find_map(|steps| {
-            let (applied, refused) = opened.places.split_at(steps);
-            build(limits, applied, refused)
-        })
+            .find_map(|limits| Some((limits, build(limits, &[])?)))?;
+        // When a step at a place is too much, one more there is too.
+        let mut refused = Vec::new();
+        let mut steps = Vec::new();
+        for (number, step) in opened.steps.iter().enumerate() {
+            if step.is_refused || refused.contains(&step.place) {
+                refused.push(step.place);
+            } else {
+                steps.push((number, step.place));
+            }
+        }
+        // Mostly all of them fit, and otherwise each is tried in its turn.
+        let mut applied: Vec<OmissionId> = steps.iter().map(|(_, place)| *place).collect();
+        if let Some(all) = build(limits, &applied) {
+            shown = all;
+            shown.last = steps.last().map(|(number, _)| *number);
+        } else {
+            applied.clear();
+            for (number, place) in steps {
+                if refused.contains(&place) {
+                    continue;
+                }
+                applied.push(place);
+                if let Some(short) = build(limits, &applied) {
+                    shown = short;
+                    shown.last = Some(number);
+                } else {
+                    applied.pop();
+                    refused.push(place);
+                }
+            }
+        }
+        for omission in &mut shown.omissions {
+            omission.is_full = refused.contains(&omission.id);
+        }
+        Some(shown)
     }
 }
 
@@ -253,7 +290,8 @@ struct Limits {
 }
 
 impl Limits {
-    /// The limits, from the ones that show the most.
+    /// The limits, from the ones that show the most. A sum of more parts than
+    /// there may be shows some at both ends, so there may be at least 4.
     const ALL: [Limits; 4] = [
         Limits::new(20, 40, 16),
         Limits::new(10, 20, 8),
@@ -287,7 +325,10 @@ struct Entry<'a> {
     end: usize,
     /// Whether it is one level deeper than its parent.
     is_deeper: bool,
-    /// How many levels nest in it.
+    /// Whether it is a condition, which is shown whole.
+    is_condition: bool,
+    /// How many levels nest in it, but for those in the conditions beside the
+    /// values of a piecewise value.
     levels: usize,
 }
 
@@ -298,31 +339,41 @@ struct Outline<'a> {
 
 impl<'a> Outline<'a> {
     fn of(root: &'a Node) -> Outline<'a> {
-        let mut entries: Vec<Entry<'a>> = Vec::with_capacity(root.count());
-        let mut waiting = vec![(root, None, false)];
-        while let Some((node, parent, is_deeper)) = waiting.pop() {
-            let index = entries.len();
-            let first = waiting.len();
-            let children = node.children().enumerate();
-            waiting.extend(
-                children.map(|(slot, child)| (child, Some(index), nests(node.kind(), slot))),
-            );
-            if let Some(children) = waiting.get_mut(first..) {
-                children.reverse();
-            }
-            entries.push(Entry {
+        let mut outline = Outline {
+            entries: Vec::with_capacity(root.count()),
+        };
+        let mut waiting = vec![(root, None, false, false)];
+        while let Some((node, parent, is_deeper, is_condition)) = waiting.pop() {
+            let index = outline.entries.len();
+            outline.entries.push(Entry {
                 node,
                 parent,
                 end: index + 1,
                 is_deeper,
+                is_condition,
                 levels: 0,
             });
+            let first = waiting.len();
+            waiting.extend(node.children().enumerate().map(|(slot, child)| {
+                let is_deeper = nests(node.kind(), slot);
+                (
+                    child,
+                    Some(index),
+                    is_deeper,
+                    outline.has_condition(index, slot),
+                )
+            }));
+            if let Some(children) = waiting.get_mut(first..) {
+                children.reverse();
+            }
         }
+        let entries = &mut outline.entries;
         for index in (0..entries.len()).rev() {
             let Entry {
                 parent: Some(parent),
                 end,
                 is_deeper,
+                is_condition,
                 levels,
                 ..
             } = entries[index]
@@ -331,9 +382,11 @@ impl<'a> Outline<'a> {
             };
             let around = &mut entries[parent];
             around.end = around.end.max(end);
-            around.levels = around.levels.max(levels + usize::from(is_deeper));
+            if !is_condition {
+                around.levels = around.levels.max(levels + usize::from(is_deeper));
+            }
         }
-        Outline { entries }
+        outline
     }
 
     /// The numbers of the children of the node `index`, in reading order.
@@ -349,6 +402,19 @@ impl<'a> Outline<'a> {
 
     fn kind(&self, index: usize) -> &'a NodeKind {
         self.entries[index].node.kind()
+    }
+
+    /// Whether the child number `slot` of the node `index` is a condition: one of
+    /// a list, or one in the last column of a piecewise value.
+    fn has_condition(&self, index: usize, slot: usize) -> bool {
+        match self.kind(index) {
+            NodeKind::ConditionList(_) => true,
+            NodeKind::Table(table) => {
+                let columns = table.columns();
+                columns > 1 && slot % columns == columns - 1 && self.is_piecewise(index)
+            }
+            _ => false,
+        }
     }
 
     /// Whether the table `index` is that of a piecewise value.
@@ -404,7 +470,6 @@ struct Builder<'o, 'a> {
     outline: &'o Outline<'a>,
     limits: Limits,
     applied: &'o [OmissionId],
-    refused: &'o [OmissionId],
     omissions: Vec<Omission>,
 }
 
@@ -453,7 +518,7 @@ impl Builder<'_, '_> {
         Some(Shortened {
             tree: PresentationTree::new(built.pop()?),
             omissions: self.omissions,
-            applied: self.applied.len(),
+            last: None,
         })
     }
 
@@ -474,7 +539,7 @@ impl Builder<'_, '_> {
             id,
             count,
             mark: mark.clone(),
-            is_full: self.refused.contains(&id),
+            is_full: false,
         });
         Some(mark)
     }
@@ -531,22 +596,8 @@ impl Builder<'_, '_> {
                     return;
                 };
                 steps.extend(before.iter().map(|&child| Step::Whole(child)));
-                self.inside(index, inside, depth, is_deeper, steps);
+                self.inside(inside, depth, is_deeper, steps);
                 steps.extend(after.iter().map(|&child| Step::Whole(child)));
-            }
-            // What a condition says is never left out.
-            NodeKind::ConditionList(_) => {
-                steps.extend(children.into_iter().map(Step::Whole));
-            }
-            NodeKind::Table(table) if self.outline.is_piecewise(index) => {
-                let columns = table.columns();
-                for (slot, child) in children.into_iter().enumerate() {
-                    if columns > 1 && slot % columns == columns - 1 {
-                        steps.push(Step::Whole(child));
-                    } else {
-                        steps.push(self.child(child, depth));
-                    }
-                }
             }
             _ => steps.extend(children.into_iter().map(|child| self.child(child, depth))),
         }
@@ -556,6 +607,10 @@ impl Builder<'_, '_> {
     /// `depth` levels deep.
     fn child(&self, child: usize, depth: usize) -> Step {
         let entry = &self.outline.entries[child];
+        // What a condition says is never left out.
+        if entry.is_condition {
+            return Step::Whole(child);
+        }
         if !entry.is_deeper {
             return Step::Enter(child, depth);
         }
@@ -585,16 +640,9 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// Adds the steps for the nodes `inside` of the row `index`: all of them,
-    /// or those that its brackets hold, which then are a level deeper.
-    fn inside(
-        &self,
-        index: usize,
-        inside: &[usize],
-        depth: usize,
-        is_deeper: bool,
-        steps: &mut Vec<Step>,
-    ) {
+    /// Adds the steps for the nodes `inside` of a row: all of them, or those
+    /// that its brackets hold, which then are a level deeper.
+    fn inside(&self, inside: &[usize], depth: usize, is_deeper: bool, steps: &mut Vec<Step>) {
         let entry = |index: usize| &self.outline.entries[index];
         let (Some(&first), Some(&last)) = (inside.first(), inside.last()) else {
             return;
@@ -612,16 +660,32 @@ impl Builder<'_, '_> {
                 }
             }
         }
+        // A sum ends at a relation, a comma or a connective in the same row.
+        for operand in inside.split_inclusive(|child| self.is_infix(*child, ends_a_sum)) {
+            self.operand(operand, depth, steps);
+        }
+    }
+
+    /// Whether the node `index` is an infix sign with a symbol for which `of`
+    /// holds.
+    fn is_infix(&self, index: usize, of: fn(Symbol) -> bool) -> bool {
+        matches!(self.outline.kind(index), NodeKind::Operator(sign)
+            if sign.form() == Form::Infix && of(sign.symbol()))
+    }
+
+    /// Adds the steps for the nodes `inside`, which are a sum, a product or
+    /// anything else that stands in a row, `depth` levels deep.
+    fn operand(&self, inside: &[usize], depth: usize, steps: &mut Vec<Step>) {
+        let entry = |index: usize| &self.outline.entries[index];
+        let Some(&first) = inside.first() else {
+            return;
+        };
         // The signs between the terms of a sum, or else between the factors of
         // a product.
         let signs = |of: fn(Symbol) -> bool| -> Vec<usize> {
-            let is_sign = |child: usize| {
-                matches!(self.outline.kind(child), NodeKind::Operator(sign)
-                    if sign.form() == Form::Infix && of(sign.symbol()))
-            };
             let places = inside.iter().enumerate();
             places
-                .filter(|(_, child)| is_sign(**child))
+                .filter(|(_, child)| self.is_infix(**child, of))
                 .map(|(place, _)| place)
                 .collect()
         };
@@ -633,7 +697,7 @@ impl Builder<'_, '_> {
                 matches!(sign, Symbol::Times | Symbol::Cross | Symbol::InvisibleTimes)
             });
         }
-        let id = OmissionId { node: index, what };
+        let id = OmissionId { node: first, what };
         let hidden = left_out(signs_between.len() + 1, self.limit(id));
         let Some(hidden) = hidden else {
             steps.extend(inside.iter().map(|&child| Step::Enter(child, depth)));
@@ -652,6 +716,24 @@ impl Builder<'_, '_> {
             }
         }
     }
+}
+
+/// Whether the infix sign ends a sum before it, since it holds less together.
+fn ends_a_sum(symbol: Symbol) -> bool {
+    matches!(
+        symbol,
+        Symbol::Equal
+            | Symbol::NotEqual
+            | Symbol::Less
+            | Symbol::LessOrEqual
+            | Symbol::Greater
+            | Symbol::GreaterOrEqual
+            | Symbol::Binding
+            | Symbol::AlmostEqual
+            | Symbol::Comma
+            | Symbol::And
+            | Symbol::Or
+    )
 }
 
 /// Which of `count` parts are left out when at most `limit` are shown without
