@@ -183,7 +183,8 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-backend-headle
   None of them reaches the model, the execution port or the platform.
   `Control::layout` gives the control's layout node from its value and
   presentation state, and `Control::scrolled` tells a scroll container the
-  offset that the layout pass gave it. `Control::accessibility` changes the
+  offset that the layout pass gave it, and `Control::listed` a [scroll
+  list](layout.md#scroll-lists) its place. `Control::accessibility` changes the
   control's accessibility node, which the accessibility pass fills with a
   default from the layout node, as [the entry and the default
   mapping](accessibility.md#the-entry-and-the-default-mapping) describe.
@@ -331,31 +332,34 @@ next layout pass lays out only dirty subtrees against it:
 - a scroll container's offset always follows its current request, so a
   change of the request alone moves only the container's content and lays
   nothing out;
+- a scroll list that asks for another place lays out the children that come into
+  view and keeps the others that it had laid out;
 - another size of the surface, another table of tokens or another
   `fonts_id` lays the surface out whole.
 
 How many controls the layout passes come to can be
 [counted in tests](#the-count-of-layout-visits).
 
-The result is that of the pure function `layout` byte for byte. After the
-pass, each scroll container learns its offset through `Control::scrolled`:
-the request of its node brought into the range of its content, along its
-axis, and when several surfaces lay it out, the smallest of their offsets,
-which is within the range of each. A control that keeps its request in its
-presentation state writes the offset back there, so that requests beyond
-the range do not add up. The default does nothing. Then each layout that
-the runtime keeps takes the offset of each scroll container from the
-request that the container's node gives after the write-back, brought into
-the range of its content, without laying anything out and without counting
-it in the record. So a surface on which the offset was larger than the one
-written back follows the written one at once, and each kept layout is that
-of `layout` for the tree as the round leaves it, unless `scrolled` changes
-a node in more than its request or to a request whose absolute value
-exceeds `MAX_LAYOUT_INPUT`. A surface that `sizes` does not list loses its
-layout, and so does a surface whose layout fails; the record names the
-error, `LayoutError::InputOutOfRange` for an input beyond its range and
-`Overflow` for a sum of lengths, or a position that the text layout gives,
-that does not fit.
+The result is that of the pure function `layout` byte for byte. After the pass,
+each scroll container learns its offset through `Control::scrolled`: the request
+of its node brought into the range of its content, along its axis, and when
+several surfaces lay it out, the smallest of their offsets, which is within the
+range of each. A control that keeps its request in its presentation state writes
+the offset back there, so that requests beyond the range do not add up. The
+default does nothing. Then each layout that the runtime keeps takes the offset
+of each scroll container from the request that the container's node gives after
+the write-back, brought into the range of its content, without laying anything
+out and without counting it in the record. So a surface on which the offset was
+larger than the one written back follows the written one at once, and each kept
+layout is that of `layout` for the tree as the round leaves it, unless
+`scrolled` changes a node in more than its request or to a request whose
+absolute value exceeds `MAX_LAYOUT_INPUT`. In the same way each scroll list
+learns its place through `Control::listed`, that on the first surface that has
+the list, and the layouts of the other surfaces follow it. A surface that
+`sizes` does not list loses its layout, and so does a surface whose layout
+fails; the record names the error, `LayoutError::InputOutOfRange` for an input
+beyond its range and `Overflow` for a sum of lengths, or a position that the
+text layout gives, that does not fit.
 
 After the layout pass, the drawing pass goes through the surfaces that have
 a layout, in the order of the surfaces. When the picture of a surface may
@@ -2022,6 +2026,9 @@ wall clock.
     `a_key_that_waits_is_dropped_when_the_focus_left_meanwhile`,
     `a_key_that_waits_is_dropped_when_the_region_advanced_meanwhile`,
     `a_key_that_waits_is_dropped_when_its_surface_closed_or_was_lost_meanwhile`.
+    A handler without a measured leaf learns from `Context::is_outdated` when a
+    leaf would have no boxes:
+    `a_handler_learns_whether_the_boxes_may_be_out_of_date`.
 37. What is kept between rounds is counted by class: a new glyph counts one mask
     with its pixels, a new control one box and what it draws, in both the layout
     and the drawing, a step of a text the texts before and after it, and a

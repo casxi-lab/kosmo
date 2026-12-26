@@ -19,7 +19,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use super::*;
-use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_ITEMS};
+use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS};
 
 /// The clock of the job layer, which the calculator's submissions, without
 /// a time limit, never make it read.
@@ -1133,6 +1133,57 @@ fn the_largest_frame_fits_one_display_list() {
         let (items, commands) = frame_of(&mut app, 4_096);
         assert!(items <= most_items, "{items} items");
         assert!(commands <= most_commands, "{commands} commands");
+    }
+}
+
+/// An entry draws no more than its share, the selected one with its ground too,
+/// whether it is made of characters, of fraction lines, of high brackets that are
+/// put together from pieces, or of conditions, and also when it shows an error.
+#[test]
+fn an_entry_draws_no_more_than_its_share() {
+    let digits = vec!["1234567890123"; 20].join("+");
+    let lines = vec!["(1/2)/(3/4)"; 20].join("+");
+    let high = (2..9).fold("1/x".to_string(), |inner, n| format!("({inner})^{n}/x"));
+    let brackets = vec![high.as_str(); 20].join("+");
+    let condition = (1..40)
+        .map(|n| format!("1/(x+{n}) != 1/{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let long = format!("{} != 0", "1".repeat(4_000));
+    let name: String = std::iter::repeat_n('\u{7ff}', 2_100).collect();
+    let error = format!("ResourceLimit\t-\tParameter({name})\t-\t10\tUsed(11)\t-");
+    let given = |value: &str, condition: &str| format!("function-value\t{value}\t{condition}\t-");
+    let values = [
+        (&digits, given(&digits, &long)),
+        (&lines, given(&lines, "x != 0")),
+        (&brackets, given(&brackets, &format!("and({condition})"))),
+        (&digits, given("x", &format!("and({condition})"))),
+    ];
+    let cases = values
+        .iter()
+        .map(|(line, value)| (line.as_str(), answer(value)));
+    let error = (
+        OutcomeKind::ResourceLimit,
+        ErrorClass::Outcome,
+        "error",
+        error.as_str(),
+    );
+    for (line, reported) in cases.chain([(lines.as_str(), error)]) {
+        let (mut app, mut jobs) = calculator();
+        app.operation = Operation::DiffX;
+        let (no_items, no_commands) = frame_of(&mut app, 4_096);
+        submit(&mut app, &mut jobs, line, reported, None);
+        app.pad.insert_text("x").unwrap();
+        deliver(&mut app, &mut jobs);
+        app.pad.clear().unwrap();
+        app.move_in_history(None, HistoryMove::Older);
+        assert!(app.focused_history_entry().is_some());
+        let (items, commands) = frame_of(&mut app, 4_096);
+        let drawn = (items - no_items, commands - no_commands);
+        assert!(
+            drawn.0 <= MAX_ENTRY_ITEMS && drawn.1 <= MAX_ENTRY_COMMANDS,
+            "{line}: {drawn:?}"
+        );
     }
 }
 

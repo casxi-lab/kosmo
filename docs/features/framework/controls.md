@@ -223,7 +223,8 @@ own constraint.
   `separator`, `group_box`, `menu`, `submenu`, `dialog`, `text_input`, and
   `command_palette`; and `kosmo-controls::command_reason` when a row gives the
   label of its reason. The same feature of `kosmo-math-controls` records the
-  drawing of the formula editing control and of the result view, and each call
+  drawing of the formula editing control, of the result view and of the read-only
+  formula control, and each call
   of the layout engine as `kosmo-math-layout::layout`, `fit`, `caret`, `selection`
   or `vertical` (see [call probes](../../../CONTRIBUTING.md#call-probes)).
 
@@ -326,7 +327,9 @@ the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
   the layout engine gives: into a fraction or an exponent right beside the
   cursor, to the next slot of the same template, or out to the line around it.
   Where there is none, and in a formula that is drawn as a line of text, the
-  command goes on to the application, which can scroll with it.
+  command goes on to the application, which can move elsewhere with it, as the
+  calculator does to [select an entry](../desktop/calculator.md#selecting-an-entry)
+  of its history.
 - Pressed again, they keep aiming at the place across the line where the first
   one started, also behind a slot that ends before it. Any other command ends
   that, whether the control handles it or not, and so does a change of the line
@@ -557,7 +560,13 @@ fn half() -> Result<MathView, TooDeep> {
   for the rest of a window,
   whose display list is refused as a whole when it is too long. They are for one
   control: a window with several large formulas has to keep their sum within the
-  [limits of a display list](rendering.md#display-lists). In the line,
+  [limits of a display list](rendering.md#display-lists).
+  `MathView::within(tree, name, locale, most)` is for a formula that is one of
+  many: it draws at most the commands and items of the `DrawBounds` that it is
+  given. It leaves out what a result with nothing opened leaves out, whether the
+  formula would fit or not, then more in at most three steps, and becomes a line of
+  text, cut with ` ...`, when that is not enough. Conditions are never left out.
+  Its name is the one that it is given. In the line,
   control characters and characters that cannot be seen are written as their
   code points, and it is cut after 4,096 characters, far beyond the right edge
   of the widest surface.
@@ -567,9 +576,10 @@ fn half() -> Result<MathView, TooDeep> {
 - The control keeps nothing in its presentation state and handles no command.
   It has no cursor and no selection.
 
-No program uses this control itself yet. The result view sets its
-formulas in the same way, but as parts of one leaf, so that a result stays one
-node for a screen reader.
+The calculator shows the entries of its
+[history](../desktop/calculator.md#the-history-list) with this control. The result
+view sets its formulas in the same way, but as parts of one leaf, so that a result
+stays one node for a screen reader.
 
 ## Goldens
 
@@ -1076,6 +1086,14 @@ clock.
     `a_place_stays_selected_when_a_step_shows_new_ones_in_front_of_it`. What the
     controls of formulas keep of a layout is counted:
     `a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula`.
+30. A formula that is one of many draws no more commands and items than it may, at
+    every font size, however long, deep or full of fractions and brackets it is. It
+    leaves out what a result leaves out, more when that is too much, and becomes a
+    line of text that is broken at the width of the view when too little can be
+    left out; its name is whole. Tests: `kosmo-math-controls` `tests/drawing.rs`:
+    `a_formula_that_is_one_of_many_leaves_out_as_much_as_a_result_and_more_beyond_its_bounds`,
+    `a_formula_that_is_one_of_many_is_broken_text_when_too_little_can_be_left_out`,
+    `no_formula_that_is_one_of_many_draws_more_than_it_may`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

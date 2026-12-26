@@ -3,7 +3,7 @@
 //! any application does.
 //!
 //! The calculator shows one window, a vertical flex column whose lower two
-//! regions scroll the result and the history grid, each on its own, with these
+//! regions scroll the result and the history, each on its own, with these
 //! controls from top to bottom:
 //!
 //! | Control | Accessibility node |
@@ -13,8 +13,7 @@
 //! | After an edit that the line rejected, until the next key: why | `Role::Label`, named by its text |
 //! | The result scroll viewport | `Role::ScrollView`, named [`RESULT_SCROLL_NAME`] |
 //! | The result view inside the scroll viewport | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
-//! | The history scroll viewport | `Role::ScrollView`, named [`HISTORY_SCROLL_NAME`] |
-//! | The history grid inside the scroll viewport | `Role::Grid`, named [`HISTORY_NAME`], with one `Role::ListItem` for each shown entry, named by its text |
+//! | The history, a scroll list | `Role::List`, named [`HISTORY_NAME`], with one `Role::ListItem` for each entry, named by its text, in which its formulas are `Role::Math` |
 //!
 //! The model is a [`Calculator`]: the Scratchpad of `kosmo-scratchpad`,
 //! which holds the line, its versions, its local undo/redo stack and the
@@ -22,8 +21,8 @@
 //! Execute submits. The keys of the minimal key map edit the line, undo and
 //! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`); the line is a formula
 //! in two dimensions, in which `/` makes a fraction and `^` a superscript, and
-//! `Up` and `Down` move through it before they scroll the history. Execute submits it
-//! and Cancel cancels the latest submission while a job of it runs, or else the
+//! `Up` and `Down` move through it before `Down` selects an entry of the history.
+//! Execute submits it and Cancel cancels the latest submission while a job of it runs, or else the
 //! newest of the older ones that still run; the application's binding table
 //! adds `Ctrl+D`, which switches from evaluating the line to differentiating it
 //! with respect to `x`, and from any other operation back to evaluating, and
@@ -80,25 +79,28 @@
 //!   `1.exponent.0`;
 //! - `result -` for an empty result view, or `result <text>` for each line
 //!   of the text that it shows;
-//! - `history <count>` with the number of entries that the history list
-//!   shows, and then for each of them, from the newest, `entry <k> <text>`
-//!   with its place in the list from 1 for each line of its text.
+//! - `history <count>` with the number of entries of the history, and then
+//!   for each of them, from the newest, `entry <k> <text>` with its place in
+//!   the list from 1 for each line of its text.
 //!
 //! No line holds a line feed, a tab or another control character.
 //!
-//! The history list shows the newest [`MAX_SHOWN_ENTRIES`] entries of the
-//! Scratchpad, newest first. An entry reads
+//! The history list shows every entry of the Scratchpad, newest first: the name
+//! of its operation unless that is an evaluation, its formula and its value in
+//! two dimensions, with the conditions of the value, or a line of text that says
+//! how it ended. Only the entries in view are laid out and drawn. An entry draws
+//! at most [`MAX_ENTRY_ITEMS`] and [`MAX_ENTRY_COMMANDS`], so that the controls of
+//! the largest model fit one display list. The selected entry has the focus.
+//!
+//! The text of an entry, which names it and stands in the record, reads
 //! `job <n>: <operation> <input> => <outcome>`, its outcome written as the
 //! history of the line-mode terminal of `kosmo` writes it, current for its
 //! own versions: the first line of its result, with the lines of a condition
 //! and of assumptions below it, or for a job that ended
 //! without one an internal error with its versions and the reason; or
-//! `pending` before its job has ended. Its text is
+//! `pending` before its job has ended. It is
 //! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped, as the result view
-//! bounds and escapes its result, so that the controls of the largest
-//! model fit one display list. The vertical flex container bounds the
-//! history scroll viewport to the remaining height below the input line
-//! and result view so long histories scroll independently inside the grid.
+//! bounds and escapes its result.
 //!
 //! The crate has two features, off by default, which only the command line
 //! turns on: `call-probes` turns on the feature of the same name of the

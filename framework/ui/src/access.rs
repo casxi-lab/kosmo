@@ -130,12 +130,12 @@ pub(crate) struct Pushed {
 ///
 /// A control's node starts from its layout node: a text leaf is a
 /// `Role::Label` named by its text, a scroll container a `Role::ScrollView`,
-/// a scroll list a `Role::List`, and any other node a `Role::GenericContainer` without a name; a new kind
-/// of layout node does not compile before its role is chosen here. The
-/// control's entry may change it; then its children are those of the
-/// control in the tree, in order, and the transform, the actions and child
-/// actions, the tree identifier and every property that the layout of a
-/// surface gives are cleared, whatever the entry wrote there.
+/// a scroll list a `Role::List`, and any other node a `Role::GenericContainer`
+/// without a name; a new kind of layout node does not compile before its role
+/// is chosen here. The control's entry may change it; then its children are
+/// those of the control in the tree, in order, and the transform, the actions
+/// and child actions, the tree identifier and every property that the layout of
+/// a surface gives are cleared, whatever the entry wrote there.
 pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
     let mut nodes = BTreeMap::new();
     for id in tree.preorder() {

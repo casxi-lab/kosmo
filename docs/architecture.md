@@ -133,8 +133,8 @@ contains no kalyx type.
   are the ends of the root block.
 - Up and down first ask the [layout queries](#layout-interface). Only when the
   answer is that the move leaves the formula does the control leave the key
-  unhandled, and the calculator uses it to scroll its history, never to bring an
-  old line back into the input. Pointing uses
+  unhandled, and the calculator uses it to select an entry of its history, never to
+  bring an old line back into the input. Pointing uses
   the queries too and comes later.
 - Edits elsewhere adjust the cursor's index. When the structure that holds the
   cursor is deleted, the cursor goes to the position the deleted structure
@@ -1550,8 +1550,8 @@ pub trait MathMetrics {
   the MATH table.
 - Up and Down in a formula ask `vertical` first and keep the x coordinate
   through consecutive presses; any other key clears it. When it answers `None`,
-  the control leaves the key unhandled, and the calculator scrolls its history;
-  it never brings an old line back into the input.
+  the control leaves the key unhandled, and with Down the calculator selects an
+  entry of its history; neither key ever brings an old line back into the input.
   Pointing at a formula comes later. The accessibility hook is the AccessKit
   tree that [accessibility](#accessibility) describes.
 - `layout` answers `TooLarge` for a tree with more than 8,192 nodes, for one
@@ -2552,7 +2552,8 @@ against the new version instead of being shown as current and at once as stale.
   and is a pure function.
 - Each control gives a layout node from its value and presentation state: a
   row, a column, a weighted grid, a flex container, a token-derived
-  fixed-height container, a scroll container, a padded painted frame (with an
+  fixed-height container, a scroll container, a scroll list, a padded painted
+  frame (with an
   optional title header), a painted 1D band, a text leaf, a [measured
   leaf](#measured-leaves), or a leaf of a fixed size. A control that gives none
   is a leaf of size zero without a baseline.
@@ -2623,6 +2624,12 @@ against the new version instead of being shown as current and at once as stale.
   not add up. The default writes nothing. Through `Control::reveal` it tells the
   controls of the containers around a measured leaf the offsets at which a place
   in the leaf is in view, once for each move of the user to it.
+- A scroll list lays out only the children in view, from a child that it names and
+  the distance of that child from its top, because the heights above are not known.
+  After the layout pass `Control::listed` tells its control that place, brought
+  into range, for the next layout. The other children stay in the control tree with
+  their identity and state; their boxes are marked as skipped, they are neither hit
+  nor drawn, and their accessibility nodes have no bounding box.
 - Overflow is marked in the layout result, along each axis where a box's
   natural size exceeds its maximum size, never clipped silently; the box then
   takes its maximum size, and its children keep theirs.
@@ -3386,10 +3393,10 @@ Scripts hold input only:
   root without one. Whether the surface holds focus is not part of the tree.
 - The number of nodes per surface is bounded; an update beyond it returns
   `Exhausted` and leaves the tree unchanged.
-- Every control has a role. By default a text leaf is a label named by its
-  text, a scroll container a scroll view, and a row, a column, a grid, a flex
-  container, a fixed-height container, a band, a frame, a measured leaf, a
-  fixed-size leaf or an empty leaf a generic container without a name; a
+- Every control has a role. By default a text leaf is a label named by its text,
+  a scroll container a scroll view, a scroll list a list, and a row, a column, a
+  grid, a flex container, a fixed-height container, a band, a frame, a measured
+  leaf, a fixed-size leaf or an empty leaf a generic container without a name; a
   control may set its own role, name, value and state. In the first release,
   each kind of control whose mapping the tests of the accessibility pass check
   has a role and a name, while containers may stay unnamed; the tests of an
@@ -6485,7 +6492,7 @@ A component is a unit with its own role, contract and level.
 | Test support (script runner with checkpoint records, clock control, call probes, digests of pixels and data files) | `kosmo-testkit` | Tool | A0 | [Platform interface](features/framework/platform-interface.md) for the script runner, pixel digests and call probes, and [call probes](../CONTRIBUTING.md#call-probes) for their rules; tests in `framework/testkit/src/`, `framework/testkit/tests/` and, for the runner and call relations, `framework/backend-headless/tests/` |
 | Basic controls (20 controls including buttons, separators, group boxes, progress indicators, grids, flex, fixed-height boxes, menus, 1-level submenus, menu rows, modal dialogs, single-line `TextInput`, and `CommandPalette` / `PaletteList` / `PaletteOption`) | `kosmo-controls` | Controls | A0 | [Controls](features/framework/controls.md#basic-controls); 40 goldens, accessibility, appearance, menu/dialog, text-input/command-palette, and responsive matrix tests in `framework/controls/tests/`, optional `call-probes` (9 probes), and zero-literal static check in `xtask/src/layout/tokens.rs` |
 | Math controls (formula editing in two dimensions, result view with long results in lines, in part and scrolled, read-only formula) | `kosmo-math-controls` | Controls | A0 | [The formula editing control](features/framework/controls.md#the-formula-editing-control), [the result view](features/framework/controls.md#the-result-view) with [long results](features/framework/controls.md#long-results) and [the read-only formula control](features/framework/controls.md#the-read-only-formula-control); tests in `framework/math-controls/src/` and `framework/math-controls/tests/`, and the static check of literals in `xtask/src/layout/tokens.rs` |
-| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `long_results.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/structured_results.rs`, `desktop/kosmo/tests/two_dimensional_input_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
+| One-line calculator | `kosmo-calc` | Application | A0 | [One-line calculator](features/desktop/calculator.md); tests in `desktop/calc/src/` (including `app/clipboard_tests.rs`), `desktop/calc/tests/` (including `display_server_e2e.rs` with `desktop/calc/tests/data/{cancel,late,undo,undo-isolation}-server.pixels`, `focus_nav.rs`, `history.rs`, `long_results.rs`, `reconnect_kill.rs`, `call_relations.rs`, `undo_call_relations.rs`, `grid_call_relations.rs`, `frame_clock_call_relations.rs`, `display_call_relations.rs`, and `reconnect_call_relations.rs` with `call-probes`), and, for `kosmo calc`, `kosmo calc --display <path>`, three-frontend keymap consistency, interactive menu/dialog/palette VM, two-calculator cross-client clipboard VM, and call-relation tests, `desktop/kosmo/src/calculator.rs`, `desktop/kosmo/tests/calculator.rs`, `desktop/kosmo/tests/display_disconnect.rs`, `desktop/kosmo/tests/frontend_key_meaning.rs`, `desktop/kosmo/tests/menus_dialogs_vm.rs`, `desktop/kosmo/tests/menus_dialogs_call_relations.rs`, `desktop/kosmo/tests/palette_vm.rs`, `desktop/kosmo/tests/palette_call_relations.rs`, `desktop/kosmo/tests/structured_results.rs`, `desktop/kosmo/tests/two_dimensional_input_call_relations.rs`, `desktop/kosmo/tests/clipboard_vm.rs`, and `desktop/kosmo/tests/clipboard_call_relations.rs` |
 | Display protocol v0 (provisional) codec and conformance suite | `kosmo-proto`, `kosmo-proto-conformance` | Parsing of untrusted input | A1, with fuzz tests | [Display protocol](features/display/proto.md); unit tests in `display/proto/src/`, deterministic fuzz tests in `display/proto/tests/fuzz_zero_alloc.rs`, and 36-requirement conformance self-tests (including reconnect and epoch checks `31..=36`) and the Wayland table check in `display/proto-conformance/tests/` |
 | View tree and stacking order | `kosmo-scene` | Trusted-core pure core | A1 | [View tree](features/display/view-tree.md); tests in `display/scene/src/` and `display/scene/tests/`; bounded exhaustive enumeration `planned` |
 | Focus routing and focus generation (with the server part of the stop key's short press) | `kosmo-focus` | Trusted-core pure core | A1 | [Focus routing](features/display/focus.md); the examples of the crate documentation in `display/focus/src/`, tests in `display/focus/tests/`, and the bounded exhaustive enumeration in `display/focus/tests/exhaustive/` with its frozen vectors in `display/focus/tests/vectors/` |

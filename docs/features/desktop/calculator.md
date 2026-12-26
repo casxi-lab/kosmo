@@ -1,19 +1,18 @@
 # One-line calculator
 
-The library `kosmo-calc` in the `desktop/` workspace is the one-line
-calculator of kosmo, the first application of its framework. It shows one
-window with a line of formula input, a result view and a scrollable history
-grid.
-You type a formula on the line [in two
-dimensions](#typing-fractions-and-exponents): `/` makes a fraction and `^` an
-exponent. You undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
-`Ctrl+Shift+Z`), choose the [operation](#operations), submit the line as a job
-and cancel what still runs. The result view takes only a result that is
-current for the line when it arrives, and shows it [in two dimensions
-too](#results), and the history list shows the newest submissions with their
-outcomes as text. The calculator holds the line, its versions and the history in
-a [Scratchpad](../framework/scratchpad.md) and runs its jobs on the [job
-layer](../framework/job-layer.md).
+The library `kosmo-calc` in the `desktop/` workspace is the one-line calculator
+of kosmo, the first application of its framework. It shows one window with a
+line of formula input, a result view and the history of what was submitted. You
+type a formula on the line [in two dimensions](#typing-fractions-and-exponents):
+`/` makes a fraction and `^` an exponent. You undo or redo local edits with
+`Ctrl+Z` and `Ctrl+Y` (or `Ctrl+Shift+Z`), choose the [operation](#operations),
+submit the line as a job and cancel what still runs. The result view takes only
+a result that is current for the line when it arrives, and shows it [in two
+dimensions too](#results). The [history](#the-history-list) shows each
+submission with its formula and its outcome set in the same way, and the arrow
+keys select one of them. The calculator holds the line, its versions and the
+history in a [Scratchpad](../framework/scratchpad.md) and runs its jobs on the
+[job layer](../framework/job-layer.md).
 
 The calculator is built like any application: it reaches the framework only
 through the SDK facade `kosmo-sdk`, which [the SDK
@@ -160,12 +159,12 @@ which [call probes](../../../CONTRIBUTING.md#call-probes) describes.
 The view is a vertical flex column at the root of the calculator's region: the
 input line, which is as high as its formula, the result in a vertical scroll
 viewport that is as high as the result, both while there is room for them, with
-another viewport in it that scrolls to the side, and a weighted vertical scroll
-viewport over the history grid. [Scrolling](#scrolling) says how the input line
-and the two vertical viewports share the height. Each control has an
+another viewport in it that scrolls to the side, and the history, a [scroll
+list](../framework/layout.md#scroll-lists) with the weight 1.
+[Scrolling](#scrolling) says how the three share the height. Each control has an
 accessibility node with a role and a name. The names are constants of
-`kosmo-calc`, but for a list item and the reason of a refused edit, which are
-named by their text:
+`kosmo-calc`, but for an entry of the history, what it shows and the reason of a
+refused edit, which are named by their text:
 
 | Control | Role | Name | Value |
 | --- | --- | --- | --- |
@@ -176,18 +175,15 @@ named by their text:
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
 | The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
-| The history scroll viewport | `Role::ScrollView` | `History scroll`, `HISTORY_SCROLL_NAME` | None |
-| The history grid | `Role::Grid` | `History`, `HISTORY_NAME` | None |
-| An entry of the history grid, a list item | `Role::ListItem` | Its text | None |
+| The history | `Role::List` | `History`, `HISTORY_NAME` | None |
+| An entry of the history, in view or not, with its place and whether it is selected | `Role::ListItem` | Its [text](#the-text-of-an-entry) | None |
+| A formula of an entry: what was submitted, its value, and the conditions of the value | `Role::Math` | Its linear text, the whole of it when parts are left out | None |
+| A line of text of an entry, such as the name of its operation | `Role::Label` | Its text | None |
 
 A flex container has no name of its own, so the calculator's control gives the
 root flex column the role `Role::Window` and its name. The input line holds
-focus by default and is the default focus of the accessibility tree; once
-history entries exist, `Ctrl+]`/`Ctrl+[` (`Alt+]`/`Alt+[` on `Device`) move
-focus between the input line and history rows (`Part::Entry`), updating the
-accessibility focus and making the focused history row the `COPY` source (while
-focus loss, execution, undo/redo, editing, or opening an overlay returns focus
-to the input line). Tests find each control only by its role and name with
+focus by default and is the default focus of the accessibility tree. An entry of
+the history has the focus while it is [selected](#selecting-an-entry). Tests find each control only by its role and name with
 `kosmo_testkit::query::find`, as
 [queries](../framework/accessibility.md#queries) describes, and never by
 its place in the tree or its identifier.
@@ -203,14 +199,15 @@ directory.
 The calculator's binding table adds `Ctrl+D` and the ten keys for the result, all
 with `Alt`, to the [key map of the host or of the
 device](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands),
-and the formula editing control binds `Up` and `Down` while it has the focus.
+and the formula editing control and an entry of the history bind `Up` and `Down`
+while they have the focus.
 Where the two key maps differ, the key of `Host` comes first:
 
 | Key | Command | What it does |
 | --- | --- | --- |
 | A character | `INSERT_TEXT` | Types the character at the cursor. `/` makes [a fraction and `^` an exponent](#typing-fractions-and-exponents) |
 | Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor through the line and through each numerator, denominator and exponent in it |
-| `Up`, `Down` | `MOVE_UP`, `MOVE_DOWN` | Moves the cursor to what is above or below it in the formula, such as from the numerator to the denominator, and scrolls the history by a line step where there is nothing. In an open menu they move to another row, by `MENU_NAV_BINDINGS` |
+| `Up`, `Down` | `MOVE_UP`, `MOVE_DOWN` | Moves the cursor to what is above or below it in the formula, such as from the numerator to the denominator. Where there is nothing below, `Down` [selects an entry](#selecting-an-entry) of the history; from there both move to the next older or newer one. In an open menu they move to another row, by `MENU_NAV_BINDINGS` |
 | `Shift+Left`, `Shift+Right` | `EXTEND_LEFT`, `EXTEND_RIGHT` | Extends the selection, which [takes in a whole fraction or exponent](../math/two-dimensional-editing.md#moving-and-selecting) when it leaves a part of one |
 | `Ctrl+A` (`Alt+A` on `Device`) | `SELECT_ALL` | Selects the whole line |
 | `Ctrl+Left`, `Ctrl+Right`, and on `Host` also `Command+Left`, `Command+Right` | `MOVE_TO_START`, `MOVE_TO_END` | Moves the cursor to the start or the end of the line, also out of a fraction or an exponent |
@@ -218,13 +215,13 @@ Where the two key maps differ, the key of `Host` comes first:
 | Delete | `DELETE_BACKWARD` | Deletes the selection or what is before the cursor. Behind a fraction or an exponent it moves the cursor into it, and at the start of a numerator, a denominator or an exponent it [takes the template apart](../math/two-dimensional-editing.md#deleting) |
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
-| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, focused history row, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
+| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected entry of the history, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
 | `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula with fractions and exponents](#operations), or into the `CommandPalette` query `TextInput` |
-| `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Moves focus between the input line and Scratchpad history rows once history entries exist so a focused history row can be copied via `COPY` |
+| `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
-| `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in |
+| `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
 | `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
 | `Alt+Shift+Left`, `Alt+Shift+Right` | `calc.ScrollResultLeft`, `calc.ScrollResultRight`; `SCROLL_RESULT_LEFT`, `SCROLL_RESULT_RIGHT` | Scrolls a result that is wider than the window to the side, by a line step |
@@ -403,19 +400,21 @@ text, broken into lines where the window ends:
 - a condition that is nested deeper than 64 levels, while the other lines of the
   same result stay formulas;
 - all of a result whose condition alone has more than 4,096 numbers, names, signs
-  and other parts, or would take [too much of a frame](#the-history-list). Of a
+  and other parts, or would take [too much of a frame](#the-largest-frame). Of a
   value that does, [parts are left out](#long-results).
 
 The text that a screen reader gets, that a copy takes and that the [view model
-record](#the-view-model-record) has is the same in both forms. The history shows
-its entries as text.
+record](#the-view-model-record) has is the same in both forms. The
+[history](#the-history-list) shows its formulas and values in two dimensions
+too, each of them with fewer terms where it is long.
 
 A value that holds only under a condition shows it on a line of its own, as
 [what a result shows](../math/formula-conversion.md#what-a-result-shows)
-describes, and so does the history. Below an error of a kind with an
-explanation, the result view explains it in the language of the interface.
+describes, and so does the history, there after the word `if`. Below an error of
+a kind with an explanation, the result view explains it in the language of the
+interface.
 
-A copy of the result, or of the entry of the history that has the focus,
+A copy of the result, or of the selected entry of the history,
 takes the value with its condition:
 
 - The copied text is the display text of the value. When the value has a
@@ -454,10 +453,65 @@ page](../framework/controls.md#long-results) describes:
 
 ## The history list
 
-The list shows the newest `MAX_SHOWN_ENTRIES`, 8, entries of the
-Scratchpad's history, newest first; the
-[history](../framework/scratchpad.md#history) keeps the entries of at most the
-last 32 accepted submissions. An entry reads
+The list shows every entry of the Scratchpad's
+[history](../framework/scratchpad.md#history), which keeps those of at most the
+last 32 accepted submissions, the newest at the top. An entry has these lines:
+
+- the name of its [operation](#operations), such as `Differentiate x`, unless it
+  is `Evaluate`;
+- the submitted line, [as its operation reads it](#operations), in two
+  dimensions;
+- its value, in two dimensions too. After `Evaluate`, `Factor in x`, `Expand in
+  x` and `Show Condition` it stands behind a `=`, because it is equal to the line
+  above; a derivative, the roots and the solution of an inequality are not. For a
+  submission without a value it is a line of text: an error or a state as the
+  result view writes it, for a job that ended without a result
+  `internal error (source S, settings T): ` and the reason, such as `the job was
+  cancelled`, or `pending` while the job runs;
+- under a value, its condition after `if` and its assumptions after `assuming`,
+  one below the other when there are several.
+
+The words are in the language of the interface. An entry never shows `, stale`:
+its result belongs to its own submission.
+
+Only the entries in view, also in part, are laid out and drawn, so a step through
+a history of 32 entries costs no more than what it shows. Assistive technology
+gets all of them; one that is not in view has [no bounding
+box](../framework/accessibility.md#bounding-boxes-and-scrolling).
+
+### Selecting an entry
+
+`Down` selects the first entry in view when the formula has nothing below the
+cursor. From there `Down` and `Up` go to the next older and to the next newer
+entry, `Down` on the oldest one does nothing, and `Up` on the newest one goes back
+to the input line, whose text and cursor are as they were. `Up` in the input line
+never goes to the history. `Ctrl+]` and `Ctrl+[` go to the next older and to the
+next newer entry too, and they do so from anywhere in a formula and in a ring: the
+input line stands between the oldest entry and the newest. A selected entry has
+the focus and is marked by the colour of a selection and a frame, and `Ctrl+C`
+copies its value.
+
+- The selected entry comes into view with its whole height, and the list moves no
+  further than that needs. Through an entry that is higher than the list the
+  arrow keys first scroll by line steps, down to its end or up to its start, and
+  then go to the next one.
+- When an entry in view changes its height, because its value arrives or because
+  the text size changes, the selected entry stays in view. Without a selected
+  entry the first one in view stays where it is, but a list that shows its
+  beginning goes on showing it, so that a new entry appears there.
+- What is typed or pasted while an entry is selected goes into the input line, at
+  its cursor, and the focus goes back there. So it does with undo, redo and
+  Execute, which acts on the input line, when a menu or the command palette opens
+  and when the history scrolls by a page or from the context menu.
+- Keys that are pressed so quickly that they come together act one after the
+  other, each where the one before it has led. Only the scroll place can differ
+  then, and only when the last of them leaves the selection: an entry that is
+  selected and left again at once does not come into view.
+
+### The text of an entry
+
+Assistive technology, the [view model record](#the-view-model-record) and the
+tests know an entry by one text:
 
 ```text
 job <n>: <operation> <input> => <outcome>
@@ -465,17 +519,11 @@ job <n>: <operation> <input> => <outcome>
 
 with `<n>` the number of the group, which is that of its first job,
 `<operation>` as the [table of operations](#operations) writes it,
-`<input>` the submitted line [as its operation reads it](#operations) and
-`<outcome>` written as the history of the
+`<input>` the submitted line and `<outcome>` written as the history of the
 line-mode terminal writes it, for the entry's own versions: the first line
 of its result, such as `value (source 3, settings 0): 2*x`, with the lines
-of a condition and of assumptions below it; for a job that ended without
-one, `internal error (source S, settings T): ` and the reason, such as
-`the job was cancelled`; or `pending` while its job runs. An entry never
-shows `, stale`: its result belongs to its own submission.
-
-The text of an entry is bounded and escaped as the result view bounds and
-escapes its result:
+of a condition and of assumptions below it, or how it ended without one. The text
+is bounded and escaped as the result view bounds and escapes its result:
 
 - A text longer than `MAX_ENTRY_BYTES`, 896 bytes, keeps its longest
   beginning that ends on a UTF-8 character boundary within 896 bytes,
@@ -486,19 +534,30 @@ escapes its result:
 - Then every character outside 0x20 to 0x7E is written as `\u{h}`, its code
   point in lowercase hexadecimal digits, so a name with a control character
   or a character that changes the direction of text never reaches the list
-  item.
+  item. An outcome or a formula that an entry shows as a line of text is escaped
+  in the same way.
 
-The two bounds and those of the two formulas keep the largest frame within one
-display list, which holds at most 65,536 items and 16,384 commands. Without
-them, the drawing pass would refuse a frame that is too long as a whole:
+### The largest frame
+
+An entry draws at most `MAX_ENTRY_ITEMS`, 808, items of a display list and
+`MAX_ENTRY_COMMANDS`, 100, commands, the submitted line and the value at most 280
+and 32 of them each, and the conditions 170 and 16. Of a long formula the entry
+leaves out what the [result view](#long-results) leaves out before anything is
+opened there, and more, in up to three steps, when the rest would still draw too
+much. One that does not fit even so is a line of its text, cut with ` ...`. The
+accessibility node of the formula is named by the whole text either way.
+
+With that the largest frame is within one display list, which holds at most 65,536
+items and 16,384 commands. The drawing pass would refuse a frame that is too long
+as a whole:
 
 | Part of the window | Items at most | Commands at most |
 | --- | --- | --- |
 | The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 | 8,256 |
 | The result, [in two dimensions](../framework/controls.md#the-result-view), whole or with parts left out, which is more than one that is text can have | 16,384 | 4,096 |
-| Eight entries of the history, made of the characters whose escapes give the most glyphs for a byte | 25,888 | 40 |
+| The 32 entries of the history, all in view | 25,856 | 3,200 |
 | All else: the reason of a refused edit, the progress bar, what marks the selected place of the result, and the groups around the parts | 128 | 128 |
-| Together | 62,880 | 12,520 |
+| Together | 62,848 | 15,680 |
 
 The build of `kosmo-calc` fails when a sum is more than a display list holds.
 An input line that would have more items than its bound, more than 8,192 nodes or
@@ -507,9 +566,9 @@ edited and submitted.
 
 ## Scrolling
 
-The input line stays at the top of the window. Below it the result and the
-history each have a vertical `ScrollView`, and scrolling one does not move the
-other. In that of the result is one along `Axis::X`, which is
+The input line stays at the top of the window. Below it the result has a vertical
+`ScrollView` and the history is a `ScrollList`, and scrolling one does not move
+the other. In the view of the result is one along `Axis::X`, which is
 [wrapping](../framework/controls.md#scroll-views):
 
 - The input line is as high as its formula while that leaves at least three
@@ -524,20 +583,23 @@ other. In that of the result is one along `Axis::X`, which is
   input line and the result each have a [limit of the flex
   container](../framework/layout.md#grids-flex-fixed-height-containers-bands-and-frames),
   that of the input line first, so what it leaves is shared by the others.
-- The history gets the rest: its `ScrollView` has the weight `1` and holds the
-  single-column weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`).
-- The keys `PageUp` and `PageDown` scroll the history, and so do `Up` and `Down`
-  when the formula has nothing above or below the cursor, as in a line without
-  fractions and exponents. [All four with `Alt`](#keys) scroll the result,
-  `Up` and `Down` with `Shift` as well, and `Alt+Shift+Left` and
-  `Alt+Shift+Right` scroll it to the side. The command palette has the [ten
-  commands](#keys) of the result too; the context menu does not.
+- The history gets the rest: it has the weight `1`. Each entry in it is a `Grid`
+  of one column, with a margin.
+- The keys `PageUp` and `PageDown` scroll the history by its height, and `Scroll
+  Up` and `Scroll Down` in the menus by a line step. `Up` and `Down` do not scroll
+  it, they [select an entry](#selecting-an-entry) and bring it into view.
+  With `Alt` the page keys scroll the result, `Alt+Shift+Up` and `Alt+Shift+Down`
+  scroll it by a line step, and `Alt+Shift+Left` and `Alt+Shift+Right` scroll it
+  to the side. The command palette has the [ten commands](#keys) of the result
+  too; the context menu does not.
 - The result of a new submission starts at its top, at the left. An edit, which
   makes the result stale, a change of the contrast and one of the text size leave
   it where it is, as far as its new height allows.
 
-`Part::scrolled` delegates `Control::scrolled`, so the clamped offsets write back
-into the presentation state, and steps beyond an end do not add up.
+`Part::scrolled` delegates `Control::scrolled` and `Part::listed` delegates
+`Control::listed`, so the offsets and the place of the list as the layout clamped
+them write back into the presentation state, and steps beyond an end do not add
+up.
 
 ## Context menu, submenu, and modal dialog
 
@@ -659,9 +721,10 @@ from its own state alone, without the platform, the backend or a time:
   `denominator`;
 - `result -` for an empty result view, or `result <text>` for each line of
   its text, which is the same when it is drawn in two dimensions;
-- `history <count>` with the number of entries that the list shows, and
-  then for each of them, newest first, `entry <k> <text>` with its place in
-  the list, from 1, for each line of its text.
+- `history <count>` with the number of entries of the history, and then for
+  each of them, newest first and whether it is in view or not, `entry <k> <text>`
+  with its place in the list, from 1, for each line of its
+  [text](#the-text-of-an-entry).
 
 No line holds a line feed, a tab or another control character. The record
 is the `view` part of the records that the [script
@@ -761,17 +824,17 @@ records do not depend on the host that runs the check.
   as their variable.
 - Fractions and exponents are the only parts of a formula that you can type in
   two dimensions; a root or a function by cases is typed as characters.
-- The input line and the result are shown in two dimensions, and the entries of
-  the history as text. The input line is not broken into lines. No line of a
-  result ends within a fraction, a root or brackets. The parts of a result cannot
-  be selected, only the places where parts are [left out](#long-results).
+- The input line is not broken into lines. No line of a result or of an entry ends
+  within a fraction, a root or brackets. The parts of a result cannot be selected,
+  only the places where parts are [left out](#long-results), and those of an entry
+  cannot be opened.
 - There is no pointer input: only keys move the cursor and select, and the result
   and the history [scroll](#scrolling) by keys and commands only.
 - `Ctrl+Left` and `Ctrl+Right`, and `Command+Left` and `Command+Right`, have not
   been tried on a real keyboard. A host can [keep such a chord for
   itself](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
-- There is no recall of earlier lines, no command that reuses an entry's input or
-  result in the line, none that deletes an entry and no document-level undo,
+- A selected entry can only be copied: no command puts its formula or its value
+  into the line, none deletes an entry and there is no document-level undo,
   although the Scratchpad can reuse and delete entries and undo a deletion; the
   history is in memory only and is lost when the calculator ends.
 - The place of an error appears only in the text of the result view and of
@@ -849,12 +912,12 @@ subprocess startup and shutdown timeouts.
    those that the tests write out. Tests: `tests/resubmitted_line.rs`:
    `a_job_cancelled_at_its_gate_ends_cancelled_and_never_shows_a_result`,
    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
-7. The history list shows the newest eight entries, newest first; a job
+7. The history list shows every entry of the history, newest first; a job
    that ended without a result reads as in the terminal, one whose value does
    not fit its limits included; a condition and assumptions are lines of the
    result and of its entry, however long the value is; and the text of an
    entry is cut on a character boundary and escaped. Tests:
-   `app::tests::the_list_shows_the_newest_entries_newest_first`,
+   `app::tests::the_list_shows_every_entry_of_the_history_newest_first`,
    `app::tests::jobs_that_end_without_a_result_read_as_in_the_terminal`,
    `app::tests::a_value_that_does_not_fit_the_limits_reads_as_in_the_terminal`,
    `app::tests::a_condition_and_assumptions_are_shown_in_the_result_and_the_history`,
@@ -862,10 +925,13 @@ subprocess startup and shutdown timeouts.
    `app::tests::an_error_is_explained_below_the_result_in_the_language_of_the_interface`,
    `entry::tests::a_long_text_keeps_its_beginning_on_a_character_boundary`,
    `entry::tests::characters_outside_printable_ascii_are_escaped`.
-8. The frame of the largest model, eight entries, the result and the input line
+8. The frame of the largest model, 32 entries, the result and the input line
    at their bounds, fits one display list, with a result that is text and with
    one in two dimensions. So does the frame with an input line of 4,096 empty
-   fractions, as many as it holds, which is drawn as text. Tests:
+   fractions, as many as it holds, which is drawn as text. An entry keeps its
+   bounds when it is long, when it has many fraction lines, high brackets or many
+   conditions, and when it shows an error. Tests:
+   `app::tests::an_entry_draws_no_more_than_its_share`,
    `app::tests::the_largest_frame_fits_one_display_list`,
    `app::tests::the_other_parts_of_the_window_draw_little`. The sums of the
    bounds, of items and of commands, are checked when the crate is built, in
@@ -873,9 +939,9 @@ subprocess startup and shutdown timeouts.
    `the_documentation_has_the_bounds_of_the_largest_frame`.
 9. At the end of each script, the query by role and name finds the window
    at the root of the accessibility tree, the input line with the line and
-   the focus, the result view with the result of job 2, the history grid
-   (`Role::Grid`, named `HISTORY_NAME`) with an item for each entry that it
-   shows, and the entry of job 1 among them by its text; in `late.script` the
+   the focus, the result view with the result of job 2, the history
+   (`Role::List`, named `HISTORY_NAME`) with an item for each entry, and the
+   entry of job 1 among them by its text; in `late.script` the
    input line has the same value before and after each round that delivers a
    result; and every node of every tree that a run leaves, those at the
    checkpoints among them, has a role and a name. Tests:
@@ -886,7 +952,7 @@ subprocess startup and shutdown timeouts.
     query of the tree that it leaves reach the public entries of the
     framework with call probes that the test lists, from the edits of the
     line through its conversion, its job and the delivery of the result to
-    the drawing of both math controls, and no other entry with a probe.
+    the drawing of the three math controls, and no other entry with a probe.
     Test: `tests/call_relations.rs`:
     `a_calculation_and_a_query_reach_exactly_the_listed_entries_with_probes`.
 11. `kosmo-calc` depends on the framework only through `kosmo-sdk`, and its
@@ -953,12 +1019,12 @@ subprocess startup and shutdown timeouts.
     Test: `tests/undo_call_relations.rs`:
     `typing_undo_redo_and_submitting_reach_exactly_the_listed_framework_probes`.
 17. Running `tests/scripts/calls.script` on the headless backend lays out the
-    calculator's history `Grid` inside its `Flex`-bounded `ScrollView`,
-    exposes `Role::ScrollView` (`HISTORY_SCROLL_NAME`) -> `Role::Grid`
-    (`HISTORY_NAME`) -> `Role::ListItem` in the accessibility tree, and
-    reaches the framework call probes that the test lists, `kosmo-ui::grid`
-    among them, and no other. Test: `tests/grid_call_relations.rs`:
-    `calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid`.
+    history as a `ScrollList` in the `Flex` and its entry as a `Grid`, exposes
+    `Role::List` (`HISTORY_NAME`) -> `Role::ListItem` -> `Role::Math` in the
+    accessibility tree, and reaches the framework call probes that the test lists,
+    `kosmo-ui::scroll_list` and `kosmo-ui::grid` among them, and no other. Test:
+    `tests/grid_call_relations.rs`:
+    `the_history_reaches_the_grid_and_the_list_and_is_a_list_of_its_entries`.
 18. Submitting a running job through `CalcProgressAnimation`,
     `step_animated_round`, and `run_animated` (wired into `kosmo calc` and
     `kosmo calc --display <path>` in `desktop/kosmo/src/calculator.rs`)
@@ -993,8 +1059,7 @@ subprocess startup and shutdown timeouts.
 20. Context menu (`Popup`), 1-level `Operation` submenu, modal application
     dialog (`Dialog::application` with modal focus trap and focus return),
     disabled-command refusal, focus-generation stale-menu closing, history
-    keyboard scrolling (`PageUp`/`PageDown`, and `Up`/`Down` where the formula
-    has no line above or below the cursor), three-frontend
+    keyboard scrolling (`PageUp`/`PageDown`), three-frontend
     key-meaning consistency (line-mode terminal, headless backend, display
     server), and end-to-end call probes pass deterministically across
     independent runs. Tests: `desktop/calc/src/run.rs`,
@@ -1125,7 +1190,7 @@ subprocess startup and shutdown timeouts.
 30. A result that is higher than its place scrolls, by its four keys and by their
     commands, also from the command palette, with a line of the history below it,
     also while a job runs; a held key goes on scrolling, steps beyond an end do
-    not add up, the focus stays in the line or on the entry that has it, and
+    not add up, the focus stays in the line or on the selected entry, and
     neither the result nor the history moves the other. The result of a
     new submission starts at its top, and an edit, the contrast, the text size, a
     result that comes too late and a second one of the same submission leave it
@@ -1163,12 +1228,14 @@ subprocess startup and shutdown timeouts.
     `a_formula_typed_in_two_dimensions_reaches_the_engine_and_its_questions`.
 32. Every edit that the formula editing control makes of a key of either key map
     reaches the line. `Up` and `Down` move the cursor between the numerator and
-    the denominator, and scroll the history below the denominator, above the
-    numerator and in a line without a fraction. Tests:
+    the denominator. Below the denominator and in a line without a fraction `Down`
+    selects an entry of the history, and above the numerator `Up` does nothing. The
+    page keys scroll the history from end to end, and steps beyond an end do not
+    add up, also in one round. Tests:
     `app::tests::every_edit_of_the_control_reaches_the_input_line`;
     `tests/focus_nav.rs`:
-    `up_and_down_move_in_the_formula_and_scroll_the_history_where_it_has_no_line`,
-    `calculator_history_scrolls_on_four_scroll_commands`.
+    `up_and_down_move_in_the_formula_and_down_selects_an_entry_where_it_has_no_line`,
+    `the_history_scrolls_by_pages_from_end_to_end`.
 33. With a formula that is higher or wider than its place the whole cursor is in
     view, and a line of the result and one of the history show below it, also
     while a job runs, at every font size; the reason of a refused edit, each in
@@ -1215,9 +1282,37 @@ subprocess startup and shutdown timeouts.
     contrast drops no masks. What the calculator [keeps between
     rounds](../framework/runtime.md#what-is-kept-between-rounds) is the same after
     each of 20 changes of the text size and back, of 20 ways through the history
-    and back, and of 20 submissions with a full history. Tests:
+    and back, by pages and from entry to entry, and of 20 submissions with a full
+    history. Tests:
     `tests/long_results.rs`:
     `the_shell_gives_the_readings_of_all_classes_with_their_bounds`,
     `another_text_size_drops_the_caches_and_another_contrast_does_not`,
     `what_is_kept_does_not_grow_when_the_same_is_done_again`; `app::tests::`
     `the_steps_of_the_line_and_of_the_query_of_the_palette_are_counted_together`.
+38. The arrow keys select every entry of a full history, one after the other, and
+    lead back to the input line as it was, at each font size. In every round only
+    the entries in view are laid out and drawn, and the selected one is among them
+    with its whole height or fills the list, and is the only one with the ground of
+    a selection; it stays in view when another entry gets its value and when the
+    text grows. A step lays out no more entries than it brings into view. An entry
+    that is higher than the list is scrolled through before the next one is
+    selected. A new entry shows at the top of a list that shows its beginning and
+    moves nothing in one that does not. Tests: `tests/history.rs`:
+    `every_entry_can_be_selected_and_up_goes_back_to_the_line_as_it_was`,
+    `a_step_lays_out_no_more_entries_than_it_shows`,
+    `an_entry_higher_than_the_list_scrolls_to_its_end_before_the_next_one`,
+    `a_new_entry_shows_at_the_top_and_leaves_the_others_in_place_when_scrolled`,
+    `the_selected_entry_stays_in_view_when_others_grow_and_when_the_text_does`.
+39. An entry shows its operation, its formula and what became of it: for each of
+    the seven operations, and for a value with conditions and assumptions, an
+    error, a state and a job that still runs. Its formulas are set in two
+    dimensions. Tests:
+    `tests/history.rs`:
+    `an_entry_shows_its_operation_its_formula_and_what_became_of_it`,
+    `the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text`.
+40. What is typed or pasted while an entry is selected goes into the input line,
+    and no character is lost. Three keys in one round select, scroll and type what
+    they do in rounds of their own. Tests: `tests/history.rs`:
+    `what_is_typed_with_an_entry_selected_goes_on_in_the_line`,
+    `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`;
+    `app::clipboard_tests::pair_05_history_entry_to_formula`.

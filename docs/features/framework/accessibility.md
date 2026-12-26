@@ -159,6 +159,7 @@ A control's node starts from its layout node:
 | --- | --- | --- |
 | A text leaf | `Role::Label` | The leaf's text, as the drawing pass draws it |
 | A scroll container | `Role::ScrollView` | None |
+| A scroll list | `Role::List` | None |
 | A row, a column, a grid, a flex container, a fixed-height container, a band or a frame | `Role::GenericContainer` | None |
 | A measured leaf, a fixed-size leaf or an empty leaf | `Role::GenericContainer` | None |
 
@@ -206,8 +207,12 @@ its node brought into the range of its content, as the layout pass gives
 it. Its range starts at 0, `scroll_y_min` or `scroll_x_min`, and ends at
 the length of its content less its own along the axis, or at 0 when the
 content is shorter, `scroll_y_max` or `scroll_x_max`, and the node clips
-its children. No node scrolls across its axis, and no other node scrolls
-or clips its children.
+its children. No node scrolls across its axis, and no other node scrolls.
+The node of a [scroll list](layout.md#scroll-lists) clips its children too, but it
+has no offset and no range: the heights of the children not in view are not known.
+Those children keep their nodes, without `bounds`, and so do the controls in them.
+A control that gives such a list the place of each item, with
+`set_position_in_set` and `set_size_of_set`, tells where the reader is in it.
 
 ## Updates
 
@@ -377,7 +382,8 @@ or reads the wall clock.
    gives a text run, with children in order, the control tree's root and
    no identifier of a removed control, equals the whole tree built anew,
    has the focused control or the root as its focus, and has the bounding
-   boxes and scroll values of the layout; each update held every node when
+   boxes and scroll values of the layout, without a box for a control that a
+   scroll list left out; each update held every node when
    it was the first, came after a dropped one or had another root, was
    left out when nothing changed and otherwise held exactly the nodes that
    changed; and two runs of each group give the same updates byte for
