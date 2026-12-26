@@ -282,13 +282,14 @@ fn a_list_without_room_keeps_the_place_that_it_asks_for() {
         let (kept, _) = relayout(&tree, tight, &TOKENS, &mut fonts(), 0, None).unwrap();
         assert_eq!(laid_children(&kept), [], "{size:?}");
         assert_eq!(place(&kept).anchor, at(4, 20), "{size:?}");
-        assert!(!place(&kept).at_start);
+        assert!(!place(&kept).at_start && !place(&kept).at_end);
     }
-    // And a list without children, which takes no height.
+    // And a list without children, which takes no height and shows its end.
     let tree = build(&list(asked, Vec::new()));
     let up_to = constraint(0, 0, 100, 100);
     let (kept, _) = relayout(&tree, up_to, &TOKENS, &mut fonts(), 0, None).unwrap();
     assert_eq!(place(&kept).anchor, at(4, 20));
+    assert!(place(&kept).at_end);
     assert_eq!(kept.tree.boxes()[0].size, size_px(100, 0));
 }
 

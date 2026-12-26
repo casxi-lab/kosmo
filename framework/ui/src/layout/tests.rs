@@ -2139,3 +2139,14 @@ fn band_and_frame_layout_geometry_and_incremental_relayout() {
     assert_eq!(again.tree.text(), whole.tree.text());
     assert_eq!(again.tree, whole.tree);
 }
+
+#[test]
+fn a_grid_draws_only_when_it_is_painted() {
+    let plain = Grid::columns(1);
+    for (asked, draws) in [(plain, false), (plain.painted(), true)] {
+        let tree = build(&grid(asked, vec![fixed(50, 30); 2]));
+        let up_to = constraint(0, 0, 100, 100);
+        let (kept, _) = relayout(&tree, up_to, &TOKENS, &mut fonts(), 0, None).unwrap();
+        assert_eq!(kept.tree.boxes()[0].draws, draws);
+    }
+}

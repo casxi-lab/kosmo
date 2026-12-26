@@ -440,8 +440,7 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
             text: Some(typed),
         } = *command
         {
-            // Typing goes on in the input line.
-            cx.message(Action::History(place, HistoryMove::Leave));
+            // Typing goes on in the input line, and leaves the selection.
             cx.message(Action::Edit(Edit::TypeChar(typed)));
         } else if let Some(to) = history_move(command) {
             cx.message(Action::History(place, to));
@@ -580,7 +579,7 @@ impl Selection {
         let (beyond, step) = match to {
             HistoryMove::Newer => (above, ScrollStep::LineUp),
             HistoryMove::Older => (below, ScrollStep::LineDown),
-            HistoryMove::Scroll(_) | HistoryMove::Leave => return None,
+            HistoryMove::Scroll(_) => return None,
         };
         (known == id && beyond > Fx::ZERO).then_some(step)
     }

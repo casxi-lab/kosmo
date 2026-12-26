@@ -78,8 +78,6 @@ pub enum HistoryMove {
     Newer,
     /// Scrolls the history by one step, after which no entry is selected.
     Scroll(ScrollStep),
-    /// Goes back to the input line.
-    Leave,
 }
 
 /// What Execute submits the line for.
@@ -1296,7 +1294,7 @@ impl<B: JobBackend> Calculator<B> {
                 None
             }
             (None, HistoryMove::Older) => self.selection.first_in_view(self.pad.history()),
-            (None, HistoryMove::Newer) | (_, HistoryMove::Leave) => None,
+            (None, HistoryMove::Newer) => None,
             (Some(id), HistoryMove::Older) => self.pad.entry_before(id).or(at),
             (Some(id), HistoryMove::Newer) => self.pad.entry_after(id),
         };
