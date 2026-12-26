@@ -2440,6 +2440,8 @@ impl<B: JobBackend> App for Calculator<B> {
                 let target = if self.active_palette.is_some() {
                     ClipboardTarget::PaletteQuery
                 } else {
+                    // What is pasted goes into the input line, as what is typed.
+                    self.selection.clear();
                     ClipboardTarget::Formula
                 };
                 if let Some(guard) = self.capture_clipboard_guard(target) {

@@ -140,6 +140,9 @@ fn random_grid(rng: &mut SplitMix64) -> Grid {
     if let Some(pad) = space(rng) {
         grid = grid.padding(pad);
     }
+    if rng.below(2) == 0 {
+        grid = grid.painted();
+    }
     grid
 }
 
@@ -668,6 +671,9 @@ fn check_grid(
     grid: Grid,
     tokens: &Tokens,
 ) -> Result<(), String> {
+    if laid.draws != grid.painted {
+        return Err("a grid draws only when it is painted".to_string());
+    }
     let cols = usize::from(grid.column_count());
     let weights = grid.column_weights();
     let units = |s: Option<Space>| s.map_or(0, |s| i64::from(tokens.space(s).units()));

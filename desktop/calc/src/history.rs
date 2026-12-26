@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use kosmo_sdk::kosmo_controls::{Grid, Label, ListState, ScrollStep, State};
+use kosmo_sdk::kosmo_controls::{Label, ListState, ScrollStep, State};
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{DrawBounds, Edit, MathView};
 use kosmo_sdk::kosmo_math_kalyx::input_start;
@@ -17,8 +17,8 @@ use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 use kosmo_sdk::kosmo_types::{Fx, Point, Rect};
 use kosmo_sdk::kosmo_ui::{
     Binding, CURSOR_LINE_BINDINGS, ColorToken, Command, Context, Control, DEFAULT_SCROLL_LINE_STEP,
-    DEFAULT_SCROLL_PAGE_STEP, DrawContext, Handling, INSERT_TEXT, Key, Kind, ListAnchor, ListPlace,
-    Locale, MOVE_DOWN, MOVE_UP, MessageId, Node, Phase, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    DEFAULT_SCROLL_PAGE_STEP, DrawContext, Grid, Handling, INSERT_TEXT, Key, Kind, ListAnchor,
+    ListPlace, Locale, MOVE_DOWN, MOVE_UP, MessageId, Node, Phase, SCROLL_DOWN, SCROLL_PAGE_DOWN,
     SCROLL_PAGE_UP, SCROLL_UP, ScrollList, SizeToken, Space, View,
 };
 
@@ -462,13 +462,9 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
         }
     }
 
-    fn layout(&self, state: &State) -> Node<'_> {
+    fn layout(&self, _: &State) -> Node<'_> {
         let lines = Grid::weighted(&[1]).padding(Space::Xs).row_gap(Space::Xs);
-        // The node is a value of its own and borrows nothing from the grid.
-        match Control::<Calculator<B>>::layout(&lines, state) {
-            Node::Grid(grid) => Node::Grid(grid),
-            _ => Node::Grid(kosmo_sdk::kosmo_ui::Grid::weighted(&[1])),
-        }
+        Node::Grid(lines.painted())
     }
 
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {

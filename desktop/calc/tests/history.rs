@@ -34,8 +34,8 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat, Rect,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, Command, CommandId, ContrastMode, FontTier, RoundEnd, SCROLL_DOWN,
-    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId,
+    Appearance, ColorToken, Command, CommandId, ContrastMode, FontTier, RoundEnd, SCROLL_DOWN,
+    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId, Tokens,
 };
 
 /// A clock that always reads 0.
@@ -243,13 +243,22 @@ impl Window {
             self.frame = Some(frame.clone());
             let place = Rect::new(boxes[list].position, boxes[list].size);
             let mut depth = None;
-            let mut groups = 0;
+            let tokens = Tokens::for_appearance(self.shell.app().appearance());
+            let mut groups = Vec::new();
+            let mut grounds = Vec::new();
             for command in frame.commands() {
                 match (command, &mut depth) {
                     (Drawn::PushClip { rect, .. }, None) if *rect == place => depth = Some(0),
-                    (Drawn::PushClip { .. }, Some(depth)) => {
-                        groups += usize::from(*depth == 0);
+                    (Drawn::PushClip { rect, .. }, Some(depth)) => {
+                        if *depth == 0 {
+                            groups.push(*rect);
+                        }
                         *depth += 1;
+                    }
+                    (Drawn::FillRect { rect, color }, Some(1)) => {
+                        assert_eq!(*color, tokens.color(ColorToken::Selection));
+                        assert_eq!(rect.size(), groups.last().unwrap().size());
+                        grounds.push(*groups.last().unwrap());
                     }
                     (Drawn::PopClip, Some(0)) => break,
                     (Drawn::PopClip, Some(depth)) => *depth -= 1,
@@ -257,7 +266,18 @@ impl Window {
                     _ => {}
                 }
             }
-            assert!(groups <= seen.in_view.len(), "{groups} groups for {seen:?}");
+            // What an entry draws itself is a group before that of its lines.
+            let entries = groups.len() - grounds.len();
+            assert!(entries <= seen.in_view.len(), "{groups:?} for {seen:?}");
+            // The selected entry has the ground of what is selected, all of it, and
+            // no other entry has one.
+            let selected = boxes
+                .iter()
+                .filter(|laid| laid.parent == Some(list) && Some(laid.key.get()) == seen.selected);
+            let selected: Vec<_> = selected
+                .map(|laid| Rect::new(laid.position, laid.size))
+                .collect();
+            assert_eq!(grounds, selected);
         }
         // An entry is as high as its lines with a margin around them.
         for (at, laid) in boxes.iter().enumerate() {
@@ -806,6 +826,21 @@ fn threes(keys: &[Press]) -> impl Iterator<Item = [Press; 3]> {
     })
 }
 
+#[test]
+fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(MIXED[0]);
+    let line = window.line();
+    window.press(DOWN);
+    assert!(window.selected().is_some());
+    window.press((KeyMeaning::Char('1'), 0));
+    assert_eq!(window.selected(), None);
+    assert_ne!(window.line(), line);
+    // It is one more edit of the line, which one step takes back.
+    window.press((KeyMeaning::Char('z'), CTRL));
+    assert_eq!(window.line(), line);
+}
+
 /// The keys of one round are pressed before any of them has moved the focus or
 /// the history, and still each does what it does in a round of its own.
 #[test]
@@ -844,5 +879,5 @@ fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
             }
         }
     }
-    assert!(elsewhere < 12, "{elsewhere}");
+    assert!(elsewhere <= 6, "{elsewhere}");
 }

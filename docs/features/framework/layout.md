@@ -341,7 +341,8 @@ keeps its request in its presentation state writes the offset there.
   weights using exact 64-bit integer fixed-point division with deterministic
   1-unit remainder distribution from the left track. Each row takes the tallest
   cell height in that row; with `--features call-probes`, grid layout records
-  the `kosmo-ui::grid` call probe.
+  the `kosmo-ui::grid` call probe. The control of a grid draws only when the
+  grid is `Grid::painted`, and then below its cells.
 - **Flex containers (`Node::Flex`)**: lay out fixed children (`weight == 0`)
   first along `Axis::X` or `Axis::Y`, then distribute remaining bounded
   main-axis room proportionally among positive-weight children. A vertical

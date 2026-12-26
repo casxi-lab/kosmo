@@ -445,6 +445,7 @@ pub struct Grid {
     row_gap: Option<Space>,
     padding: Option<Space>,
     align: Align,
+    painted: bool,
 }
 
 impl Grid {
@@ -457,6 +458,7 @@ impl Grid {
             row_gap: None,
             padding: None,
             align: Align::Start,
+            painted: false,
         }
     }
 
@@ -473,6 +475,7 @@ impl Grid {
                 row_gap: None,
                 padding: None,
                 align: Align::Start,
+                painted: false,
             };
         }
         let mut stored = [1_u16; MAX_GRID_COLUMNS];
@@ -488,6 +491,7 @@ impl Grid {
             row_gap: None,
             padding: None,
             align: Align::Start,
+            painted: false,
         }
     }
 
@@ -518,6 +522,15 @@ impl Grid {
     /// The grid with cells aligned vertically inside each row by `align`.
     pub const fn align(self, align: Align) -> Grid {
         Grid { align, ..self }
+    }
+
+    /// The grid whose control draws, below the cells, such as the ground of a
+    /// row that is selected. The control of any other grid draws nothing.
+    pub const fn painted(self) -> Grid {
+        Grid {
+            painted: true,
+            ..self
+        }
     }
 
     /// The declared column count.
@@ -860,7 +873,7 @@ pub struct TreeBox {
     /// Which axes overflow.
     pub overflow: Overflow,
     /// Whether the control draws: true for text, measured, fixed-size, band
-    /// and frame nodes.
+    /// and frame nodes and for [painted](Grid::painted) grids.
     pub draws: bool,
     /// The laid-out text of a text leaf or titled frame.
     pub text: Option<LaidText>,
@@ -2326,7 +2339,7 @@ impl<A: App> Pass<'_, '_, A> {
                 baseline: None,
                 scroll: Point::default(),
                 overflow: constraint.overflow(natural),
-                draws: false,
+                draws: grid.painted,
                 text: None,
                 measured: None,
             });
@@ -2368,7 +2381,7 @@ impl<A: App> Pass<'_, '_, A> {
             baseline,
             scroll: Point::default(),
             overflow: constraint.overflow(natural),
-            draws: false,
+            draws: grid.painted,
             text: None,
             measured: None,
         })

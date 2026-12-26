@@ -646,6 +646,19 @@ fn pair_05_history_entry_to_formula() {
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.press_char(h.main, 'z', 0x01);
     assert_eq!(h.shell.app().focused_history_entry(), None);
+
+    // So does pasting there, and what is typed next follows what was pasted.
+    h.press_char(h.main, ']', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
+    let before = h.shell.app().input().value().to_owned();
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), None);
+    let pasted = h.shell.app().input().value().to_owned();
+    assert_ne!(pasted, before);
+    h.type_text(h.main, "+1");
+    assert_eq!(h.shell.app().input().value(), format!("{pasted}+1"));
 }
 
 #[test]
