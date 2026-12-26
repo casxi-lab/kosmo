@@ -18,13 +18,15 @@ and `softbuffer` (`=0.4.8`, `default-features = false`, features
 `unlink_socket_pair`), so `kosmo-server-host` requires neither `files`,
 `local-sockets`, nor `standard-streams`.
 
-The server speaks version 2 of the [display protocol](proto.md). A client of
+The server offers version 2 of `Session` and the interfaces that come with it in
+the [display protocol](proto.md), whose major version is still 0. A client of
 version 2 can open popups and dialogs and use the clipboard. It can pace its
-animations by frame credits, which come with the refreshes of the output, and
-learn whether and when each of its commits was presented. The keys Up, Down,
-Page Up and Page Down reach it with their own meanings. A client that knows only
-version 1 still connects and is served in version 1, without all these. No
-option changes this. The function `server_loop_config` in
+animations by frame credits, which come with the refreshes of the output, learn
+whether and when each of its commits was presented, and hear of changes of the
+output. The keys Up, Down, Page Up and Page Down reach it with their own
+meanings. A shell gets version 2 of the shell extension, with overlays and
+logical outputs. A client that knows only version 1 still connects and is served
+in version 1, without all these. No option changes this. The function `server_loop_config` in
 [`config.rs`](../../../display/server-host/src/config.rs) gives the
 configuration of the program, and the tests use it too.
 
@@ -239,6 +241,9 @@ single-threaded while satisfying OS main-thread windowing rules:
 - **Clipboard of the server only:** what a client copies can be pasted into the
   clients of the same server. The clipboard of the host system is neither read
   nor written, so nothing can be copied to or from other programs of the host.
+- **First steps of an animation:** the server and each client count time from
+  their own start. So the first step of an animation can count as late, and for
+  a few frames the client draws only every other step of it.
 - **Single-window CLI launcher:** the runnable binary opens a single simulated
   output window from CLI flags, while dynamic multi-window output management is
   exercised in `NestedDisplayDevice<StandInWindow>` tests.

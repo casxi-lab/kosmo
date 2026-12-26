@@ -563,10 +563,11 @@ describes the files and the commands that write and verify them.
   Its accessibility value has the same bound, also for a longer result that is
   drawn whole in two dimensions.
 - The result view breaks no formula into lines and shortens none.
-- The formula editing control handles only the four commands of its keys:
-  there is no key to move to the start or the end of the line, to select
-  or to delete forwards, and `/` and `^` insert characters. On one line the
-  selection is not drawn. The cursor does not blink.
+- On one line the formula editing control handles only the commands of four
+  keys: there is no key to move to the start or the end of the line or to
+  select, `/` and `^` insert characters, and the selection is not drawn. In
+  either form there is no key to delete forwards, and the cursor does not
+  blink.
 - On one line the control lays its line out in Fira Mono, whose cells have one
   advance, and draws a missing operand, argument, comparison or operator and
   the empty line as shapes and a missing right bracket as a grey `)`, never the

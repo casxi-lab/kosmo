@@ -489,8 +489,9 @@ fn a_formula_is_set_in_the_font_of_formulas() -> Checked {
     Ok(())
 }
 
-/// A key that is pressed: `↑`, `↓`, `←`, `→` and `⌫`, `>` and `<` for the next
-/// and the previous hole, and any other character for itself.
+/// A key that is pressed: `↑`, `↓`, `←`, `→` and `⌫`, `⎋` for the one that
+/// cancels, `>` and `<` for the next and the previous hole, and any other
+/// character for itself.
 fn pressed(c: char) -> Event {
     // Bit 0 of the HID modifiers is the left Ctrl key.
     let with_ctrl = |c| key(KeyMeaning::Char(c), 0x0001, KeyAction::Press);
@@ -501,6 +502,7 @@ fn pressed(c: char) -> Event {
         '←' => named(NamedKey::LEFT),
         '→' => named(NamedKey::RIGHT),
         '⌫' => named(NamedKey::DELETE),
+        '⎋' => named(NamedKey::CANCEL),
         '>' => with_ctrl('.'),
         '<' => with_ctrl(','),
         c => press(KeyMeaning::Char(c)),
@@ -580,7 +582,8 @@ fn another_key_ends_the_place_that_the_cursor_aims_at() -> Checked {
     assert_eq!(bottom("↓↓", &mut fonts)?, 5);
     // Between the two the cursor comes back to behind the 7, but now it aims at
     // that place, which is close to the middle.
-    for keys in ["↓←→↓", "↓8⌫↓", "↓>↓"] {
+    // The control leaves the last one to the application.
+    for keys in ["↓←→↓", "↓8⌫↓", "↓>↓", "↓⎋↓"] {
         assert_eq!(bottom(keys, &mut fonts)?, 3, "{keys}");
     }
 
@@ -596,6 +599,22 @@ fn another_key_ends_the_place_that_the_cursor_aims_at() -> Checked {
     ran.round(Vec::new(), &mut fonts)?;
     press_all(&mut ran, "↓", &mut fonts)?;
     assert_eq!(ran.app.line.cursor().index, 3);
+
+    // So does a cursor that is moved from elsewhere in a line that stays as it
+    // is: the key does what it does in a control that is new.
+    let mut ran = editing(&from, Start::Input, &mut fonts)?;
+    press_all(&mut ran, "↓", &mut fonts)?;
+    let version = ran.app.line.version();
+    ran.app.line.move_left();
+    assert_eq!(ran.app.line.version(), version);
+    let (mut new, _) = Ran::first(Calc::editing(ran.app.line.clone()), &mut fonts)?;
+    ran.runtime.mark_view_dirty();
+    ran.round(Vec::new(), &mut fonts)?;
+    for ran in [&mut ran, &mut new] {
+        press_all(ran, "↓", &mut fonts)?;
+    }
+    assert_eq!(ran.app.line.cursor(), new.app.line.cursor());
+    assert_ne!(ran.app.line.cursor().index, 5);
     Ok(())
 }
 

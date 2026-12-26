@@ -3009,7 +3009,9 @@ insertion binding:
   `Alt+Up/Down/Left/Right` for four-way spatial navigation) and
   `OVERLAY_BINDINGS` (`Cancel` for `DismissOverlay` inside active overlay
   scopes). `CURSOR_LINE_BINDINGS` is the table of a control whose cursor moves
-  up and down: it shadows the scrolling that the whole key maps give `Up` and
+  up and down: it shadows the scrolling that `HOST_KEY_MAP` and
+  `DEVICE_KEY_MAP`, the [key maps of the
+  profiles](features/framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands), give `Up` and
   `Down`, and where the cursor can go no further the command goes on to the
   application.
 

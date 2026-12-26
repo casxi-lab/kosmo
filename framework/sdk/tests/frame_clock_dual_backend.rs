@@ -1247,30 +1247,42 @@ fn an_animation_throttled_to_every_4th_or_8th_tick_does_not_stop() {
     }
 }
 
+/// Presents `surface` once and gives the surface and the commit number of each
+/// feedback, and whether the commit was dropped.
+fn feedback_of(platform: &mut impl Platform, surface: SurfaceId) -> Vec<(SurfaceId, u64, bool)> {
+    let corner = [DamageRect::new(0, 0, 1, 1).unwrap()];
+    platform.present(surface, &corner).unwrap();
+    // The buffer is not given back yet, so this one takes no number.
+    assert_eq!(platform.present(surface, &corner), Err(PlatformError::Busy));
+    let mut events = Vec::new();
+    while platform.wait(Some(MonoTime::ZERO), &mut events).unwrap() == WaitEnd::Events {}
+    let feedback = events.iter().filter_map(|event| match event {
+        PlatformEvent::PresentationFeedback {
+            surface,
+            commit_seq,
+            outcome,
+        } => Some((
+            *surface,
+            *commit_seq,
+            *outcome == PresentationOutcome::Discarded,
+        )),
+        _ => None,
+    });
+    feedback.collect()
+}
+
 /// Presents `main` and a popup in turns and checks the commit numbers of their
 /// feedback.
 fn check_commit_numbers(platform: &mut impl Platform, main: SurfaceId) {
     let popup = open_popup(platform, main);
-    let corner = [DamageRect::new(0, 0, 1, 1).unwrap()];
     let mut numbers = Vec::new();
     for surface in [main, popup, popup, main, main] {
-        platform.present(surface, &corner).unwrap();
-        // The buffer is not given back yet, so this one takes no number.
-        assert_eq!(platform.present(surface, &corner), Err(PlatformError::Busy));
-        let mut events = Vec::new();
-        while platform.wait(Some(MonoTime::ZERO), &mut events).unwrap() == WaitEnd::Events {}
-        numbers.extend(events.iter().filter_map(|event| match event {
-            PlatformEvent::PresentationFeedback {
-                surface,
-                commit_seq,
-                ..
-            } => Some((*surface, *commit_seq)),
-            _ => None,
-        }));
+        numbers.extend(feedback_of(platform, surface));
     }
     assert_eq!(
         numbers,
         [(main, 1), (popup, 1), (popup, 2), (main, 2), (main, 3)]
+            .map(|(surface, number)| (surface, number, false))
     );
 }
 
@@ -1281,7 +1293,16 @@ fn both_backends_number_the_commits_of_each_surface_from_1() {
     headless.shutdown().unwrap();
 
     let mut harness = DisplayHarness::new(2, BTreeSet::new(), BTreeMap::new());
-    check_commit_numbers(&mut harness.backend, harness.surface);
+    let main = harness.surface;
+    check_commit_numbers(&mut harness.backend, main);
+    // A dropped commit is reported with the number of its surface too, here the
+    // fourth, which is the sixth of the session.
+    {
+        let mut peer = harness.peer.lock().unwrap();
+        assert_eq!(peer.commits, 5);
+        peer.discard_commits = BTreeSet::from([6]);
+    }
+    assert_eq!(feedback_of(&mut harness.backend, main), [(main, 4, true)]);
     harness.backend.shutdown().unwrap();
 }
 

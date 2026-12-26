@@ -10,12 +10,10 @@
 mod support;
 
 use kosmo_math_controls::Edit;
-use kosmo_math_model::{Rejected, Start};
+use kosmo_math_model::{EditBuffer, Rejected, Start};
 use kosmo_types::{KeyAction, KeyMeaning, NamedKey};
 use kosmo_ui::{CANCEL_JOB, EVALUATE_SELECTION, KeyMapProfile, ViewPass};
-use support::{
-    Calc, Checked, Ran, Shows, failed, font_set, key, keyed, keys, press, text_of, typed,
-};
+use support::{Calc, Checked, Ran, Shows, font_set, key, keyed, keys, press, text_of, typed};
 
 #[test]
 fn the_four_keys_of_the_minimal_key_map_become_edits_of_the_line() -> Checked {
@@ -155,35 +153,63 @@ fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions
     const GUI: u16 = 8;
     let left = KeyMeaning::Named(NamedKey::LEFT);
     let right = KeyMeaning::Named(NamedKey::RIGHT);
-    let of_both = |with_letters| {
+    // The method of `EditBuffer` that each edit names.
+    let of_both = |with_letters| -> [(KeyMeaning, u16, &str, Edit, fn(&mut EditBuffer)); 7] {
         [
-            (left, SHIFT, "ExtendLeft", Edit::ExtendLeft),
-            (right, SHIFT, "ExtendRight", Edit::ExtendRight),
-            (left, CTRL, "MoveToStart", Edit::MoveToStart),
-            (right, CTRL, "MoveToEnd", Edit::MoveToEnd),
+            (
+                left,
+                SHIFT,
+                "ExtendLeft",
+                Edit::ExtendLeft,
+                EditBuffer::extend_left,
+            ),
+            (
+                right,
+                SHIFT,
+                "ExtendRight",
+                Edit::ExtendRight,
+                EditBuffer::extend_right,
+            ),
+            (
+                left,
+                CTRL,
+                "MoveToStart",
+                Edit::MoveToStart,
+                EditBuffer::move_to_start,
+            ),
+            (
+                right,
+                CTRL,
+                "MoveToEnd",
+                Edit::MoveToEnd,
+                EditBuffer::move_to_end,
+            ),
             (
                 KeyMeaning::Char('a'),
                 with_letters,
                 "SelectAll",
                 Edit::SelectAll,
+                EditBuffer::select_all,
             ),
             (
                 KeyMeaning::Char(','),
                 with_letters,
                 "PreviousHole",
                 Edit::MoveToPreviousHole(Start::Input),
+                |line| _ = line.move_to_previous_hole(Start::Input),
             ),
             (
                 KeyMeaning::Char('.'),
                 with_letters,
                 "NextHole",
                 Edit::MoveToNextHole(Start::Input),
+                |line| _ = line.move_to_next_hole(Start::Input),
             ),
         ]
     };
+    let [_, _, to_start, to_end, ..] = of_both(CTRL);
     let mut on_host = of_both(CTRL).to_vec();
-    on_host.push((left, GUI, "MoveToStart", Edit::MoveToStart));
-    on_host.push((right, GUI, "MoveToEnd", Edit::MoveToEnd));
+    on_host.extend([to_start, to_end].map(|(key, _, name, edit, by)| (key, GUI, name, edit, by)));
     let on_device = of_both(ALT).to_vec();
 
     let mut fonts = font_set()?;
@@ -193,9 +219,9 @@ fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions
         (KeyMapProfile::Host, on_host),
         (KeyMapProfile::Device, on_device),
     ] {
-        for (meaning, mods, name, edit) in table {
+        for (meaning, mods, name, edit, by) in table {
             let mut expected = line.clone();
-            edit.apply(&mut expected).map_err(failed)?;
+            by(&mut expected);
             assert_ne!(expected, line, "{name}");
             let (mut ran, _) = Ran::first(Calc::editing(line.clone()), &mut fonts)?;
             ran.runtime.set_keymap_profile(profile);

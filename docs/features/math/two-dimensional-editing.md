@@ -396,7 +396,10 @@ formula at each place, which its
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::the_cursor_passes_every_position_once`;
     `tests/templates.rs`:
-    `the_arrow_keys_pass_every_position_of_every_small_formula`.
+    `the_arrow_keys_pass_every_position_of_every_small_formula`. The cursor also
+    goes to any position that it is given and to none that the line does not
+    have. Test:
+    `buffer::templates::tests::the_cursor_goes_to_any_position_of_the_line_and_to_no_other`.
 15. Extending a selection, selecting the line and going from hole to hole do
     what the 29 rows of the table for them say, and none of them changes the
     formula or its version. Inserted into an empty line, each selection that
