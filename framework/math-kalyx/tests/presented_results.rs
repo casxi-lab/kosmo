@@ -15,7 +15,7 @@ use kalyx::{Evidence, Limits, Request, Settled, execute};
 use kosmo_math_kalyx::{NotReusable, convert_from, read_back, read_back_as, read_output_line};
 use kosmo_math_model::display::{Content, DisplayItem, Freshness, MAX_DISPLAY_BYTES, ValueKind};
 use kosmo_math_model::presentation::{
-    CharacterGrid, Charset, Node, NodeKind, ResultPart, ResultRole,
+    CharacterGrid, Charset, Elided, Node, NodeKind, Opened, ResultPart, ResultRole, shorten_value,
 };
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{MAX_INSERT_BYTES, Origin, Rejected};
@@ -330,5 +330,56 @@ fn a_value_too_long_to_be_read_back_has_a_structure() -> Checked {
         long += 1;
     }
     assert_eq!(long, 2);
+    Ok(())
+}
+
+#[test]
+fn a_long_value_shows_its_ends_and_the_number_of_what_is_left_out() -> Checked {
+    // How many parts there are and how many of them are shown.
+    for (operation, variable, input, all, shown, what) in [
+        ("expand", "x", "(x+1)^40", 41, 10, Elided::Terms),
+        ("expand", "x", "(x/2+1/3)^64", 65, 10, Elided::Terms),
+        ("eval", "", "3^100", 48, 20, Elided::Digits),
+    ] {
+        let parts = &parts(&computed(&Request::new(operation, variable, input))?)?;
+        let part = parts.first().ok_or("a value")?;
+        let count = |text: &str| match what {
+            Elided::Digits => text.len(),
+            _ => text.split(" + ").count(),
+        };
+        let text = part.block().text();
+        assert_eq!(count(text), all);
+
+        let mut opened = Opened::new();
+        let short = shorten_value(parts, &opened).ok_or("a short value")?;
+        assert_eq!(shorten_value(parts, &opened).as_ref(), Some(&short));
+        let omission = short.omissions().first().ok_or("an omission")?;
+        assert_eq!((omission.count(), omission.what()), (all - shown, what));
+        // The origin names exactly the parts that are counted.
+        let Origin::Fragment(items) = omission.origin() else {
+            return Err("no items".into());
+        };
+        let hidden = part.block().text_of(items).ok_or("items of the block")?;
+        assert_eq!(count(hidden), all - shown);
+        // The mark is written with its number, between the two ends.
+        let line = short.tree().linear_text();
+        let mark = match what {
+            Elided::Digits => format!("... ({} digits)", all - shown),
+            _ => format!(" + ... ({} terms) + ", all - shown),
+        };
+        let (start, end) = line.split_once(&mark).ok_or("a mark")?;
+        assert_eq!(count(start) + count(end), shown);
+
+        // Opened step by step, it is the whole value again.
+        while let Some(omission) = shorten_value(parts, &opened)
+            .ok_or("a short value")?
+            .omissions()
+            .first()
+        {
+            opened.open(omission.id());
+        }
+        let whole = shorten_value(parts, &opened).ok_or("a short value")?;
+        assert_eq!(whole.tree(), part.tree());
+    }
     Ok(())
 }
