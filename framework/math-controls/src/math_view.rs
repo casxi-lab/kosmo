@@ -1,36 +1,42 @@
 //! A formula set in two dimensions: its layout with the math font, what it
 //! draws, and the read-only control that shows one.
 
+use std::collections::BTreeMap;
+
 use kosmo_controls::State;
-use kosmo_math_layout::{Ink, MathBoxes, MathDraw, MathMetrics, MathSizes, layout};
-use kosmo_math_model::presentation::{PresentationTree, is_invisible, visible_form};
+use kosmo_math_layout::{Fitted, Ink, MathBoxes, MathDraw, MathMetrics, MathSizes, fit};
+use kosmo_math_model::presentation::{
+    Bounds, Opened, PresentationTree, Shortened, is_invisible, visible_form,
+};
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_render::{Command, FontId, Glyph, GlyphId, Path};
 use kosmo_text::{GlyphPiece, Paragraph, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size};
 use kosmo_ui::{
-    App, ColorToken, Control, DrawContext, FontSize, Kind, Leaf, Measure, MeasureContext, Measured,
-    Node, Reduction, SizeToken,
+    App, Catalog, ColorToken, Control, DrawContext, FontSize, Kind, Leaf, Locale, Measure,
+    MeasureContext, Measured, Node, Reduction, SizeToken,
 };
 
 use crate::metrics::{FontMetrics, font_of, in_font};
+use crate::omissions::note_of;
 
 /// The most nodes of the presentation trees that a math control sets in two
 /// dimensions, all trees of the control together. A control that would set
-/// more shows a line of text.
+/// more leaves parts of what is long out.
 ///
 /// The three bounds, with [`MAX_MATH_COMMANDS`] and [`MAX_MATH_ITEMS`], leave
 /// room in a display list for the rest of a window: a display list that is
 /// too long is refused, and the window would not be drawn at all.
-pub const MAX_MATH_NODES: usize = 4_096;
+pub const MAX_MATH_NODES: usize = Bounds::SHOWN.nodes;
 
 /// The most commands of a display list that a math control draws in two
-/// dimensions; one that would draw more shows a line of text.
+/// dimensions, without the ground of a selected place; one that would draw more
+/// leaves parts of what is long out, and shows text when that is not enough.
 pub const MAX_MATH_COMMANDS: usize = 4_096;
 
 /// The most items of a display list, glyphs and elements of paths, that a
-/// math control draws in two dimensions; one that would draw more shows a
-/// line of text.
+/// math control draws in two dimensions; one that would draw more leaves parts
+/// of what is long out, and shows text when that is not enough.
 pub const MAX_MATH_ITEMS: usize = 16_384;
 
 /// The most characters of the line of text that takes the place of a formula
@@ -42,26 +48,61 @@ const MAX_LINE: usize = 4_096;
 /// its path.
 const FRAME_ITEMS: usize = 5;
 
-/// The layout of `tree` at the font size token `size`, or `None` when it
-/// nests too deep or is too large. `previous` is the layout that was in its
-/// place before, which saves work.
+/// The formulas `trees` of one control at the font size token `size`, broken
+/// into lines where they are wider than the room for lines, and all of them one
+/// step smaller where that is not enough. Only what cannot be broken is wider
+/// than the room then. `None` when one nests too deep or is too large.
+/// `previous` are the layouts that were in their places before, which save work.
 pub(crate) fn typeset(
-    tree: &PresentationTree,
+    trees: &[&PresentationTree],
     size: FontSize,
-    previous: Option<&MathBoxes>,
+    previous: &[&MathBoxes],
     cx: &mut MeasureContext<'_>,
-) -> Option<MathBoxes> {
+) -> Option<Vec<MathBoxes>> {
     let sizes = MathSizes::new([
         cx.font_size(size),
         cx.reduced_size(size, Reduction::First),
         cx.reduced_size(size, Reduction::Second),
     ]);
-    let mut metrics = FontMetrics(cx.fonts().math());
-    // The engine has no call probes, so its entry is recorded here, at the
-    // only place that calls it.
-    #[cfg(feature = "call-probes")]
-    kosmo_testkit::probe!("kosmo-math-layout::layout");
-    layout(tree, sizes, &mut metrics, previous).ok()
+    let set = |width, previous: &[&MathBoxes], cx: &mut MeasureContext<'_>| {
+        // The engine has no call probes, so its entries are recorded here, at
+        // the only place that calls it: `fit` lays each formula out with
+        // `layout` and breaks it.
+        #[cfg(feature = "call-probes")]
+        {
+            kosmo_testkit::probe!("kosmo-math-layout::layout");
+            kosmo_testkit::probe!("kosmo-math-layout::fit");
+        }
+        let mut metrics = FontMetrics(cx.fonts().math());
+        fit(trees, sizes, width, &mut metrics, previous).ok()
+    };
+    let room = cx.wrap_width();
+    let Fitted {
+        formulas,
+        is_smaller,
+        ..
+    } = set(room, previous, cx)?;
+    let is_whole = |boxes: &MathBoxes| {
+        boxes.breaks() == 0 && width_of(boxes, Overhang::of(boxes, cx)) <= room.units()
+    };
+    if !is_smaller && formulas.iter().all(is_whole) {
+        return Some(formulas);
+    }
+    // Each line needs room for the ink that reaches beyond its ends. It is that
+    // of the glyph that needs the most, not of the ones at the ends, so that it
+    // does not depend on the width: with more room there are never more lines.
+    let most = Overhang::most(&formulas, sizes.at(0), cx).units();
+    if most == 0 {
+        return Some(formulas);
+    }
+    let room = Fx::from_units((room.units() - most).max(0));
+    let before: Vec<&MathBoxes> = formulas.iter().collect();
+    Some(set(room, &before, cx)?.formulas)
+}
+
+/// The width of `boxes` in 1/64 pixel with the ink that reaches beyond its ends.
+pub(crate) fn width_of(boxes: &MathBoxes, overhang: Overhang) -> i32 {
+    boxes.size().width().units() + overhang.left.units() + overhang.right.units()
 }
 
 /// How far ink reaches beyond the left end and beyond the right end of a
@@ -104,6 +145,35 @@ impl Overhang {
             left: Fx::from_units((left + pixel - 1).div_euclid(pixel) * pixel),
             right: Fx::from_units(right),
         }
+    }
+
+    /// The room that the ink of `formulas` can need beyond both ends of a line,
+    /// wherever they are broken and at the size `size` or a smaller one.
+    fn most(formulas: &[MathBoxes], size: Fx, cx: &mut MeasureContext<'_>) -> Fx {
+        let mut metrics = FontMetrics(cx.fonts().math());
+        let glyphs = formulas.iter().flat_map(MathBoxes::draws);
+        let glyphs = glyphs.filter_map(|draw| match draw {
+            MathDraw::Glyph { glyph, .. } => Some((glyph.font, glyph.id, *glyph)),
+            _ => None,
+        });
+        // A formula has few different glyphs.
+        let glyphs: BTreeMap<_, _> = glyphs
+            .map(|(font, id, glyph)| ((font, id), glyph))
+            .collect();
+        let (mut left, mut right) = (0, 0);
+        for glyph in glyphs.into_values() {
+            let ink = metrics.ink(glyph, size);
+            let start = ink.origin().x.units();
+            let end = i64::from(start + ink.size().width().units());
+            let em = i64::from(metrics.units_per_em(glyph.font)).max(1);
+            let advance = i64::from(metrics.advance(glyph)) * i64::from(size.units()) / em;
+            left = left.max(-start);
+            right = right.max(end - advance);
+        }
+        let pixel = Fx::UNITS_PER_PIXEL;
+        let left = (left + pixel - 1).div_euclid(pixel) * pixel;
+        // The ink of a glyph is at most a few em wide.
+        Fx::from_units(left + i32::try_from(right).unwrap_or(0))
     }
 }
 
@@ -222,6 +292,17 @@ impl Drawing {
         &mut self.runs[index].glyphs
     }
 
+    /// The bytes that it counts where layouts are kept: 64 for each command, 16
+    /// for each glyph and 32 for each element of a path.
+    pub(crate) fn bytes(&self) -> usize {
+        let glyphs: usize = self.runs.iter().map(|run| run.glyphs.len()).sum();
+        let elements = self.shapes.iter().map(|shape| match shape {
+            Shape::Sign { path, .. } => path.elements().len(),
+            Shape::Rule { .. } | Shape::Frame { .. } => 0,
+        });
+        64 * self.commands() + 16 * glyphs + 32 * elements.sum::<usize>()
+    }
+
     /// The commands that it draws.
     pub(crate) fn commands(&self) -> usize {
         self.runs.len() + self.shapes.len()
@@ -277,11 +358,17 @@ impl Drawing {
 ///
 /// The formula itself is drawn in `ColorToken::Text`, its holes and other
 /// marks in `ColorToken::TextSecondary`, and a part that an error is about in
-/// `ColorToken::Error`. A formula that nests deeper than 64 levels, as
-/// `kosmo_math_layout::layout` counts them, or that is beyond
-/// [`MAX_MATH_NODES`], [`MAX_MATH_COMMANDS`] or [`MAX_MATH_ITEMS`], is one
-/// line of text in Fira Sans instead, of at most 4,096 characters. What is
-/// wider than the box is clipped.
+/// `ColorToken::Error`. A formula that is wider than the room for lines is
+/// broken into lines, and set one step smaller when that is not enough. What is
+/// wider than the box even then is clipped, unless the control is in a scroll
+/// container that wraps.
+///
+/// A formula that nests deeper than 64 levels, as `kosmo_math_layout::layout`
+/// counts them, or that is beyond [`MAX_MATH_NODES`], [`MAX_MATH_COMMANDS`] or
+/// [`MAX_MATH_ITEMS`], is shown with parts of what is long left out, each with
+/// the number of these parts beside its mark, as
+/// [`PresentationTree::shortened`] leaves them out. When there is nothing long
+/// in it, it is one line of text in Fira Sans, of at most 4,096 characters.
 ///
 /// Its accessibility node is a `Role::Math` that is named by the formula
 /// written in one line. The control has no presentation state of its own and
@@ -305,13 +392,21 @@ pub struct MathView {
 }
 
 impl MathView {
-    /// The control that shows `tree`.
+    /// The control that shows `tree`, with the notes beside what is left out in
+    /// English.
     pub fn new(tree: PresentationTree) -> MathView {
+        MathView::in_language(tree, Locale::En)
+    }
+
+    /// The control that shows `tree`, with the notes beside what is left out in
+    /// the language `locale`.
+    pub fn in_language(tree: PresentationTree, locale: Locale) -> MathView {
         let name = tree.linear_text();
         MathView {
             leaf: Leaf::new(Content {
                 tree,
                 line: name.clone(),
+                locale,
             }),
             name,
         }
@@ -329,6 +424,8 @@ struct Content {
     tree: PresentationTree,
     /// The formula written in one line.
     line: String,
+    /// The language of the notes beside what is left out.
+    locale: Locale,
 }
 
 /// What a [`MathView`] keeps of its layout.
@@ -343,27 +440,28 @@ enum Shown {
 }
 
 impl Content {
-    /// The formula in two dimensions, or `None` when it is beyond a bound.
-    fn typeset(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Measured<Shown>> {
-        if self.tree.root().count() > MAX_MATH_NODES {
+    /// The formula `tree` in two dimensions, or `None` when it is beyond a bound.
+    fn typeset(
+        tree: &PresentationTree,
+        size: FontSize,
+        cx: &mut MeasureContext<'_>,
+    ) -> Option<Measured<Shown>> {
+        if tree.root().count() > MAX_MATH_NODES {
             return None;
         }
         let previous = match cx.previous::<Content>() {
             Some((_, Shown::Formula { boxes, .. })) => Some(&**boxes),
             _ => None,
         };
-        let boxes = typeset(&self.tree, size, previous, cx)?;
+        let previous: Vec<&MathBoxes> = previous.into_iter().collect();
+        let boxes = typeset(&[tree], size, &previous, cx)?.pop()?;
         let overhang = Overhang::of(&boxes, cx);
         let mut drawing = Drawing::default();
         drawing.add(&boxes, Point::new(overhang.left, Fx::ZERO), cx)?;
         if drawing.commands() > MAX_MATH_COMMANDS || drawing.items() > MAX_MATH_ITEMS {
             return None;
         }
-        let width = boxes
-            .size()
-            .width()
-            .checked_add(overhang.left)?
-            .checked_add(overhang.right)?;
+        let width = Fx::from_units(width_of(&boxes, overhang));
         Some(Measured {
             size: Size::new(width, boxes.size().height())?,
             baseline: boxes.baseline(),
@@ -373,13 +471,34 @@ impl Content {
             },
         })
     }
+
+    /// The formula with parts of what is long left out and a note beside each
+    /// mark, or `None` when there is nothing to leave out.
+    fn shortened(&self) -> Option<PresentationTree> {
+        let short = self.tree.shortened(&Opened::new(), Bounds::SHOWN)?;
+        (!short.omissions().is_empty()).then(|| noted(&short, self.locale))
+    }
+}
+
+/// The formula `short` with the note of each omission in the language `locale`.
+pub(crate) fn noted(short: &Shortened, locale: Locale) -> PresentationTree {
+    if short.omissions().is_empty() {
+        return short.tree().clone();
+    }
+    // The built-in catalogs are whole, which their tests check.
+    Catalog::builtin(locale).map_or_else(
+        |_| short.tree().clone(),
+        |catalog| short.with_notes(|omission| note_of(omission, &catalog)),
+    )
 }
 
 impl Measure for Content {
     type Boxes = Shown;
 
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Shown> {
-        if let Some(measured) = self.typeset(size, cx) {
+        let whole = Content::typeset(&self.tree, size, cx);
+        let measured = whole.or_else(|| Content::typeset(&self.shortened()?, size, cx));
+        if let Some(measured) = measured {
             return measured;
         }
         let style = TextStyle::new(SANS, cx.font_size(size));
@@ -396,6 +515,14 @@ impl Measure for Content {
                 .map_or(Fx::ZERO, |line| line.baseline()),
             boxes: Shown::Line(line),
         }
+    }
+
+    fn bytes(&self, shown: &Shown) -> usize {
+        let shown = match shown {
+            Shown::Formula { boxes, drawing } => boxes.bytes() + drawing.bytes(),
+            Shown::Line(line) => line.as_ref().map_or(0, Paragraph::bytes),
+        };
+        size_of::<Content>() + size_of::<Shown>() + self.line.len() + shown
     }
 }
 

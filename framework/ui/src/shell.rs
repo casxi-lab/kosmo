@@ -19,9 +19,10 @@ use kosmo_types::{BufferDesc, ConvertError, Damage, Epoch, MonoTime, PixelFormat
 use crate::app::App;
 use crate::focus::Event;
 use crate::frame_clock::{AnimationSpec, FrameClock, FrameDecision, FrameTick};
+use crate::meter::{Reading, Readings, StoreClass};
 use crate::port::{JobPort, Receipt, execute};
-use crate::round::{Input, LayoutInput, Output, Runtime};
-use crate::tokens::Tokens;
+use crate::round::{Input, LayoutInput, Output, Round, Runtime};
+use crate::tokens::{FontSize, Tokens};
 
 /// Fira Sans, the first resource that the shell fetches before its first
 /// round, named by its file in the asset manifest of `kosmo-text`.
@@ -65,6 +66,21 @@ pub struct Shell<A: App> {
     frame_ticks: Vec<FrameTick>,
     last_tokens: Tokens,
     rasterizer: VelloRasterizer,
+}
+
+/// Drops the caches that a round fills again: the masks of glyphs, and the
+/// layouts and latest drawings of all surfaces. The shell calls it when the
+/// sizes of the fonts change, since nothing in them is used again then, and
+/// before the round draws. What is drawn is the same as without it.
+///
+/// With the feature `call-probes`, which only the command line turns on, each
+/// call records the call probe `kosmo-ui::discard_caches` of `kosmo-testkit`;
+/// without it no probe code is compiled.
+fn discard_caches<A: App>(fonts: &mut FontSet, round: &mut Round<'_, A>) {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-ui::discard_caches");
+    fonts.clear_glyphs();
+    round.discard_layouts();
 }
 
 /// What the shell knows of a surface.
@@ -316,6 +332,28 @@ impl<A: App> Shell<A> {
         self.fonts
             .as_ref()
             .map_or_else(Default::default, FontSet::layout_counts)
+    }
+
+    /// How much the shell and its application keep between rounds of each
+    /// [class](StoreClass), with the bounds. They are for tests and for whoever
+    /// watches the memory of an application; no window shows them.
+    pub fn readings(&self) -> Readings {
+        Readings::each(|class| {
+            let own = match class {
+                StoreClass::Glyphs => {
+                    let glyphs = self.fonts.as_ref().map(FontSet::glyphs);
+                    glyphs.map_or_else(Reading::default, |glyphs| Reading {
+                        entries: glyphs.entries(),
+                        bytes: glyphs.bytes(),
+                        most_entries: glyphs.most_entries(),
+                        most_bytes: glyphs.most_bytes(),
+                    })
+                }
+                StoreClass::Layouts => self.runtime.layout_reading(),
+                StoreClass::History | StoreClass::Undo => Reading::default(),
+            };
+            own.plus(self.app.reading(class))
+        })
     }
 
     /// The size of the surface's latest `Configure`, or `None` before one.
@@ -573,6 +611,15 @@ impl<A: App> Shell<A> {
                 if let Some(size) = known.size {
                     known.pending = whole(size);
                 }
+            }
+            let sizes = |tokens: &Tokens| {
+                [FontSize::Small, FontSize::Body, FontSize::Large]
+                    .map(|size| tokens.font_size(size))
+            };
+            if sizes(&self.last_tokens) != sizes(&tokens)
+                && let Some(fonts) = &mut self.fonts
+            {
+                discard_caches(fonts, &mut round);
             }
             self.last_tokens = tokens;
         }

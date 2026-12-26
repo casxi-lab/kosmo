@@ -6,18 +6,21 @@ use std::fmt::Write as _;
 use kosmo_controls::State;
 use kosmo_math_layout::MathBoxes;
 use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
-use kosmo_math_model::presentation::{NodeKind, PresentationTree};
+use kosmo_math_model::presentation::{
+    NodeKind, PresentationTree, ResultPart, ResultRole, Shortened, shorten_value,
+};
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_text::{Paragraph, SANS, TextStyle};
-use kosmo_types::{Fx, Point, Size};
+use kosmo_types::{Fx, Point, Rect, Size};
 use kosmo_ui::{
-    App, ColorToken, Control, DrawContext, Font, FontSize, Kind, Leaf, Measure, MeasureContext,
-    Measured, MessageId, Node, Shown, Text,
+    App, ColorToken, Control, DrawContext, Font, FontSize, Kind, Leaf, Locale, Measure,
+    MeasureContext, Measured, MessageId, Node, Reveal, Shown, Text,
 };
 
 use crate::math_view::{
-    Drawing, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, Overhang, typeset,
+    Drawing, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, Overhang, noted, typeset, width_of,
 };
+use crate::omissions::Omissions;
 
 /// The most bytes that the result view shows of the texts of a result: of
 /// its value, its condition and its assumptions together, each after the
@@ -40,11 +43,27 @@ pub const MAX_VIEW_BYTES: usize = 4_096;
 /// their line in Fira Sans, and the formula stands behind it in two
 /// dimensions, or below it where there is no room beside it. A part that has
 /// no structure in two dimensions, such as a value that is not read back, is a
-/// line of text, and so is one that is wider than the view, that nests deeper
-/// than 64 levels or that the engine does not set: text is broken into lines,
-/// a formula is not. When everything together is beyond [`MAX_MATH_NODES`],
-/// [`MAX_MATH_COMMANDS`] or [`MAX_MATH_ITEMS`], the whole result is text. A
-/// state and an error are text always.
+/// line of text, and so is one that nests deeper than 64 levels or that the
+/// engine does not set. A state and an error are text always.
+///
+/// Parts of a long value are left out: many terms, factors or digits between
+/// those at both ends, and the inner ones of many levels. A mark stands in
+/// their place, with the number of them beside it. What the reader opened, and
+/// which place is selected, is in the [`Omissions`] that the application gives
+/// with [`ResultView::reading`]; the selected mark has a ground in
+/// `ColorToken::Selection`, and the scroll views around the control show it
+/// once after each step. A condition and assumptions are always whole.
+///
+/// A formula that is wider than the view is broken into lines, and when a line
+/// is too wide even then, all formulas of the result are set one step smaller.
+/// What cannot be broken and is still too wide is seen by scrolling to the
+/// side, in a scroll view that [wraps]. When everything together is beyond
+/// [`MAX_MATH_NODES`], [`MAX_MATH_COMMANDS`] or [`MAX_MATH_ITEMS`], less of the
+/// value is shown, and an opened place that does not fit says so. A result that
+/// is beyond them with as little of its value as can be shown is text.
+///
+/// [wraps]: kosmo_controls::ScrollView::wrapping
+/// [`MAX_MATH_NODES`]: crate::MAX_MATH_NODES
 ///
 /// The view takes nothing but the display value of the slot, and it reads
 /// neither the editing structure nor the versions of the region: the slot
@@ -68,7 +87,8 @@ pub const MAX_VIEW_BYTES: usize = 4_096;
 ///
 /// Its accessibility node is a `Role::Status` named by its name, whose
 /// value is the text of the view, whether or not it is drawn in two
-/// dimensions, and which has no value for an empty slot. The view has no presentation state of its own and handles no
+/// dimensions and whatever is left out, and which has no value for an empty
+/// slot. The view has no presentation state of its own and handles no
 /// command; it shares `kosmo_controls::State` with the basic controls so
 /// that one control enum of an application holds both.
 ///
@@ -120,8 +140,40 @@ struct Lines {
 
 impl ResultView {
     /// The view named `name` of the display value `shown` of a result
-    /// slot.
+    /// slot, with nothing opened and the numbers beside the marks in English.
     pub fn new(name: impl Into<String>, shown: Shown<'_, DisplayItem>) -> ResultView {
+        ResultView::reading(name, shown, &Omissions::new(), Locale::En)
+    }
+
+    /// The view named `name` of the display value `shown` of a result slot, as
+    /// a reader sees it who did the steps of `omissions`, with the numbers
+    /// beside the marks in the language `locale`.
+    ///
+    /// ```
+    /// use kosmo_math_controls::{OmissionStep, Omissions, ResultView};
+    /// use kosmo_math_model::display::{Content, DisplayItem};
+    /// use kosmo_math_model::version::Versions;
+    /// use kosmo_ui::{Locale, Shown};
+    ///
+    /// let sum = ["x"; 41].join(" + ");
+    /// let item = DisplayItem {
+    ///     versions: Versions::default(),
+    ///     content: Content::Value(sum.clone()),
+    /// };
+    /// let mut omissions = Omissions::new();
+    /// omissions.step(&item, OmissionStep::More);
+    /// let shown = Shown::Current(&item);
+    /// let view = ResultView::reading("Result", shown, &omissions, Locale::De);
+    /// // What is left out is only not drawn.
+    /// assert_eq!(view, ResultView::reading("Result", shown, &omissions, Locale::De));
+    /// assert_eq!(view.text(), Some(&*format!("value (source 0, settings 0): {sum}")));
+    /// ```
+    pub fn reading(
+        name: impl Into<String>,
+        shown: Shown<'_, DisplayItem>,
+        omissions: &Omissions,
+        locale: Locale,
+    ) -> ResultView {
         let (item, freshness) = match shown {
             Shown::Empty => (None, Freshness::Current),
             Shown::Current(item) => (Some(item), Freshness::Current),
@@ -141,6 +193,8 @@ impl ResultView {
                         Leaf::new(Value {
                             item: item.clone(),
                             freshness,
+                            omissions: omissions.clone(),
+                            locale,
                         })
                     }),
                 }
@@ -258,6 +312,9 @@ fn escape(text: &str) -> String {
 struct Value {
     item: DisplayItem,
     freshness: Freshness,
+    omissions: Omissions,
+    /// The language of the numbers beside the marks.
+    locale: Locale,
 }
 
 /// What a result view keeps of the layout of a value, in the coordinates of
@@ -270,6 +327,8 @@ struct Laid {
     /// The paragraphs with their top left corners.
     texts: Vec<(Point, Paragraph)>,
     drawing: Drawing,
+    /// The mark of the selected place with the number beside it.
+    selected: Option<Rect>,
 }
 
 impl Measure for Value {
@@ -279,9 +338,48 @@ impl Measure for Value {
         let lines = lines_of(&self.item, self.freshness);
         let laid = self.typeset(&lines, size, cx);
         let mut laid = laid.unwrap_or_else(|| text_alone(&lines.join("\n"), size, cx));
-        let width = whole_width(laid.size.width(), cx.max_width());
-        laid.size = Size::new(width, laid.size.height()).unwrap_or(laid.size);
+        // What is wider than the room for lines is seen by scrolling there, so
+        // its width has no limit but that of the leaf.
+        let width = laid.size.width();
+        let room = if width <= cx.wrap_width() {
+            cx.wrap_width()
+        } else {
+            cx.max_width()
+        };
+        laid.size = Size::new(whole_width(width, room), laid.size.height()).unwrap_or(laid.size);
         laid
+    }
+
+    fn reveal(&self, laid: &Laid) -> Option<Reveal> {
+        Some(Reveal {
+            rect: laid.selected?,
+            turn: self.omissions.turn(),
+        })
+    }
+
+    fn bytes(&self, laid: &Laid) -> usize {
+        let texts = match &self.item.content {
+            Content::Value(text) => text.len(),
+            Content::Answer(answer) => {
+                let others = [&answer.condition, &answer.assumptions];
+                let others = others.into_iter().flatten().map(String::len);
+                answer.text.len() + others.sum::<usize>()
+            }
+            // Nothing else has a leaf.
+            _ => 0,
+        };
+        let formulas = laid.formulas.iter();
+        let formulas = formulas.map(|boxes| {
+            let own = boxes.as_ref().map_or(0, MathBoxes::bytes);
+            size_of::<Option<MathBoxes>>() + own
+        });
+        let paragraphs = laid.texts.iter().map(|(_, text)| text.bytes());
+        size_of::<Value>()
+            + size_of::<Laid>()
+            + texts
+            + formulas.sum::<usize>()
+            + paragraphs.sum::<usize>()
+            + laid.drawing.bytes()
     }
 }
 
@@ -299,23 +397,91 @@ impl Value {
         if parts.len() != lines.len() {
             return None;
         }
-        let trees = parts.iter().map(|part| part.tree());
+        let mut opened = self.omissions.opened().clone();
+        loop {
+            // The bounds of the presentation tree hold for each `value` here. The
+            // drawing can be too long still, and then the last place that was
+            // opened is not. Each turn has one opened place less.
+            let value = shorten_value(&parts, &opened)?;
+            let before = opened.refusing_last(&value);
+            let laid = self.set(&parts, &value, before.is_some(), lines, size, cx);
+            if laid.is_some() {
+                return laid;
+            }
+            opened = before?;
+        }
+    }
+
+    /// The `parts` below each other with `value` for the value among them.
+    /// `None` when no part is set in two dimensions, when all together are
+    /// beyond a bound, and when the value is not set although less of it `can`
+    /// be shown.
+    fn set(
+        &self,
+        parts: &[ResultPart],
+        value: &Shortened,
+        can_show_less: bool,
+        lines: &[String],
+        size: FontSize,
+        cx: &mut MeasureContext<'_>,
+    ) -> Option<Measured<Laid>> {
+        let is_value = |part: &ResultPart| matches!(part.role(), ResultRole::Value(_));
+        let tree = noted(value, self.locale);
+        let trees = parts.iter().map(|part| match is_value(part) {
+            true => &tree,
+            false => part.tree(),
+        });
         let trees: Vec<_> = trees
             .map(|tree| has_structure(tree).then_some(tree))
             .collect();
-        let nodes = trees.iter().flatten().map(|tree| tree.root().count());
-        if nodes.sum::<usize>() > MAX_MATH_NODES {
+        let previous = cx.previous::<Value>().map(|(_, laid)| &laid.formulas);
+        let previous: Vec<&MathBoxes> = previous.into_iter().flatten().flatten().collect();
+        let formulas = set_each(&trees, size, &previous, cx);
+        let is_missing = |(part, formula): (&ResultPart, &Option<MathBoxes>)| {
+            is_value(part) && formula.is_none() && has_structure(part.tree())
+        };
+        if can_show_less && parts.iter().zip(&formulas).any(is_missing) {
             return None;
         }
-        let previous = cx.previous::<Value>().map(|(_, laid)| laid);
+        let selected = self.omissions.selected();
+        let omissions = value.omissions().iter();
+        let selected = omissions.filter(|omission| Some(omission.id()) == selected);
+        let selected = selected.map(|omission| omission.origin()).next();
         let mut rows = Rows::default();
-        for (index, (line, tree)) in lines.iter().zip(trees).enumerate() {
-            let before = previous.and_then(|laid| laid.formulas.get(index)?.as_ref());
-            let formula = tree.and_then(|tree| Formula::new(tree, size, before, cx));
+        for ((part, line), formula) in parts.iter().zip(lines).zip(formulas) {
+            let marked = selected.as_ref().filter(|_| is_value(part));
+            let mark =
+                marked.and_then(|origin| formula.as_ref()?.boxes_of(origin).first().copied());
+            let formula = formula.map(|boxes| Formula::new(boxes, mark, cx));
             rows.add(line, formula, size, cx)?;
         }
         rows.finish()
     }
+}
+
+/// The layout of each of `trees`, as [`typeset`] sets them together, `None` for
+/// a part without a formula and for one that the engine does not set.
+fn set_each(
+    trees: &[Option<&PresentationTree>],
+    size: FontSize,
+    previous: &[&MathBoxes],
+    cx: &mut MeasureContext<'_>,
+) -> Vec<Option<MathBoxes>> {
+    let mut trees = trees.to_vec();
+    let mut all = |trees: &[Option<&PresentationTree>], cx: &mut MeasureContext<'_>| {
+        let formulas: Vec<_> = trees.iter().flatten().copied().collect();
+        typeset(&formulas, size, previous, cx)
+    };
+    let formulas = all(&trees, cx).or_else(|| {
+        // One that is not set must not take the others with it.
+        for tree in &mut trees {
+            *tree = tree.filter(|tree| typeset(&[tree], size, &[], cx).is_some());
+        }
+        all(&trees, cx)
+    });
+    let mut formulas = formulas.into_iter().flatten();
+    let formulas = trees.iter().map(|tree| tree.and_then(|_| formulas.next()));
+    formulas.collect()
 }
 
 /// Whether `tree` is more than one text.
@@ -325,7 +491,7 @@ fn has_structure(tree: &PresentationTree) -> bool {
 
 /// The paragraph `text` as a text leaf at the size `size` lays it out.
 fn paragraph(text: &str, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Paragraph> {
-    let most = cx.max_width();
+    let most = cx.wrap_width();
     let style = TextStyle::new(SANS, cx.font_size(size)).ok()?;
     cx.fonts().layout(text, style, Some(most)).ok()
 }
@@ -355,32 +521,27 @@ fn text_alone(text: &str, size: FontSize, cx: &mut MeasureContext<'_>) -> Measur
     }
 }
 
-/// A formula that is no wider than the view.
+/// A formula and the room that it needs.
 struct Formula {
     boxes: MathBoxes,
     /// How far its ink reaches beyond its left end, in whole pixels.
     left: Fx,
     /// Its width in 1/64 pixel with the ink that reaches beyond its ends.
     width: i32,
+    /// The box of the selected mark in it.
+    mark: Option<Rect>,
 }
 
 impl Formula {
-    /// The layout of `tree`, which can take over parts of the layout
-    /// `previous`, or `None` when it is not set or is wider than the view.
-    fn new(
-        tree: &PresentationTree,
-        size: FontSize,
-        previous: Option<&MathBoxes>,
-        cx: &mut MeasureContext<'_>,
-    ) -> Option<Formula> {
-        let boxes = typeset(tree, size, previous, cx)?;
+    /// The formula `boxes` with the box `mark` in it.
+    fn new(boxes: MathBoxes, mark: Option<Rect>, cx: &mut MeasureContext<'_>) -> Formula {
         let overhang = Overhang::of(&boxes, cx);
-        let width = boxes.size().width().units() + overhang.left.units() + overhang.right.units();
-        (width <= cx.max_width().units()).then_some(Formula {
-            boxes,
+        Formula {
             left: overhang.left,
-            width,
-        })
+            width: width_of(&boxes, overhang),
+            boxes,
+            mark,
+        }
     }
 }
 
@@ -428,7 +589,11 @@ impl Rows {
         let mut above = top + room;
         let mut below = formula.boxes.size().height().units() - top + room;
         let mut x = to_pixel(head.width().units() + em / 4);
-        if head.lines().len() == 1 && x + formula.width <= cx.max_width().units() {
+        // A formula in several lines uses the whole width, below its head.
+        let is_beside = head.lines().len() == 1
+            && formula.boxes.breaks() == 0
+            && x + formula.width <= cx.wrap_width().units();
+        if is_beside {
             let line = first_baseline(&head).units();
             above = above.max(line);
             below = below.max(head.height().units() - line);
@@ -444,6 +609,10 @@ impl Rows {
             Fx::from_units(self.baseline - top),
         );
         self.laid.drawing.add(&formula.boxes, at, cx)?;
+        if let Some(mark) = formula.mark {
+            let origin = mark.origin().translated(at.x, at.y)?;
+            self.laid.selected = Some(Rect::new(origin, mark.size()));
+        }
         self.width = self.width.max(x + formula.width);
         self.laid.formulas.push(Some(formula.boxes));
         Some(())
@@ -550,6 +719,9 @@ impl<A: App> Control<A> for ResultView {
         };
         let color = cx.color(shown.color);
         if let Some(laid) = cx.measured::<Value>() {
+            if let Some(selected) = laid.selected {
+                cx.fill_rect(selected, ColorToken::Selection);
+            }
             for (at, text) in &laid.texts {
                 // The place was made from the layout of the same text, so the
                 // glyphs fit there.

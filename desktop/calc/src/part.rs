@@ -40,6 +40,9 @@ pub enum Part {
     Progress(ProgressIndicator),
     /// The vertical scroll viewport bounding the result view.
     ResultScroll(ScrollView),
+    /// The horizontal scroll viewport in it, at whose width the result breaks
+    /// its lines.
+    ResultSideScroll(ScrollView),
     /// The vertical scroll viewport bounding the history grid.
     HistoryScroll(ScrollView),
     /// The vertical scroll viewport bounding an interactive context menu popup.
@@ -90,6 +93,7 @@ macro_rules! each {
             Part::Result($control) => $call,
             Part::Progress($control) => $call,
             Part::ResultScroll($control) => $call,
+            Part::ResultSideScroll($control) => $call,
             Part::HistoryScroll($control) => $call,
             Part::MenuScroll($control) => $call,
             Part::History($control) => $call,
@@ -170,6 +174,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
 
     fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut State) {
         each!(self, c => Control::<Calculator<B>>::scrolled_metrics(c, offset, viewport, range, state))
+    }
+
+    fn reveal(&self, offset: Fx, state: &mut State) {
+        each!(self, c => Control::<Calculator<B>>::reveal(c, offset, state))
     }
 
     fn authorized_surface(&self) -> Option<kosmo_sdk::kosmo_ui::SurfaceId> {

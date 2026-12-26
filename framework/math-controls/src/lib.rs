@@ -152,5 +152,5 @@ mod result;
 
 pub use formula::{Edit, Formula};
 pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
-pub use omissions::note_of;
+pub use omissions::{OmissionStep, Omissions, note_of};
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

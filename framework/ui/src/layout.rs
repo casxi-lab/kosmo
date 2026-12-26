@@ -9,7 +9,7 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::app::{App, Control};
 use crate::hit::{LayoutBox, LayoutError, LayoutResult};
-use crate::measure::{LaidLeaf, Leaf, MeasureContext};
+use crate::measure::{LaidLeaf, Leaf, MeasureContext, Reveal};
 use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Key, Kind, Tree, WidgetId};
 
@@ -38,20 +38,29 @@ pub struct Constraint {
     pub min: Size,
     /// The largest size.
     pub max: Size,
+    /// The width at which a leaf breaks its lines when that is not the largest
+    /// one, in a scroll container that [wraps](Scroll::wrapping).
+    wrap: Option<Fx>,
 }
 
 impl Constraint {
     /// The constraint from `min` to `max`.
     pub const fn new(min: Size, max: Size) -> Constraint {
-        Constraint { min, max }
+        Constraint {
+            min,
+            max,
+            wrap: None,
+        }
     }
 
     /// The constraint that allows only `size`.
     pub const fn tight(size: Size) -> Constraint {
-        Constraint {
-            min: size,
-            max: size,
-        }
+        Constraint::new(size, size)
+    }
+
+    /// The width at which a leaf breaks its lines.
+    fn wrap_width(self) -> Fx {
+        self.wrap.unwrap_or(self.max.width())
     }
 
     /// `natural` brought into the constraint, axis by axis: at least the
@@ -213,6 +222,7 @@ impl Column {
 pub struct Scroll {
     axis: Axis,
     request: Fx,
+    wraps: bool,
 }
 
 impl Scroll {
@@ -220,7 +230,23 @@ impl Scroll {
     /// which a control reads from its presentation state. The layout gives
     /// the offset brought into its range.
     pub const fn new(axis: Axis, request: Fx) -> Scroll {
-        Scroll { axis, request }
+        Scroll {
+            axis,
+            request,
+            wraps: false,
+        }
+    }
+
+    /// The container, whose content breaks its lines at the width of the
+    /// viewport when it is a leaf: a text, or content that measures itself.
+    /// Only what cannot be broken is wider then, and the container scrolls to
+    /// it. This makes a difference along [`Axis::X`] alone, where a leaf
+    /// otherwise has no limit for its width.
+    pub const fn wrapping(self) -> Scroll {
+        Scroll {
+            wraps: true,
+            ..self
+        }
     }
 
     /// The axis along which the container scrolls.
@@ -735,10 +761,22 @@ pub struct LayoutTree {
     boxes: Vec<TreeBox>,
 }
 
+/// What a box of a control counts in the reading of what layouts keep, with the
+/// shape of its node and its place in the index.
+const BOX_BYTES: usize = 640;
+
 impl LayoutTree {
     /// The boxes in preorder.
     pub fn boxes(&self) -> &[TreeBox] {
         &self.boxes
+    }
+
+    /// The bytes that the boxes and their paragraphs count. A clone shares what
+    /// measured leaves have, so that is not in it.
+    pub(crate) fn bytes(&self) -> usize {
+        let texts = self.boxes.iter().filter_map(|laid| laid.text.as_ref());
+        let texts = texts.map(|text| text.paragraph.bytes());
+        BOX_BYTES * self.boxes.len() + texts.sum::<usize>()
     }
 
     /// The layout result that hit testing and the drawing pass read: for
@@ -941,7 +979,10 @@ enum Shape {
     },
     Row(Row),
     Column(Column),
-    Scroll(Axis),
+    Scroll {
+        axis: Axis,
+        wraps: bool,
+    },
     Grid(Grid),
     Flex {
         axis: Axis,
@@ -978,7 +1019,11 @@ impl Shape {
             ),
             Node::Row(row) => (Shape::Row(row), Fx::ZERO),
             Node::Column(column) => (Shape::Column(column), Fx::ZERO),
-            Node::Scroll(scroll) => (Shape::Scroll(scroll.axis), scroll.request),
+            Node::Scroll(Scroll {
+                axis,
+                request,
+                wraps,
+            }) => (Shape::Scroll { axis, wraps }, request),
             Node::Grid(grid) => (Shape::Grid(grid), Fx::ZERO),
             Node::Flex(flex) => (
                 Shape::Flex {
@@ -1052,7 +1097,7 @@ impl Kept {
             .enumerate()
             .zip(&self.shapes)
             .filter_map(|((at, laid), shape)| match shape {
-                Shape::Scroll(axis) => {
+                Shape::Scroll { axis, .. } => {
                     let viewport = main(laid.size, *axis);
                     let content = self
                         .children(at)
@@ -1066,6 +1111,75 @@ impl Kept {
             })
     }
 
+    /// The bytes that the layout counts, with its texts and measured leaves.
+    pub(crate) fn bytes(&self) -> usize {
+        let texts = self.shapes.iter().map(|shape| match shape {
+            Shape::Text(text)
+            | Shape::Frame {
+                title: Some(text), ..
+            } => text.text.len(),
+            _ => 0,
+        });
+        let leaves = self.tree.boxes.iter();
+        let leaves = leaves.filter_map(|laid| laid.measured.as_ref());
+        self.tree.bytes() + texts.sum::<usize>() + leaves.map(LaidLeaf::bytes).sum::<usize>()
+    }
+
+    /// The controls whose measured leaf has a place to bring into view, each
+    /// with the number of the move that led there.
+    pub(crate) fn reveals(&self) -> impl Iterator<Item = (WidgetId, u64)> + '_ {
+        self.tree.boxes.iter().filter_map(|laid| {
+            let reveal = laid.measured.as_ref()?.reveal()?;
+            Some((laid.widget, reveal.turn))
+        })
+    }
+
+    /// The scroll containers around the control `id` that have to move so that
+    /// the place its measured leaf brings into view is seen, each with its new
+    /// offset. A place that is longer than a viewport is seen from its start.
+    pub(crate) fn revealing(&self, id: WidgetId) -> Vec<(WidgetId, Fx)> {
+        let mut moves = Vec::new();
+        let boxes = &self.tree.boxes;
+        let mut next = self.index.get(&id).copied();
+        let leaf = next.and_then(|at| boxes.get(at)?.measured.as_ref());
+        let Some(Reveal { rect, .. }) = leaf.and_then(LaidLeaf::reveal) else {
+            return moves;
+        };
+        // How far the place is from the origin of the box `at`, in 1/64 pixel.
+        let along = |point: Point, axis| i64::from(main_of(point, axis).units());
+        let mut x = along(rect.origin(), Axis::X);
+        let mut y = along(rect.origin(), Axis::Y);
+        while let Some((at, laid)) = next.and_then(|at| Some((at, boxes.get(at)?))) {
+            if let Some(&Shape::Scroll { axis, .. }) = self.shapes.get(at) {
+                let start = match axis {
+                    Axis::X => &mut x,
+                    Axis::Y => &mut y,
+                };
+                let length = |size| i64::from(main(size, axis).units());
+                let viewport = length(laid.size);
+                let content = self.children(at).next().and_then(|child| boxes.get(child));
+                let range = content.map_or(0, |child| length(child.size) - viewport);
+                let before = along(laid.scroll, axis);
+                let after = before
+                    .max(*start + length(rect.size()) - viewport)
+                    .min(*start)
+                    .min(range)
+                    .max(0);
+                // An offset is at most the length of the content.
+                if after != before
+                    && let Ok(units) = i32::try_from(after)
+                {
+                    moves.push((laid.widget, Fx::from_units(units)));
+                }
+                *start -= after;
+            }
+            x += along(laid.position, Axis::X);
+            y += along(laid.position, Axis::Y);
+            next = laid.parent;
+        }
+        moves
+    }
+
     /// Gives each scroll container of the tree the offset that the
     /// request of its control's node in `tree` now gives, brought into the
     /// range of its content, without laying anything out: the layout of the
@@ -1074,9 +1188,10 @@ impl Kept {
     /// more than its request keeps its offset.
     pub(crate) fn follow_requests<A: App>(&mut self, tree: &Tree<A>) {
         for at in 0..self.tree.boxes.len() {
-            let Some(&Shape::Scroll(axis)) = self.shapes.get(at) else {
+            let Some(Shape::Scroll { axis, .. }) = self.shapes.get(at) else {
                 continue;
             };
+            let axis = *axis;
             let Some(laid) = self.tree.boxes.get(at) else {
                 continue;
             };
@@ -1084,7 +1199,7 @@ impl Kept {
                 continue;
             };
             let (shape, request) = Shape::of(node.control.layout(&node.state));
-            if shape != Shape::Scroll(axis) {
+            if self.shapes.get(at) != Some(&shape) {
                 continue;
             }
             let content = self.children(at).next();
@@ -1408,12 +1523,13 @@ impl<A: App> Pass<'_, '_, A> {
                 self.unplaced(index, children)?;
                 Vec::new()
             }
-            Shape::Scroll(axis) => {
+            Shape::Scroll { axis, wraps } => {
                 check_request(mark.request)?;
-                let inner = Constraint::new(
+                let mut inner = Constraint::new(
                     Size::ZERO,
                     size(*axis, MAX_LAYOUT_INPUT, cross(constraint.max, *axis))?,
                 );
+                inner.wrap = wraps.then_some(constraint.max.width());
                 match children.split_first() {
                     Some((&first, rest)) => {
                         let content = self.lay(first, Some(index), inner)?;
@@ -1483,7 +1599,7 @@ impl<A: App> Pass<'_, '_, A> {
                 None => return Err(LayoutError::Order),
             };
             if let Some(Mark {
-                shape: Shape::Scroll(axis),
+                shape: Shape::Scroll { axis, .. },
                 request,
                 ..
             }) = self.marks.get(&laid.widget)
@@ -1532,7 +1648,7 @@ impl<A: App> Pass<'_, '_, A> {
             self.place(index, position)?;
         }
         let scroll = match mark.shape {
-            Shape::Scroll(axis) => {
+            Shape::Scroll { axis, .. } => {
                 let content = placed.first().map_or(Ok(Size::ZERO), |&index| {
                     self.child(index).map(|content| content.size)
                 })?;
@@ -1607,7 +1723,7 @@ impl<A: App> Pass<'_, '_, A> {
                 *spacing,
                 *fill_width,
             ),
-            Shape::Scroll(axis) => {
+            Shape::Scroll { axis, .. } => {
                 let content = placed.first().map_or(Ok(Size::ZERO), |&index| {
                     self.child(index).map(|content| content.size)
                 })?;
@@ -1666,7 +1782,7 @@ impl<A: App> Pass<'_, '_, A> {
         let max_width = if text.single_line {
             None
         } else {
-            Some(constraint.max.width())
+            Some(constraint.wrap_width())
         };
         let paragraph = TextShaper::shape_paragraph(self.fonts, text.text, style, max_width)
             .map_err(|_| LayoutError::Overflow)?;
@@ -1712,6 +1828,7 @@ impl<A: App> Pass<'_, '_, A> {
             .and_then(|laid| laid.measured.as_ref());
         let mut cx = MeasureContext::new(
             constraint.max.width(),
+            constraint.wrap_width(),
             self.tokens,
             &mut *self.fonts,
             previous,
@@ -2414,7 +2531,7 @@ fn check_tokens(tokens: &Tokens) -> Result<(), LayoutError> {
 /// Checks that the smallest size of `constraint` does not exceed its
 /// largest and that the largest is within [`MAX_LAYOUT_INPUT`].
 fn check_constraint(constraint: Constraint) -> Result<(), LayoutError> {
-    let Constraint { min, max } = constraint;
+    let Constraint { min, max, .. } = constraint;
     check_size(max)?;
     if min.width() > max.width() || min.height() > max.height() {
         return Err(LayoutError::InputOutOfRange);

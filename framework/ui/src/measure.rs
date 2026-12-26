@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use kosmo_text::FontSet;
-use kosmo_types::{Fx, Size};
+use kosmo_types::{Fx, Rect, Size};
 
 use crate::layout::MAX_LAYOUT_INPUT;
 use crate::tokens::{FontSize, Reduction, Tokens};
@@ -35,6 +35,32 @@ pub trait Measure: Debug + Eq + Send + Sync + 'static {
     /// application data, so the same input gives the same boxes. It can be
     /// called with any width from zero to [`MAX_LAYOUT_INPUT`].
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
+
+    /// The place in the content that the user moved to, if there is one. The
+    /// scroll containers around the leaf bring it into view when it is another
+    /// one than before. There is none by default.
+    fn reveal(&self, boxes: &Self::Boxes) -> Option<Reveal> {
+        let _ = boxes;
+        None
+    }
+
+    /// The bytes that the content and `boxes` count where layouts are kept, no
+    /// fewer than what they take up. By default they are those of the two
+    /// values without anything that these point to.
+    fn bytes(&self, boxes: &Self::Boxes) -> usize {
+        size_of_val(self) + size_of_val(boxes)
+    }
+}
+
+/// A place that the scroll containers around a measured leaf bring into view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reveal {
+    /// The place, in the coordinates of the leaf's box.
+    pub rect: Rect,
+    /// The number of the move that led there. The containers scroll once for
+    /// each number, so the user can scroll away from the place afterwards, and
+    /// a change of the width does not bring it back.
+    pub turn: u64,
 }
 
 /// What measuring the content of a leaf gives.
@@ -130,6 +156,12 @@ trait Content: Any + Debug + Send + Sync {
         size: FontSize,
         cx: &mut MeasureContext<'_>,
     ) -> (Size, Fx, Arc<dyn AnyBoxes>);
+
+    /// The place to bring into view, when `boxes` are those of this content.
+    fn reveal_erased(&self, boxes: &dyn Any) -> Option<Reveal>;
+
+    /// The bytes that this content and `boxes` count.
+    fn bytes_erased(&self, boxes: &dyn Any) -> usize;
 }
 
 impl<T: Measure> Content for T {
@@ -145,6 +177,16 @@ impl<T: Measure> Content for T {
         let measured = self.measure(size, cx);
         let boxes = BoxesOf::<T>(measured.boxes);
         (measured.size, measured.baseline, Arc::new(boxes))
+    }
+
+    fn reveal_erased(&self, boxes: &dyn Any) -> Option<Reveal> {
+        let boxes: &BoxesOf<T> = boxes.downcast_ref()?;
+        self.reveal(&boxes.0)
+    }
+
+    fn bytes_erased(&self, boxes: &dyn Any) -> usize {
+        let boxes: Option<&BoxesOf<T>> = boxes.downcast_ref();
+        boxes.map_or(0, |boxes| self.bytes(&boxes.0))
     }
 }
 
@@ -191,6 +233,16 @@ impl LaidLeaf {
         Some((self.leaf.content()?, &boxes.0))
     }
 
+    /// The place in the content to bring into view.
+    pub(crate) fn reveal(&self) -> Option<Reveal> {
+        self.leaf.0.reveal_erased(self.any_boxes())
+    }
+
+    /// The bytes that the content and its boxes count.
+    pub(crate) fn bytes(&self) -> usize {
+        self.leaf.0.bytes_erased(self.any_boxes())
+    }
+
     fn any_boxes(&self) -> &dyn Any {
         &*self.boxes
     }
@@ -225,6 +277,7 @@ impl Debug for LaidLeaf {
 /// font set and the leaf of the layout before.
 pub struct MeasureContext<'a> {
     max_width: Fx,
+    wrap_width: Fx,
     tokens: &'a Tokens,
     fonts: &'a mut FontSet,
     previous: Option<&'a LaidLeaf>,
@@ -233,12 +286,14 @@ pub struct MeasureContext<'a> {
 impl<'a> MeasureContext<'a> {
     pub(crate) fn new(
         max_width: Fx,
+        wrap_width: Fx,
         tokens: &'a Tokens,
         fonts: &'a mut FontSet,
         previous: Option<&'a LaidLeaf>,
     ) -> MeasureContext<'a> {
         MeasureContext {
             max_width,
+            wrap_width,
             tokens,
             fonts,
             previous,
@@ -250,6 +305,14 @@ impl<'a> MeasureContext<'a> {
     /// and can be zero. Wider content overflows its box.
     pub fn max_width(&self) -> Fx {
         self.max_width
+    }
+
+    /// The width that lines should fit into, which is at most
+    /// [`MeasureContext::max_width`]. It is smaller in a scroll container that
+    /// [wraps](crate::Scroll::wrapping): that shows this width at a time, and
+    /// scrolls to what cannot be broken.
+    pub fn wrap_width(&self) -> Fx {
+        self.wrap_width
     }
 
     /// The font set of the round, to lay text out with.

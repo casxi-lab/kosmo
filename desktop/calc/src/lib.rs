@@ -119,6 +119,7 @@ mod run;
 pub use app::{
     Action, ActiveDialog, ActiveMenu, ActivePalette, Calculator, ClipboardPasteRequest,
     ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget, ClipboardWriteRequest, Operation,
+    ResultMove,
 };
 pub use entry::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 pub use part::Part;
@@ -150,6 +151,9 @@ pub const PROGRESS_NAME: &str = "Calculating";
 
 /// The name of the result scroll viewport.
 pub const RESULT_SCROLL_NAME: &str = "Result scroll";
+
+/// The name of the viewport in it that scrolls the result to the side.
+pub const RESULT_SIDE_SCROLL_NAME: &str = "Result scroll to the side";
 
 /// The name of the history scroll viewport.
 pub const HISTORY_SCROLL_NAME: &str = "History scroll";
@@ -184,14 +188,29 @@ pub const SCROLL_RESULT_DOWN: CommandId = CommandId::new("calc", "ScrollResultDo
 pub const SCROLL_RESULT_PAGE_UP: CommandId = CommandId::new("calc", "ScrollResultPageUp", true);
 /// Scrolls the result down by the height that it is shown in.
 pub const SCROLL_RESULT_PAGE_DOWN: CommandId = CommandId::new("calc", "ScrollResultPageDown", true);
+/// Scrolls the result to the left by one line step.
+pub const SCROLL_RESULT_LEFT: CommandId = CommandId::new("calc", "ScrollResultLeft", true);
+/// Scrolls the result to the right by one line step.
+pub const SCROLL_RESULT_RIGHT: CommandId = CommandId::new("calc", "ScrollResultRight", true);
+/// Selects the next place where parts of the result are left out.
+pub const NEXT_OMISSION: CommandId = CommandId::new("calc", "NextOmission", true);
+/// Selects the place before where parts of the result are left out.
+pub const PREVIOUS_OMISSION: CommandId = CommandId::new("calc", "PreviousOmission", true);
+/// Shows more at the selected place, or at the first one.
+pub const SHOW_MORE: CommandId = CommandId::new("calc", "ShowMore", false);
+/// Takes the last [`SHOW_MORE`] back.
+pub const SHOW_LESS: CommandId = CommandId::new("calc", "ShowLess", false);
 /// Reuses the input expression of a history entry in the current line.
 pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
 /// Reuses the value result of a history entry when `kosmo-math-kalyx::read_back` accepts it.
 pub const REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
 
 /// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`],
-/// `Alt+Shift+Up` and `Alt+Shift+Down` scroll the result by a line step, and
-/// `Alt+PageUp` and `Alt+PageDown` by a page.
+/// `Alt+Shift+Up` and `Alt+Shift+Down` scroll the result by a line step,
+/// `Alt+PageUp` and `Alt+PageDown` by a page, and `Alt+Shift+Left` and
+/// `Alt+Shift+Right` to the side. In a result of which parts are left out,
+/// `Alt+N` and `Alt+B` select the next place and the one before, `Alt+Enter`
+/// shows more there, and `Alt+Shift+Enter` shows less again.
 /// The framework looks it up after the tables of the focused control and
 /// its ancestors, and before the active profile key map
 /// ([`HOST_KEY_MAP`](kosmo_sdk::kosmo_ui::HOST_KEY_MAP) by default).
@@ -220,5 +239,35 @@ pub const BINDINGS: &[Binding] = &[
         trigger: Trigger::Named(NamedKey::PAGE_DOWN),
         mods: Mods::ALT,
         command: SCROLL_RESULT_PAGE_DOWN,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::LEFT),
+        mods: Mods::ALT.union(Mods::SHIFT),
+        command: SCROLL_RESULT_LEFT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::RIGHT),
+        mods: Mods::ALT.union(Mods::SHIFT),
+        command: SCROLL_RESULT_RIGHT,
+    },
+    Binding {
+        trigger: Trigger::Char('n'),
+        mods: Mods::ALT,
+        command: NEXT_OMISSION,
+    },
+    Binding {
+        trigger: Trigger::Char('b'),
+        mods: Mods::ALT,
+        command: PREVIOUS_OMISSION,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::ENTER),
+        mods: Mods::ALT,
+        command: SHOW_MORE,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::ENTER),
+        mods: Mods::ALT.union(Mods::SHIFT),
+        command: SHOW_LESS,
     },
 ];

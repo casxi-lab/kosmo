@@ -9,7 +9,7 @@ use kosmo_sdk::kosmo_controls::{
     Submenu, TextEdit, TextInput,
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
-use kosmo_sdk::kosmo_math_controls::{Edit, Formula, ResultView};
+use kosmo_sdk::kosmo_math_controls::{Edit, Formula, OmissionStep, Omissions, ResultView};
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start, read_back};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
 use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
@@ -28,8 +28,8 @@ use kosmo_sdk::kosmo_ui::{
     FontSize, HeightSpec, Key, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT,
     MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MenuExecError, MenuItem,
     MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU,
-    OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome, PasteError, REDO, ResultSlot,
-    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shown, Space, SurfaceId,
+    OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome, PasteError, REDO, Reading, ResultSlot,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shown, Space, StoreClass, SurfaceId,
     TOGGLE_HIGH_CONTRAST, Tagged, TextModel, TextSelection, TextVersion, Tokens, UNDO, View,
     commit_text_model_cut, negotiate_paste_type, text_model_copy_snapshot,
 };
@@ -38,10 +38,11 @@ use crate::entry::{shown_entries, shown_item};
 use crate::part::Part;
 use crate::port::{JobReport, Jobs};
 use crate::{
-    BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, OP_DIFF, OP_EVAL,
-    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PROGRESS_NAME, RESULT_NAME,
-    RESULT_SCROLL_NAME, REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN,
-    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SWITCH_OPERATION,
+    BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, NEXT_OMISSION, OP_DIFF,
+    OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, PROGRESS_NAME,
+    RESULT_NAME, RESULT_SCROLL_NAME, RESULT_SIDE_SCROLL_NAME, REUSE_INPUT, REUSE_RESULT,
+    SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP,
+    SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP, SHOW_LESS, SHOW_MORE, SWITCH_OPERATION,
 };
 
 /// Maximum queued relative scroll steps forwarded to the [`ScrollView`] of the
@@ -53,6 +54,15 @@ const MAX_PENDING_SCROLL_STEPS: usize = 32;
 /// one, the number depends on the line: only a line that can be approximated
 /// directly is submitted as a pair.
 const JOBS: usize = 1;
+
+/// How a command moves in the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResultMove {
+    /// Scrolls it by one step along an axis.
+    Scroll(Axis, ScrollStep),
+    /// Selects, opens or closes a place where parts of it are left out.
+    Omission(OmissionStep),
+}
 
 /// What Execute submits the line for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -194,8 +204,8 @@ pub enum Action {
     ScrollHistoryPageUp,
     /// Scroll the history viewport downward by one page step.
     ScrollHistoryPageDown,
-    /// Scroll the result by one step.
-    ScrollResult(ScrollStep),
+    /// Move in the result.
+    MoveInResult(ResultMove),
     /// Open the calculator's context menu on a popup surface.
     OpenContextMenu,
     /// Move context menu selection upward.
@@ -581,9 +591,9 @@ impl ScrollSteps {
         self.steps.push_back((self.last, step));
     }
 
-    /// The vertical scroll view named `name` that applies the steps.
-    fn view(&self, name: &str) -> ScrollView {
-        ScrollView::new(Axis::Y, name).steps(self.steps.iter().copied())
+    /// The scroll view along `axis` named `name` that applies the steps.
+    fn view(&self, axis: Axis, name: &str) -> ScrollView {
+        ScrollView::new(axis, name).steps(self.steps.iter().copied())
     }
 }
 
@@ -636,6 +646,10 @@ pub struct Calculator<B> {
     history_scroll: ScrollSteps,
     /// The scroll steps of the result.
     result_scroll: ScrollSteps,
+    /// Its scroll steps to the side.
+    result_side_scroll: ScrollSteps,
+    /// What the user opened in the long formulas of the result.
+    omissions: Omissions,
     /// The submission whose result was the last to start at its top.
     result_from_top: Option<GroupId>,
     /// Latest main-surface `(SurfaceId, EffectiveGen)` synced by the host driver.
@@ -704,6 +718,8 @@ impl<B: JobBackend> Calculator<B> {
             progress_phase: None,
             history_scroll: ScrollSteps::default(),
             result_scroll: ScrollSteps::default(),
+            result_side_scroll: ScrollSteps::default(),
+            omissions: Omissions::new(),
             result_from_top: None,
             observed_focus: None,
             active_menu: None,
@@ -1784,6 +1800,24 @@ impl<B: JobBackend> Calculator<B> {
                 ),
             ),
             state(
+                SCROLL_RESULT_LEFT,
+                text(MessageId::CmdScrollResultLeft, "Scroll Result Left"),
+            ),
+            state(
+                SCROLL_RESULT_RIGHT,
+                text(MessageId::CmdScrollResultRight, "Scroll Result Right"),
+            ),
+            state(
+                NEXT_OMISSION,
+                text(MessageId::CmdNextOmission, "Next Omission"),
+            ),
+            state(
+                PREVIOUS_OMISSION,
+                text(MessageId::CmdPreviousOmission, "Previous Omission"),
+            ),
+            state(SHOW_MORE, text(MessageId::CmdShowMore, "Show More")),
+            state(SHOW_LESS, text(MessageId::CmdShowLess, "Show Less")),
+            state(
                 TOGGLE_HIGH_CONTRAST,
                 text(MessageId::CmdToggleHighContrast, "Toggle High Contrast"),
             )
@@ -1804,8 +1838,8 @@ impl<B: JobBackend> Calculator<B> {
     /// sourced directly from [`Self::command_states`] so palette and menu
     /// states stay identical.
     ///
-    /// Includes the calculator's user-invocable semantic commands, the scroll
-    /// commands of the result and the appearance commands, excluding openers,
+    /// Includes the calculator's user-invocable semantic commands, the commands
+    /// that move in the result and the appearance commands, excluding openers,
     /// the scroll commands of the history, row-bound history actions, and shell
     /// commands.
     pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
@@ -1813,7 +1847,7 @@ impl<B: JobBackend> Calculator<B> {
             .into_iter()
             .filter(|st| {
                 Operation::selected_by(st.id).is_some()
-                    || result_scroll_step(st.id).is_some()
+                    || result_move(st.id).is_some()
                     || matches!(
                         st.id,
                         EVALUATE_SELECTION
@@ -2028,7 +2062,37 @@ impl<B: JobBackend> Calculator<B> {
         let shown = self
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref());
-        ResultView::new(RESULT_NAME, shown).explained(|id| texts(self.locale)(id, ""))
+        ResultView::reading(RESULT_NAME, shown, &self.omissions, self.locale)
+            .explained(|id| texts(self.locale)(id, ""))
+    }
+
+    /// The result that the slot shows, if there is one.
+    fn shown_result(&self) -> Option<&DisplayItem> {
+        let shown = self
+            .slot
+            .shown(self.pad.versions(), self.pad.latest().as_ref());
+        match shown {
+            Shown::Current(item) | Shown::Stale(item) => Some(item),
+            Shown::Empty => None,
+        }
+    }
+
+    /// Moves in the result: scrolls it, or selects, opens or closes a place
+    /// where parts of it are left out. Nothing is computed again.
+    fn move_in_result(&mut self, to: ResultMove) {
+        match to {
+            ResultMove::Scroll(Axis::X, step) => self.result_side_scroll.push(step),
+            ResultMove::Scroll(Axis::Y, step) => self.result_scroll.push(step),
+            ResultMove::Omission(step) => {
+                let mut omissions = self.omissions.clone();
+                if self
+                    .shown_result()
+                    .is_some_and(|item| omissions.step(item, step))
+                {
+                    self.omissions = omissions;
+                }
+            }
+        }
     }
 
     /// Applies `edit` to the input line at the round's injected clock `time`.
@@ -2106,8 +2170,10 @@ impl<B: JobBackend> Calculator<B> {
             return;
         };
         let submission = entry.id();
+        let before = self.shown_result().and_then(value_text).map(String::from);
         if delivery.judgement != Judgement::Current {
             self.slot.replace(&submission, value);
+            self.keep_omissions_of(before.as_deref());
             return;
         }
         let result = Tagged {
@@ -2124,7 +2190,27 @@ impl<B: JobBackend> Calculator<B> {
         if self.result_from_top != Some(submission) {
             self.result_from_top = Some(submission);
             self.result_scroll.push(ScrollStep::Start);
+            self.result_side_scroll.push(ScrollStep::Start);
+            self.omissions.clear();
         }
+        self.keep_omissions_of(before.as_deref());
+    }
+
+    /// Forgets what the user opened when the slot no longer shows the value
+    /// `before`: the places are those of one formula.
+    fn keep_omissions_of(&mut self, before: Option<&str>) {
+        if self.shown_result().and_then(value_text) != before {
+            self.omissions.clear();
+        }
+    }
+}
+
+/// The text of the value that `item` shows, if it is one.
+fn value_text(item: &DisplayItem) -> Option<&str> {
+    match &item.content {
+        Content::Value(text) => Some(text),
+        Content::Answer(answer) => Some(&answer.text),
+        _ => None,
     }
 }
 
@@ -2178,8 +2264,8 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::ScrollHistoryPageDown) => {
                 self.history_scroll.push(ScrollStep::PageDown);
             }
-            kosmo_ui::Message::Own(Action::ScrollResult(step)) => {
-                self.result_scroll.push(step);
+            kosmo_ui::Message::Own(Action::MoveInResult(to)) => {
+                self.move_in_result(to);
             }
             kosmo_ui::Message::Own(Action::OpenContextMenu) => {
                 self.dispatch_menu_command(OPEN_CONTEXT_MENU, time, out);
@@ -2410,16 +2496,22 @@ impl<B: JobBackend> App for Calculator<B> {
         }
         let scroll = View::new(
             Key::new(2),
-            Part::HistoryScroll(self.history_scroll.view(HISTORY_SCROLL_NAME)),
+            Part::HistoryScroll(self.history_scroll.view(Axis::Y, HISTORY_SCROLL_NAME)),
         )
         .child(grid);
         // The result is as high as it needs, and beyond that scrolls, so that at
-        // least one line of the history shows.
+        // least one line of the history shows. Its lines are as long as the window
+        // is wide, and what cannot be broken scrolls to the side.
+        let side = &self.result_side_scroll;
+        let side = side.view(Axis::X, RESULT_SIDE_SCROLL_NAME).wrapping();
         let result = View::new(
             Key::new(1),
-            Part::ResultScroll(self.result_scroll.view(RESULT_SCROLL_NAME)),
+            Part::ResultScroll(self.result_scroll.view(Axis::Y, RESULT_SCROLL_NAME)),
         )
-        .child(View::new(Key::new(0), Part::Result(self.result())));
+        .child(
+            View::new(Key::new(0), Part::ResultSideScroll(side))
+                .child(View::new(Key::new(0), Part::Result(self.result()))),
+        );
         let one_line = HeightSpec::Lines {
             size: FontSize::Body,
             count: 1,
@@ -2503,14 +2595,33 @@ impl<B: JobBackend> App for Calculator<B> {
             COPY => Some(Action::Copy),
             CUT => Some(Action::Cut),
             PASTE => Some(Action::Paste),
-            id => result_scroll_step(id)
-                .map(Action::ScrollResult)
+            id => result_move(id)
+                .map(Action::MoveInResult)
                 .or_else(|| Operation::selected_by(id).map(Action::SelectOperation)),
         }
     }
 
     fn appearance(&self) -> Appearance {
         self.appearance
+    }
+
+    fn reading(&self, class: StoreClass) -> Reading {
+        match class {
+            StoreClass::History => self.pad.history_reading(),
+            StoreClass::Undo => {
+                // The bounds are those of both stacks also while no palette is
+                // open.
+                let query = self.active_palette.as_ref();
+                let query = query.map(|palette| palette.query.undo_reading());
+                let query = query.unwrap_or_else(|| {
+                    let empty: TextModel = TextModel::new();
+                    empty.undo_reading()
+                });
+                self.pad.undo_reading().plus(query)
+            }
+            // The shell keeps these.
+            StoreClass::Glyphs | StoreClass::Layouts => Reading::default(),
+        }
     }
 }
 
@@ -2570,8 +2681,8 @@ impl<B: JobBackend> Calculator<B> {
                 self.cycle_font_tier();
             }
             id => {
-                if let Some(step) = result_scroll_step(id) {
-                    self.result_scroll.push(step);
+                if let Some(to) = result_move(id) {
+                    self.move_in_result(to);
                 }
                 if let Some(operation) = Operation::selected_by(id) {
                     self.operation = operation;
@@ -2581,15 +2692,21 @@ impl<B: JobBackend> Calculator<B> {
     }
 }
 
-/// The scroll step of the result that the command `id` is, if it is one.
-fn result_scroll_step(id: CommandId) -> Option<ScrollStep> {
-    match id {
-        SCROLL_RESULT_UP => Some(ScrollStep::LineUp),
-        SCROLL_RESULT_DOWN => Some(ScrollStep::LineDown),
-        SCROLL_RESULT_PAGE_UP => Some(ScrollStep::PageUp),
-        SCROLL_RESULT_PAGE_DOWN => Some(ScrollStep::PageDown),
-        _ => None,
-    }
+/// How the command `id` moves in the result, if it does.
+fn result_move(id: CommandId) -> Option<ResultMove> {
+    Some(match id {
+        SCROLL_RESULT_UP => ResultMove::Scroll(Axis::Y, ScrollStep::LineUp),
+        SCROLL_RESULT_DOWN => ResultMove::Scroll(Axis::Y, ScrollStep::LineDown),
+        SCROLL_RESULT_PAGE_UP => ResultMove::Scroll(Axis::Y, ScrollStep::PageUp),
+        SCROLL_RESULT_PAGE_DOWN => ResultMove::Scroll(Axis::Y, ScrollStep::PageDown),
+        SCROLL_RESULT_LEFT => ResultMove::Scroll(Axis::X, ScrollStep::LineUp),
+        SCROLL_RESULT_RIGHT => ResultMove::Scroll(Axis::X, ScrollStep::LineDown),
+        NEXT_OMISSION => ResultMove::Omission(OmissionStep::Next),
+        PREVIOUS_OMISSION => ResultMove::Omission(OmissionStep::Previous),
+        SHOW_MORE => ResultMove::Omission(OmissionStep::More),
+        SHOW_LESS => ResultMove::Omission(OmissionStep::Less),
+        _ => return None,
+    })
 }
 
 fn menu_row_part(key: u64, row: MenuRow) -> View<Part> {

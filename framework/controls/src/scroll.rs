@@ -48,6 +48,9 @@ pub enum ScrollStep {
 /// makes the layout of the whole surface fail with
 /// `LayoutError::InputOutOfRange`.
 ///
+/// When the user moved to another place in a leaf of the content, the view
+/// scrolls to it, and otherwise stays where it is.
+///
 /// The scroll view binds [`SCROLL_BINDINGS`] and handles [`SCROLL_UP`],
 /// [`SCROLL_DOWN`], [`SCROLL_PAGE_UP`], and [`SCROLL_PAGE_DOWN`], updating its
 /// presentation state request and clamping back to the laid-out offset in
@@ -72,6 +75,7 @@ pub struct ScrollView {
     name: String,
     request: Fx,
     steps: Vec<(u64, ScrollStep)>,
+    wraps: bool,
 }
 
 impl ScrollView {
@@ -85,6 +89,18 @@ impl ScrollView {
             name: name.into(),
             request: Fx::ZERO,
             steps: Vec::new(),
+            wraps: false,
+        }
+    }
+
+    /// The scroll view, whose content breaks its lines at the width of the
+    /// view when it is a text or measures itself, as [`Scroll::wrapping`]
+    /// says. A view along `Axis::X` then scrolls only when something in the
+    /// content cannot be broken.
+    pub fn wrapping(self) -> ScrollView {
+        ScrollView {
+            wraps: true,
+            ..self
         }
     }
 
@@ -200,7 +216,8 @@ impl<A: App> Control<A> for ScrollView {
                 }
             }
         }
-        Node::Scroll(Scroll::new(self.axis, request))
+        let node = Scroll::new(self.axis, request);
+        Node::Scroll(if self.wraps { node.wrapping() } else { node })
     }
 
     fn scrolled(&self, offset: Fx, state: &mut State) {
@@ -234,6 +251,11 @@ impl<A: App> Control<A> for ScrollView {
         } else if state.requested().is_some() || had_steps {
             state.set_requested(Some(offset), self.request);
         }
+    }
+
+    fn reveal(&self, offset: Fx, state: &mut State) {
+        state.offset = offset;
+        state.set_requested(Some(offset), self.request);
     }
 
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {

@@ -323,6 +323,10 @@ fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Ch
         let key = idx as u64;
         let text = match id {
             MessageId::CalcHistoryCount
+            | MessageId::MathFullDigits
+            | MessageId::MathFullFactors
+            | MessageId::MathFullLevels
+            | MessageId::MathFullTerms
             | MessageId::MathOmittedDigits
             | MessageId::MathOmittedFactors
             | MessageId::MathOmittedLevels

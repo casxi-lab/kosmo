@@ -464,7 +464,17 @@ impl DisplayList {
     pub fn items(&self) -> usize {
         self.items
     }
+
+    /// The bytes that the list counts where display lists are kept: a fixed
+    /// size for each command and each item, no smaller than what they take up.
+    pub fn bytes(&self) -> usize {
+        COMMAND_BYTES * self.commands.len() + ITEM_BYTES * self.items
+    }
 }
+
+/// What a command and an item count in [`DisplayList::bytes`].
+const COMMAND_BYTES: usize = 64;
+const ITEM_BYTES: usize = 32;
 
 #[cfg(test)]
 mod tests {

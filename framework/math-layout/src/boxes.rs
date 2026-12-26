@@ -119,6 +119,16 @@ pub struct MathBoxes {
     missing: usize,
 }
 
+/// What the parts of a formula count in [`MathBoxes::bytes`]: a node, a line,
+/// a place for a cursor, something to draw, a part of what a node draws, and
+/// where a character starts.
+const NODE_BYTES: usize = 320;
+const LINE_BYTES: usize = 64;
+const STOP_BYTES: usize = 96;
+const DRAW_BYTES: usize = 64;
+const PART_BYTES: usize = 40;
+const LEFT_BYTES: usize = 4;
+
 /// The box of one node: its cell, and the left end of its baseline.
 pub(crate) struct NodeBox {
     pub(crate) cell: Cell,
@@ -296,6 +306,23 @@ impl MathBoxes {
     /// The number of glyphs that stand for characters without one.
     pub fn missing_glyphs(&self) -> usize {
         self.missing
+    }
+
+    /// The bytes that the formula counts where layouts are kept: a fixed size
+    /// for each node, line, sign and place for a cursor, no smaller than what
+    /// they take up. The tree itself is shared and does not count.
+    pub fn bytes(&self) -> usize {
+        let pieces = self.draws.iter().map(|draw| match draw {
+            MathDraw::Assembly { pieces, .. } => pieces.len(),
+            _ => 0,
+        });
+        NODE_BYTES * self.boxes.len()
+            + LINE_BYTES * self.lines.iter().count()
+            + STOP_BYTES * self.stops.len()
+            + DRAW_BYTES * self.draws.len()
+            + PART_BYTES * (pieces.sum::<usize>() + self.lists.parts.len())
+            + PART_BYTES * self.lists.pieces.len()
+            + LEFT_BYTES * self.lists.lefts.len()
     }
 
     /// What it took to lay the formula out. This exists only with the feature

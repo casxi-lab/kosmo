@@ -616,6 +616,14 @@ fn a_note_stands_behind_each_mark() {
          5555555555... (30 digits)[30 Digits]5555555555"
     );
     assert_eq!(noted.root().count(), shown.tree().root().count() + 4);
+    // The row of a mark and its note names what is left out.
+    let NodeKind::Row(sum) = noted.root().kind() else {
+        panic!("a sum");
+    };
+    let NodeKind::Row(number) = sum[2].kind() else {
+        panic!("a shortened number");
+    };
+    assert_eq!(number[1].origin(), shown.omissions()[1].origin());
 
     // A mark that the formula had before is none of an omission.
     let mark = NodeKind::Ellipsis(Ellipsis::new(3, Elided::Terms));

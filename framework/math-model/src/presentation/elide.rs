@@ -171,14 +171,14 @@ impl Shortened {
 
     /// The formula with a [`NodeKind::Badge`] behind the mark of each
     /// omission, which holds what `note` gives for it, such as the number of
-    /// parts and the word for them. The mark and its note are a row without a
-    /// source.
+    /// parts and the word for them. The mark and its note are a row that shows
+    /// what the mark does, so its box is that of both.
     pub fn with_notes(&self, mut note: impl FnMut(&Omission) -> String) -> PresentationTree {
         let mut omissions = self.omissions.iter().peekable();
         let noted = rewritten(self.tree.root(), |node| {
             let omission = omissions.next_if(|omission| is_same(&omission.mark, node))?;
             let note = leaf(NodeKind::Badge(note(omission)), Origin::Frame)?;
-            Node::new(NodeKind::Row(vec![node.clone(), note]), Origin::Frame).ok()
+            Node::new(NodeKind::Row(vec![node.clone(), note]), node.origin()).ok()
         });
         noted.map_or_else(|| self.tree.clone(), PresentationTree::new)
     }

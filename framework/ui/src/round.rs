@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kosmo_platform::PixelSize;
 use kosmo_platform::accesskit::TreeUpdate;
+use kosmo_platform::{MAX_SURFACES, PixelSize};
 use kosmo_render::{DisplayList, ListError, update_region};
 use kosmo_text::FontSet;
 use kosmo_types::{
@@ -22,6 +22,7 @@ use crate::command::{
 use crate::focus::{Dropped, EffectiveGen, Event, FocusTable, RegionGen, Stamp, SurfaceId};
 use crate::hit::LayoutError;
 use crate::layout::{Constraint, Kept, LayoutTree, relayout};
+use crate::meter::Reading;
 use crate::nav::{
     FocusError, FocusManager, FocusTransition, FocusTree, ModalFocusTrap, NavDirection, PageId,
     ScopeId, filter_focus_chain,
@@ -31,7 +32,7 @@ use crate::port::{Effect, JobPort, Receipt};
 use crate::record::Record;
 use crate::timer::{Requester, TimerTable};
 use crate::tokens::Tokens;
-use crate::tree::{MAX_DEPTH, RebuildError, Tree, WidgetId};
+use crate::tree::{MAX_DEPTH, MAX_WIDGETS, RebuildError, Tree, WidgetId};
 
 /// The input of one round, in the order the event pass takes it.
 #[non_exhaustive]
@@ -237,6 +238,11 @@ impl DispatchOutcome {
     }
 }
 
+/// The most bytes that the runtime keeps of layouts and of the display lists
+/// that were drawn last, of all surfaces together: 16 MiB, counted as
+/// [`Runtime::layout_reading`] counts them.
+pub const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
+
 /// What the runtime keeps of a surface's latest drawing, with which the next
 /// drawing pass compares its own.
 struct LastFrame {
@@ -279,6 +285,11 @@ pub struct Runtime<A: App> {
     rounds: u64,
     built: bool,
     layouts: BTreeMap<SurfaceId, Kept>,
+    /// The most bytes of `layouts` and `drawn` that stay after a round.
+    most_layout_bytes: usize,
+    /// The number of the last move of each control whose measured leaf has a
+    /// place that was brought into view.
+    revealed: BTreeMap<WidgetId, u64>,
     /// The latest drawing of each surface.
     drawn: BTreeMap<SurfaceId, LastFrame>,
     /// The accessibility tree of each surface as the runtime last gave it
@@ -331,6 +342,8 @@ impl<A: App> Default for Runtime<A> {
             rounds: 0,
             built: false,
             layouts: BTreeMap::new(),
+            most_layout_bytes: MAX_LAYOUT_BYTES,
+            revealed: BTreeMap::new(),
             drawn: BTreeMap::new(),
             pushed: BTreeMap::new(),
             changed: false,
@@ -380,6 +393,14 @@ impl<A: App> Round<'_, A> {
         let surfaces = std::mem::take(&mut self.runtime.frame_request_surfaces);
         let any = std::mem::take(&mut self.runtime.frame_request_any);
         (surfaces, any)
+    }
+
+    /// Drops the layouts and the latest drawings of all surfaces, which
+    /// [`Round::finish_with`] then makes again. The accessibility trees, the
+    /// offsets of scroll containers and all other state of the controls stay.
+    pub(crate) fn discard_layouts(&mut self) {
+        self.runtime.layouts.clear();
+        self.runtime.drawn.clear();
     }
 
     /// Clears deferred paced-change state once
@@ -606,6 +627,7 @@ impl<A: App> Round<'_, A> {
                 }
             }
             accessibility = runtime.access();
+            runtime.keep_within_bytes();
         }
         let polling = (unfinished_jobs > 0).then(|| time.saturating_add_nanos(JOB_POLL_INTERVAL));
         let next_deadline = match (runtime.timers.next_deadline(), polling) {
@@ -752,6 +774,52 @@ impl<A: App> Runtime<A> {
     pub(crate) fn drew_foreign(&mut self, surface: SurfaceId) {
         if let Some(last) = self.drawn.get_mut(&surface) {
             last.foreign = true;
+        }
+    }
+
+    /// The runtime with the byte limit `most` instead of [`MAX_LAYOUT_BYTES`].
+    pub fn with_layout_byte_limit(self, most: usize) -> Runtime<A> {
+        Runtime {
+            most_layout_bytes: most,
+            ..self
+        }
+    }
+
+    /// What the runtime keeps of the layouts of its surfaces, with the display
+    /// lists that were drawn last: the boxes of all controls, and the bytes
+    /// that these, their texts, their measured leaves and the lists count.
+    pub fn layout_reading(&self) -> Reading {
+        let boxes = self.layouts.values().map(|kept| kept.tree().boxes().len());
+        let layouts = self.layouts.values().map(Kept::bytes).sum::<usize>();
+        Reading {
+            entries: boxes.sum(),
+            bytes: layouts + self.drawn_bytes(),
+            most_entries: MAX_SURFACES * MAX_WIDGETS,
+            most_bytes: self.most_layout_bytes,
+        }
+    }
+
+    /// The bytes of the latest drawing of each surface.
+    fn drawn_bytes(&self) -> usize {
+        let drawn = self.drawn.values();
+        drawn
+            .map(|last| last.laid.bytes() + last.list.bytes())
+            .sum()
+    }
+
+    /// Drops the latest drawings when the layouts and they count more than the
+    /// byte limit, and the layouts too when these alone do. The next round
+    /// makes again what is missing.
+    fn keep_within_bytes(&mut self) {
+        let Reading {
+            bytes, most_bytes, ..
+        } = self.layout_reading();
+        if bytes > most_bytes {
+            let layouts = bytes - self.drawn_bytes();
+            self.drawn.clear();
+            if layouts > most_bytes {
+                self.layouts.clear();
+            }
         }
     }
 
@@ -1334,6 +1402,7 @@ impl<A: App> Runtime<A> {
                     .scrolled_metrics(offset, viewport, range, &mut node.state);
             }
         }
+        self.reveal();
         // A surface whose range was larger laid a container out with a
         // larger offset than the one written back; its kept layout follows
         // the request now, without laying anything out, so that it is the
@@ -1342,6 +1411,30 @@ impl<A: App> Runtime<A> {
             let tree = self.surface_trees.get(&surface).unwrap_or(&self.tree);
             kept.follow_requests(tree);
         }
+    }
+
+    /// Asks the scroll containers around each measured leaf whose user moved to
+    /// another place in it for the offsets at which that place is in view. On
+    /// several surfaces the first one that has the leaf decides.
+    fn reveal(&mut self) {
+        let mut revealed = BTreeMap::new();
+        for (surface, kept) in &self.layouts {
+            let tree = self.surface_trees.get_mut(surface);
+            let tree = tree.unwrap_or(&mut self.tree);
+            for (widget, turn) in kept.reveals() {
+                if revealed.insert(widget, turn).is_some()
+                    || self.revealed.get(&widget) == Some(&turn)
+                {
+                    continue;
+                }
+                for (container, offset) in kept.revealing(widget) {
+                    if let Some(node) = tree.node_mut(container) {
+                        node.control.reveal(offset, &mut node.state);
+                    }
+                }
+            }
+        }
+        self.revealed = revealed;
     }
 
     /// Returns the first widget laid out on `surface` whose
