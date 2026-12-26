@@ -881,8 +881,8 @@ pub struct CalcClient {
     pub record_lines: Vec<String>,
     keys_received: u64,
     last_main_a11y: Option<TreeUpdate>,
-    /// The nodes of the accessibility trees of the main surface that lack a
-    /// role or a name, but for the pieces of a text.
+    /// The nodes of the accessibility trees, those of the pop-ups too, that lack
+    /// a role or a name, but for the pieces of a text.
     pub unnamed: Vec<String>,
     applied_reports: usize,
     sync_mode: Arc<AtomicBool>,
@@ -1079,10 +1079,8 @@ impl CalcClient {
             .filter(|line| line.starts_with("key "))
             .count() as u64;
         self.keys_received = self.keys_received.saturating_add(delivered_keys);
-        for (surf, upd) in &end.output.accessibility {
-            if *surf == self.surface {
-                self.take_tree(upd);
-            }
+        for (surface, update) in &end.output.accessibility {
+            self.take_tree(*surface, update);
         }
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
@@ -1279,10 +1277,8 @@ impl CalcClient {
             .filter(|line| line.starts_with("key "))
             .count() as u64;
         self.keys_received = self.keys_received.saturating_add(delivered_keys);
-        for (surf, upd) in &end.output.accessibility {
-            if *surf == self.surface {
-                self.take_tree(upd);
-            }
+        for (surface, update) in &end.output.accessibility {
+            self.take_tree(*surface, update);
         }
         self.record_lines
             .extend(end.output.record.lines().iter().cloned());
@@ -1294,16 +1290,19 @@ impl CalcClient {
             || self.has_pending_work()
     }
 
-    /// Keeps `update` of the accessibility tree of the main surface. A tree has
-    /// the nodes of the updates before it and of its own.
-    fn take_tree(&mut self, update: &TreeUpdate) {
+    /// Checks the nodes of `update` of the accessibility tree of `surface`, and
+    /// keeps it when that is the main surface. A tree has the nodes of the
+    /// updates before it and of its own.
+    fn take_tree(&mut self, surface: SurfaceId, update: &TreeUpdate) {
         for (id, node) in &update.nodes {
             let named = node.label().is_some_and(|name| !name.is_empty());
             if node.role() == Role::Unknown || !named && node.role() != Role::TextRun {
                 self.unnamed.push(format!("{id:?} {:?}", node.role()));
             }
         }
-        self.last_main_a11y = Some(update.clone());
+        if surface == self.surface {
+            self.last_main_a11y = Some(update.clone());
+        }
     }
 
     pub fn operation_record(&self) -> String {
