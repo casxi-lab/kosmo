@@ -1081,9 +1081,7 @@ fn the_other_parts_of_the_window_draw_little() {
 /// The table of the documentation has the bounds that the crate is built with.
 #[test]
 fn the_documentation_has_the_bounds_of_the_largest_frame() {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let page = manifest.join("../../docs/features/desktop/calculator.md");
-    let page = std::fs::read_to_string(page).unwrap();
+    let page = include_str!("../../../../docs/features/desktop/calculator.md");
     let head = "| Part of the window | Items at most | Commands at most |";
     let rows = page.lines().skip_while(|line| *line != head).skip(2);
     let rows = rows.take_while(|line| line.starts_with('|'));
