@@ -502,6 +502,25 @@ mod tests {
         assert_eq!(structure.content().all_items().count(), 5);
     }
 
+    /// An nth root is read degree first, although its radicand is kept first.
+    #[test]
+    fn a_copied_root_takes_the_identities_of_its_degree_first() {
+        let source = crate::test_notation::read("{rootn:x[2]|y[3]}").structure;
+        let mut structure = Structure::new();
+        let root = structure.copy(source.content(), source.content().root_items());
+        assert_eq!(root, [Item::Template(NodeId(1), TemplateKind::NthRoot)]);
+        let content = structure.content();
+        let [radicand, degree] = *content.slots(NodeId(1)) else {
+            panic!("an nth root has two slots");
+        };
+        assert_eq!((radicand, degree), (NodeId(2), NodeId(3)));
+        let power = |id| Item::Template(NodeId(id), TemplateKind::Superscript);
+        let expected = [Item::Char('y'), power(4)];
+        assert_eq!(content.block(degree), Some(&expected[..]));
+        let expected = [Item::Char('x'), power(6)];
+        assert_eq!(content.block(radicand), Some(&expected[..]));
+    }
+
     #[test]
     fn a_copy_takes_new_identities_in_reading_order() {
         let source = nested();

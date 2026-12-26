@@ -107,8 +107,8 @@ fn kind_named_by(rest: &str) -> (TemplateKind, usize) {
     (TemplateKind::Fraction, 0)
 }
 
-/// Reads a formula, whose blocks and templates take their identities in
-/// reading order.
+/// Reads a formula. A template takes an identity first, its slots the next ones
+/// in the order of the arguments, and then the templates in them.
 pub(crate) fn read(text: &str) -> Written {
     let mut structure = Structure::new();
     let (mut cursor, mut anchor) = (None, None);

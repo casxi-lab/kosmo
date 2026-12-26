@@ -460,9 +460,9 @@ line of the entry of the group `id` at the cursor of the current line, replacing
 the selection if there is one. `Part::Input` takes the range from the entry's
 input; `Part::Result` takes it from the entry's exact value, whose display text
 is read back into a line of its own when it is reused, with a template for each
-division, power, root, absolute value and piecewise value, as [reading
-back](../math/formula-conversion.md#reading-back) describes. Each template is
-one item of the range. The kind of the value comes first: the text of an
+division, each power and each call of `sqrt`, `rootn`, `abs` and `piecewise`, as
+[reading back](../math/formula-conversion.md#reading-back) describes. Each
+template is one item of the range. The kind of the value comes first: the text of an
 expression or an algebraic number is read back, the roots of a polynomial or its
 factors never are. The text must then read as a complete line. The condition and
 the assumptions of a value are no part of its text and do not come along.
@@ -562,8 +562,8 @@ history and of reuse, and finds them unchanged.
   shows the history but has no key that does either.
 - The variable of a submission holds at most 4,096 bytes.
 - Only a value can be reused as a result, and only when its display text
-  fits one insertion of 4,096 bytes and its brackets, unary minus signs,
-  fractions and exponents nest at most 64 deep. The value of an expression that
+  fits one insertion of 4,096 bytes and its brackets, unary minus signs and
+  templates nest at most 64 deep. The value of an expression that
   kalyx 0.2.0 computed then reads back as the same term. A later kalyx version is
   checked again when kosmo moves to it, as [formula
   conversion](../math/formula-conversion.md#limits) describes.

@@ -807,8 +807,7 @@ impl Snapshot {
     /// The slots of a fraction and a superscript hold what the operations work
     /// on, without the pair of brackets around the whole of it and without the
     /// spaces beside the sign. The base of a power keeps its brackets, and so
-    /// does an argument, with its spaces but for one behind a comma. The line
-    /// has the same
+    /// does an argument, but not the spaces around it. The line has the same
     /// operations as `text`, as
     /// [`same_operations`](OperationTree::same_operations) compares them.
     ///

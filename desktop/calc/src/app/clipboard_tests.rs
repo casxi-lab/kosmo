@@ -1417,6 +1417,26 @@ fn a_line_is_copied_and_pasted_as_the_current_operation_reads_it() {
     assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
 }
 
+/// The whole line is copied as the operation reads it, also while the cursor is
+/// in a slot, which is read as a value.
+#[test]
+fn a_whole_line_is_copied_as_its_operation_reads_it_from_inside_a_template() {
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().operation = Operation::IneqX;
+    h.type_text(h.main, "true/2");
+    h.press_named(h.main, NamedKey::RIGHT, 0);
+    h.type_text(h.main, " > 0");
+    let pad = &mut h.shell.app_mut().pad;
+    pad.move_to_start();
+    pad.move_right();
+    assert_eq!(pad.line().cursor_path(), "0.numerator.0");
+    assert_eq!(copied(&mut h), "(true/2) > 0");
+    assert_eq!(
+        h.platform.clipboard_offer_types(),
+        [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]
+    );
+}
+
 #[test]
 fn a_fraction_with_the_name_true_is_the_same_after_copying_and_pasting_it() {
     const WHOLE: &str = "(true/(x+1)) > 0";

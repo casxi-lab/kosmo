@@ -333,8 +333,9 @@ the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
   A character outside the character set of the line still becomes an edit, which
   the line rejects without a change.
 - `Up` and `Down` go to the place above or below that `MathBoxes::vertical` of
-  the layout engine gives: into a fraction or an exponent right beside the
-  cursor, to the next slot of the same template, or out to the line around it.
+  the layout engine gives: into a template right beside the cursor that has a
+  slot on that side, to the next slot of the same template, or out to the line
+  around it.
   Where there is none, and in a formula that is drawn as a line of text, the
   command goes on to the application, which can scroll with it.
 - Pressed again, they keep aiming at the place across the line where the first
@@ -672,9 +673,9 @@ describes the files and the commands that write and verify them.
   fits.
 - The formula editing control has no key to delete forwards and does not react
   to a pointer. It breaks no formula into lines, and its cursor does not blink.
-- Only the kinds of templates that the [editing
-  structure](../math/two-dimensional-editing.md#the-templates) has are drawn in
-  two dimensions while a formula is edited, so `sqrt(2)` is drawn as characters.
+- Only the [templates](../math/two-dimensional-editing.md#the-templates) of the
+  line are drawn in two dimensions while a formula is edited. `root(8, 3)`, whose
+  name has no template, is drawn as characters.
 - A vertical scroll view directly inside an unbounded `Stack::column()` (or
   a horizontal one directly inside an unbounded `Stack::row()`) stays at
   offset 0 because `Stack` does not bound its children's main-axis length;
@@ -818,10 +819,10 @@ clock.
 10. The formula editing control is a `Role::TextInput` named by the name
     that the view gives it, such as `Input` or `Expression`, whose value
     writes each hole as U+25A1 and each template as the characters that it
-    stands for. Its description names the place of the cursor: the line, a
-    numerator, a denominator or an exponent, the innermost of several, and
-    before these a hole. While the control shows an error, the node is invalid and
-    its description begins with the error. Tests: `kosmo-math-controls`
+    stands for. Its description names the place of the cursor: the line or a
+    slot of a template, the innermost of several, and before these a hole. While
+    the control shows an error, the node is invalid and its description begins
+    with the error. Tests: `kosmo-math-controls`
     `tests/accessibility.rs`:
     `the_control_is_a_text_input_named_by_its_name`,
     `the_node_takes_the_name_that_the_view_gives_the_control`,
