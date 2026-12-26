@@ -9,7 +9,7 @@ use std::error::Error;
 use std::thread;
 
 use kosmo_math_model::{
-    EditBuffer, EditState, Item, NodeId, Rejected, Snapshot, Start, TemplateKind,
+    EditBuffer, EditState, Fragment, Item, NodeId, Rejected, Snapshot, Start, TemplateKind,
 };
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
@@ -432,6 +432,14 @@ fn make_a_function(start: &EditBuffer) -> Checked<()> {
     assert_eq!(before, &start.state());
     assert_eq!(characters.cursor().block, cursor.block, "{before:?}");
     assert_eq!(characters.cursor().index, cursor.index + 4, "{before:?}");
+    // `x` is the only name in the formulas.
+    let line = start.snapshot();
+    let before_it = (cursor.index > 0)
+        .then(|| Fragment::new(cursor.block, cursor.index - 1..cursor.index))
+        .flatten()
+        .and_then(|item| line.items_of(item));
+    let continues_a_name = before_it == Some(&[Item::Char('x')]);
+    assert_eq!(template.is_empty(), continues_a_name, "{before:?}");
     if let [(_, template)] = template {
         // The cursor is in the slot of a new template.
         assert!(template.cursor().block.get() > start.cursor().block.get());

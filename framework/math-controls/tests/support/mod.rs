@@ -458,9 +458,14 @@ pub fn keyed(keys: &str) -> Checked<EditBuffer> {
             'N' => insert(&mut line, TemplateKind::NthRoot)?,
             'A' => insert(&mut line, TemplateKind::Absolute)?,
             'P' => insert(&mut line, TemplateKind::Piecewise)?,
-            c => Edit::TypeChar(c)
-                .apply(&mut line)
-                .map_err(|error| format!("{keys}: {error}"))?,
+            c => {
+                // Not with `Edit::apply`, which is what the scripts test.
+                line.type_char(c)
+                    .map_err(|error| format!("{keys}: {error}"))?;
+                if c == '(' {
+                    line.complete_function().map_err(failed)?;
+                }
+            }
         }
     }
     Ok(line)
