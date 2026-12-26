@@ -37,6 +37,10 @@ lifecycle = Starting Running Not responding Exited Stop Switch
 refused-en = This character cannot be typed here The line would be too long The line cannot be changed in this way The text is too long to insert The formula is nested too deep Bracket without a partner: add one or delete it first
 refused-de = Dieses Zeichen kann hier nicht eingegeben werden Die Zeile würde zu lang Die Zeile kann so nicht geändert werden Der Text ist zum Einfügen zu lang Die Formel ist zu tief verschachtelt Klammer ohne Gegenstück: erst ergänzen oder löschen
 
+# What the calculator says about a line that is wrong, in English and in German.
+wrong-en = This bracket closes nothing This character cannot be read This comma is one too many A condition cannot stand here An = cannot stand here; == compares two values Only a name can stand here This is not a number This name already has a value This cannot stand here
+wrong-de = Diese Klammer schließt nichts Dieses Zeichen ist nicht lesbar Dieses Komma ist zu viel Hier kann keine Bedingung stehen Ein = passt hier nicht; == vergleicht zwei Werte Hier kann nur ein Name stehen Das ist keine Zahl Dieser Name hat schon einen Wert Das kann hier nicht stehen
+
 [firamono/FiraMono-Regular.ttf]
 
 # The characters of the interface, by Unicode block. Fira Mono has no

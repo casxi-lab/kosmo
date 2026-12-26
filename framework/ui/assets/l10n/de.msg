@@ -90,5 +90,14 @@ refused.other = Die Zeile kann so nicht geändert werden
 refused.text_too_long = Der Text ist zum Einfügen zu lang
 refused.too_deep = Die Formel ist zu tief verschachtelt
 refused.unpaired_bracket = Klammer ohne Gegenstück: erst ergänzen oder löschen
+wrong.bracket = Diese Klammer schließt nichts
+wrong.character = Dieses Zeichen ist nicht lesbar
+wrong.comma = Dieses Komma ist zu viel
+wrong.condition = Hier kann keine Bedingung stehen
+wrong.equals = Ein = passt hier nicht; == vergleicht zwei Werte
+wrong.name = Hier kann nur ein Name stehen
+wrong.number = Das ist keine Zahl
+wrong.repeated_name = Dieser Name hat schon einen Wert
+wrong.token = Das kann hier nicht stehen
 shell.stop = Stopp
 shell.switch = Wechseln
