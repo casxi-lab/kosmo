@@ -58,8 +58,9 @@
 //! 17. `request_frame` checks for a live surface, coalesces duplicate pending
 //!     requests on a surface, and delivers `Frame` events with monotonically
 //!     non-decreasing `FrameHint.target_time`.
-//! 18. `present` assigns strictly increasing `commit_seq` values and delivers
-//!     `PresentationFeedback` (`Presented` and injected `Discarded`).
+//! 18. `present` counts the commits of a surface in `commit_seq` from 1 without
+//!     a gap and delivers `PresentationFeedback` (`Presented` and injected
+//!     `Discarded`).
 //! 19. `set_clipboard` and `get_clipboard` seal immutable snapshots, negotiate
 //!     exact media types, reject invalid types or stale surfaces, and leave
 //!     stored snapshots unchanged on error.
@@ -127,7 +128,7 @@ pub const TITLES: [&str; REQUIREMENTS] = [
     "at most MAX_INJECTED injected events wait to be returned",
     "an injected disconnection ends the next wait, and shutdown still succeeds",
     "request_frame checks liveness, coalesces duplicates and reports monotonic hints",
-    "present delivers strictly increasing commit_seq presentation feedback",
+    "the presentation feedback of a surface counts its commits from 1 without a gap",
     "clipboard seals immutable snapshots, negotiates types and rejects invalid inputs",
     "clipboard enforces byte and type bounds and gates access to the focused surface",
     "surface roles validate parent liveness, anchor bounds and MAX_SURFACES",
