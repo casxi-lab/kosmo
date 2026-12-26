@@ -356,10 +356,11 @@ the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
 ### An error in the formula
 
 `Formula::with_error(place, text)` marks the part of the formula that an error is
-about. `place` is a `Place` of the line, as the [mapping of error
-ranges](../math/formula-conversion.md#error-ranges) gives it for an error of
-kalyx and `EditBuffer::invalid_at` for what kosmo finds wrong itself, and `text`
-says what is wrong in the language of the interface. The control judges nothing
+about. `place` is a `Place` of the line. For an error of kalyx the [mapping of
+error ranges](../math/formula-conversion.md#error-ranges) gives it, and for a
+line that kosmo finds wrong itself it is the fragment of the `Invalid` part that
+conversion reports. `text` says what is wrong in the language of the interface.
+The control judges nothing
 and keeps nothing: it shows the error as long as the application gives it.
 
 - The [presentation tree](../math/presentation-tree.md#the-part-that-an-error-is-about)
@@ -367,9 +368,9 @@ and keeps nothing: it shows the error as long as the application gives it.
   `x/(1/0)` marks the inner fraction and `=` in `x = 0` only the sign. An error
   without a place marks the whole line.
 - The part is in `ColorToken::Error` with [a line below
-  it](../math/typesetting.md#using-it) in the same colour. Everything stands
-  where it stood, so an error lays only the changed part out again and moves no
-  cursor. The line is as thick as a fraction line. Where it comes close to one,
+  it](../math/typesetting.md#using-it) in the same colour. Everything stays where
+  it is, the cursor too. The line is as thick as a fraction line. Where it comes
+  close to one,
   below a letter such as `y` in the numerator of a small fraction, each of the
   two has a row of pixels that is more its own than of the other.
 - Behind a selection `ColorToken::Error` would have too little contrast. While

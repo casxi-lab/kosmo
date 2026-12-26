@@ -1289,8 +1289,8 @@ subprocess startup and shutdown timeouts.
 38. An error of kalyx is marked on its part of the formula in the line while its
     result is current, and what is wrong with a line that Execute does not submit
     is marked and explained, in English and in German, with room for the
-    explanation at every font size. An edit removes the mark, and undoing the edit does
-    not bring it back. The scripts `two-dimensional-root.script`, which types and
+    explanation at every font size. An edit removes the mark, and undoing the
+    edit does not bring it back. The scripts `two-dimensional-root.script`, which types and
     evaluates $\sqrt{\frac{1+2}{4}}$, and `two-dimensional-error.script`, which
     makes the condition of a piecewise value wrong, sees it marked, corrects it
     and gets its result, press keys only. They run twice, and what they show
