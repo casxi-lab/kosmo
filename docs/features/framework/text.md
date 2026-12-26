@@ -422,8 +422,8 @@ distinct characters and the Fira Mono group 255. The test also fails when the
 group of a font lacks one of the four strings by Unicode block or holds fewer
 distinct characters than these, so one of the four strings that is removed or
 cut short is reported. The other strings of the Fira Sans group hold only
-characters of its `ascii` string, so removing one of them, or cutting it
-short, is not reported.
+characters of its `ascii` and `latin-1` strings, so removing one of them, or
+cutting it short, is not reported.
 
 A change that adds a string to the interface, or a character to a string,
 also adds the string to the group of the font that shows it in this file,
