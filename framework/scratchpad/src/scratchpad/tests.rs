@@ -135,13 +135,37 @@ fn editing_operations_reach_the_current_line_as_they_are() -> Checked {
 }
 
 #[test]
-fn going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves() -> Checked {
+fn going_to_a_hole_or_a_position_ends_the_undo_group_only_when_the_cursor_moves() -> Checked {
     let typed = |text| -> Checked<Scratchpad> {
         let mut pad = Scratchpad::new();
         pad.insert_text_at(text, MonoTime::ZERO)?;
         pad.insert_char_at('+', MonoTime::ZERO)?;
         Ok(pad)
     };
+    // Of the holes of `1+*2+`, that at the cursor is no goal.
+    let mut pad = typed("1+*2")?;
+    assert!(!pad.move_to_next_hole(Start::Input));
+    assert!(pad.is_undo_group_open());
+    assert!(pad.move_to_previous_hole(Start::Input));
+    assert!(!pad.is_undo_group_open());
+    assert_eq!(pad.line().cursor().index, 2);
+    assert!(pad.move_to_next_hole(Start::Input));
+    let end = pad.line().cursor();
+    assert_eq!(end.index, 5);
+    // A comparison is missing in a condition only.
+    let mut pad = Scratchpad::new();
+    pad.insert_char_at('x', MonoTime::ZERO)?;
+    pad.move_to_start();
+    assert!(!pad.move_to_next_hole(Start::Input));
+    assert!(pad.move_to_next_hole(Start::Condition));
+    assert_eq!(pad.line().cursor().index, 1);
+
+    let mut pad = typed("1+*2")?;
+    assert!(pad.move_to(end) && pad.is_undo_group_open());
+    assert!(!pad.move_to(Position { index: 6, ..end }) && pad.is_undo_group_open());
+    assert!(pad.move_to(Position { index: 1, ..end }) && !pad.is_undo_group_open());
+    assert_eq!(pad.line().cursor().index, 1);
+
     // The cursor is at the only hole already.
     let mut pad = typed("1")?;
     assert!(pad.move_to_first_hole(Start::Input));

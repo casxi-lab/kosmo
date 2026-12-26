@@ -147,13 +147,19 @@ formula. At the start and the end of a slot they take the template apart:
 place before a template into its first slot, from the end of a slot to the next
 one, and from the last to behind the template.
 
+`move_to` goes to a position that you give it, in whichever block it is, such as
+the one above or below the cursor, which only a layout knows.
+
 `move_to_next_hole` goes to the nearest hole after the cursor in reading order,
 in whichever block it is, and `move_to_previous_hole` to the nearest before it.
-Both read the line as an input. A hole at the cursor does not count, and neither
-goes on from the other end of the line. `move_to_first_hole` goes to the first
-hole that the line has when it is read from the start symbol that you give it.
-All three end the selection, also work in an invalid line, and answer `false`
-when there is no such hole; then nothing changes, and the selection stays too.
+A hole at the cursor does not count, and neither goes on from the other end of
+the line. `move_to_first_hole` goes to the first hole of the line. You give all
+three the start symbol that the line is read from: as a condition, $x^2$ misses
+a comparison, and as an input nothing.
+
+These four end the selection and answer `false` when there is no such place;
+then nothing changes, and the selection stays too. The holes of an invalid line
+count as well.
 
 A selection always lies in one block, so it can be copied and inserted as it
 is. `extend_left` and `extend_right` move its active end by these rules:

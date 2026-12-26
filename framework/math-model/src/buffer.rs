@@ -377,6 +377,19 @@ impl EditBuffer {
         self.anchor = None;
     }
 
+    /// Moves the cursor to `place`, in whichever block it is, and ends the
+    /// selection. When the line has no such position, nothing changes and the
+    /// answer is `false`.
+    pub fn move_to(&mut self, place: Position) -> bool {
+        let items = self.structure.content().block(place.block);
+        let is_there = items.is_some_and(|items| place.index <= items.len());
+        if is_there {
+            self.cursor = place;
+            self.anchor = None;
+        }
+        is_there
+    }
+
     /// Moves the cursor to the start of the line and ends the selection.
     pub fn move_to_start(&mut self) {
         self.cursor = LINE_START;

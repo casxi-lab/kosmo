@@ -102,8 +102,9 @@ them.
 | `delete_forward()` | Deletes the selection, or else the item after the cursor; at the end of the line without a selection it changes nothing |
 | `move_left()`, `move_right()` | Move the cursor one item; with a selection, to its start or end instead, ending the selection |
 | `move_to_start()`, `move_to_end()` | Move the cursor to the start or end of the line and end the selection |
+| `move_to(position)` | Moves the cursor to a position of the line and ends the selection; without such a position nothing changes |
 | `extend_left()`, `extend_right()` | Move the active end one item, starting a selection at the cursor when there is none; at the line's end in that direction nothing changes, and coming back to the anchor ends the selection |
-| `move_to_next_hole()`, `move_to_previous_hole()` | Move the cursor to the nearest [hole](#holes) after or before it, in the line read as an input, and end the selection; without one nothing changes |
+| `move_to_next_hole(start)`, `move_to_previous_hole(start)` | Move the cursor to the nearest [hole](#holes) after or before it that the line has when it is read from `start`, and end the selection; without one nothing changes |
 | `move_to_first_hole(start)` | Moves the cursor to the first hole that the line has when it is read from `start` and ends the selection; without one nothing changes |
 | `select_all()` | Puts the anchor at the start of the line and the cursor at its end; an empty line has no selection |
 | `clear()` | Empties the line and puts the cursor at its start |
