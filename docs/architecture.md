@@ -433,12 +433,12 @@ Contents are never joined by accident: $1/2$ does not become `12`.
   place (a superscript together with its base), the operation tree must be the
   one from before, in the second case with the template node replaced by its
   content. If it is not, the part gets one pair of visible brackets. A slot is
-  read from its own start symbol, and the root block, which the operation
-  decides, both as a value and as a condition. A line that was invalid as a
-  condition is not compared as one, since it has no meaning there that brackets
-  could keep. Origins and brackets are not compared; a fraction counts as a
-  division, a superscript as a power, each of the other four templates as the
-  call of the same name, and an empty slot as a missing operand.
+  read from its own start symbol and the root block as a value. The operation
+  can also read the root block as a condition, so a line that was no invalid
+  condition must not become one: `true > x` is one, and `(true) > x` is not.
+  Origins and brackets are not compared; a fraction counts as a division, a
+  superscript as a power, each of the other four templates as the call of the
+  same name, and an empty slot as a missing operand.
 - There is one exception. Directly after a name, a bracket reads as a call, so
   the tree can differ with and without brackets. This happens only where an
   operator was missing between the name and the template, in input that could

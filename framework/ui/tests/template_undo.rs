@@ -1,6 +1,6 @@
 //! Undo of edits in two dimensions, with `kosmo_ui::UndoStack` over the states
 //! of `kosmo_math_model::EditBuffer`: each edit of the structure is one step,
-//! and undoing it brings back the same formula, cursor and selection. Twelve
+//! and undoing it brings back the same formula, cursor and selection. Thirteen
 //! edits are made at every position of every formula of a bounded size, and
 //! these and others follow one another at random.
 
@@ -258,7 +258,8 @@ const EDITS: [Edit; 25] = {
     ]
 };
 
-/// How many of the edits are made at every position.
+/// How many of the edits are made at every position; [`make_a_function`] is one
+/// more.
 const EDITS_EVERYWHERE: usize = 12;
 
 type Move = (&'static str, fn(&mut EditBuffer));

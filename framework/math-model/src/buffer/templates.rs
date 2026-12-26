@@ -278,16 +278,16 @@ impl EditBuffer {
     /// slot. In the root block it changes nothing.
     ///
     /// The line itself can be read as a value or as a condition, and the buffer
-    /// does not know which, so it keeps its meaning in both: `true` is a name at
-    /// the start of the one and all of the other. A line that is invalid as a
-    /// condition has no meaning as one.
+    /// does not know which. It keeps its meaning as a value, and a line that can
+    /// be a condition still can: `true` is a name at the start of a value and
+    /// the whole of a condition, so nothing can stand behind it there.
     pub(super) fn take_apart(&mut self, edge: Edge) -> Result<(), Rejected> {
-        self.take_apart_in(edge, &[Start::Input, Start::Condition])
+        self.take_apart_in(edge, true)
     }
 
-    /// Takes the template around the cursor apart in a line that keeps its
-    /// meaning when it is read from any of `starts`.
-    fn take_apart_in(&mut self, edge: Edge, starts: &[Start]) -> Result<(), Rejected> {
+    /// Takes the template around the cursor apart, in a line that can be a
+    /// condition only when `or_condition` is set.
+    fn take_apart_in(&mut self, edge: Edge, or_condition: bool) -> Result<(), Rejected> {
         let content = self.structure.content();
         let Some((place, slot)) = content.around(self.cursor.block) else {
             return Ok(());
@@ -330,14 +330,15 @@ impl EditBuffer {
         let mut index = place.index + cursor;
         // A slot has one start symbol, that of its template.
         let own = content.start(place.block);
-        let starts = own.as_ref().map_or(starts, core::slice::from_ref);
+        let start = own.unwrap_or(Start::Input);
         let read = |items, start| parse(&Items::of(content, place.block, items), start);
-        let differs = starts.iter().find_map(|&start| {
-            let before = read(outer, start);
-            let is_kept = own.is_some() || start == Start::Input || !before.is_invalid();
-            (is_kept && !before.reads_as(&read(&items, start), given_back)).then_some(before)
-        });
-        if let Some(before) = differs.filter(|_| !filled.is_empty()) {
+        let before = read(outer, start);
+        let is_other = !before.reads_as(&read(&items, start), given_back);
+        let is_no_condition = or_condition
+            && own.is_none()
+            && read(&items, Start::Condition).is_invalid()
+            && !read(outer, Start::Condition).is_invalid();
+        if (is_other || is_no_condition) && !filled.is_empty() {
             // The brackets hold the base of a superscript too.
             let node = before.template_node(template);
             let start = node
