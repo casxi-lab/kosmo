@@ -78,6 +78,7 @@ fn refused(pad: &mut Scratchpad, id: GroupId) -> Checked<NotReused> {
     pad.insert_text("1/")?;
     let before = pad.clone();
     let reason = pad.reuse(id, Part::Result, 0..1).err().ok_or("reused")?;
+    assert_eq!(pad.can_reuse(id, Part::Result), Err(reason.clone()));
     assert_eq!(text(pad), "1/");
     assert_eq!(pad.line().cursor(), before.line().cursor());
     assert_eq!(pad.versions(), before.versions());
@@ -182,11 +183,14 @@ fn a_whole_input_comes_back_with_its_templates() -> Checked {
 /// of the last entry, after checking that the refusal changed nothing.
 fn refused_whole(pad: &mut Scratchpad, id: Option<GroupId>) -> Checked<NotReused> {
     let before = pad.clone();
+    let expected = id.map(|id| pad.can_reuse(id, Part::Result));
     let refusal = match id {
         Some(id) => pad.reuse_whole_at(id, Part::Result, MonoTime::ZERO),
         None => pad.reuse_last_result_at(MonoTime::ZERO),
     };
     assert_eq!(*pad, before);
+    // Whoever asks first, such as a menu, is told the same.
+    assert!(expected.is_none_or(|expected| expected == refusal));
     Ok(refusal.err().ok_or("reused")?)
 }
 
@@ -277,5 +281,47 @@ fn a_fragment_need_not_be_an_operand() -> Checked {
     };
     assert_eq!(holes.len(), 1);
     assert_eq!(holes[0].kind, HoleKind::MissingOperand);
+    Ok(())
+}
+
+#[test]
+fn a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor() -> Checked {
+    let (mut jobs, mut pad) = (Jobs::new()?, Scratchpad::new());
+    let id = submit(&mut jobs, &mut pad, "1/2+x", "1/2 + x")?;
+    let submitted = linear(&pad)?;
+    assert_eq!(pad.can_reuse(id, Part::Input), Ok(()));
+    assert_eq!(pad.can_reuse(id, Part::Result), Ok(()));
+    pad.select_all();
+    pad.insert_text("3*y")?;
+    pad.move_left();
+    pad.extend_left();
+    let (state, version) = (pad.line().state(), pad.versions().source.get());
+    let steps = pad.undo_len();
+
+    pad.recall_at(id, MonoTime::ZERO)?;
+    assert_eq!(linear(&pad)?, submitted);
+    assert!(pad.line().selection().is_none());
+    assert_eq!(pad.line().cursor().index, pad.line().items().len());
+    assert_eq!(pad.versions().source.get(), version + 1);
+    let step = pad.next_undo_step().ok_or("no step")?;
+    assert_eq!(pad.undo_len(), steps + 1);
+
+    pad.undo()?;
+    assert_eq!(pad.line().state(), state);
+    assert_eq!(pad.next_redo_step(), Some(step));
+    assert_ne!(pad.next_undo_step(), Some(step));
+    pad.redo()?;
+    assert_eq!(linear(&pad)?, submitted);
+    assert_eq!(pad.next_undo_step(), Some(step));
+
+    // An entry that is gone changes nothing.
+    assert!(pad.delete_entry(id));
+    let before = pad.clone();
+    assert_eq!(
+        pad.recall_at(id, MonoTime::ZERO),
+        Err(NotReused::Deleted(id))
+    );
+    assert_eq!(pad.line(), before.line());
+    assert_eq!(pad.undo_len(), before.undo_len());
     Ok(())
 }

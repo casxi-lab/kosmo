@@ -51,6 +51,7 @@ pub struct UndoEntry<S> {
     time: MonoTime,
     /// What the two states count together; 0 without a byte limit.
     bytes: usize,
+    number: u64,
 }
 
 impl<S> UndoEntry<S> {
@@ -121,6 +122,8 @@ pub struct UndoStack<S> {
     byte_limit: Option<ByteLimit<S>>,
     group_window_ns: u64,
     group_open: bool,
+    /// The number of the next step.
+    next: u64,
 }
 
 impl<S> Default for UndoStack<S> {
@@ -140,6 +143,7 @@ impl<S> UndoStack<S> {
             byte_limit: None,
             group_window_ns: UNDO_GROUP_WINDOW_NS,
             group_open: false,
+            next: 0,
         }
     }
 
@@ -156,6 +160,7 @@ impl<S> UndoStack<S> {
             byte_limit: None,
             group_window_ns: UNDO_GROUP_WINDOW_NS,
             group_open: false,
+            next: 0,
         })
     }
 
@@ -215,6 +220,23 @@ impl<S> UndoStack<S> {
         !self.redo.is_empty()
     }
 
+    /// The number of the step that the next [`undo`](UndoStack::undo) takes
+    /// back, if there is one.
+    ///
+    /// A step has its number from when it was recorded, through every undo and
+    /// redo of it, and no other step of the stack ever has the same one; a later
+    /// step has a higher one. So an application that changes something of its own
+    /// with an edit finds out here that the edit is undone or made again.
+    pub fn next_undo_step(&self) -> Option<u64> {
+        self.undo.back().map(|entry| entry.number)
+    }
+
+    /// The number of the step that the next [`redo`](UndoStack::redo) makes
+    /// again, if there is one.
+    pub fn next_redo_step(&self) -> Option<u64> {
+        self.redo.last().map(|entry| entry.number)
+    }
+
     /// Whether the most recent undo entry may still merge with a subsequent
     /// compatible edit within the grouping window.
     pub const fn is_group_open(&self) -> bool {
@@ -260,7 +282,9 @@ impl<S> UndoStack<S> {
             after,
             kind,
             time,
+            number: self.next,
         });
+        self.next = self.next.saturating_add(1);
         self.group_open = kind != EditKind::Atomic;
         self.evict_beyond_the_byte_limit();
     }
@@ -366,6 +390,39 @@ mod tests {
         assert!(!stack.can_redo());
         assert!(UndoStack::<String>::with_capacity(0).is_none());
         assert_eq!(UndoStack::<String>::with_capacity(1).unwrap().capacity(), 1);
+    }
+
+    #[test]
+    fn a_step_keeps_its_number_through_undo_and_redo_and_no_other_has_it() {
+        let mut stack = UndoStack::with_capacity(2).unwrap();
+        assert_eq!(
+            (stack.next_undo_step(), stack.next_redo_step()),
+            (None, None)
+        );
+        let mut record = |stack: &mut UndoStack<u8>, state: u8, kind| {
+            stack.record(state, state + 1, kind, ms(0));
+            stack.next_undo_step().unwrap()
+        };
+        let first = record(&mut stack, 0, EditKind::InsertChar);
+        // An edit that merges into the step is no step of its own.
+        assert_eq!(record(&mut stack, 1, EditKind::InsertChar), first);
+        let second = record(&mut stack, 2, EditKind::Atomic);
+        // The oldest step goes, and the numbers of the others stay.
+        let third = record(&mut stack, 3, EditKind::Atomic);
+        assert!(first < second && second < third);
+        let apply = |_: &u8| Ok::<(), ()>(());
+        for (undo, redo) in [(Some(second), Some(third)), (None, Some(second))] {
+            stack.undo(apply).unwrap();
+            assert_eq!(
+                (stack.next_undo_step(), stack.next_redo_step()),
+                (undo, redo)
+            );
+        }
+        stack.redo(apply).unwrap();
+        assert_eq!(stack.next_undo_step(), Some(second));
+        // What cannot be made again any more leaves its number unused.
+        assert!(record(&mut stack, 9, EditKind::Atomic) > third);
+        assert_eq!(stack.next_redo_step(), None);
     }
 
     #[test]
