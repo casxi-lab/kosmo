@@ -10,8 +10,8 @@ it is stored and read, how it is typed and taken apart, how the cursor and the
 selection move in it, how edits are undone, how it is written as a line of
 characters, and how such a line is read back into templates. The
 calculator does not type in two dimensions yet: there `/` and `^` insert
-characters, and a line gets a template only as a copy from another formula. The
-controls and the calculator show and copy it as its [linear text](#linear-text).
+characters, and a line gets a template only as a copy from another formula. It
+shows and copies it as its [linear text](#linear-text).
 
 [One-line editing](one-line-editing.md) describes everything that a line of
 characters has too, and the design rules are in the
@@ -283,8 +283,10 @@ reused value still goes in as characters.
   blocks: each adds a level for what it encloses. So $\frac{1}{2}$ has the depth
   1, and `(1+` before a fraction with the numerator `-2` the depth 3. Exponents
   that are written as characters add none.
-- The formula control draws a line with templates as its linear text, on one
-  line. Drawing it in two dimensions is planned.
+- The [formula editing
+  control](../framework/controls.md#in-two-dimensions) can draw a line in two
+  dimensions, but no program uses that yet: the calculator draws one with
+  templates as its linear text, on one line.
 
 ## Requirements
 

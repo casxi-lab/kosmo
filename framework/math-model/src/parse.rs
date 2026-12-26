@@ -283,7 +283,8 @@ enum SignKind {
     /// The `=` of a binding, with the token of its name.
     Bind(Option<Token>),
     /// What separates two parts that nothing can join: a comma outside a
-    /// call or an equals sign in the wrong place.
+    /// call or an equals sign in the wrong place. Also what is between a value
+    /// and the hole of the comparison that a condition misses.
     Separate,
     Relation(RelationOp),
     Binary(BinaryOp),
@@ -457,15 +458,12 @@ impl<'a> Parser<'a> {
         }
         let end = self.chars.len();
         if tokens.is_empty() {
-            self.tree.add_hole(
-                if self.slot {
-                    HoleKind::MissingOperand
-                } else {
-                    HoleKind::EmptyLine
-                },
-                end,
-            );
-            self.miss(end);
+            let kind = if self.slot {
+                HoleKind::MissingOperand
+            } else {
+                HoleKind::EmptyLine
+            };
+            self.miss(kind, end);
         } else {
             while !self.outer.is_empty() {
                 self.close_bracket(end, None);
@@ -695,8 +693,7 @@ impl<'a> Parser<'a> {
         if !(none && self.frame.commas.is_empty()) {
             self.finish_argument(at);
             for _ in self.frame.commas.len() + 1..least {
-                self.tree.add_hole(HoleKind::MissingArgument, at);
-                self.miss(at);
+                self.miss(HoleKind::MissingArgument, at);
             }
         }
         if right.is_none() {
@@ -733,11 +730,10 @@ impl<'a> Parser<'a> {
     fn finish_argument(&mut self, at: usize) {
         if self.expecting {
             if self.frame.held == Held::Nothing {
-                self.tree.add_hole(HoleKind::MissingOperand, at);
                 if self.frame.place == Place::Value {
                     self.tree.add_gap(self.previous, at);
                 }
-                self.miss(at);
+                self.miss(HoleKind::MissingOperand, at);
                 return;
             }
             self.miss_operand(at);
@@ -746,15 +742,13 @@ impl<'a> Parser<'a> {
         match (self.frame.place, self.frame.held) {
             // A value stands where a comparison is needed.
             (Place::Condition, Held::Name(_) | Held::Other) => {
-                self.tree.add_hole(HoleKind::MissingRelation, at);
-                self.miss(at);
-                self.build(SignKind::Join, None);
+                self.miss(HoleKind::MissingRelation, at);
+                self.build(SignKind::Separate, None);
             }
             // A name stands where a binding is needed.
             (Place::Binding, Held::Name(name)) => {
                 self.operands.pop();
-                self.tree.add_hole(HoleKind::MissingRelation, at);
-                self.miss(at);
+                self.miss(HoleKind::MissingRelation, at);
                 self.build(SignKind::Bind(Some(name)), None);
             }
             _ => {}
@@ -818,14 +812,15 @@ impl<'a> Parser<'a> {
 
     /// Notes a missing value, whose hole is at `at`.
     fn miss_operand(&mut self, at: usize) {
-        self.tree.add_hole(HoleKind::MissingOperand, at);
         self.tree.add_gap(self.previous, at);
-        self.miss(at);
+        self.miss(HoleKind::MissingOperand, at);
     }
 
-    /// Puts a leaf without items in the place of what is missing.
-    fn miss(&mut self, at: usize) {
-        let leaf = self.tree.leaf(OpKind::Missing, at, at);
+    /// Notes a hole, and puts a leaf without items in the place of what is
+    /// missing.
+    fn miss(&mut self, kind: HoleKind, at: usize) {
+        self.tree.add_hole(kind, at);
+        let leaf = self.tree.missing_leaf(kind, at);
         self.push(leaf);
     }
 
@@ -889,6 +884,7 @@ impl<'a> Parser<'a> {
 
     /// Makes a node of a sign and the operands on top of the stack.
     fn build(&mut self, kind: SignKind, sign: Option<Fragment>) {
+        let missing = matches!(kind, SignKind::Join).then_some(HoleKind::MissingOperator);
         let (kind, name, operands) = match kind {
             SignKind::Bind(name) => (OpKind::Binding, name, 1),
             SignKind::Separate | SignKind::Join => (OpKind::Missing, None, 2),
@@ -906,6 +902,7 @@ impl<'a> Parser<'a> {
             kind,
             Parts {
                 name: name.map(|name| (self.text(name), name.start)),
+                missing,
                 sign,
                 children: &children,
                 ..Parts::default()

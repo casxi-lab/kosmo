@@ -1,17 +1,26 @@
-//! The one-line formula editing control and the messages of its editing
-//! operations.
+//! The formula editing control, on one line and in two dimensions, and the
+//! messages of its editing operations.
 
 use std::fmt;
 
 use kosmo_controls::State;
-use kosmo_math_model::{EditBuffer, HoleKind, PartKind, Rejected, Start, Writing, linear_text};
+use kosmo_math_model::presentation::PresentationTree;
+use kosmo_math_model::{
+    EditBuffer, HoleKind, LinearText, PartKind, Rejected, Selection, Start, Writing, linear_text,
+};
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_render::{Cap, Command, Glyph, Join, Path};
 use kosmo_types::{Fx, Point, Rect, Size, round};
 use kosmo_ui::{
     App, ColorToken, Context, Control, DELETE_BACKWARD, DrawContext, Font, FontSize, Handling,
-    INSERT_TEXT, Kind, LaidText, MOVE_LEFT, MOVE_RIGHT, Node, Phase, Space, TOKENS, Text,
+    INSERT_TEXT, Kind, LaidText, Leaf, MOVE_LEFT, MOVE_RIGHT, Node, Phase, Space, TOKENS, Text,
 };
+
+mod leaf;
+
+pub use leaf::{MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+
+use leaf::{Content, Marks};
 
 /// An editing operation of one line, the message that the formula editing
 /// control outputs for a command.
@@ -110,10 +119,11 @@ enum Mark {
     End,
 }
 
-/// The one-line formula editing control: the items, the holes and the
-/// cursor of a line that the application's model holds, as a text leaf in
-/// Fira Mono at `FontSize::Body`, and the messages of the editing
-/// operations that the commands of key presses give.
+/// The formula editing control: the items, the holes and the cursor of a line
+/// that the application's model holds, and the messages of the editing
+/// operations that the commands of key presses give. It shows the line as a
+/// text leaf in Fira Mono at `FontSize::Body` or, when
+/// [`Formula::two_dimensional`] makes it, as a formula in two dimensions.
 ///
 /// The control keeps no editing structure: its value is what the view
 /// takes from the model's `EditBuffer` when it builds the control, and an
@@ -129,7 +139,7 @@ enum Mark {
 /// state, `kosmo_controls::State`, which it shares with the basic
 /// controls so that one control enum of an application holds both.
 ///
-/// The laid-out text is the linear text of the line, which
+/// On one line the laid-out text is the linear text of the line, which
 /// [`linear_text`] writes: it has one cell for each character, one for each
 /// hole, in front of the item before which the hole lies, and one for the end
 /// of the line; every cell is one character of Fira Mono, whose characters
@@ -146,8 +156,34 @@ enum Mark {
 /// of the marks and of the cursor come from the origins of the glyphs that
 /// the layout pass gives the text.
 ///
+/// # In two dimensions
+///
+/// The control sets the formula as the [read-only formula
+/// control](crate::MathView) does: a template in two dimensions, any other
+/// item as it was typed, and the mark of each hole in
+/// `ColorToken::TextSecondary`.
+///
+/// - The cursor is one em high in the font size of the place where it stands,
+///   so it is lower in an exponent. It is drawn in `ColorToken::Accent`.
+/// - The selection is a rectangle in `ColorToken::Selection` behind the
+///   formula. The cursor is at the end of it that moves, in
+///   `ColorToken::Text`, which can be told from the selection.
+/// - The box is at least as high as a line of text, so the first characters
+///   move nothing that is below.
+/// - In a box that is smaller than the formula everything is moved by whole
+///   pixels, so that the cursor is in the middle of the box, or closer to an
+///   end of the formula. The control keeps no state for that.
+/// - A formula with more than [`MAX_INPUT_NODES`] nodes or
+///   [`MAX_INPUT_ITEMS`] items of a display list, or one that nests too deep,
+///   is drawn as its linear text instead, in Fira Mono on one line that is never
+///   broken, with the same cursor, selection and marks. At most 4,096
+///   characters around the cursor are laid out.
+///
+/// # Accessibility
+///
 /// Its accessibility node is a `Role::TextInput` named by its name, whose
-/// value is the linear text of the line with U+25A1 for each hole.
+/// value is the linear text of the line with U+25A1 for each hole, however the
+/// control shows the line.
 ///
 /// Which holes a line has depends on what it is read as. [`Formula::new`]
 /// reads it as an expression to be evaluated, and
@@ -169,6 +205,14 @@ enum Mark {
 /// line.insert_text("x^2")?;
 /// let control = Formula::with_start("Input", &line, Start::Condition, |edit: Edit| edit);
 /// assert_eq!(control.value(), "x^2\u{25a1}");
+///
+/// // The key `/` inserts a fraction, which the control can show as one.
+/// let mut line = EditBuffer::new();
+/// for key in "1/2".chars() {
+///     line.type_char(key)?;
+/// }
+/// let control = Formula::two_dimensional("Input", &line, Start::Input, |edit: Edit| edit);
+/// assert_eq!(control.value(), "1/2");
 /// # Ok::<(), kosmo_math_model::Rejected>(())
 /// ```
 pub struct Formula<M> {
@@ -179,6 +223,9 @@ pub struct Formula<M> {
     /// The index of the cell at whose left edge the cursor stands.
     cursor: usize,
     value: String,
+    /// What the control shows instead of the text when it shows the line in
+    /// two dimensions, with the cursor and the selection.
+    formula: Option<(Leaf, Marks)>,
     message: fn(Edit) -> M,
 }
 
@@ -199,6 +246,36 @@ impl<M> Formula<M> {
         message: fn(Edit) -> M,
     ) -> Formula<M> {
         let written = linear_text(&line.snapshot().content(), start, Writing::Shown);
+        Formula::of(name, line, written, message)
+    }
+
+    /// The control as [`Formula::with_start`] makes it, but in two dimensions,
+    /// as the documentation of the [type](Formula#in-two-dimensions) says.
+    pub fn two_dimensional(
+        name: impl Into<String>,
+        line: &EditBuffer,
+        start: Start,
+        message: fn(Edit) -> M,
+    ) -> Formula<M> {
+        let snapshot = line.snapshot();
+        let items = snapshot.content();
+        let written = linear_text(&items, start, Writing::Shown);
+        let tree = PresentationTree::of_structure(&items, start);
+        let selection = line.selection().map(Selection::fragment);
+        let (content, marks) = Content::new(tree, &written, line.cursor(), selection);
+        Formula {
+            formula: Some((Leaf::new(content), marks)),
+            ..Formula::of(name, line, written, message)
+        }
+    }
+
+    /// The control over `line`, whose linear text is `written`.
+    fn of(
+        name: impl Into<String>,
+        line: &EditBuffer,
+        written: LinearText,
+        message: fn(Edit) -> M,
+    ) -> Formula<M> {
         let place = written
             .offset(line.cursor())
             .unwrap_or(written.text().len());
@@ -232,6 +309,7 @@ impl<M> Formula<M> {
             cells,
             cursor,
             value: written.into_text(),
+            formula: None,
             message,
         }
     }
@@ -267,6 +345,7 @@ impl<M> Clone for Formula<M> {
             cells: self.cells.clone(),
             cursor: self.cursor,
             value: self.value.clone(),
+            formula: self.formula.clone(),
             message: self.message,
         }
     }
@@ -279,6 +358,7 @@ impl<M> fmt::Debug for Formula<M> {
             .field("text", &self.text)
             .field("cursor", &self.cursor)
             .field("value", &self.value)
+            .field("formula", &self.formula)
             .finish_non_exhaustive()
     }
 }
@@ -307,7 +387,13 @@ impl<A: App> Control<A> for Formula<A::Message> {
     }
 
     fn layout(&self, _: &State) -> Node<'_> {
-        Node::Text(Text::new(&self.text, Font::Mono, FontSize::Body))
+        match &self.formula {
+            Some((leaf, _)) => Node::Measured {
+                leaf,
+                size: FontSize::Body,
+            },
+            None => Node::Text(Text::new(&self.text, Font::Mono, FontSize::Body)),
+        }
     }
 
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
@@ -319,6 +405,12 @@ impl<A: App> Control<A> for Formula<A::Message> {
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-controls::formula");
+        if let Some((_, marks)) = &self.formula {
+            if let Some(Some(laid)) = cx.measured::<Content>() {
+                laid.draw(marks, cx);
+            }
+            return;
+        }
         let Some(text) = cx.text() else {
             return;
         };

@@ -1,7 +1,8 @@
 //! The math controls of kosmo's framework, on the editing structure, the
 //! versions and the display model of `kosmo-math-model` and the control
-//! interface of `kosmo-ui`: the one-line formula editing control
-//! [`Formula`], with the messages [`Edit`] of its editing operations, the
+//! interface of `kosmo-ui`: the formula editing control [`Formula`], on one
+//! line or in two dimensions, with the messages [`Edit`] of its editing
+//! operations, the
 //! result view [`ResultView`] and the read-only formula control [`MathView`],
 //! which sets a formula in two dimensions with the engine
 //! `kosmo-math-layout`.
@@ -150,7 +151,7 @@ mod metrics;
 mod omissions;
 mod result;
 
-pub use formula::{Edit, Formula};
+pub use formula::{Edit, Formula, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
 pub use omissions::note_of;
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

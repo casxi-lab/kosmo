@@ -3,23 +3,23 @@
 Two libraries of the `framework/` workspace hold the controls from which
 applications build their views. `kosmo-controls` holds the 20 basic controls:
 buttons, command palettes, dialogs, fixed-height boxes, flex containers,
-weighted grids, group boxes, labels, lists with their items, menus, menu
-rows, palette lists with their options, progress indicators, scroll views,
-separators, stacks of rows and columns, submenus, and single-line text
-inputs. `kosmo-math-controls` holds the math controls: the one-line formula
-editing control, which shows a line of [one-line formula
-input](../math/one-line-editing.md) with its holes and cursor and turns key
-presses into edits of the line, the result view, which shows the current
-or stale result of a result slot, and the read-only formula control, which
-shows a formula in two dimensions. Both libraries build on the control
-interface of the framework core `kosmo-ui`, whose rounds lay the controls out, draw them and
-give them their accessibility nodes, as the [framework runtime](runtime.md),
-[layout](layout.md) and [accessibility](accessibility.md) describe. The
-design rules are in the [application model and
-passes](../../architecture.md#application-model-and-passes), [results that
-are not current](../../architecture.md#results-that-are-not-current) and
-[holes and completeness](../../architecture.md#holes-and-completeness)
-sections of the architecture.
+weighted grids, group boxes, labels, lists with their items, menus, menu rows,
+palette lists with their options, progress indicators, scroll views, separators,
+stacks of rows and columns, submenus, and single-line text inputs.
+`kosmo-math-controls` holds the math controls: the formula editing control,
+which shows a formula [while it is edited](../math/one-line-editing.md), on one
+line or in two dimensions, with its holes and cursor and turns key presses into
+edits, the result view, which shows the current or stale result of a result
+slot, and the read-only formula control, which shows a formula in two
+dimensions. Both libraries build on the control interface of the framework core
+`kosmo-ui`, whose rounds lay the controls out, draw them and give them their
+accessibility nodes, as the [framework runtime](runtime.md), [layout](layout.md)
+and [accessibility](accessibility.md) describe. The design rules are in the
+[application model and
+passes](../../architecture.md#application-model-and-passes), [results that are
+not current](../../architecture.md#results-that-are-not-current) and [holes and
+completeness](../../architecture.md#holes-and-completeness) sections of the
+architecture.
 
 The math controls depend on the editing structure, the versions and the
 display model of `kosmo-math-model`, but on neither the job layer
@@ -229,7 +229,7 @@ condition, assumptions or an explanation.
 
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
-| [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
+| [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent`; [in two dimensions](#in-two-dimensions) also `BorderWidth` and `Selection` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
 | [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Status` | The name given to `ResultView::new` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
 | [`MathView`](#the-read-only-formula-control) | `Body`; `BorderWidth`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
 
@@ -263,7 +263,7 @@ edit names, and the next view builds the control over the edited line.
   a frame. A key without a binding, such as `k` with Ctrl, gives no
   command, and that round draws no frame.
 
-The control lays its line out as one text leaf in Fira Mono at
+On one line the control lays its line out as one text leaf in Fira Mono at
 `FontSize::Body`, in which every character has the same advance. The text is
 the [linear text](../math/two-dimensional-editing.md#linear-text) of the line,
 in which a fraction or a superscript is written as characters. It has one cell
@@ -296,6 +296,46 @@ of the glyphs that the layout pass gives:
   hole, the missing operator and the missing right bracket included. So `(`
   has the value `(□□`, although the control draws a grey `)` for its missing
   right bracket.
+
+### In two dimensions
+
+`Formula::two_dimensional(name, line, start, message)` builds the same control
+in two dimensions. It makes the [presentation
+tree](../math/presentation-tree.md) of the line, read from the start symbol
+`start`, and sets it in one [measured leaf](layout.md#measured-leaves) as the
+[read-only formula control](#the-read-only-formula-control) does. Its commands,
+its edits and its accessibility node are those of the control on one line. No
+program uses it yet.
+
+- Fractions and superscripts are drawn as what they are. Everything else is
+  drawn as it was typed, also what cannot be read, and each hole has its mark in
+  `ColorToken::TextSecondary`: a frame, a bar for a missing operator, a `)` for
+  a missing right bracket.
+- The cursor is as wide as `Space::Xs` and one em high in the font size of the
+  place where it stands, so it is lower in an exponent. It is drawn in
+  `ColorToken::Accent`.
+- The selection is a rectangle in `ColorToken::Selection` behind the formula.
+  The cursor stands at the end of it that moves and is then drawn in
+  `ColorToken::Text`, which has more contrast on that color. When a selection
+  leaves a slot, it [has the whole
+  template](../math/two-dimensional-editing.md#moving-and-selecting).
+- An empty line is as high as one with characters: at least 6/5 of the font
+  size. A fraction makes the control higher.
+- The formula stays on one line. In a box that is too narrow or too low for it
+  the control moves everything by whole pixels, so that the cursor is in the
+  middle of the box, or closer to an end when the formula ends there. It works
+  this out for each frame from the cursor alone and keeps no state.
+- Moving the cursor lays nothing out again, and an edit only what [changed and
+  what is around it](../math/typesetting.md#after-a-change). In a formula whose
+  linear text has more than 4,096 characters, the formula is laid out again where
+  the cursor passes every 2,048th of them.
+- A formula with more than `MAX_INPUT_NODES`, 8,192 nodes, or `MAX_INPUT_ITEMS`,
+  20,480 items of a display list, and one that nests too deep for a tree or for
+  the layout engine, is drawn as its linear text in Fira Mono, on one line that
+  is never broken. It has the same cursor, selection and marks of holes, and at
+  most 4,096 characters around the cursor are laid out. A formula of 2,048 empty
+  fractions side by side is just within the bounds. They are larger than those
+  of the read-only control, so a window has to add up what else it draws.
 
 ## The result view
 
@@ -453,33 +493,34 @@ fn half() -> Result<MathView, TooDeep> {
 - The control keeps nothing in its presentation state and handles no command.
   It has no cursor and no selection.
 
-The programs do not use the control itself yet. The result view sets its
+No program uses this control itself yet. The result view sets its
 formulas in the same way, but as parts of one leaf, so that a result stays one
 node for a screen reader.
 
 ## Goldens
 
-The goldens of `kosmo-controls` hold the layout tree, `layout-<scene>`, and
-the drawing, `<scene>`, of its scenes: 40 goldens in
-`framework/controls/tests/golden/MANIFEST`, of 200 goldens across the
+The goldens of `kosmo-controls` hold the layout tree, `layout-<scene>`, and the
+drawing, `<scene>`, of its scenes: 40 goldens in
+`framework/controls/tests/golden/MANIFEST`, of 208 goldens across the
 repository. A scene has the name of its control's kind, and a control with two
 scenes adds what tells them apart. `MenuRow` is drawn in the scenes of the
 menus, and `PaletteList` and `PaletteOption` in those of the command palette;
 they have no scenes of their own. The surface has 120 × 80 pixels, except for
-`button` (180 × 84), `command-palette` and `command-palette-high-contrast`
-(340 × 480), `dialog-app` and `dialog-system` (240 × 150), `group-box`
-(140 × 80), `menu` (200 × 220), `progress-indicator` (140 × 60), `scroll`
-(100 × 50 for the vertical scroll view over a list of six items that asks for
-30 pixels), `submenu` (260 × 150), `text-input-caret` (180 × 48) and
-`text-input-selection` (200 × 48). Those of `kosmo-math-controls` hold the
-drawings of the formula editing control over a line with each kind of
-hole or with the cursor between two items, `formula-<case>`, on a surface
-of 160 × 24 pixels, and of the result view over a current value, a current
-error and a stale value, `result-<case>`, on a surface of 440 × 48 pixels for
-the values and of 440 × 24 for the error,
-and of the read-only formula control over twelve formulas, `math-<case>`, each
-on a surface that has room for it. Four of the twelve are in high contrast, and
-the twelve together are at all four font sizes.
+`button` (180 × 84), `command-palette` and `command-palette-high-contrast` (340
+× 480), `dialog-app` and `dialog-system` (240 × 150), `group-box` (140 × 80),
+`menu` (200 × 220), `progress-indicator` (140 × 60), `scroll` (100 × 50 for the
+vertical scroll view over a list of six items that asks for 30 pixels),
+`submenu` (260 × 150), `text-input-caret` (180 × 48) and `text-input-selection`
+(200 × 48). Those of `kosmo-math-controls` hold the drawings of the formula
+editing control over a line with each kind of hole or with the cursor between
+two items, `formula-<case>`, on a surface of 160 × 24 pixels, and over eight
+formulas in two dimensions, `formula-edit-<case>`, each on a surface of its own
+size, three of them in high contrast and the eight together at all four font
+sizes; of the result view over a current value, a current error and a stale
+value, `result-<case>`, on a surface of 440 × 48 pixels for the values and of
+440 × 24 for the error, and of the read-only formula control over twelve
+formulas, `math-<case>`, each on a surface that has room for it. Four of the
+twelve are in high contrast, and the twelve together are at all four font sizes.
 A round lays each scene out and draws it with the table of design tokens
 of its appearance and the bundled fonts, and vello_cpu draws the frame over the
 background colour. [The goldens step](../../../CONTRIBUTING.md#the-goldens-step-and-cargo-xtask-golden)
@@ -495,9 +536,9 @@ describes the files and the commands that write and verify them.
 - The result view breaks no formula into lines and shortens none.
 - The formula editing control handles only the four commands of its keys:
   there is no key to move to the start or the end of the line, to select
-  or to delete forwards, the selection of a line is not drawn and the
-  cursor does not blink.
-- The control always lays its line out in Fira Mono, whose cells have one
+  or to delete forwards, and `/` and `^` insert characters. On one line the
+  selection is not drawn. The cursor does not blink.
+- On one line the control lays its line out in Fira Mono, whose cells have one
   advance, and draws a missing operand, argument, comparison or operator and
   the empty line as shapes and a missing right bracket as a grey `)`, never the
   glyph of U+25A1; the sizes of the shapes are fixed in pixels and in parts
@@ -883,6 +924,41 @@ clock.
     `a_value_that_draws_more_items_than_the_bound_is_text`,
     `a_value_that_nests_deeper_than_64_levels_is_text`,
     `a_value_after_another_is_drawn_as_it_is_alone`.
+27. In two dimensions the formula editing control draws the selection, the formula
+    and the cursor in this order and in their colour tokens. The cursor is as
+    high as the characters where it stands. The first characters of a line
+    change neither the height nor the baseline of the control at any font size.
+    In a box that is smaller than the formula the whole cursor is in the box at
+    every position. 2,048 empty fractions and 3,412 plus signs are set in two
+    dimensions, and one more of each is a line of text, as is a chain of 256
+    superscripts; such a line keeps its cursor, its selection and the marks of
+    its holes, also where the characters that are laid out change, and the marks
+    are on the baseline, each in its cell. Moving the cursor in a formula of up
+    to 4,096 characters leaves what is laid out as it is. The node is the one of
+    the control on one line. The eight drawings match their goldens. Tests:
+    `kosmo-math-controls`
+    `formula::leaf::tests::the_window_holds_the_cursor_and_moves_only_with_every_half_of_it`,
+    `formula::leaf::tests::moving_the_cursor_and_selecting_leave_the_content_as_it_is`;
+    `tests/two_dimensional_input.rs`:
+    `the_selection_is_behind_the_formula_and_the_cursor_in_front_of_it`,
+    `the_cursor_is_as_high_as_the_characters_where_it_stands`,
+    `the_first_characters_of_a_line_move_nothing`,
+    `the_holes_are_those_of_the_start_symbol`,
+    `the_marks_of_a_line_of_text_are_on_the_baseline_and_in_their_cells`,
+    `the_cursor_is_on_the_surface_at_every_position_of_a_long_formula`,
+    `a_formula_beyond_a_bound_is_one_line_of_text`,
+    `a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes`,
+    `a_formula_is_set_in_the_font_of_formulas`;
+    `tests/accessibility.rs`:
+    `a_formula_in_two_dimensions_is_the_same_node`; `tests/golden.rs`:
+    `an_empty_fraction_with_the_cursor_in_its_numerator_matches_its_golden`,
+    `the_cursor_in_a_numerator_matches_its_golden`,
+    `the_cursor_in_a_denominator_that_misses_an_operator_matches_its_golden`,
+    `the_cursor_in_an_exponent_matches_its_golden`,
+    `a_selection_that_left_a_fraction_matches_its_golden`,
+    `a_selected_formula_in_high_contrast_matches_its_golden`,
+    `the_cursor_in_the_third_fraction_in_a_fraction_matches_its_golden`,
+    `a_formula_that_is_larger_than_its_surface_matches_its_golden`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

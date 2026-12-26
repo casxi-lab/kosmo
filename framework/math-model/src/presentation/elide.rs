@@ -79,8 +79,8 @@ impl Omission {
     }
 
     /// Whether a step that opens the place is not applied, since the formula
-    /// would be too large with it, so that whoever shows the formula says that
-    /// no more fits.
+    /// would be too large with it and the steps before it, so that whoever shows
+    /// the formula says that no more fits.
     pub const fn is_full(&self) -> bool {
         self.is_full
     }
@@ -197,15 +197,17 @@ impl PresentationTree {
     ///
     /// The tree is one of a value. The conditions of a [list] and those beside
     /// the values of a piecewise value are shown whole, and their levels do not
-    /// count, but they go with a part that is left out. A single condition looks
-    /// like a value, so whoever has the parts of a result calls
+    /// count towards the 16, but they go with a part that is left out. A single
+    /// condition looks like a value, so whoever has the parts of a result calls
     /// [`shorten_value`] instead.
     ///
     /// When the formula is beyond `bounds` without anything opened, all four
     /// numbers are halved, up to three times, but terms and factors not below 4
     /// and digits not below 8. A step of `opened` with which the formula would
-    /// be beyond them is not applied, and the omission at its place is
-    /// [full](Omission::is_full); the steps after it are applied when they fit.
+    /// be beyond them, after the steps before it, is not applied, and the
+    /// omission at its place is [full](Omission::is_full). It stays full when a
+    /// number that is opened later makes room. The steps after it at other places
+    /// are applied when they fit.
     ///
     /// [list]: NodeKind::ConditionList
     /// [`shorten_value`]: super::shorten_value
@@ -242,7 +244,7 @@ impl PresentationTree {
         let (limits, mut shown) = Limits::ALL
             .into_iter()
             .find_map(|limits| Some((limits, build(limits, &[])?)))?;
-        // When a step at a place is too much, one more there is too.
+        // After a step at a place that is not applied, no other one is applied there.
         let mut refused = Vec::new();
         let mut steps = Vec::new();
         for (number, step) in opened.steps.iter().enumerate() {
@@ -252,15 +254,24 @@ impl PresentationTree {
                 steps.push((number, step.place));
             }
         }
-        // Mostly all of them fit, and otherwise each is tried in its turn.
+        // Whether a step fits is up to the steps before it. Every step shows more,
+        // but a number that is opened can take fewer nodes than its mark and its
+        // note did. So each step fits in its turn when all of them fit together,
+        // and also without those that open a number.
         let mut applied: Vec<OmissionId> = steps.iter().map(|(_, place)| *place).collect();
-        if let Some(all) = build(limits, &applied) {
+        let is_number = |place: &OmissionId| place.what == Elided::Digits;
+        let mut others = applied.clone();
+        others.retain(|place| !is_number(place));
+        let can_fit = others.len() == applied.len() || build(limits, &others).is_some();
+        let all = can_fit.then(|| build(limits, &applied)).flatten();
+        if let Some(all) = all {
             shown = all;
             shown.last = steps.last().map(|(number, _)| *number);
         } else {
             applied.clear();
+            let mut beyond = Vec::new();
             for (number, place) in steps {
-                if refused.contains(&place) {
+                if beyond.contains(&place) {
                     continue;
                 }
                 applied.push(place);
@@ -269,9 +280,10 @@ impl PresentationTree {
                     shown.last = Some(number);
                 } else {
                     applied.pop();
-                    refused.push(place);
+                    beyond.push(place);
                 }
             }
+            refused.extend(beyond);
         }
         for omission in &mut shown.omissions {
             omission.is_full = refused.contains(&omission.id);
