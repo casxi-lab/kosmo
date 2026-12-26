@@ -411,8 +411,9 @@ fn a_fraction_takes_in_the_operand_before_the_cursor() {
         ("substitute(x, y@", "substitute(x, {y|@}"),
         ("substitute(x, y = 2@", "substitute(x, y = {2|@}"),
         ("f(g(x, 2), (x)@", "f(g(x, 2), {x|@}"),
-        // The word `true` is a name in a fraction, also in a condition.
-        ("{piecewise:true@||}", "{piecewise:{true|@}||}"),
+        // A condition that misses its comparison ends with an operand too.
+        ("{piecewise:x@||}", "{piecewise:{x|@}||}"),
+        ("{piecewise:2*(x+1)@||}", "{piecewise:2*{x+1|@}||}"),
         // Nothing is an operand here.
         ("x^@", "x^{@|}"),
         ("1- @", "1- {@|}"),

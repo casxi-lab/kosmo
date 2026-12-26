@@ -94,6 +94,7 @@ fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
         ("{1|x}(2)", "(1/x)(2)"),
         ("{1|x} (2)", "(1/x) (2)"),
         ("{1|f(x)}(2)", "1/f(x)(2)"),
+        ("{1|{sqrt:x}}(2)", "1/sqrt(x)(2)"),
         ("{1|2}{3|4}", "1/2(3/4)"),
         ("{1|x}{3|4}", "(1/x)(3/4)"),
         ("{1|}3", "(1/)3"),
@@ -118,6 +119,8 @@ fn a_template_gets_brackets_where_its_neighbours_would_run_into_it() {
         ("x[2 ]3", "x^2 3"),
         ("{1|x }2", "1/x 2"),
         ("{1|x }(2)", "(1/x )(2)"),
+        // The name of a function is no bracket.
+        ("{1|x} {sqrt:3}", "1/x sqrt(3)"),
         // A comma and an equals sign keep operands apart.
         ("x = {1|2}", "x = 1/2"),
         ("1,!{1|2}", "1,!1/2"),
@@ -175,6 +178,7 @@ fn a_slot_whose_brackets_do_not_pair_gets_no_brackets_around_its_template() {
         ("2{1|(2}3", "21/((2)3"),
         ("-{{1|2)}|3}", "-(1/(2)))/3"),
         ("x[(2]3", "x^((2)3"),
+        ("x{sqrt:(3}", "xsqrt((3)"),
     ] {
         let formula = read(formula);
         let written = linear_text(&formula.items(), Start::Input, Writing::Copied);
