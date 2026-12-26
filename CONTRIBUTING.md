@@ -102,9 +102,9 @@ order and stops at the first one that fails:
    interactive controls and the terminal (`tests/desktop_call_relations.rs`,
    `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
    `tests/logical_outputs_call_relations.rs`,
-   `tests/clipboard_call_relations.rs`, and `tests/result_call_relations.rs` of
-   `kosmo`, alongside VM suites including `tests/clipboard_vm.rs`), as
-   [call probes](#call-probes) describes, and those of the counts of layout
+   `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`, and
+   `tests/two_dimensional_input_call_relations.rs` of `kosmo`, alongside VM
+   suites including `tests/clipboard_vm.rs`), as [call probes](#call-probes) describes, and those of the counts of layout
    visits (`tests/layout_visits.rs` of `kosmo-ui`), of shaping and line
    breaking (`tests/layout_counts.rs` of `kosmo-text`) and of laying a formula
    out again (`tests/math_relayout.rs` of `kosmo-math-layout`);
@@ -544,7 +544,7 @@ checks:
   `TOKENS`. Aliases by `use` and `type` in the same file and qualified paths
   are followed; comments and strings do not match. `CONVERSIONS` in
   `xtask/src/layout/tokens.rs` lists the literals that the second rule
-  permits because they only convert between pixels and units, today two, each
+  permits because they only convert between pixels and units, so far one, each
   with its file, its call and the reason, and each for one use; an entry
   whose file no longer has that use fails the step. The second rule looks
   only at the direct argument, so review covers a number of pixels that
@@ -790,10 +790,11 @@ controls](docs/features/framework/controls.md#goldens) lists. Those of
 `kosmo-math-controls` hold the drawings, named `formula-<case>`, of scenes
 of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
-way on a surface of 160 by 24 pixels, and, named `formula-edit-<case>`, over
-eight formulas in two dimensions, each on a surface of its own size, and the
-drawings, named
-`result-<case>`, of scenes of the result view over a current value, a
+way on a surface of 160 by 24 pixels, or by 44 for a fraction, and, named
+`formula-edit-<case>`, over eight formulas with the cursor in a slot, with a
+selection or larger than their surface, each on a surface of its own size, and
+the drawings, named `result-<case>`, of scenes of the result view over a
+current value, a
 current error and a stale value, on a surface of 440 by 48 pixels for the
 values and of 440 by 24 for the error, and the
 drawings, named `math-<case>`, of twelve formulas in the read-only formula
@@ -1761,8 +1762,8 @@ build turns them on. kosmo uses no coverage tools, neither
   `tests/reconnect_call_relations.rs` of `kosmo-calc`, and
   `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
   `tests/palette_call_relations.rs`, `tests/logical_outputs_call_relations.rs`,
-  `tests/clipboard_call_relations.rs`, and `tests/result_call_relations.rs` of
-  `kosmo` do with
+  `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`, and
+  `tests/two_dimensional_input_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - The count of layout visits: the feature of `kosmo-ui` also compiles the
@@ -1790,8 +1791,8 @@ build turns them on. kosmo uses no coverage tools, neither
     probe in the crate that calls a pure-core entry, named after that
     entry, counts it. The layout engine `kosmo-math-layout` in
     layer F0, whose `same-layer` lists only `kosmo-math-model`, has no
-    probes either, and its entry `layout` counts in the same way where
-    `kosmo-math-controls` calls it;
+    probes either, and its entries `layout`, `caret`, `selection` and
+    `vertical` count in the same way where `kosmo-math-controls` calls them;
   - in `desktop/`, `kosmo-shell` in layer S0 records probes at its public
     entries plus its internal output-command dispatch entry through
     `kosmo-sdk`'s `call-probes` re-export of
@@ -1808,7 +1809,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  102 probes are these, each named after its crate and entry:
+  107 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1843,11 +1844,13 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::edit` | `EditBuffer::{type_char, insert_char, insert_text, insert_fragment, insert_template, delete_backward, delete_forward, clear}`, editing the content of a line |
   | `kosmo-math-model::restore` | `EditBuffer::restore`, restoring a line's content, cursor and selection for undo and redo |
   | `kosmo-math-model::completeness` | `EditBuffer::completeness` and `Snapshot::completeness`, parsing a line to find its holes or its invalid part |
+  | `kosmo-math-model::parse` | `parse`, reading a formula with its templates into its operation tree from a start symbol |
   | `kosmo-math-model::linear_text` | `linear_text`, writing a formula with its templates as one line of characters, for display, for copying and for kalyx |
   | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
   | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering the first line of a display item, with the value, the state or the error |
   | `kosmo-math-model::parts` | `DisplayItem::parts`, making a block with its presentation tree for each part of a result |
   | `kosmo-math-model::of_line` | `PresentationTree::of_line`, making the presentation tree of a line of text from its start symbol |
+  | `kosmo-math-model::of_structure` | `PresentationTree::of_structure`, making the presentation tree of a formula that is edited from its start symbol, also of one that is not complete |
   | `kosmo-math-model::draw` | `CharacterGrid::draw`, drawing a presentation tree in rows of characters |
   | `kosmo-math-kalyx::convert` | `convert_from` (also via `convert`), converting a line that is complete from its start symbol into linear text for kalyx |
   | `kosmo-math-kalyx::map_span` | `map_span_from` (also via `map_span` and `RequestLines`), mapping the span of a kalyx error back into the line |
@@ -1855,9 +1858,12 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-kalyx::read_output_line` | `read_output_line` (also via `RequestLines::read_output_line`), reading an output line of kalyx into a display item |
   | `kosmo-math-kalyx::run` | `<KalyxRunner as JobRunner>::run`, running the requests of a job with kalyx on the worker thread of the host stub |
   | `kosmo-math-layout::layout` | `layout`, setting a presentation tree in two dimensions (probed at its only call site, in `kosmo-math-controls`) |
-  | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the formula editing control |
+  | `kosmo-math-layout::caret` | `MathBoxes::caret`, giving the place of the cursor in a formula (probed at its only call site, in `kosmo-math-controls`) |
+  | `kosmo-math-layout::selection` | `MathBoxes::selection`, giving the rectangles behind a selection in a formula (probed at its only call site, in `kosmo-math-controls`) |
+  | `kosmo-math-layout::vertical` | `MathBoxes::vertical`, giving where the cursor of a formula goes when it moves up or down (probed at its only call site, in `kosmo-math-controls`) |
+  | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the formula editing control in two dimensions, or as a line of text |
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
-  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
+  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at` and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the deletion or the edit that was undone last |
   | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), `Scratchpad::reuse_whole_at` and `Scratchpad::reuse_last_result_at`, copying the input or the result of a history entry, or a part of either, into the current line |

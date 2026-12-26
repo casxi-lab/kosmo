@@ -4,17 +4,19 @@
 use std::fmt::Write as _;
 
 use kosmo_sdk::kosmo_jobs::{StopReason, TerminalState};
+use kosmo_sdk::kosmo_math_controls::{MAX_INPUT_ITEMS, MAX_MATH_ITEMS, MAX_VIEW_BYTES};
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::{Place, Writing, linear_text};
+use kosmo_sdk::kosmo_render::MAX_ITEMS;
 use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 
 /// The most entries that the history list shows: the newest of the
 /// Scratchpad's history, which holds up to 32.
 ///
 /// With [`MAX_ENTRY_BYTES`] it bounds what the list draws, so that the
-/// list, the result view at its bound and a full input line fit the items
-/// of one display list together.
+/// list, the result view at its bound and the input line at its own fit the
+/// items of one display list together.
 pub const MAX_SHOWN_ENTRIES: usize = 8;
 
 /// The most bytes of the text of an entry before it is escaped. The texts
@@ -26,11 +28,30 @@ pub const MAX_SHOWN_ENTRIES: usize = 8;
 ///
 /// The bound is 896 bytes so that the largest frame fits one display
 /// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
-/// that the escape writes with the most glyphs for a byte, a full input line
-/// with its holes, and the result view at the bounds of a result in two
-/// dimensions draw about 64,700 of the 65,536 items of a display list, as the
-/// unit test `the_largest_frame_fits_one_display_list` checks.
+/// that the escape writes with the most glyphs for a byte, an input line at
+/// the bound of a formula that is edited, and the result view at that of a
+/// result in two dimensions draw at most 62,752 of the 65,536 items of a
+/// display list, about 60,500 in the unit test
+/// `the_largest_frame_fits_one_display_list`.
 pub const MAX_ENTRY_BYTES: usize = 896;
+
+/// The most glyphs of `bytes` bytes of an escaped text: a character of two
+/// bytes that is escaped, such as U+07FF, is seven.
+const fn escaped(bytes: usize) -> usize {
+    bytes * 7 / 2
+}
+
+// The largest frame, whatever it shows. The lines that are cut in an entry
+// have at most 100 glyphs more to say so.
+const _: () = {
+    let result = if MAX_MATH_ITEMS > escaped(MAX_VIEW_BYTES) {
+        MAX_MATH_ITEMS
+    } else {
+        escaped(MAX_VIEW_BYTES)
+    };
+    let history = MAX_SHOWN_ENTRIES * (escaped(MAX_ENTRY_BYTES) + 100);
+    assert!(MAX_INPUT_ITEMS + result + history <= MAX_ITEMS);
+};
 
 /// The entries that the history list shows, newest first, each with the
 /// identity of its group and its text.
@@ -118,6 +139,7 @@ pub(crate) fn shown_item(entry: &Entry) -> Option<DisplayItem> {
         content: Content::Error {
             kind: ErrorKind::DeadlineExceeded,
             place: Place::Line,
+            characters: None,
         },
     })
 }

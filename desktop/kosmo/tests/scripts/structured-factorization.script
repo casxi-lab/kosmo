@@ -1,8 +1,10 @@
 # The factors of x^2-1, in the terminal and in the calculator.
 terminal :factor x x^2-1
 terminal :history
+type x^2
+key right
 submits factor x x^2-1
-type x^2-1
+type -1
 key ctrl+m
 key down 5
 key right

@@ -1,0 +1,20 @@
+# A formula that is typed and edited in two dimensions: up and down in a
+# fraction, a selection in its denominator, three steps that are undone and one
+# that is done again, and a result that is a fraction too.
+type (1/2
+key up
+checkpoint numerator
+key down
+key shift+left
+checkpoint selected
+key right
+type )^2
+key ctrl+z 3
+checkpoint undone
+key ctrl+y
+type ^2
+key right
+submits eval (1/2)^2+1/3
+type +1/3
+key enter
+checkpoint result

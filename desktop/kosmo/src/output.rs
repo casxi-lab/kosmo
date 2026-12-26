@@ -182,6 +182,7 @@ pub(crate) fn outcome(entry: &Entry, freshness: Freshness) -> Vec<String> {
             content: Content::Error {
                 kind: ErrorKind::DeadlineExceeded,
                 place: Place::Line,
+                characters: None,
             },
         };
         return item.lines(freshness);
@@ -334,6 +335,7 @@ mod tests {
                     amount: LimitAmount::Used(11),
                 }),
                 place: Place::Line,
+                characters: None,
             },
         };
         let rendered = item.render(Freshness::Current);

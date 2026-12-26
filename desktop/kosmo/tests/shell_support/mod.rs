@@ -6,6 +6,8 @@
     reason = "shared harness helpers are used selectively by each integration test binary"
 )]
 
+pub mod script;
+
 use std::fmt::Write as _;
 use std::fs::remove_file;
 use std::io::{Read, Write};
@@ -72,6 +74,7 @@ pub const HID_KEY_M: u16 = 0x0010;
 pub const HID_KEY_P: u16 = 0x0013;
 pub const HID_KEY_V: u16 = 0x0019;
 pub const HID_KEY_X: u16 = 0x001B;
+pub const HID_KEY_Y: u16 = 0x001C;
 pub const HID_KEY_Z: u16 = 0x001D;
 pub const HID_KEY_1: u16 = 0x001E;
 pub const HID_KEY_2: u16 = 0x001F;
@@ -878,6 +881,9 @@ pub struct CalcClient {
     pub record_lines: Vec<String>,
     keys_received: u64,
     last_main_a11y: Option<TreeUpdate>,
+    /// The nodes of the accessibility trees of the main surface that lack a
+    /// role or a name, but for the pieces of a text.
+    pub unnamed: Vec<String>,
     applied_reports: usize,
     sync_mode: Arc<AtomicBool>,
 }
@@ -951,6 +957,7 @@ impl CalcClient {
             record_lines: Vec::new(),
             keys_received: 0,
             last_main_a11y: None,
+            unnamed: Vec::new(),
             applied_reports: 0,
             sync_mode,
         }
@@ -1045,6 +1052,7 @@ impl CalcClient {
             record_lines: Vec::new(),
             keys_received: 0,
             last_main_a11y: None,
+            unnamed: Vec::new(),
             applied_reports: 0,
             sync_mode,
         }
@@ -1073,7 +1081,7 @@ impl CalcClient {
         self.keys_received = self.keys_received.saturating_add(delivered_keys);
         for (surf, upd) in &end.output.accessibility {
             if *surf == self.surface {
-                self.last_main_a11y = Some(upd.clone());
+                self.take_tree(upd);
             }
         }
         self.record_lines
@@ -1273,7 +1281,7 @@ impl CalcClient {
         self.keys_received = self.keys_received.saturating_add(delivered_keys);
         for (surf, upd) in &end.output.accessibility {
             if *surf == self.surface {
-                self.last_main_a11y = Some(upd.clone());
+                self.take_tree(upd);
             }
         }
         self.record_lines
@@ -1284,6 +1292,18 @@ impl CalcClient {
             || !end.output.frames.is_empty()
             || msgs_after != msgs_before
             || self.has_pending_work()
+    }
+
+    /// Keeps `update` of the accessibility tree of the main surface. A tree has
+    /// the nodes of the updates before it and of its own.
+    fn take_tree(&mut self, update: &TreeUpdate) {
+        for (id, node) in &update.nodes {
+            let named = node.label().is_some_and(|name| !name.is_empty());
+            if node.role() == Role::Unknown || !named && node.role() != Role::TextRun {
+                self.unnamed.push(format!("{id:?} {:?}", node.role()));
+            }
+        }
+        self.last_main_a11y = Some(update.clone());
     }
 
     pub fn operation_record(&self) -> String {

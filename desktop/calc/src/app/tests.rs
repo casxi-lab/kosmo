@@ -4,17 +4,18 @@ use kosmo_sdk::kosmo_jobs::{
     RequestReport, SerializeFailure, StopReason,
 };
 use kosmo_sdk::kosmo_math_controls::MAX_MATH_ITEMS;
+use kosmo_sdk::kosmo_math_model::{EditBuffer, MAX_PARSE_DEPTH, TemplateKind};
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{Command as Drawn, MAX_COMMANDS, MAX_ITEMS};
 use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
 use kosmo_sdk::kosmo_text::{FontSet, MATH, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
-    ModSet, MonoTime, NamedKey,
+    ModSet, MonoTime, NamedKey, Rect,
 };
 use kosmo_sdk::kosmo_ui::{
-    Event, Input, JOB_POLL_INTERVAL, JobPort, LayoutInput, Receipt, Runtime, Stamp, SurfaceId,
-    TOKENS, UndoOutcome, execute,
+    Event, FontTier, Input, JOB_POLL_INTERVAL, JobPort, LayoutInput, Output, Receipt, Runtime,
+    Stamp, SurfaceId, TOKENS, TreeBox, UndoOutcome, execute,
 };
 
 use super::*;
@@ -552,6 +553,274 @@ fn largest_frame(app: &mut Calc) -> (usize, usize) {
     (list.items(), list.commands().len())
 }
 
+/// A line of 2 to the power of `doublings` empty fractions.
+fn empty_fractions(doublings: u32) -> EditBuffer {
+    let mut line = EditBuffer::new();
+    line.insert_template(TemplateKind::Fraction).unwrap();
+    line.move_to_end();
+    for _ in 0..doublings {
+        let half = line.snapshot();
+        line.insert_fragment(&half, half.line()).unwrap();
+    }
+    line
+}
+
+/// The first round of `app` on the window of the calculator with the font
+/// sizes of `tier`: its runtime, and what it draws.
+fn first_round(app: &mut Calc, tier: FontTier) -> (Runtime<Calc>, Output) {
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
+    let window = PixelSize::new(crate::SURFACE_WIDTH, crate::SURFACE_HEIGHT).unwrap();
+    let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+    let mut runtime = Runtime::new();
+    let layout = LayoutInput::new(&mut fonts, 0, tokens).surface(SurfaceId::new(1), window);
+    let round = runtime.round(app, Input::new(MonoTime::ZERO));
+    let output = round.finish_with(app, layout);
+    assert!(output.paint_errors.is_empty(), "{:?}", output.paint_errors);
+    (runtime, output)
+}
+
+/// Presses the key `meaning` in the window of `app`.
+fn press(app: &mut Calc, meaning: KeyMeaning) {
+    let (mut runtime, _) = first_round(app, FontTier::Standard);
+    let surface = SurfaceId::new(1);
+    let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+    let time = MonoTime::from_nanos(1);
+    let event = KeyEvent {
+        usage: HidUsage::new(0x07, 0x04),
+        meaning,
+        mods: ModSet::EMPTY,
+        action: KeyAction::Press,
+        time,
+        synthetic: false,
+    };
+    let mut input = Input::new(time);
+    input.events = vec![
+        Event::FocusIn { surface, stamp },
+        Event::Key {
+            surface,
+            stamp,
+            event,
+        },
+    ];
+    let _ = runtime.round(app, input).finish(app);
+}
+
+/// The place of the cursor in the one frame of `output`, and that of the part
+/// of the window around it that is drawn: their left, top, right and bottom
+/// edges in 1/64 pixel.
+fn cursor_and_its_room(output: &Output) -> ([i32; 4], [i32; 4]) {
+    let edges = |rect: Rect, by: [i32; 2]| {
+        let [left, top] = [
+            rect.origin().x.units() + by[0],
+            rect.origin().y.units() + by[1],
+        ];
+        let size = rect.size();
+        [
+            left,
+            top,
+            left + size.width().units(),
+            top + size.height().units(),
+        ]
+    };
+    let [(_, list, _)] = &output.frames[..] else {
+        panic!("{} frames", output.frames.len());
+    };
+    let window = [crate::SURFACE_WIDTH, crate::SURFACE_HEIGHT].map(|px| px.cast_signed() * 64);
+    let mut groups = vec![([0, 0], [0, 0, window[0], window[1]])];
+    let mut found = None;
+    for command in list.commands() {
+        let (by, room) = *groups.last().unwrap();
+        match command {
+            Drawn::PushClip { rect, offset } => {
+                let clip = edges(*rect, by);
+                let inside = [
+                    room[0].max(clip[0]),
+                    room[1].max(clip[1]),
+                    room[2].min(clip[2]),
+                    room[3].min(clip[3]),
+                ];
+                let by = [by[0] + offset.x.units(), by[1] + offset.y.units()];
+                groups.push((by, inside));
+            }
+            Drawn::PopClip => _ = groups.pop(),
+            Drawn::FillRect { rect, color } if *color == TOKENS.color(ColorToken::Accent) => {
+                assert_eq!(found, None, "two cursors");
+                found = Some((edges(*rect, by), room));
+            }
+            _ => {}
+        }
+    }
+    found.expect("a cursor")
+}
+
+/// Types `keys`, where `←` and `→` move the cursor.
+fn type_keys(app: &mut Calc, keys: &str) {
+    for key in keys.chars() {
+        let edit = match key {
+            '←' => Edit::MoveLeft,
+            '→' => Edit::MoveRight,
+            c => Edit::TypeChar(c),
+        };
+        app.edit(edit, MonoTime::ZERO);
+        assert_eq!(app.refusal, None, "{key} of {keys}");
+    }
+}
+
+#[test]
+fn the_cursor_the_result_and_the_history_show_beside_a_high_and_a_wide_formula() {
+    // Fractions of three levels with the cursor in the innermost denominator,
+    // and a line that is wider than the window at every font size.
+    let high = "1/2/3";
+    let high = format!("{high}→→→+{high}");
+    let wide = "x+1/2→".repeat(24);
+    for tier in FontTier::ALL {
+        for (keys, running) in [(&high, false), (&high, true), (&wide, false), (&wide, true)] {
+            let (mut app, mut jobs) = calculator();
+            submit(&mut app, &mut jobs, "x", value("x"), None);
+            deliver(&mut app, &mut jobs);
+            if running {
+                submit(&mut app, &mut jobs, "y", value("y"), Some(Gate::Finished));
+                app.set_progress_phase(Some(40));
+            }
+            app.pad.clear().unwrap();
+            type_keys(&mut app, keys);
+            let one_line = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier))
+                .line_height(FontSize::Body)
+                .unwrap();
+            let end = crate::SURFACE_HEIGHT.cast_signed() * 64;
+            for refused in [false, true] {
+                if refused {
+                    app.edit(Edit::TypeChar(';'), MonoTime::ZERO);
+                }
+                let (runtime, output) = first_round(&mut app, tier);
+                let what = format!("{keys} at {tier:?}, running {running}, refused {refused}");
+                let (cursor, room) = cursor_and_its_room(&output);
+                assert!(cursor[0] >= room[0] && cursor[1] >= room[1], "{what}");
+                assert!(cursor[2] <= room[2] && cursor[3] <= room[3], "{what}");
+
+                let boxes = runtime.layout(SurfaceId::new(1)).unwrap().boxes();
+                // How much of a control is in the window, and how high it is.
+                let shown = |key: u64| {
+                    let child =
+                        |laid: &&TreeBox| laid.parent == Some(0) && laid.key == Key::new(key);
+                    let laid = boxes.iter().find(child).unwrap();
+                    let (top, height) = (laid.position.y.units(), laid.size.height().units());
+                    (end.min(top + height) - top, height)
+                };
+                if refused {
+                    let (seen, height) = shown(4);
+                    assert_eq!(seen, height, "{what}");
+                    continue;
+                }
+                for key in [1, 2] {
+                    assert!(shown(key).0 >= one_line.units(), "{what}: {key}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_edit_of_the_control_reaches_the_input_line() {
+    // What the control makes of the commands of both key maps, which are all
+    // its edits but for those with a character or a place.
+    let numerator = {
+        let (mut app, _) = calculator();
+        type_keys(&mut app, "/");
+        app.pad.line().cursor()
+    };
+    let mut edits = vec![Edit::TypeChar('7'), Edit::MoveTo(numerator)];
+    for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        for binding in profile.bindings() {
+            let command = Command {
+                id: binding.command,
+                text: None,
+            };
+            let edit = Edit::of(&command, Start::Condition);
+            edits.extend(edit.filter(|edit| !edits.contains(edit)));
+        }
+    }
+    assert_eq!(edits.len(), 12, "{edits:?}");
+    // The cursor is in front of the 2 between two holes: one in the numerator
+    // and one behind the fraction, where a comparison is missing.
+    for edit in edits {
+        let (mut app, _) = calculator();
+        type_keys(&mut app, "/→2←");
+        let before = app.pad.line().clone();
+        let mut expected = before.clone();
+        edit.apply(&mut expected).unwrap();
+        assert_ne!(expected, before, "{edit:?}");
+        app.edit(edit, MonoTime::ZERO);
+        assert_eq!(app.pad.line(), &expected, "{edit:?}");
+    }
+}
+
+#[test]
+fn a_rejected_edit_is_explained_below_the_input_until_the_next_key() {
+    let deep = "(".repeat(MAX_PARSE_DEPTH);
+    let full = "1".repeat(kosmo_sdk::kosmo_math_model::MAX_ITEMS);
+    let delete = KeyMeaning::Named(NamedKey::DELETE);
+    for (locale, keys, key, text) in [
+        (
+            Locale::En,
+            "1",
+            KeyMeaning::Char(';'),
+            "This character cannot be typed here",
+        ),
+        (
+            Locale::En,
+            &*deep,
+            KeyMeaning::Char('('),
+            "Fractions, exponents and brackets are nested too deep",
+        ),
+        (
+            Locale::En,
+            &*full,
+            KeyMeaning::Char('1'),
+            "The line would be too long",
+        ),
+        // The bracket in the denominator would be paired with another one.
+        (
+            Locale::En,
+            "1/(",
+            delete,
+            "Bracket without a partner: add one or delete it first",
+        ),
+        (
+            Locale::De,
+            "1",
+            KeyMeaning::Char(';'),
+            "Dieses Zeichen kann hier nicht eingegeben werden",
+        ),
+    ] {
+        let (mut app, _) = calculator();
+        app.set_locale(locale);
+        if key == delete {
+            type_keys(&mut app, keys);
+            type_keys(&mut app, "←");
+        } else {
+            app.pad.insert_text(keys).unwrap();
+        }
+        let before = app.pad.line().snapshot();
+        press(&mut app, key);
+        assert_eq!(app.pad.line().snapshot(), before);
+        let explained = |app: &mut Calc| {
+            let (_, output) = first_round(app, FontTier::Standard);
+            let nodes = output
+                .accessibility
+                .into_iter()
+                .flat_map(|(_, tree)| tree.nodes);
+            let mut labels = nodes.filter_map(|(_, node)| node.label().map(str::to_string));
+            labels.any(|label| label == text)
+        };
+        assert!(explained(&mut app), "{text}");
+        // Moving the cursor changes nothing else.
+        press(&mut app, KeyMeaning::Named(NamedKey::LEFT));
+        assert_eq!(app.pad.line().snapshot(), before);
+        assert!(!explained(&mut app), "{text}");
+    }
+}
+
 #[test]
 fn a_line_of_the_history_shows_below_a_high_result_also_while_a_job_runs() {
     let conditions = ["x != 0"; 12].join(", ");
@@ -620,8 +889,9 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
 
 /// The largest model's frame fits one display list: the history list
 /// shows its most entries, each cut at its bound, the result view its
-/// result at its bound, and the input line holds its most items with a
-/// hole before each and one at its end. Every result in the history is a
+/// result at its bound, and the input line a formula at its own, half as many
+/// empty fractions as a line can hold. A line full of them is shown as text.
+/// Every result in the history is a
 /// resource limit whose parameter name is made of U+07FF, two bytes that are
 /// escaped as seven characters, the most glyphs for a byte that an output
 /// line of kalyx can give, since it holds no ASCII control character. The
@@ -647,7 +917,7 @@ fn the_largest_frame_fits_one_display_list() {
     let conditions = vec![format!("{digits} != 0"); conditions].join(", ");
     let formula = format!("function-value\t1\tand({conditions})\t-");
 
-    for (formula, least) in [(None, 60_000), (Some(formula), 64_000)] {
+    for (formula, least) in [(None, 58_000), (Some(formula), 60_000)] {
         let (mut app, mut jobs) = calculator();
         if let Some(formula) = &formula {
             submit(&mut app, &mut jobs, "x", answer(formula), None);
@@ -663,8 +933,13 @@ fn the_largest_frame_fits_one_display_list() {
             deliver(&mut app, &mut jobs);
         }
         app.pad.clear().unwrap();
-        let full = "+".repeat(kosmo_sdk::kosmo_math_model::MAX_ITEMS);
-        app.pad.insert_text(&full).unwrap();
+        let fractions = empty_fractions(11).snapshot();
+        let time = MonoTime::ZERO;
+        let add = |app: &mut Calc| {
+            let line = fractions.line();
+            app.pad.insert_fragment_at(&fractions, line, time).unwrap();
+        };
+        add(&mut app);
         let record = app.record();
         let results = if formula.is_some() { 2 } else { 1 };
         assert_eq!(record.len(), 3 + results + MAX_SHOWN_ENTRIES);
@@ -687,6 +962,14 @@ fn the_largest_frame_fits_one_display_list() {
         // Every control was drawn: the glyphs of the texts, those of the
         // formula and the marks of the holes.
         assert!(items > least, "{items} items, not {least}");
+
+        // Twice as many, which are as much as a line holds.
+        add(&mut app);
+        let line = app.pad.line().items().len();
+        assert_eq!(line, kosmo_sdk::kosmo_math_model::MAX_ITEMS);
+        let (items, commands) = largest_frame(&mut app);
+        assert!(items <= MAX_ITEMS, "{items} items");
+        assert!(commands <= MAX_COMMANDS, "{commands} commands");
     }
 }
 
@@ -725,8 +1008,9 @@ fn a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_n
         let [(_, list, _)] = &output.frames[..] else {
             panic!("{step:?}: {} frames", output.frames.len());
         };
-        // Only a formula is drawn in the math font, here the 1 and the 2 of the
-        // fraction. As a line of text the result would have no such glyphs.
+        // The input line and the result are drawn in the math font. The last run
+        // is that of the 1 and the 2 of the fraction, which the result would not
+        // have as a line of text.
         let runs: Vec<_> = list
             .commands()
             .iter()
@@ -740,7 +1024,7 @@ fn a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_n
                 _ => None,
             })
             .collect();
-        let [(size, color, 2)] = runs[..] else {
+        let [.., (size, color, 2)] = runs[..] else {
             panic!("{step:?}: {runs:?}");
         };
         digits.push((size, color));
