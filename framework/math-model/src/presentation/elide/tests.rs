@@ -338,6 +338,13 @@ fn less_is_shown_when_the_formula_is_beyond_the_bounds() {
     assert!(counts.iter().all(|count| *count == 15), "{counts:?}");
     assert!(shown.omissions().len() > 7);
 
+    // Arguments are not left out.
+    let call = read(&format!("f({})", names(3_000, ", ")));
+    assert_eq!(call.shortened(&Opened::new(), Bounds::SHOWN), None);
+}
+
+#[test]
+fn less_is_shown_when_the_characters_are_too_many() {
     // The numbers of a formula count by their characters.
     let bounds = |characters| Bounds {
         characters,
@@ -351,9 +358,46 @@ fn less_is_shown_when_the_formula_is_beyond_the_bounds() {
     assert_eq!(shorten(4).unwrap().omissions()[0].count(), 26);
     assert_eq!(shorten(3), None);
 
-    // Arguments are not left out.
-    let call = read(&format!("f({})", names(3_000, ", ")));
-    assert_eq!(call.shortened(&Opened::new(), Bounds::SHOWN), None);
+    // Twenty terms of twenty numbers of forty digits have few nodes, and
+    // 16,000 digits with 399 signs.
+    let digits = |count: usize| "1".repeat(count);
+    let product = vec![digits(40); 20].join("*");
+    let tree = read(&vec![product; 20].join("+"));
+    assert!(tree.root().count() < 1_000);
+    // Half as much is shown of each: five terms of five factors, with ten
+    // digits each.
+    let shown = short(&tree);
+    let counts: Vec<usize> = shown.omissions().iter().map(Omission::count).collect();
+    assert_eq!(counts.iter().filter(|count| **count == 15).count(), 1 + 5);
+    assert_eq!(counts.iter().filter(|count| **count == 30).count(), 5 * 5);
+    assert_eq!(counts.len(), 31);
+
+    // Fifteen such terms have 12,299 characters, and one with 11 digits fewer
+    // than the last has as many as there may be.
+    let of = |last: usize| {
+        let factors = [vec![digits(40); 19], vec![digits(last)]].concat();
+        let product = vec![digits(40); 20].join("*");
+        let terms = [vec![product; 14], vec![factors.join("*")]].concat();
+        read(&terms.join("+"))
+    };
+    let characters = |tree: &PresentationTree| {
+        let text = tree.linear_text();
+        text.chars().filter(|c| *c != ' ').count()
+    };
+    assert_eq!(characters(&of(29)), Bounds::SHOWN.characters);
+    assert_eq!(short(&of(29)).tree(), &of(29));
+    assert!(!short(&of(30)).omissions().is_empty());
+}
+
+#[test]
+fn less_is_shown_when_signs_nest_too_deep_for_a_layout() {
+    // Sixteen brackets, each with signs before it: these are levels for a
+    // layout but not for what is long.
+    let of = |signs: usize| read(&nested(16, &format!("{}(", "-".repeat(signs)), "x", ")"));
+    assert_eq!(short(&of(3)).tree(), &of(3));
+    let deeper = short(&of(4));
+    let counts: Vec<usize> = deeper.omissions().iter().map(Omission::count).collect();
+    assert_eq!(counts, [12]);
 }
 
 #[test]

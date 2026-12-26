@@ -221,6 +221,8 @@ with kalyx 0.2.0.
 19. What is shown stays within the bounds: less is shown of a formula that is
     beyond them, and a step that does not fit is not taken and is marked. Tests
     in `elide::tests`: `less_is_shown_when_the_formula_is_beyond_the_bounds`,
+    `less_is_shown_when_the_characters_are_too_many`,
+    `less_is_shown_when_signs_nest_too_deep_for_a_layout`,
     `a_sum_that_nearly_fills_a_display_text_is_shown_within_the_bounds`,
     `a_formula_never_nests_deeper_than_the_bounds`,
     `a_step_that_does_not_fit_where_the_formula_is_shown_is_refused`;
