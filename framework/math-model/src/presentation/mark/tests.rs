@@ -87,6 +87,7 @@ fn a_fragment_is_marked_by_the_smallest_part_that_shows_it() {
             ("2+#{rootn:8|0}@", "NthRoot t1 rootn(8, 0)"),
             // The brackets that are only drawn around a base are not marked.
             ("#{1|0}@[2]", "Fraction t1 1/0"),
+            ("#{sqrt:x}@[2]", "SquareRoot t1 sqrt(x)"),
             // The item of a superscript stands for its base too.
             ("2+x#[2]@", "Superscript t1 x^2"),
             ("x#[2]@[3]", "Superscript t1 x^2"),
@@ -154,6 +155,11 @@ fn the_whole_line_and_a_place_that_is_not_there_mark_everything() {
         marks(tree.marked(place).unwrap().root(), &mut found);
         assert_eq!(found, ["Row 0:0..1 sqrt(x)"], "{place:?}");
     }
+    // All items of a line are the line, without another row around them.
+    let sum = test_notation::read("1+x");
+    let tree = PresentationTree::of_structure(&sum.items(), Start::Input).unwrap();
+    let all = Place::Fragment(Fragment::between(NodeId::ROOT, 0, 3));
+    assert_eq!(tree.marked(all), tree.marked(Place::Line));
 }
 
 /// Every item of every formula of the table of cases, marked alone.

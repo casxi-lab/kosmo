@@ -162,7 +162,6 @@ fn shown(root: &Node) -> Vec<Shown<'_>> {
             (NodeKind::Superscript { .. }, _) => start,
             _ => None,
         };
-        let first = waiting.len();
         for (child, inside) in node.children().enumerate() {
             waiting.push((inside, Some((number, child)), next));
             let after = items_of(inside, next).map(|items| Position {
@@ -170,9 +169,6 @@ fn shown(root: &Node) -> Vec<Shown<'_>> {
                 index: items.end(),
             });
             next = after.or(next);
-        }
-        if let Some(children) = waiting.get_mut(first..) {
-            children.reverse();
         }
     }
     shown
