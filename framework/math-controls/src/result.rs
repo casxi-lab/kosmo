@@ -423,7 +423,12 @@ impl Value {
                 }
             }
             let (value, _) = set(&opened.first(beyond))?;
-            opened = opened.refusing_last(&value)?;
+            // The note that no more fits is longer. When it is too much as well,
+            // the value is drawn as before the step.
+            opened = match opened.refusing_last(&value) {
+                Some(refused) if set(&refused.first(beyond))?.1.is_some() => refused,
+                _ => opened.first(fits),
+            };
             laid = set(&opened)?.1;
         }
         laid

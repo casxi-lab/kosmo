@@ -515,7 +515,7 @@ look like this:
   lines while the size is the same.
 - A place that is opened within the bounds of the tree can still be too much to
   draw. The view then shows as much as before that step, and the place says that
-  no more fits. Another place that is opened afterwards is shown when it fits.
+  no more fits, when there is room for this longer note. Another place that is opened afterwards is shown when it fits.
 - None of this changes the text of the view, its accessibility value or what is
   copied, and nothing is computed again.
 
@@ -1081,8 +1081,16 @@ clock.
     `the_text_of_a_result_is_broken_at_the_width_of_the_window`,
     `a_sum_at_the_bound_of_a_display_text_is_shown_in_part_at_once`,
     `a_place_that_is_too_much_to_draw_stays_closed_and_says_so`,
+    `a_place_can_be_opened_after_another_one_that_is_too_much_to_draw`,
+    `a_step_with_no_room_for_its_note_either_changes_nothing`,
+    `a_step_with_which_a_value_is_too_long_to_be_broken_is_not_shown`,
+    `the_notes_are_in_the_language_of_the_interface`,
+    `the_ground_of_a_place_in_a_formula_beside_its_head_is_behind_the_place`,
     `the_selected_place_comes_into_view_once`,
-    `steps_open_places_one_after_the_other_and_close_them_again`.
+    `steps_open_places_one_after_the_other_and_close_them_again`,
+    `a_place_stays_selected_when_a_step_shows_new_ones_in_front_of_it`. What the
+    controls of formulas keep of a layout is counted:
+    `a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

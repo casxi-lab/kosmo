@@ -16,7 +16,7 @@ use kosmo_ui::{
     Appearance, Catalog, ColorToken, ContrastMode, FontSize, FontTier, Locale, Output, TOKENS,
     Tokens,
 };
-use support::{Calc, Checked, Ran, SMALLER, SURFACE, Shows, failed, font_set};
+use support::{Calc, Checked, Ran, SMALLER, SURFACE, Shows, failed, font_set, typed};
 
 /// The value `text` of the versions (0, 0, 0).
 fn value(text: impl Into<String>) -> DisplayItem {
@@ -283,6 +283,36 @@ fn a_place_that_is_too_much_to_draw_stays_closed_and_says_so() -> Checked {
 }
 
 #[test]
+fn a_step_with_no_room_for_its_note_either_changes_nothing() -> Checked {
+    let mut fonts = font_set()?;
+    // As above, with less room: for ten terms, or for forty, but in place of the
+    // note not for the longer one.
+    let sum = vec!["7".repeat(40); 100].join("+");
+    let more = letters("60 more terms do not fit") - letters("60 terms");
+    for (steps, digits) in [(0, 15_885), (2, 14_655)] {
+        let item = with_condition(&sum, &format!("{} != 0", "1".repeat(digits)));
+        let mut omissions = Omissions::new();
+        let mut glyphs = |omissions: &Omissions| -> Checked<usize> {
+            let (_, output) = window(item.clone(), omissions, [900, 300], &mut fonts)?;
+            let texts = commands(&output)?.iter().map(Command::items);
+            assert!(Seen::of(&output, &mut fonts)?.glyphs > digits);
+            Ok(texts.sum())
+        };
+        for _ in 0..steps {
+            omissions.step(&item, OmissionStep::More);
+        }
+        let before = glyphs(&omissions)?;
+        assert!(before <= MAX_MATH_ITEMS && before + more > MAX_MATH_ITEMS);
+        omissions.step(&item, OmissionStep::More);
+        assert_eq!(glyphs(&omissions)?, before, "{digits}");
+        // Closed again, it is as before the step in any case.
+        omissions.step(&item, OmissionStep::Less);
+        assert_eq!(glyphs(&omissions)?, before, "{digits}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_place_can_be_opened_after_another_one_that_is_too_much_to_draw() -> Checked {
     let mut fonts = font_set()?;
     // As above, with a product of 30 factors for the last term.
@@ -430,6 +460,55 @@ fn the_selected_place_comes_into_view_once() -> Checked {
         let expected = if is_top { rest.first() } else { rest.last() };
         assert_eq!(selected, expected.map(Omission::id));
     }
+    Ok(())
+}
+
+#[test]
+fn the_ground_of_a_place_in_a_formula_beside_its_head_is_behind_the_place() -> Checked {
+    let mut fonts = font_set()?;
+    let item = value(vec!["a"; 30].join("*"));
+    let mut omissions = Omissions::new();
+    omissions.step(&item, OmissionStep::Next);
+    let (_, output) = window(item, &omissions, [900, 60], &mut fonts)?;
+    // The head is drawn first, and the formula begins behind it.
+    let runs = commands(&output)?
+        .iter()
+        .filter_map(|command| match command {
+            Command::Glyphs { glyphs, .. } => glyphs.last(),
+            _ => None,
+        });
+    let head = runs.map(|last| last.origin.x).next().ok_or("no head")?;
+    let place = ground(&output)?.ok_or("no ground")?;
+    assert!(place.origin().x > head, "{place:?} {head:?}");
+    Ok(())
+}
+
+#[test]
+fn a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula() -> Checked {
+    let mut fonts = font_set()?;
+    let mut bytes = |app: Checked<Calc>| -> Checked<usize> {
+        let (ran, _) = Ran::first_on(app?, 400, 60, &mut fonts)?;
+        Ok(ran.runtime.layout_reading().bytes)
+    };
+    // In the boxes of the formula it is something to draw, in what its node draws
+    // and in the formula, and starts somewhere. The third one of a number has no
+    // place for a cursor of its own. It is also a glyph in what the control keeps
+    // to draw, and an item of the display list.
+    let digit = 64 + 40 + 4 + 16 + 32;
+    // The result and the read-only formula keep their text too.
+    let result = |text| Calc::with_result(value(text), Versions::default(), Shows::Result);
+    assert_eq!(bytes(result("1/234"))? - bytes(result("1/23"))?, digit + 1);
+    let formula = |text| {
+        let parts = value(text).parts().map_err(failed)?;
+        Ok(Calc::with_math(parts[0].tree().clone(), Point::default()))
+    };
+    assert_eq!(
+        bytes(formula("1/234"))? - bytes(formula("1/23"))?,
+        digit + 1
+    );
+    // The editing control keeps a cell of its line of text.
+    let line = |text| Ok(Calc::editing(typed(text)?));
+    assert_eq!(bytes(line("1234"))? - bytes(line("123"))?, digit + 8);
     Ok(())
 }
 
