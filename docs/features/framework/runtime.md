@@ -812,8 +812,7 @@ one item, and those that select:
   control whose cursor moves up and down has `CURSOR_LINE_BINDINGS` as its own
   table, which binds the two keys to them and so shadows the scrolling. Where
   the cursor can go no further, the control leaves the command to the
-  application. The [formula editing
-  control](controls.md#in-two-dimensions) does this.
+  application. The [formula editing control](controls.md#its-keys) does this.
 
 `check_table` passes on every standalone table and on those that are used as
 one, and rejects overlapping triggers. `shortcut_for` and
@@ -1882,7 +1881,9 @@ wall clock.
 32. `MenuModel`, `CommandState`, `OpenMenu`, `MenuTarget`, `KeyMapProfile`
     (`HOST_KEY_MAP` / `DEVICE_KEY_MAP` sharing one exact `CommandId` set with
     static conflict checking via `check_table`), scroll commands
-    (`SCROLL_UP`/`SCROLL_DOWN`/`SCROLL_PAGE_UP`/`SCROLL_PAGE_DOWN`),
+    (`SCROLL_UP`/`SCROLL_DOWN`/`SCROLL_PAGE_UP`/`SCROLL_PAGE_DOWN`), the
+    commands that extend a selection, select the line and go to an end or a hole
+    of it,
     `MENU_NAV_BINDINGS`, `ModalFocusTrap`, sealed `SystemDialogCap`
     overlay-only minting, and per-surface `App::surface_view` trees pass
     deterministically, including 8 frozen command-state snapshots in

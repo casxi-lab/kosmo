@@ -1,16 +1,13 @@
 //! The math controls of kosmo's framework, on the editing structure, the
 //! versions and the display model of `kosmo-math-model` and the control
-//! interface of `kosmo-ui`: the formula editing control [`Formula`], on one
-//! line or in two dimensions, with the messages [`Edit`] of its editing
-//! operations, the
-//! result view [`ResultView`] and the read-only formula control [`MathView`],
-//! which sets a formula in two dimensions with the engine
-//! `kosmo-math-layout`.
+//! interface of `kosmo-ui`: the formula editing control [`Formula`] with the
+//! messages [`Edit`] of its editing operations, the result view [`ResultView`]
+//! and the read-only formula control [`MathView`]. They set formulas in two
+//! dimensions with the engine `kosmo-math-layout`.
 //!
 //! The formula editing control shows the line that the application's
-//! model holds, an `EditBuffer`, with its holes and its cursor, and turns
-//! the commands that the minimal key map gives the keys `Left`, `Right`,
-//! `Delete` and a character into messages of editing operations, keeping
+//! model holds, an `EditBuffer`, with its holes, its cursor and its selection,
+//! and turns the commands of keys into messages of editing operations, keeping
 //! no copy of the line: the application applies each [`Edit`] to its line
 //! in `update`, and the next view gives the control the edited line. The
 //! result view shows the display value that a region's result slot gives:
@@ -30,7 +27,7 @@
 //! ```
 //! use kosmo_controls::{Label, Stack, State};
 //! use kosmo_math_controls::{Edit, Formula};
-//! use kosmo_math_model::{EditBuffer, Item};
+//! use kosmo_math_model::{EditBuffer, Item, Start};
 //! use kosmo_platform::accesskit;
 //! use kosmo_types::{
 //!     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
@@ -105,7 +102,7 @@
 //!         }
 //!     }
 //!     fn view(&self) -> View<Part> {
-//!         let formula = Formula::new("Input", &self.line, |edit| edit);
+//!         let formula = Formula::new("Input", &self.line, Start::Input, |edit| edit);
 //!         View::new(Key::new(0), Part::Stack(Stack::row()))
 //!             .child(View::new(Key::new(0), Part::Label(Label::new("x ="))))
 //!             .child(View::new(Key::new(1), Part::Formula(formula)).focused())

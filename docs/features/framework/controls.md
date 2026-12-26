@@ -7,14 +7,15 @@ weighted grids, group boxes, labels, lists with their items, menus, menu rows,
 palette lists with their options, progress indicators, scroll views, separators,
 stacks of rows and columns, submenus, and single-line text inputs.
 `kosmo-math-controls` holds the math controls: the formula editing control,
-which shows a formula [while it is edited](../math/one-line-editing.md), on one
-line or in two dimensions, with its holes and cursor and turns key presses into
-edits, the result view, which shows the current or stale result of a result
-slot, and the read-only formula control, which shows a formula in two
-dimensions. Both libraries build on the control interface of the framework core
-`kosmo-ui`, whose rounds lay the controls out, draw them and give them their
-accessibility nodes, as the [framework runtime](runtime.md), [layout](layout.md)
-and [accessibility](accessibility.md) describe. The design rules are in the
+which shows a formula in two dimensions [while it is
+edited](../math/two-dimensional-editing.md), with its holes, its cursor and its
+selection, and turns key presses into edits; the result view, which shows the
+current or stale result of a result slot; and the read-only formula control,
+which shows a formula in two dimensions. Both libraries build on the control
+interface of the framework core `kosmo-ui`, whose rounds lay the controls out,
+draw them and give them their accessibility nodes, as the [framework
+runtime](runtime.md), [layout](layout.md) and
+[accessibility](accessibility.md) describe. The design rules are in the
 [application model and
 passes](../../architecture.md#application-model-and-passes), [results that are
 not current](../../architecture.md#results-that-are-not-current) and [holes and
@@ -63,7 +64,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `CommandPalette` | `CommandPalette::new(title)`; `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList` | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `FocusRingWidth`; `TextSecondary`, `Surface`, `FocusRing` | `Role::Dialog`, modal, named by its title |
 | `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `M` for the padding and `S` for the spacing unless set; `Body`; `CornerRadius`; an application dialog also `BorderWidth`; `Text`, `Surface`, `Border`; a system dialog `FocusRingWidth`; `AccentText`, `Background`, `Accent`, `FocusRing` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 | `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | The font size given to `lines`, or the size given to `token` | `Role::GenericContainer`, without a name |
-| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `limit`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children, one fixed child limited if asked | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
+| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `limit`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children; each `limit` limits one more fixed child | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
 | `Grid` | `Grid::columns(n)` or `Grid::weighted(&[...])`; `with_name`, `col_gap`, `row_gap`, `padding` | `grid` | A weighted `Grid` of its children | None unless set: a space each for `col_gap`, `row_gap` and `padding` | `Role::Grid`, optionally named |
 | `GroupBox` | `GroupBox::new(title)`; `padding`, `spacing` | `group-box` | A titled, bordered painted `Frame` over its children | `M` for the padding and `S` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Group`, named by its title |
 | `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them | `label` | A text leaf | `Body` and `Text` unless set | `Role::Label`, named by its text |
@@ -115,10 +116,8 @@ children are not among them, except for the labels that a `MenuRow` or a
   `Color` constructor either, and no `Fx::from_pixels` or `Fx::from_units`
   whose argument is written with integer literals alone, such as `12` or
   `10 * 64`; other arguments and reads of `TOKENS` are permitted. The list
-  `CONVERSIONS` in `xtask/src/layout/tokens.rs` permits two literals that are
-  no size, each for one use: half a pixel in
-  `framework/math-controls/src/formula.rs`, and one pixel in
-  `desktop/calc/src/app.rs`. [The layout
+  `CONVERSIONS` in `xtask/src/layout/tokens.rs` permits one literal that is no
+  size, for one use: one pixel in `desktop/calc/src/app.rs`. [The layout
   step](../../../CONTRIBUTING.md#the-layout-step) states what both rules leave
   to review.
 - The roles of the label, the scroll view and the stack, and the names of
@@ -217,8 +216,8 @@ own constraint.
   `command_palette`; and `kosmo-controls::command_reason` when a row gives the
   label of its reason. The same feature of `kosmo-math-controls` records the
   drawing of the formula editing control and of the result view, and each call
-  of the layout engine as `kosmo-math-layout::layout` (see
-  [call probes](../../../CONTRIBUTING.md#call-probes)).
+  of the layout engine as `kosmo-math-layout::layout`, `caret`, `selection` or
+  `vertical` (see [call probes](../../../CONTRIBUTING.md#call-probes)).
 
 ## Math controls
 
@@ -229,89 +228,35 @@ condition, assumptions or an explanation.
 
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
-| [`Formula`](#the-formula-editing-control) | `Xs`, read from `TOKENS`, for the width of the cursor; `Body`; `Text`, `TextSecondary`, `Accent`; [in two dimensions](#in-two-dimensions) also `BorderWidth` and `Selection` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
+| [`Formula`](#the-formula-editing-control) | `Body`; `Xs` for the width of the cursor; `BorderWidth`; `Text`, `TextSecondary`, `Accent`, `Selection` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
 | [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error` | `Role::Status` | The name given to `ResultView::new` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
 | [`MathView`](#the-read-only-formula-control) | `Body`; `BorderWidth`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
 
 ## The formula editing control
 
-`Formula::new(name, line, message)` builds the control over `line`, the
-`EditBuffer` that the application's model holds, and `message` turns each
-`Edit` into a message of the application. The control takes the items, the
-holes and the cursor of the line when it is built and keeps no copy of the
-`EditBuffer`, so an edit reaches the line only as a message: `update`
-calls `Edit::apply`, which calls the one method of `EditBuffer` that the
-edit names, and the next view builds the control over the edited line.
+`Formula::new(name, line, start, message)` builds the control over `line`, the
+`EditBuffer` that the application's model holds. `start` is the start symbol
+that the line is read from, such as `Start::Input` for an expression and
+`Start::Condition` for a condition, and says which holes the line has.
+`message` turns each `Edit` into a message of the application. The control takes
+the formula, its holes, the cursor and the selection when it is built and keeps
+no copy of the `EditBuffer`, so an edit reaches the line only as a message:
+`update` calls `Edit::apply`, which calls the one method of `EditBuffer` that
+the edit names, and the next view builds the control over the edited line.
 
-| Key | Command of the minimal key map | Edit | Method of `EditBuffer` |
-| --- | --- | --- | --- |
-| `Left` | `MOVE_LEFT` | `Edit::MoveLeft` | `move_left` |
-| `Right` | `MOVE_RIGHT` | `Edit::MoveRight` | `move_right` |
-| `Delete` | `DELETE_BACKWARD` | `Edit::DeleteBackward` | `delete_backward` |
-| A character `c` | `INSERT_TEXT` with `c` | `Edit::InsertChar(c)` | `insert_char` |
-
-- The commands come from the framework's minimal key map, and `Edit::of` gives
-  the edit of each. When the control is the focused control, it handles these
-  four commands in the target phase and, on one line, no other, so
-  `EVALUATE_SELECTION` and `CANCEL_JOB`, from `Execute` and `Cancel`, go on to
-  the application.
-- The four commands repeat, so a held key edits again on each repeat; a
-  release does nothing. A character outside the character set of the line
-  still becomes an edit, which the line rejects without a change.
-- An edit changes the model, so the round that applies it builds the view again
-  and draws a frame. A key without a binding, such as `k` with Ctrl, gives no
-  command, and that round draws no frame.
-
-On one line the control lays its line out as one text leaf in Fira Mono at
-`FontSize::Body`, in which every character has the same advance. The text is
-the [linear text](../math/two-dimensional-editing.md#linear-text) of the line,
-in which a fraction or a superscript is written as characters. It has one cell
-for each character, one for each hole, in front of the item before
-which the hole lies, and one for the end of the line; each cell is one
-character of Fira Mono and one glyph, and the control draws at the origins
-of the glyphs that the layout pass gives:
-
-| Cell | Drawing |
-| --- | --- |
-| A character | Its glyph in `ColorToken::Text` |
-| A missing operand, argument or comparison, the empty line | The outline of a rectangle, one pixel wide, in `ColorToken::TextSecondary`: one pixel in from each side of the cell, from 9/16 of the font size above the baseline down to it |
-| A missing operator | A vertical line one pixel wide at the centre of the cell, as high as that rectangle, in `ColorToken::TextSecondary` |
-| A missing right bracket | The glyph of `)` in `ColorToken::TextSecondary` |
-| The end of the line | Nothing |
-
-- The cell of a hole or of the end of the line holds a placeholder
-  character, U+25A1 or the `)` of a missing right bracket, for its place
-  in the line, which the control lays out in Fira Mono; the control draws
-  its own mark there, the glyph of `)` or one of the two shapes, and never
-  the glyph of U+25A1.
-- The cursor is a filled rectangle in `ColorToken::Accent`, as wide as
-  `Space::Xs` and as high as the line, centred on the left edge of the
-  first cell at its place, so in front of the holes there, and kept inside
-  the control's box at its left. It does not blink.
-- An invalid line shows its holes like an incomplete one: `1)+` has a box after
-  its plus sign.
-- The control's accessibility node is a `Role::TextInput` named by its
-  name, whose value is the linear text of the line with U+25A1 (`□`) for each
-  hole, the missing operator and the missing right bracket included. So `(`
-  has the value `(□□`, although the control draws a grey `)` for its missing
-  right bracket.
-
-### In two dimensions
-
-`Formula::two_dimensional(name, line, start, message)` builds the same control
-in two dimensions. It makes the [presentation
-tree](../math/presentation-tree.md) of the line, read from the start symbol
-`start`, and sets it in one [measured leaf](layout.md#measured-leaves) as the
-[read-only formula control](#the-read-only-formula-control) does. Its
-accessibility node is that of the control on one line. No program uses it yet.
+The control makes the [presentation tree](../math/presentation-tree.md) of the
+line and sets it in one [measured leaf](layout.md#measured-leaves) as the
+[read-only formula control](#the-read-only-formula-control) does:
 
 - Fractions and superscripts are drawn as what they are. Everything else is
-  drawn as it was typed, also what cannot be read, and each hole has its mark in
-  `ColorToken::TextSecondary`: a frame, a bar for a missing operator, a `)` for
-  a missing right bracket.
-- The cursor is as wide as `Space::Xs` and one em high in the font size of the
-  place where it stands, so it is lower in an exponent. It is drawn in
-  `ColorToken::Accent`.
+  drawn as it was typed, also what cannot be read. Each hole has its mark in
+  `ColorToken::TextSecondary`: a frame for a missing operand, argument or
+  comparison and for an empty slot or line, a bar for a missing operator, and a
+  `)` for a missing right bracket. An invalid line shows its holes like an
+  incomplete one: `1)+` has a frame after its plus sign.
+- The cursor is as wide as `Space::Xs` in `TOKENS` and one em high in the font
+  size of the place where it stands, so it is lower in an exponent. It is drawn
+  in `ColorToken::Accent` and does not blink.
 - The selection is a rectangle in `ColorToken::Selection` behind the formula.
   The cursor stands at the end of it that moves and is then drawn in
   `ColorToken::Text`, which has more contrast on that color. When a selection
@@ -335,25 +280,43 @@ accessibility node is that of the control on one line. No program uses it yet.
   fractions side by side is just within the bounds. They are larger than those
   of the read-only control, so a window has to add up what else it draws.
 
-A typed character is `Edit::TypeChar(c)` here, which calls `type_char`, so `/`
-makes a fraction and `^` a superscript. The control also handles these commands:
+### Its keys
+
+These commands come from the [key maps of the
+framework](runtime.md#separate-host-and-device-key-maps-and-scroll-commands),
+and `Edit::of(command, start)` gives the edit of each. An edit calls the method
+of `EditBuffer` with its own name, but for `Edit::MoveToPreviousHole` and
+`Edit::MoveToNextHole`, which call `move_to_previous_hole` and
+`move_to_next_hole` with `start`:
 
 | Key on the host | Key on the device | Command | Edit |
 | --- | --- | --- | --- |
-| `Up`, `Down` | The same | `MOVE_UP`, `MOVE_DOWN` | `Edit::MoveTo(position)` |
+| A character `c` | The same | `INSERT_TEXT` with `c` | `Edit::TypeChar(c)` |
+| `Delete` | The same | `DELETE_BACKWARD` | `Edit::DeleteBackward` |
+| `Left`, `Right` | The same | `MOVE_LEFT`, `MOVE_RIGHT` | `Edit::MoveLeft`, `Edit::MoveRight` |
 | `Shift+Left`, `Shift+Right` | The same | `EXTEND_LEFT`, `EXTEND_RIGHT` | `Edit::ExtendLeft`, `Edit::ExtendRight` |
 | `Ctrl+A` | `Alt+A` | `SELECT_ALL` | `Edit::SelectAll` |
 | `Ctrl+Left`, `Ctrl+Right`, or with the GUI key instead of `Ctrl` | `Ctrl+Left`, `Ctrl+Right` | `MOVE_TO_START`, `MOVE_TO_END` | `Edit::MoveToStart`, `Edit::MoveToEnd` |
 | `Ctrl+,`, `Ctrl+.` | `Alt+,`, `Alt+.` | `PREVIOUS_HOLE`, `NEXT_HOLE` | `Edit::MoveToPreviousHole(start)`, `Edit::MoveToNextHole(start)` |
 
-- `Up` and `Down` are in the control's own table, `CURSOR_LINE_BINDINGS`, which
-  shadows the scrolling of the [outer key
-  maps](runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
-- They go to the place above or below that `MathBoxes::vertical` of the layout
-  engine gives: into a fraction or an exponent right beside the cursor, to the
-  next slot of the same template, or out to the line around it. Where there is
-  none, and in a formula that is a line of text, the command goes on to the
-  application, which can scroll with it.
+`Up` and `Down` are in the control's own table, `CURSOR_LINE_BINDINGS`, which
+shadows the scrolling of the key maps. They give `MOVE_UP` and `MOVE_DOWN`, and
+the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
+
+- When the control is the focused control, it handles these commands in the
+  target phase and no other, so `EVALUATE_SELECTION` and `CANCEL_JOB`, from
+  `Execute` and `Cancel`, go on to the application.
+- A held key moves, selects, types or deletes again on each repeat, but
+  `SELECT_ALL` does not repeat; a release does nothing.
+- A character is typed with `type_char`, so `/` makes a fraction and `^` a
+  superscript, as [typing](../math/two-dimensional-editing.md#typing) describes.
+  A character outside the character set of the line still becomes an edit, which
+  the line rejects without a change.
+- `Up` and `Down` go to the place above or below that `MathBoxes::vertical` of
+  the layout engine gives: into a fraction or an exponent right beside the
+  cursor, to the next slot of the same template, or out to the line around it.
+  Where there is none, and in a formula that is drawn as a line of text, the
+  command goes on to the application, which can scroll with it.
 - Pressed again, they keep aiming at the place across the line where the first
   one started, also behind a slot that ends before it. Any other command ends
   that, whether the control handles it or not, and so does a change of the line
@@ -365,6 +328,31 @@ makes a fraction and `^` a superscript. The control also handles these commands:
 - The keys for the holes go to the nearest
   [hole](../math/one-line-editing.md#holes) that the line has when it is read
   from `start`. At the last one the cursor stays.
+- An edit changes the model, so the round that applies it builds the view again
+  and draws a frame. A key without a binding, such as `k` with Ctrl, gives no
+  command, and that round draws no frame.
+
+### Its accessibility node
+
+The node is a `Role::TextInput` named by the control's name. Its value is the
+[linear text](../math/two-dimensional-editing.md#linear-text) of the line with
+U+25A1 (`□`) for each hole, the missing operator and the missing right bracket
+included. So `(` has the value `(□□`, although the control draws a `)` for its
+missing right bracket.
+
+`Formula::described(|id| …)` adds a description that says where the cursor is.
+The function gets the `MessageId` of the place and gives its text in the
+language of the interface; without the call the node has no description:
+
+| Place of the cursor | Message | In English |
+| --- | --- | --- |
+| At a hole, also in a slot | `CursorAtHole` | `Something is missing here` |
+| In a numerator | `CursorInNumerator` | `In the numerator` |
+| In a denominator | `CursorInDenominator` | `In the denominator` |
+| In an exponent | `CursorInExponent` | `In the exponent` |
+| On the line outside every template | `CursorInLine` | `In the line` |
+
+In a slot inside another one the description names the innermost.
 
 ## The result view
 
@@ -542,8 +530,10 @@ vertical scroll view over a list of six items that asks for 30 pixels),
 `submenu` (260 × 150), `text-input-caret` (180 × 48) and `text-input-selection`
 (200 × 48). Those of `kosmo-math-controls` hold the drawings of the formula
 editing control over a line with each kind of hole or with the cursor between
-two items, `formula-<case>`, on a surface of 160 × 24 pixels, and over eight
-formulas in two dimensions, `formula-edit-<case>`, each on a surface of its own
+two items, `formula-<case>`, on a surface of 160 × 24 pixels, but of 160 × 44 for
+`formula-operand-hole`, a fraction; over eight formulas with the cursor in each
+kind of slot, with a selection or larger than their surface,
+`formula-edit-<case>`, each on a surface of its own
 size, three of them in high contrast and the eight together at all four font
 sizes; of the result view over a current value, a current error and a stale
 value, `result-<case>`, on a surface of 440 × 48 pixels for the values and of
@@ -563,16 +553,11 @@ describes the files and the commands that write and verify them.
   Its accessibility value has the same bound, also for a longer result that is
   drawn whole in two dimensions.
 - The result view breaks no formula into lines and shortens none.
-- The formula editing control handles only the four commands of its keys:
-  there is no key to move to the start or the end of the line, to select
-  or to delete forwards, and `/` and `^` insert characters. On one line the
-  selection is not drawn. The cursor does not blink.
-- On one line the control lays its line out in Fira Mono, whose cells have one
-  advance, and draws a missing operand, argument, comparison or operator and
-  the empty line as shapes and a missing right bracket as a grey `)`, never the
-  glyph of U+25A1; the sizes of the shapes are fixed in pixels and in parts
-  of the font size, and the width of the cursor is that of `Space::Xs` in
-  `TOKENS`, not in the table of a round.
+- The formula editing control has no key to delete forwards and does not react
+  to a pointer. It breaks no formula into lines, and its cursor does not blink.
+- Only the kinds of templates that the [editing
+  structure](../math/two-dimensional-editing.md#the-templates) has are drawn in
+  two dimensions while a formula is edited, so `sqrt(2)` is drawn as characters.
 - A vertical scroll view directly inside an unbounded `Stack::column()` (or
   a horizontal one directly inside an unbounded `Stack::row()`) stays at
   offset 0 because `Stack` does not bound its children's main-axis length;
@@ -648,16 +633,18 @@ clock.
    handled by the formula editing control as its command, the application
    applies the one edit that the command gives, and its line then equals
    the line built directly with the method of `EditBuffer` that the edit
-   names, field by field. Tests: `kosmo-math-controls` `tests/key_map.rs`:
+   names, `type_char` for the `7`, field by field. Tests: `kosmo-math-controls`
+   `tests/key_map.rs`:
    `left_moves_the_cursor_from_the_end_of_12_to_1`,
    `right_moves_the_cursor_from_the_start_of_12_to_1`,
    `delete_at_the_end_of_12_leaves_1`,
    `a_character_at_the_end_of_1_plus_inserts_one_character`.
-6. Each of eleven incomplete inputs of one-line editing, built from an
+6. Each of eleven incomplete inputs, built from an
    empty line by the keys of an event script, equals the line built
    directly with the methods of `EditBuffer`, field by field, with the
    same holes and completeness, and two runs of the script write the same
-   record: `1/□`, `□+□`, `x^□`, `(□`, `(1+2`, the empty line, `2x`,
+   record: `1/□`, a fraction with an empty denominator, `□+□`, `x^□`, a
+   superscript with an empty exponent, `(□`, `(1+2`, the empty line, `2x`,
    `2(x+1)`, `-□`, `1+-□` and `((1)`. Tests: `kosmo-math-controls`
    `tests/incomplete_inputs.rs`:
    `one_over_a_hole`,
@@ -671,15 +658,14 @@ clock.
    `a_unary_minus_before_a_hole`,
    `one_plus_a_unary_minus_before_a_hole`,
    `a_left_bracket_typed_before_a_closed_pair`.
-7. The drawings of the formula editing control over `1/` with the cursor
-   in front of its missing operand, over `+` with two missing operands,
-   over `(` with a missing operand and a missing right bracket at one
-   place, over `2x` with a missing operator, over the empty line, and over
-   `1+2` with the cursor between two items match their goldens byte for
-   byte, and drawing each scene twice through one font set gives its
-   golden; the line of each scene with a hole, built directly, is the line
-   in which the event script of its incomplete input ends. Tests:
-   `kosmo-math-controls` `tests/golden.rs`:
+7. The drawings of the formula editing control over `1/` with the cursor in
+   its empty denominator, over `+` with two missing operands, over `(` with a
+   missing operand and a missing right bracket at one place, over `2x` with a
+   missing operator, over the empty line, and over `1+2` with the cursor between
+   two items match their goldens byte for byte, and drawing each scene twice
+   through one font set gives its golden; the line of each scene with a hole,
+   built directly, is the line in which the event script of its incomplete input
+   ends. Tests: `kosmo-math-controls` `tests/golden.rs`:
    `a_missing_operand_with_the_cursor_in_front_of_it_matches_its_golden`,
    `two_missing_operands_match_their_golden`,
    `a_missing_operand_and_a_missing_right_bracket_at_one_place_match_their_golden`,
@@ -688,40 +674,38 @@ clock.
    `the_cursor_between_two_items_matches_its_golden`,
    `every_scene_drawn_twice_through_one_font_set_gives_its_golden`,
    `each_scene_with_holes_is_the_line_that_its_event_script_builds`.
-8. The four keys pressed in one round become four edits of the line, and
-   the round draws a frame; `Execute` and `Cancel` reach the application;
-   a repeat moves again and a release does nothing; a character outside
-   the character set is an edit that the line rejects; `k` with Ctrl has
+8. The keys `Left`, `Right`, `Delete` and `7` pressed in one round become four
+   edits of the line, and the round draws a frame; `Execute` and `Cancel` reach
+   the application; a repeat moves again and a release does nothing; a character
+   outside the character set is an edit that the line rejects; `k` with Ctrl has
    no binding and gives no frame; and `Left`, pressed while a child below
    the control is the focused control, reaches the control only in the
-   bubble phase and gives no edit. In two dimensions each key of both key maps
-   that moves or selects becomes its edit. Tests: `kosmo-math-controls`
-   `tests/commands.rs`:
+   bubble phase and gives no edit. Each key of both key maps that extends the
+   selection, selects the line or goes to an end or to a hole becomes its edit.
+   Tests: `kosmo-math-controls` `tests/commands.rs`:
    `the_four_keys_of_the_minimal_key_map_become_edits_of_the_line`,
    `submitting_and_cancelling_go_on_to_the_application`,
    `a_repeat_moves_again_and_a_release_does_nothing`,
    `a_character_outside_the_character_set_is_an_edit_that_the_line_rejects`,
    `a_character_with_ctrl_has_no_binding_and_gives_no_frame`,
-   `the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions`,
+   `the_keys_for_moving_and_selecting_become_edits_of_the_line`,
    `a_command_that_bubbles_up_from_a_focused_child_is_no_edit`.
-9. Every character of the character set of a line is one glyph of Fira
-   Mono, the glyphs of a line on one line are one advance apart, the marks
-   of holes and the cursor are drawn in their colour tokens, a missing
-   operand and the cursor on the second line of a line broken in two are
-   drawn on that line, and one line drawn twice gives the same display
-   list. Tests: `kosmo-math-controls` `tests/drawing.rs`:
-   `every_character_of_the_character_set_is_one_glyph`,
-   `the_glyphs_of_a_line_on_one_line_are_one_advance_apart`,
-   `holes_draw_their_marks_and_the_cursor_its_rectangle`,
-   `a_hole_and_the_cursor_on_the_second_line_are_drawn_on_that_line`,
-   `one_line_drawn_twice_gives_the_same_display_list`.
+9. Every character of the character set of a line has a glyph in Fira Math, in
+   which the control draws a line of all of them and one with a fraction. Test:
+   `kosmo-math-controls` `tests/two_dimensional_input.rs`:
+   `a_formula_is_set_in_the_font_of_formulas`.
 10. The formula editing control is a `Role::TextInput` named by the name
     that the view gives it, such as `Input` or `Expression`, whose value
-    writes each hole as U+25A1. Tests: `kosmo-math-controls`
+    writes each hole as U+25A1 and each template as the characters that it
+    stands for. Its description names the place of the cursor: the line, a
+    numerator, a denominator or an exponent, the innermost of several, and
+    before these a hole. Tests: `kosmo-math-controls`
     `tests/accessibility.rs`:
     `the_control_is_a_text_input_named_by_its_name`,
     `the_node_takes_the_name_that_the_view_gives_the_control`,
-    `each_hole_is_written_as_a_white_square_in_the_value`.
+    `each_hole_is_written_as_a_white_square_in_the_value`,
+    `a_template_is_written_as_the_characters_that_it_stands_for`,
+    `the_description_says_where_the_cursor_is`.
 11. The result view shows a current value and a current state in
     `ColorToken::Text`, a current error and an output line that could not be
     read in `ColorToken::Error`, and a stale value and a stale error in
@@ -955,7 +939,7 @@ clock.
     `a_value_that_draws_more_items_than_the_bound_is_text`,
     `a_value_that_nests_deeper_than_64_levels_is_text`,
     `a_value_after_another_is_drawn_as_it_is_alone`.
-27. In two dimensions the formula editing control draws the selection, the formula
+27. The formula editing control draws the selection, the formula
     and the cursor in this order and in their colour tokens. The cursor is as
     high as the characters where it stands. The first characters of a line
     change neither the height nor the baseline of the control at any font size.
@@ -965,8 +949,8 @@ clock.
     superscripts; such a line keeps its cursor, its selection and the marks of
     its holes, also where the characters that are laid out change, and the marks
     are on the baseline, each in its cell. Moving the cursor in a formula of up
-    to 4,096 characters leaves what is laid out as it is. The node is the one of
-    the control on one line. The eight drawings match their goldens. Tests:
+    to 4,096 characters leaves what is laid out as it is. The drawings of the
+    eight `formula-edit-<case>` scenes match their goldens. Tests:
     `kosmo-math-controls`
     `formula::leaf::tests::the_window_holds_the_cursor_and_moves_only_with_every_half_of_it`,
     `formula::leaf::tests::moving_the_cursor_and_selecting_leave_the_content_as_it_is`;
@@ -978,10 +962,8 @@ clock.
     `the_marks_of_a_line_of_text_are_on_the_baseline_and_in_their_cells`,
     `the_cursor_is_on_the_surface_at_every_position_of_a_long_formula`,
     `a_formula_beyond_a_bound_is_one_line_of_text`,
-    `a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes`,
-    `a_formula_is_set_in_the_font_of_formulas`;
-    `tests/accessibility.rs`:
-    `a_formula_in_two_dimensions_is_the_same_node`; `tests/golden.rs`:
+    `a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes`;
+    `tests/golden.rs`:
     `an_empty_fraction_with_the_cursor_in_its_numerator_matches_its_golden`,
     `the_cursor_in_a_numerator_matches_its_golden`,
     `the_cursor_in_a_denominator_that_misses_an_operator_matches_its_golden`,
@@ -990,7 +972,7 @@ clock.
     `a_selected_formula_in_high_contrast_matches_its_golden`,
     `the_cursor_in_the_third_fraction_in_a_fraction_matches_its_golden`,
     `a_formula_that_is_larger_than_its_surface_matches_its_golden`.
-28. In two dimensions `Up` and `Down` go from a numerator to its denominator and
+28. `Up` and `Down` go from a numerator to its denominator and
     back, out of an exponent, into a fraction beside the cursor and from one
     fraction to the next. Over a short slot they keep aiming at the place where
     they started, until another key or an edit from elsewhere. Without a line on

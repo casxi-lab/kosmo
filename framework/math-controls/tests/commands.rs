@@ -4,8 +4,8 @@
 //! repeats move again and releases do nothing; a character outside the
 //! character set is an edit that the line rejects; a key without a
 //! binding gives no frame; and a command that only bubbles up to the
-//! control from a focused child below it is no edit. In two dimensions the
-//! commands of the whole key maps for moving and selecting are edits too.
+//! control from a focused child below it is no edit. The commands of the whole
+//! key maps for moving and selecting are edits too.
 
 mod support;
 
@@ -13,14 +13,12 @@ use kosmo_math_controls::Edit;
 use kosmo_math_model::{Rejected, Start};
 use kosmo_types::{KeyAction, KeyMeaning, NamedKey};
 use kosmo_ui::{CANCEL_JOB, EVALUATE_SELECTION, KeyMapProfile, ViewPass};
-use support::{
-    Calc, Checked, Ran, Shows, failed, font_set, key, keyed, keys, press, text_of, typed,
-};
+use support::{Calc, Checked, Ran, Shows, failed, font_set, key, keyed, keys, press, text_of};
 
 #[test]
 fn the_four_keys_of_the_minimal_key_map_become_edits_of_the_line() -> Checked {
     let mut fonts = font_set()?;
-    let (mut ran, _) = Ran::first(Calc::over(typed("12")?), &mut fonts)?;
+    let (mut ran, _) = Ran::first(Calc::over(keyed("12")?), &mut fonts)?;
     let output = ran.round(
         vec![
             press(KeyMeaning::Named(NamedKey::LEFT)),
@@ -36,10 +34,10 @@ fn the_four_keys_of_the_minimal_key_map_become_edits_of_the_line() -> Checked {
             Edit::MoveLeft,
             Edit::MoveRight,
             Edit::DeleteBackward,
-            Edit::InsertChar('7')
+            Edit::TypeChar('7')
         ]
     );
-    assert_eq!(text_of(ran.app.line.items()), "17");
+    assert_eq!(text_of(&ran.app.line), "17");
     assert_eq!(ran.app.line.cursor().index, 2);
     let control = ran.formula()?;
     let handled: Vec<String> = keys(&output);
@@ -64,7 +62,7 @@ fn the_four_keys_of_the_minimal_key_map_become_edits_of_the_line() -> Checked {
 #[test]
 fn submitting_and_cancelling_go_on_to_the_application() -> Checked {
     let mut fonts = font_set()?;
-    let (mut ran, _) = Ran::first(Calc::over(typed("1+2")?), &mut fonts)?;
+    let (mut ran, _) = Ran::first(Calc::over(keyed("1+2")?), &mut fonts)?;
     let before = ran.app.line.clone();
     let output = ran.round(
         vec![
@@ -91,7 +89,7 @@ fn submitting_and_cancelling_go_on_to_the_application() -> Checked {
 #[test]
 fn a_repeat_moves_again_and_a_release_does_nothing() -> Checked {
     let mut fonts = font_set()?;
-    let (mut ran, _) = Ran::first(Calc::over(typed("123")?), &mut fonts)?;
+    let (mut ran, _) = Ran::first(Calc::over(keyed("123")?), &mut fonts)?;
     let left = KeyMeaning::Named(NamedKey::LEFT);
     let output = ran.round(
         vec![
@@ -111,12 +109,12 @@ fn a_repeat_moves_again_and_a_release_does_nothing() -> Checked {
 #[test]
 fn a_character_outside_the_character_set_is_an_edit_that_the_line_rejects() -> Checked {
     let mut fonts = font_set()?;
-    let (mut ran, _) = Ran::first(Calc::over(typed("1")?), &mut fonts)?;
+    let (mut ran, _) = Ran::first(Calc::over(keyed("1")?), &mut fonts)?;
     let before = ran.app.line.clone();
     ran.round(vec![press(KeyMeaning::Char(';'))], &mut fonts)?;
     assert_eq!(
         ran.app.edits,
-        [(Edit::InsertChar(';'), Err(Rejected::Character(';')))]
+        [(Edit::TypeChar(';'), Err(Rejected::Character(';')))]
     );
     assert_eq!(ran.app.line, before);
     assert_eq!(ran.app.line.version().get(), 1);
@@ -126,7 +124,7 @@ fn a_character_outside_the_character_set_is_an_edit_that_the_line_rejects() -> C
 #[test]
 fn a_character_with_ctrl_has_no_binding_and_gives_no_frame() -> Checked {
     let mut fonts = font_set()?;
-    let (mut ran, first) = Ran::first(Calc::over(typed("x")?), &mut fonts)?;
+    let (mut ran, first) = Ran::first(Calc::over(keyed("x")?), &mut fonts)?;
     assert_eq!(first.frames.len(), 1);
     let before = ran.app.line.clone();
     // Bit 0 of the HID modifiers is the left Ctrl key (`Ctrl+k` has no binding).
@@ -146,7 +144,7 @@ fn a_character_with_ctrl_has_no_binding_and_gives_no_frame() -> Checked {
 }
 
 #[test]
-fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions() -> Checked {
+fn the_keys_for_moving_and_selecting_become_edits_of_the_line() -> Checked {
     // Bits 0 to 3 of the HID modifiers are the left Ctrl, Shift, Alt and GUI
     // keys.
     const CTRL: u16 = 1;
@@ -197,7 +195,7 @@ fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions
             let mut expected = line.clone();
             edit.apply(&mut expected).map_err(failed)?;
             assert_ne!(expected, line, "{name}");
-            let (mut ran, _) = Ran::first(Calc::editing(line.clone()), &mut fonts)?;
+            let (mut ran, _) = Ran::first(Calc::over(line.clone()), &mut fonts)?;
             ran.runtime.set_keymap_profile(profile);
             let output = ran.round(vec![key(meaning, mods, KeyAction::Press)], &mut fonts)?;
             let handled = format!(" handled kosmo.{name} by control {}", ran.formula()?);
@@ -205,12 +203,6 @@ fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions
             assert!(pressed[0].ends_with(&handled), "{profile:?}: {pressed:?}");
             assert_eq!(ran.app.edits(), [edit]);
             assert_eq!(ran.app.line, expected);
-
-            // On one line the control has the keys of the minimal key map alone.
-            let (mut ran, _) = Ran::first(Calc::over(line.clone()), &mut fonts)?;
-            ran.runtime.set_keymap_profile(profile);
-            ran.round(vec![key(meaning, mods, KeyAction::Press)], &mut fonts)?;
-            assert!(ran.app.edits.is_empty(), "{name}");
         }
     }
     Ok(())
@@ -221,7 +213,7 @@ fn a_command_that_bubbles_up_from_a_focused_child_is_no_edit() -> Checked {
     let mut fonts = font_set()?;
     let app = Calc {
         shows: Shows::FocusedChild,
-        ..Calc::over(typed("12")?)
+        ..Calc::over(keyed("12")?)
     };
     let (mut ran, _) = Ran::first(app, &mut fonts)?;
     let formula = ran.formula()?;

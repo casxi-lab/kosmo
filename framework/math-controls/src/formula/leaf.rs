@@ -310,10 +310,12 @@ impl Laid {
         let Shown::Formula { boxes, .. } = &self.shown else {
             return Vertical::Nowhere;
         };
-        let Some(caret) = boxes.caret(marks.cursor) else {
+        let Some(caret) = caret_in(boxes, marks.cursor) else {
             return Vertical::Unknown;
         };
         let x = goal.unwrap_or(caret.origin().x);
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-layout::vertical");
         match boxes.vertical(marks.cursor, x, up) {
             Some(place) => Vertical::To(place, x),
             None => Vertical::Nowhere,
@@ -323,7 +325,7 @@ impl Laid {
     /// The cursor, `width` wide and one em of its line high.
     fn caret(&self, marks: &Marks, width: Fx) -> Option<Rect> {
         let line = match &self.shown {
-            Shown::Formula { boxes, .. } => boxes.caret(marks.cursor)?,
+            Shown::Formula { boxes, .. } => caret_in(boxes, marks.cursor)?,
             Shown::Line { line, .. } => room_of(line, marks.cell..marks.cell)?,
         };
         let line = self.on_pixels(line)?;
@@ -341,7 +343,11 @@ impl Laid {
             return Vec::new();
         };
         let rects = match &self.shown {
-            Shown::Formula { boxes, .. } => boxes.selection(selection),
+            Shown::Formula { boxes, .. } => {
+                #[cfg(feature = "call-probes")]
+                kosmo_testkit::probe!("kosmo-math-layout::selection");
+                boxes.selection(selection)
+            }
             Shown::Line { line, .. } => room_of(line, marks.cells.clone()).into_iter().collect(),
         };
         rects
@@ -438,6 +444,13 @@ impl Laid {
             }
         }
     }
+}
+
+/// The cursor at `place` of the formula that `boxes` hold.
+fn caret_in(boxes: &MathBoxes, place: Position) -> Option<Rect> {
+    #[cfg(feature = "call-probes")]
+    kosmo_testkit::probe!("kosmo-math-layout::caret");
+    boxes.caret(place)
 }
 
 /// The left edge of the cell `index` of `line`, or the end of the line when it
