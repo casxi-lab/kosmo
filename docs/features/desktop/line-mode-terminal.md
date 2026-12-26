@@ -313,8 +313,9 @@ The empty set stands here for no solution found, not for no solution: only with
 A value, a condition and assumptions are drawn above their line, which stays as
 it is, when what they show has more than one row: a fraction, a power, a root
 or a function by cases, or several conditions, one below the other. What has one
-row, such as `2*x` or `abs(x)`, is written once, as its line, unless that line is
-too long for 80 columns. `sqrt(2)`,
+row, such as `2*x` or `abs(x)`, is written once, as its line, unless the formula
+alone, without the words before it, has more than 80 characters and is drawn
+shorter or in several lines. `sqrt(2)`,
 `:fexpr piecewise(x > 0, x, -x)` and `:fexpr log(x)+log(y)`, each as the first
 line, write
 
@@ -688,9 +689,9 @@ that always reads 0, so no test sleeps or reads the wall clock.
     `tests/data/typed-functions-output.txt` byte for byte in the same way,
     also in two runs. Test: `tests/typed_functions.rs`:
     `a_session_with_functions_and_operands_writes_the_expected_output_in_two_runs`.
-12. A value, a condition or assumptions whose formula has more than one row, or a
-    line of more than 80 characters, and which fits into 80 columns and 40 rows,
-    has it above its line, which is the same as without it, and the history has
+12. A value, a condition or assumptions whose formula has more than one row, or
+    whose text has more than 80 characters, and which fits into 80 columns and 40
+    rows, has it above its line, which is the same as without it, and the history has
     the lines alone. Tests: `tests/terminal.rs`:
     `a_formula_with_more_than_one_row_stands_above_its_line`,
     `a_value_its_condition_and_its_assumptions_stand_each_above_its_own_line`,
@@ -700,9 +701,11 @@ that always reads 0, so no test sleeps or reads the wall clock.
     are drawn, with the number of what is left out, and what is too wide is broken
     into lines; a condition is only broken. Tests:
     `a_long_expansion_shows_its_ends_in_lines_above_all_of_it`,
-    `a_long_product_shows_its_ends`,
+    `a_long_product_shows_its_ends_in_lines`,
     `a_long_integer_is_shortened_and_a_long_condition_only_broken`,
-    `a_formula_with_many_levels_shows_the_outer_ones`.
+    `a_formula_with_many_levels_shows_the_outer_ones`. A value beside a condition
+    with too many nodes to leave anything out is drawn whole when it fits. Test:
+    `a_value_beside_a_condition_with_too_many_nodes_is_still_drawn`.
 13. A third script, `tests/data/formulas-input.txt`, with a fraction, a root, a
     function by cases, a value with its condition, `:ineq`, `:ask`, `:refine`, a
     state, an error in an operand and the history, gives
@@ -718,8 +721,9 @@ that always reads 0, so no test sleeps or reads the wall clock.
 14. The text of a term and of a function in a result, typed again, gives the
     same text. Test: `tests/typed_functions.rs`:
     `a_value_that_is_typed_again_is_written_in_the_same_way`.
-15. A result that is written goes through the entry that makes its parts and the
-    one that draws them, and a line that is not submitted through neither. Test:
+15. A result that is written goes through the entries that make its parts, leave
+    out parts of a long value and draw them, and a line that is not submitted
+    through none of them. Test:
     `tests/result_call_relations.rs`:
     `a_result_reaches_its_pieces_and_its_characters`.
 16. The clock of the program never goes back, and its forks read the same

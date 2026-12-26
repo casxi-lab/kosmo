@@ -594,7 +594,20 @@ fn a_line_takes_the_last_sign_that_it_has_room_for() {
 }
 
 #[test]
-fn more_columns_never_need_more_rows() {
+fn a_broken_line_is_drawn_as_that_part_of_the_whole_line() {
+    // The brackets are as high as what they hold, and not as the fraction
+    // beside them, also when the line can end after them.
+    assert_eq!(
+        lines(&read("1/x + (a + b)*c - 345"), 17),
+        Some(rows(&[" 1", "--- + (a + b)*c", " x", "", "  - 345"]))
+    );
+}
+
+/// What never grows is the number of lines. In these formulas the rows do not
+/// become more either. In others they can, when a high part and a deep one
+/// come into the same line.
+#[test]
+fn more_columns_never_need_more_lines() {
     for line in [
         "aa + bb*cc - dd + f(x + 1)*g(y) - 12345",
         "1/(x + 1) + x^2 - sqrt(2)*3 + 1/2",

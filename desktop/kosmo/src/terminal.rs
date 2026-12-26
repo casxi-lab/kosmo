@@ -70,7 +70,7 @@ impl Ended {
 /// the current line is cleared when it is not empty, which is an edit of its
 /// own.
 ///
-/// A formula with more than one row, or whose line is wider than 80 columns,
+/// A formula with more than one row, or whose text has more than 80 characters,
 /// stands above the line that writes it, in the characters of `charset`. What is
 /// long in a value is left out there, and what is wider than 80 columns is
 /// broken into lines. It is not drawn when it does not fit into 80 columns and
