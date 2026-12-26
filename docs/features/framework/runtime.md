@@ -677,6 +677,11 @@ are:
   size before, in which the key was pressed; the layout pass at the end of the
   round applies the new one.
 
+After a round that dropped the layouts because they were
+[larger than their limit](#what-is-kept-between-rounds), the first key that has a
+command waits for the next round before any handler sees it, so a handler finds
+the boxes that it would have found without the limit.
+
 A handler that cannot go on without the boxes calls `Context::defer`, which
 puts the key off to the next round. This is the handler of the control of the
 example in [measured leaves](layout.md#measured-leaves), whose presentation
@@ -1176,9 +1181,9 @@ that were laid out again.
 
 ## What is kept between rounds
 
-`Shell::readings()` says how much the shell and its application keep between
-rounds, as a `Reading` for each `StoreClass`: the entries, the bytes, and the
-most of both.
+`Shell::readings()` says how much the shell and its application keep of four
+classes between rounds, as a `Reading` for each `StoreClass`: the entries, the
+bytes, and the most of both.
 
 | Class | What it holds | The most of it |
 | --- | --- | --- |
@@ -1193,13 +1198,26 @@ most of both.
   text, and a fixed size for each box, line, glyph and command, which is no
   smaller than what it takes up. Nothing asks the allocator, so a reading is the
   same on every machine.
+- The four classes are not all that is kept. No reading counts the pixels of the
+  latest frame of each surface, four bytes for each pixel, so 8,294,400 bytes for
+  one of 1920 × 1080; the control tree and the accessibility tree of each surface
+  with their texts; the buffers of the rasterizer, which stay as large as the
+  largest frame needed them; and the data of at most 16 fonts that the text
+  layout library keeps. The trees of formulas do not count either.
 - The table `STORES` names every place in the source that keeps something of a
-  class. A test compares it with the source, so a cache without a line in it does
-  not pass the check. The text layout library keeps data of at most 16 fonts of
-  its own, which it does not show; it is not in a reading.
+  class. A test compares it with the source, so a new place without a line in it
+  does not pass the check. It finds a place by one of three signs: the name of a
+  type ends in `Cache`, a method without arguments gives a `Reading`, or a type is
+  declared with an `UndoStack` in it. A cache with none of them has to be entered
+  by whoever writes it.
 - When a round leaves more than `MAX_LAYOUT_BYTES`, the runtime drops the latest
-  drawings of all surfaces, and the layouts too when these alone are more than
-  that. The next round makes them again and draws the same.
+  drawings of all surfaces and keeps a hash of each, and the layouts too when
+  these alone are more than that. The next round makes them again. When that
+  gives the drawing of the same hash, the surface has no new frame, so a window
+  that shows a large result comes to rest.
+- While keys wait, the layouts stay even beyond the limit, since the first of
+  these keys may need them. They are dropped at the end of the first round after
+  which no key waits.
 - When a round comes with other font sizes than the round before, such as after
   another font tier, the shell drops the masks and all layouts and drawings
   before it lays anything out: none of them would be used again. Another contrast

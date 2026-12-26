@@ -448,6 +448,20 @@ fn one_pixel_decides_where_a_formula_stands_and_whether_it_is_broken() -> Checke
     let shown = at_width(Some(alone - 1))?.ok_or("no broken formula")?;
     assert!(shown.is_below_its_head(), "{shown:?}");
     assert!(shown.baseline > one_line, "{shown:?}");
+
+    // A formula in several lines stands below its head also where its longest
+    // line has room beside it.
+    let number = "1".repeat(40);
+    let line = Placed::of(&number, None, &mut fonts)?.ok_or("no number")?;
+    let em = TOKENS.font_size(FontSize::Body).units();
+    let width = pixels(line.width + 3 * em)?;
+    let sum = format!("{number}+{number}");
+    let free = Placed::of(&sum, None, &mut fonts)?.ok_or("no sum in a row")?;
+    assert!(width < pixels(free.width)?);
+    let shown = Placed::of(&sum, Some(width), &mut fonts)?.ok_or("no sum")?;
+    let (baseline, end) = shown.head[0];
+    assert!(shown.baseline > baseline && shown.start < end, "{shown:?}");
+    assert!(pixels(line.left() + shown.end)? <= width, "{shown:?}");
     Ok(())
 }
 

@@ -197,7 +197,7 @@ fn a_line_has_room_for_the_cursor_behind_a_root() {
 }
 
 #[test]
-fn what_would_be_cut_is_not_broken() {
+fn what_would_be_cut_is_too_large() {
     let mut font = Font::default();
     let sizes = MathSizes::scaled(Fx::from_units(1 << 20), &font);
     let mut of = |parts: Vec<Node>, width: i32| {
@@ -218,8 +218,10 @@ fn what_would_be_cut_is_not_broken() {
     // a sixteenth of the largest coordinate.
     assert_eq!(of(numbers(8), 3 << 20), Ok(6));
     assert_eq!(of(numbers(11), 3 << 20), Err(TooLarge::Size));
-    // When nothing has to be broken it is cut as in `layout`.
-    assert_eq!(of(numbers(11), 1 << 24), Ok(0));
+    // Also where nothing has to be broken, since there is as much room as there
+    // can be.
+    assert_eq!(of(numbers(8), 1 << 24), Ok(0));
+    assert_eq!(of(numbers(11), 1 << 24), Err(TooLarge::Size));
     // Eight fractions one below the other are higher than that.
     assert_eq!(of(fractions(8), 3 << 22), Ok(1));
     assert_eq!(of(fractions(8), 3 << 20), Err(TooLarge::Size));

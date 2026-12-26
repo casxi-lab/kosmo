@@ -269,7 +269,8 @@ fn layouts_beyond_the_limit_are_dropped_and_made_again_with_the_same_drawing() -
         [] => Ok(None),
         more => Err(format!("{} frames", more.len())),
     };
-    let mut first = None;
+    let mut shown: [Option<Vec<Command>>; 2] = [None, None];
+    let other = vec![Piece::Line("a lime".to_string()); 4];
     // All of it fits, the drawing does not, and the layout does not either.
     for (most, kept) in [
         (need.bytes, need.bytes),
@@ -278,19 +279,21 @@ fn layouts_beyond_the_limit_are_dropped_and_made_again_with_the_same_drawing() -
         (layout - 1, 0),
     ] {
         let mut runtime = Runtime::new().with_layout_byte_limit(most);
-        let mut app = Page(pieces.clone());
-        for turn in 0..3 {
+        // Each page is shown for three rounds, and the first one again.
+        for (turn, page) in [0, 0, 0, 1, 1, 1, 0].into_iter().enumerate() {
+            let mut app = Page(if page == 0 { &pieces } else { &other }.clone());
             let output = round(&mut runtime, &mut app, &[SURFACE], Vec::new(), &mut fonts)?;
             let reading = runtime.layout_reading();
             assert_eq!((reading.bytes, reading.most_bytes), (kept, most), "{turn}");
             let boxes = if kept == 0 { 0 } else { 5 };
             assert_eq!(reading.entries, boxes, "{most}");
-            // With the last drawing at hand a round that changes nothing draws
-            // no frame. Without it the same frame is drawn again.
+            // Also without the last drawing at hand a round that changes nothing
+            // gives no frame, so a window that shows it comes to rest.
             let drawn = frame(&output)?;
-            assert_eq!(drawn.is_some(), turn == 0 || kept < need.bytes, "{most}");
+            assert_eq!(drawn.is_some(), turn % 3 == 0, "{most} {turn}");
             if let Some(drawn) = drawn {
-                assert_eq!(first.get_or_insert_with(|| drawn.clone()), &drawn, "{most}");
+                let shown = shown[page].get_or_insert_with(|| drawn.clone());
+                assert_eq!(shown, &drawn, "{most}");
             }
         }
     }
@@ -409,10 +412,20 @@ fn name(text: &str) -> &str {
     &text[..end.unwrap_or(text.len())]
 }
 
+/// The type that `line` begins to declare, with the rest of the line, if it does.
+fn declared(line: &str) -> Option<(&str, &str)> {
+    // Past `pub` and `pub(crate)`.
+    let line = match line.strip_prefix("pub") {
+        Some(rest) => rest.split_once(' ')?.1,
+        None => line,
+    };
+    let kinds = ["struct ", "enum ", "type "];
+    let rest = kinds.iter().find_map(|kind| line.strip_prefix(kind))?;
+    Some(rest.split_at(name(rest).len()))
+}
+
 /// The type of an `impl` or of a declaration, which `line` begins, if it does.
 fn owner(line: &str) -> Option<&str> {
-    let line = line.strip_prefix("pub ").unwrap_or(line);
-    let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
     if let Some(rest) = line.strip_prefix("impl") {
         // Past the parameters in angle brackets, and past the trait.
         let mut depth = 0_usize;
@@ -428,27 +441,46 @@ fn owner(line: &str) -> Option<&str> {
         let subject = rest.split_once(" for ").map_or(rest, |(_, of)| of);
         return Some(name(subject));
     }
-    let kinds = ["struct ", "enum ", "type "];
-    let rest = kinds.iter().find_map(|kind| line.strip_prefix(kind))?;
-    Some(name(rest))
+    declared(line).map(|(owner, _)| owner)
 }
 
 /// The places in the source text `text` of `file` that keep something: a type
 /// whose name ends in `Cache`, a method without arguments that gives a
-/// [`Reading`], and a field that is an undo stack.
+/// [`Reading`], and a type with an undo stack.
 fn places_in(file: &str, text: &str) -> Checked<Vec<Place>> {
-    // Unit tests stand at the end of a file.
-    let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or(text);
     let mut places = Vec::new();
-    let mut within = "";
-    for line in text.lines() {
+    // The type whose lines these are, and whether they declare it.
+    let (mut within, mut declares) = ("", false);
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line == "#[cfg(test)]" {
+            // Unit tests in this file end where a line closes their module.
+            // Those in another file are one line here.
+            let module = lines.clone().next();
+            if module.is_some_and(|line| line.starts_with("mod ") && line.ends_with('{')) {
+                lines.by_ref().find(|line| *line == "}");
+            }
+            continue;
+        }
         if let Some(owner) = owner(line) {
             within = owner;
-            if let Some(class) = owner.strip_suffix("Cache")
-                && !line.starts_with("impl")
-            {
+            declares = false;
+        }
+        // What the line says about the type that it declares.
+        let mut says = line;
+        if let Some((owner, rest)) = declared(line) {
+            if let Some(class) = owner.strip_suffix("Cache") {
                 places.push((class_of(class)?, owner.to_string(), file.to_string()));
             }
+            (declares, says) = (true, rest);
+        }
+        let is_comment = line.trim_start().starts_with("//");
+        if declares && !is_comment && says.contains("UndoStack<") {
+            places.push((StoreClass::Undo, within.to_string(), file.to_string()));
+        }
+        // The declaration ends in its first line, or in one that closes it.
+        if line.ends_with(';') || line.starts_with(['}', ')']) {
+            declares = false;
         }
         let method = line.trim_start().strip_suffix("(&self) -> Reading {");
         if let Some(method) = method {
@@ -456,10 +488,6 @@ fn places_in(file: &str, text: &str) -> Checked<Vec<Place>> {
             let class = method.strip_suffix("_reading");
             let class = class_of(class.ok_or_else(|| format!("{file}: {method}"))?)?;
             places.push((class, within.to_string(), file.to_string()));
-        }
-        let is_field = line.starts_with("    ") && !line.contains('(') && line.ends_with(',');
-        if is_field && line.contains("UndoStack<") {
-            places.push((StoreClass::Undo, within.to_string(), file.to_string()));
         }
     }
     Ok(places)
@@ -557,6 +585,12 @@ fn a_new_store_in_the_source_is_not_in_the_table() -> Checked {
         "impl<T: App> Spare<T> {\n    pub fn layout_reading(&self) -> Reading {\n",
         "impl From<u8> for Spare {\n    fn history_reading(&self) -> Reading {\n",
         "pub(crate) struct Spare {\n    steps: UndoStack<u8>,\n",
+        "pub(super) struct Spare {\n    pub(crate) steps: UndoStack<u8>,\n",
+        "struct Spare<T>\nwhere\n    T: Clone,\n{\n    steps: (UndoStack<T>, usize),\n",
+        "struct Spare(UndoStack<u8>);\n",
+        "pub struct Spare(\n    pub UndoStack<u8>,\n);\n",
+        "#[cfg(test)]\nmod tests;\n\npub struct GlyphCache {\n",
+        "#[cfg(test)]\nmod tests {\n    use super::*;\n}\npub struct GlyphCache {\n",
         "enum Spare {\n    Steps(u8),\n}\nstruct Other {\n    steps: Option<UndoStack<u8>>,\n",
     ] {
         let new = places_in(file, text)?;
@@ -571,6 +605,8 @@ fn a_new_store_in_the_source_is_not_in_the_table() -> Checked {
     for text in [
         "#[cfg(test)]\nmod tests {\n    struct GlyphCache {\n",
         "impl Spare {\n    fn of(steps: UndoStack<u8>) -> usize {\n",
+        "struct Spare(u8);\nfn of(\n    steps: UndoStack<u8>,\n) -> usize {\n",
+        "struct Spare {\n    /// As `UndoStack<u8>`.\n    steps: u8,\n",
         "impl Spare {\n    fn reading(&self, class: StoreClass) -> Reading {\n",
     ] {
         assert_eq!(places_in(file, text)?, [], "{text}");

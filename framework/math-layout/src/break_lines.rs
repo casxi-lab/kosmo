@@ -45,11 +45,11 @@ pub struct Fitted {
 /// When a line of any formula is still too wide, all are set in the
 /// [smaller](MathSizes::smaller) sizes, and broken anew.
 ///
-/// Each formula has the limits of [`layout`](crate::layout()). One that has to be
-/// broken is also too large when it reaches 2^18 pixels, in one line to the right
-/// or in its lines down: every length is cut there, so the parts beyond it would
-/// be drawn over each other. This goes by the sizes that are asked for, also when
-/// the formula would be set smaller and is not cut then.
+/// Each formula has the limits of [`layout`](crate::layout()). It is also too
+/// large when it reaches 2^18 pixels, in one line to the right or down, or in its
+/// lines down: every length is cut there, so the parts beyond it would be drawn
+/// over each other. This goes by the sizes that are asked for, also when the
+/// formula would be set smaller and is not cut then.
 ///
 /// `previous` holds an earlier layout for each of the first formulas, in one line
 /// or in several and in any sizes, for which the same holds as there.
@@ -66,10 +66,10 @@ pub fn fit(
         for (index, tree) in trees.iter().enumerate() {
             let previous = previous.get(index).copied();
             let mut boxes = layout(tree, sizes, metrics, previous)?;
+            if is_cut(&boxes) {
+                return Err(TooLarge::Size);
+            }
             if boxes.size().width() > width {
-                if is_cut(&boxes) {
-                    return Err(TooLarge::Size);
-                }
                 let units = i64::from(metrics.units_per_em(0)).max(1);
                 let size = sizes.at(0).units();
                 let between = fx(metrics.x_height().into(), size, units);

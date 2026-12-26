@@ -21,7 +21,7 @@ use kosmo_types::{Fx, Point, Rect, Size, round};
 use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontSize, FontTier, Output, TOKENS, Tokens};
 use support::formulas::{self, FORMULAS};
 use support::golden::{self, HEADER, tall_fraction, tree};
-use support::{Calc, Checked, Ran, failed, font_set, typed};
+use support::{Calc, Checked, Ran, Shows, failed, font_set, typed};
 
 /// The 77 characters of the character set of a line.
 const CHARACTER_SET: &str =
@@ -752,10 +752,13 @@ fn a_formula_that_is_too_long_to_be_broken_is_shown_in_part() -> Checked {
     let sum = formulas::row(nodes, Origin::Frame);
     assert_eq!(sum.count(), MAX_MATH_NODES);
     let mut fonts = font_set()?;
-    let mut glyphs = |tier| -> Checked<usize> {
+    let mut glyphs = |tier, shows| -> Checked<usize> {
         let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
-        let commands = drawn_formula(sum.clone(), tokens, &mut fonts)?;
-        assert!(!is_a_line_of_text(&commands), "{tier:?}");
+        let mut app = Calc::with_math(PresentationTree::new(sum.clone()), at(512, 512));
+        app.shows = shows;
+        let (_, output) = Ran::first_with_tokens(app, ROOM.0, ROOM.1, tokens, &mut fonts)?;
+        let commands = frame(&output)?.commands();
+        assert!(!is_a_line_of_text(commands), "{tier:?}");
         let glyphs = commands.iter().map(|command| match command {
             Command::Glyphs { glyphs, .. } => glyphs.len(),
             _ => 0,
@@ -764,10 +767,14 @@ fn a_formula_that_is_too_long_to_be_broken_is_shown_in_part() -> Checked {
     };
     let whole = 2_048 * 7 + 2_047;
     assert!(whole <= MAX_MATH_ITEMS);
-    assert_eq!(glyphs(FontTier::Standard)?, whole);
     // Ten numbers and ten signs, the mark, and the note with its nine characters.
     let note = "2038 terms".split(' ').map(str::len).sum::<usize>();
-    assert_eq!(glyphs(FontTier::Double)?, 10 * 7 + 10 + 1 + note);
+    let part = 10 * 7 + 10 + 1 + note;
+    // With some room taken by a padding, and with as much as there can be.
+    for shows in [Shows::Math, Shows::MathInRow] {
+        assert_eq!(glyphs(FontTier::Standard, shows)?, whole, "{shows:?}");
+        assert_eq!(glyphs(FontTier::Double, shows)?, part, "{shows:?}");
+    }
     Ok(())
 }
 

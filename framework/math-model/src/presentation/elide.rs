@@ -128,10 +128,18 @@ impl Opened {
         self.steps.len()
     }
 
-    /// The same steps for when `shown`, which was made with them, does not fit
-    /// where the formula is shown, although it is within the bounds: the last
-    /// step that is applied there is refused from now on, and what is opened
-    /// later is not. `None` when `shown` has no step applied.
+    /// The first `steps` of the steps.
+    pub fn first(&self, steps: usize) -> Opened {
+        Opened {
+            steps: self.steps.iter().take(steps).copied().collect(),
+        }
+    }
+
+    /// The same steps for when `shown`, which was made with them or with the
+    /// [first](Opened::first) of them, does not fit where the formula is shown,
+    /// although it is within the bounds: the last step that is applied there is
+    /// refused from now on, and what is opened later is not. `None` when `shown`
+    /// has no step applied.
     pub fn refusing_last(&self, shown: &Shortened) -> Option<Opened> {
         let mut opened = self.clone();
         opened.steps.get_mut(shown.last?)?.is_refused = true;

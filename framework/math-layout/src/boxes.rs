@@ -320,7 +320,8 @@ impl MathBoxes {
 
     /// The bytes that the formula counts where layouts are kept: a fixed size
     /// for each node, line, sign and place for a cursor, no smaller than what
-    /// they take up. The tree itself is shared and does not count.
+    /// they take up. The tree does not count. The nodes are shared with whoever
+    /// keeps the tree that was laid out; when nobody does, only this keeps them.
     pub fn bytes(&self) -> usize {
         let pieces = self.draws.iter().map(|draw| match draw {
             MathDraw::Assembly { pieces, .. } => pieces.len(),

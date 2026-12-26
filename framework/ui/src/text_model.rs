@@ -113,6 +113,10 @@ pub struct TextSnapshot {
     selection: TextSelection,
 }
 
+/// What a snapshot counts in an undo history beside its text.
+const SNAPSHOT_BYTES: usize = 64;
+const _: () = assert!(size_of::<TextSnapshot>() <= SNAPSHOT_BYTES);
+
 impl TextSnapshot {
     /// Stored UTF-8 text of the snapshot.
     pub fn text(&self) -> &str {
@@ -127,7 +131,7 @@ impl TextSnapshot {
     /// The bytes that the snapshot counts in an undo history: 64 and those of
     /// its text.
     pub fn bytes(&self) -> usize {
-        64 + self.text.len()
+        SNAPSHOT_BYTES + self.text.len()
     }
 }
 

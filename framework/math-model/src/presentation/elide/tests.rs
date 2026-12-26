@@ -627,6 +627,16 @@ fn a_step_that_is_too_large_where_the_formula_is_shown_is_refused() {
     let refused = refused.refusing_last(&shorten(&refused)).unwrap();
     assert_eq!(places(&shorten(&refused)), [(90, true), (20, false)]);
     assert_eq!(refused.refusing_last(&shorten(&refused)), None);
+
+    // The step to refuse can be one before the last: it is the last one of those
+    // that are too large first.
+    opened.open(ids[1]);
+    assert_eq!(opened.first(0), Opened::new());
+    assert_eq!(opened.first(3), opened);
+    let two = opened.first(2);
+    assert_eq!(two.steps(), 2);
+    let refused = opened.refusing_last(&shorten(&two)).unwrap();
+    assert_eq!(places(&shorten(&refused)), [(80, true)]);
 }
 
 #[test]

@@ -1564,10 +1564,13 @@ pub trait MathMetrics {
   operands but a typed `^`, and at a missing operator. A pair of brackets is one
   operand with all that is in it, and so is a function with its brackets; a left
   bracket without a partner holds nothing together. The parts of an assembled
-  sign are glyphs too. Such a tree is drawn as one line of the linear text by
-  the read-only formula control, cut at the width, and by the formula editing
-  control, moved so that the cursor is seen. The result view draws the text of
-  that part of the result instead, broken into lines.
+  sign are glyphs too. `fit` also answers it for a formula that reaches $2^{18}$
+  pixels to the right or down, where its parts would be drawn over each other.
+  The result view and the read-only formula control then leave parts of what is
+  long out. When that does not help, the control draws one line of the linear
+  text, cut at the width, and the result view the text of that part of the
+  result, broken into lines. The formula editing control leaves nothing out and
+  draws one line of text, moved so that the cursor is seen.
 
 ### Cursors, selections and points
 
@@ -3905,8 +3908,9 @@ Besides the rules above:
 - **Caches.** Each cache counts its own entries and bytes, each entry knowing
   its size, without the global allocator's statistics, and is bounded. Dropping
   a cache that can be rebuilt and rebuilding it gives byte-identical pixels.
-  [The readings](features/framework/runtime.md#what-is-kept-between-rounds) name
-  every place in the source that keeps something between rounds.
+  [The readings](features/framework/runtime.md#what-is-kept-between-rounds) are
+  of four classes of what is kept between rounds, and a table names every place
+  in the source that keeps something of one of them.
 - **Finite values.** Layout trees, display lists and their serialization contain
   no NaN and no infinity, which are rejected at entry; the sign of a NaN is not
   deterministic.

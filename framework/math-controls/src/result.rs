@@ -7,7 +7,7 @@ use kosmo_controls::State;
 use kosmo_math_layout::MathBoxes;
 use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_math_model::presentation::{
-    NodeKind, PresentationTree, ResultPart, ResultRole, Shortened, shorten_value,
+    NodeKind, Opened, PresentationTree, ResultPart, ResultRole, Shortened, shorten_value,
 };
 use kosmo_platform::accesskit::{self, Role};
 use kosmo_text::{Paragraph, SANS, TextStyle};
@@ -396,19 +396,37 @@ impl Value {
         if parts.len() != lines.len() {
             return None;
         }
+        // The value with these steps, and the parts with it if they can be drawn.
+        let mut set = |opened: &Opened| {
+            let value = shorten_value(&parts, opened)?;
+            let can_show_less = opened.refusing_last(&value).is_some();
+            let laid = self.set(&parts, &value, can_show_less, lines, size, cx);
+            Some((value, laid))
+        };
         let mut opened = self.omissions.opened().clone();
-        loop {
-            // The bounds of the presentation tree hold for each `value` here. The
-            // drawing can be too long still, and then the last place that was
-            // opened is not. Each turn has one opened place less.
-            let value = shorten_value(&parts, &opened)?;
-            let before = opened.refusing_last(&value);
-            let laid = self.set(&parts, &value, before.is_some(), lines, size, cx);
-            if laid.is_some() {
-                return laid;
-            }
-            opened = before?;
+        let (_, mut laid) = set(&opened)?;
+        if laid.is_none() {
+            // Without any step it is drawn, or never.
+            set(&Opened::new())?.1?;
         }
+        while laid.is_none() {
+            // The bounds of the presentation tree hold for each value here, but
+            // the drawing is too long. As with those bounds, the first step that
+            // is too much for the ones before it is refused, and the steps after
+            // it stay. Every step shows more, so the search halves them.
+            let (mut fits, mut beyond) = (0, opened.steps());
+            while beyond - fits > 1 {
+                let middle = fits.midpoint(beyond);
+                match set(&opened.first(middle))?.1 {
+                    Some(_) => fits = middle,
+                    None => beyond = middle,
+                }
+            }
+            let (value, _) = set(&opened.first(beyond))?;
+            opened = opened.refusing_last(&value)?;
+            laid = set(&opened)?.1;
+        }
+        laid
     }
 
     /// The `parts` below each other with `value` for the value among them.

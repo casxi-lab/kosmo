@@ -166,9 +166,10 @@ own constraint.
   `ScrollStep::Start` takes it back to the offset 0, as when its content is
   another one.
 - A view along `x` that is `wrapping` gives its content its own width for the
-  line breaks: text in it, and a measured leaf that asks for
-  [`wrap_width`](layout.md#scroll-containers), break their lines as they would
-  without the view, and only what is wider than that scrolls.
+  line breaks: a text that is its child, and a measured leaf that is its child
+  and asks for [`wrap_width`](layout.md#scroll-containers), break their lines as
+  they would without the view, and only what is wider than that scrolls. What is
+  farther inside, as in a `Stack` in the view, is as wide as it likes.
 - When a [measured leaf](layout.md#measured-leaves) in it has a place to show,
   `Control::reveal` gives the view the offset at which the place is in view, and
   the view shows that offset from the next round on.
@@ -514,7 +515,7 @@ look like this:
   lines while the size is the same.
 - A place that is opened within the bounds of the tree can still be too much to
   draw. The view then shows as much as before that step, and the place says that
-  no more fits.
+  no more fits. Another place that is opened afterwards is shown when it fits.
 - None of this changes the text of the view, its accessibility value or what is
   copied, and nothing is computed again.
 
@@ -619,6 +620,9 @@ describes the files and the commands that write and verify them.
   left out.
 - When a step is too much to draw, the view alone knows it. The application
   counts the step, so `Less` has to take it back before it closes what is shown.
+  When it takes the place to be open as a whole, the place cannot be selected
+  either, although the view still shows its mark with the note that no more of it
+  fits.
 - On one line the formula editing control handles only the commands of four
   keys: there is no key to move to the start or the end of the line or to
   select, `/` and `^` insert characters, and the selection is not drawn. In

@@ -448,7 +448,7 @@ impl ListBuilder {
 /// [`MAX_ITEMS`] items, in which every [`Command::PushClip`] has its
 /// [`Command::PopClip`]. A [`ListBuilder`] builds it, and it does not
 /// change afterwards.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DisplayList {
     commands: Vec<Command>,
     items: usize,

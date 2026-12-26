@@ -39,8 +39,8 @@ pub enum TooLarge {
     Glyphs,
     /// The tree nests deeper than [`MAX_DEPTH`].
     Depth,
-    /// The formula has to be broken into lines, and reaches 2^18 pixels in one
-    /// line, or down in several. Only [`fit`](crate::fit()) answers this.
+    /// The formula reaches 2^18 pixels to the right or down, in one line or in
+    /// several. Only [`fit`](crate::fit()) answers this.
     Size,
 }
 

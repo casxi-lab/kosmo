@@ -298,8 +298,14 @@ impl Desk {
     /// The desk of `app` after its first round, at time 0, in which the
     /// test surface gains focus and the surfaces of `sized` are laid out.
     fn new(app: Pad, sized: &[SurfaceId]) -> Desk {
+        Desk::with_layout_bytes(app, sized, MAX_LAYOUT_BYTES)
+    }
+
+    /// The desk of [`Desk::new`] whose runtime keeps at most `most` bytes of
+    /// layouts.
+    fn with_layout_bytes(app: Pad, sized: &[SurfaceId], most: usize) -> Desk {
         let mut desk = Desk {
-            runtime: Runtime::new(),
+            runtime: Runtime::new().with_layout_byte_limit(most),
             app,
             fonts: font_set(),
             sized: sized.to_vec(),
@@ -668,6 +674,84 @@ fn a_focus_command_that_may_not_wait_again_reaches_the_default_navigation() {
     );
     let manager = desk.runtime.focus_manager(SURFACE).unwrap();
     assert_eq!(manager.focused(), Some(sheet));
+}
+
+/// Layouts beyond the byte limit are gone after a round. The next key waits
+/// for the layout pass of its own round, and the layouts stay until it and the
+/// keys behind it are decided, each with the boxes of what it changed.
+#[test]
+fn a_key_waits_for_layouts_that_were_dropped_for_their_bytes() {
+    let mut desk = Desk::with_layout_bytes(pad(), &[SURFACE], 0);
+    for time in [10, 20] {
+        desk.app.log.clear();
+        assert!(desk.runtime.layout(SURFACE).is_none());
+        assert_eq!(
+            desk.keys(time, vec![left(), typed('x'), left()]),
+            (
+                vec![waits(LEFT), waits(&char_line('x')), waits(LEFT)],
+                Some(time)
+            )
+        );
+        assert!(desk.runtime.layout(SURFACE).is_some());
+        let before = desk.app.line.clone();
+        assert_eq!(
+            desk.keys(time, Vec::new()),
+            (vec![left_moved(), inserted('x'), waits(LEFT)], Some(time))
+        );
+        assert_eq!(
+            desk.keys(time, Vec::new()),
+            (vec![left_moved()], None),
+            "{before}"
+        );
+        assert_eq!(
+            desk.app.log,
+            [
+                moved(&before),
+                Note::Typed('x'),
+                moved(&format!("{before}x"))
+            ]
+        );
+    }
+    assert!(desk.runtime.layout(SURFACE).is_none());
+}
+
+/// The keys that move the focus to a control on one side find it also when the
+/// layouts were dropped for their bytes.
+#[test]
+fn the_focus_moves_to_a_side_when_the_layouts_were_dropped() {
+    let ends = |most, from_sheet: bool, named| {
+        let mut desk = Desk::with_layout_bytes(pad(), &[SURFACE], most);
+        let tree = desk.runtime.tree();
+        let (sheet, line) = (tree.root().unwrap(), tree.focused().unwrap());
+        desk.attach_manager(if from_sheet { sheet } else { line });
+        let mut event = key_event(KeyMeaning::Named(named), KeyAction::Press);
+        event.mods = ModSet::from_bits(0x04);
+        let event = Event::Key {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+            event,
+        };
+        let (mut lines, deadline) = desk.keys(10, vec![event]);
+        if deadline.is_some() {
+            lines = desk.keys(20, Vec::new()).0;
+        }
+        let manager = desk.runtime.focus_manager(SURFACE).unwrap();
+        (lines, manager.focused() == Some(line))
+    };
+    let mut moves = 0;
+    for from_sheet in [true, false] {
+        for named in [
+            NamedKey::LEFT,
+            NamedKey::RIGHT,
+            NamedKey::UP,
+            NamedKey::DOWN,
+        ] {
+            let kept = ends(MAX_LAYOUT_BYTES, from_sheet, named);
+            assert_eq!(ends(0, from_sheet, named), kept);
+            moves += usize::from(kept.1 == from_sheet);
+        }
+    }
+    assert!(moves > 0, "no key moves the focus");
 }
 
 /// The message of a key that the application handles makes a later key

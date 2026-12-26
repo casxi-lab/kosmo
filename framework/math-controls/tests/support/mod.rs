@@ -226,6 +226,9 @@ pub enum Shows {
     FocusedChild,
     /// The formula [`Calc::math`] alone at its place.
     Math,
+    /// The formula [`Calc::math`] alone in a row, which gives it as much width as
+    /// there can be.
+    MathInRow,
 }
 
 /// A formula in two dimensions with the top left corner of its box at a
@@ -275,6 +278,8 @@ pub struct Calc {
     pub names: Names,
     /// What the reader opened in the result.
     pub omissions: Omissions,
+    /// The language of the notes in the result.
+    pub locale: Locale,
     /// The scroll steps of the view up and down and of the one to the side.
     pub scrolls: [Vec<(u64, ScrollStep)>; 2],
 }
@@ -364,7 +369,7 @@ impl App for Calc {
         let result = || {
             let shown = self.results.shown(self.current, self.latest.as_ref());
             let name = self.names.result;
-            let view = ResultView::reading(name, shown, &self.omissions, Locale::En);
+            let view = ResultView::reading(name, shown, &self.omissions, self.locale);
             View::new(Key::new(1), Part::Result(view))
         };
         match self.shows {
@@ -400,6 +405,19 @@ impl App for Calc {
                 .child(View::new(Key::new(1), Part::Stack(Stack::column())).focused())
                 .region(),
             Shows::Math => self.math.as_ref().map_or_else(unfocused, placed).region(),
+            Shows::MathInRow => {
+                let formula = self
+                    .math
+                    .iter()
+                    .map(|math| MathView::new(math.tree.clone()));
+                formula
+                    .map(|formula| View::new(Key::new(0), Part::Math(formula)))
+                    .fold(
+                        View::new(Key::new(0), Part::Stack(Stack::row())),
+                        View::child,
+                    )
+                    .region()
+            }
         }
     }
 
@@ -598,7 +616,9 @@ impl Ran {
             Shows::Both | Shows::ResultInRow => last(root),
             Shows::ResultBelow(_) | Shows::ResultInScrolls => last(last(root)?),
             Shows::Formula | Shows::Result => Ok(root),
-            Shows::FocusedChild | Shows::Math => Err("the view shows no result view".to_string()),
+            Shows::FocusedChild | Shows::Math | Shows::MathInRow => {
+                Err("the view shows no result view".to_string())
+            }
         }
     }
 

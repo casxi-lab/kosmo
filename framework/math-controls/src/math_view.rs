@@ -7,7 +7,7 @@ use kosmo_math_model::presentation::{
     Bounds, Opened, PresentationTree, Shortened, is_invisible, visible_form,
 };
 use kosmo_platform::accesskit::{self, Role};
-use kosmo_render::{Command, FontId, Glyph, GlyphId, Path};
+use kosmo_render::{Command, FontId, Glyph, GlyphId, Path, PathElement};
 use kosmo_text::{GlyphPiece, Paragraph, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size};
 use kosmo_ui::{
@@ -247,6 +247,16 @@ enum Shape {
     },
 }
 
+/// What the parts of a [`Drawing`] count in [`Drawing::bytes`]: a command, a
+/// glyph and an element of a path.
+const COMMAND_BYTES: usize = 64;
+const GLYPH_BYTES: usize = 16;
+const ELEMENT_BYTES: usize = 32;
+const _: () = assert!(size_of::<Run>() <= COMMAND_BYTES);
+const _: () = assert!(size_of::<Shape>() <= COMMAND_BYTES);
+const _: () = assert!(size_of::<Glyph>() <= GLYPH_BYTES);
+const _: () = assert!(size_of::<PathElement>() <= ELEMENT_BYTES);
+
 impl Drawing {
     /// Adds the formula `boxes` with its top left corner at `at`. `None` when
     /// a place does not fit the numeric representation, or as soon as there
@@ -335,15 +345,17 @@ impl Drawing {
         &mut self.runs[index].glyphs
     }
 
-    /// The bytes that it counts where layouts are kept: 64 for each command, 16
-    /// for each glyph and 32 for each element of a path.
+    /// The bytes that it counts where layouts are kept: a fixed size for each
+    /// command, glyph and element of a path, no smaller than what they take up.
     pub(crate) fn bytes(&self) -> usize {
         let glyphs: usize = self.runs.iter().map(|run| run.glyphs.len()).sum();
         let elements = self.shapes.iter().map(|shape| match shape {
             Shape::Sign { path, .. } => path.elements().len(),
             Shape::Rule { .. } | Shape::Frame { .. } => 0,
         });
-        64 * self.commands() + 16 * glyphs + 32 * elements.sum::<usize>()
+        COMMAND_BYTES * self.commands()
+            + GLYPH_BYTES * glyphs
+            + ELEMENT_BYTES * elements.sum::<usize>()
     }
 
     /// The commands that it draws.
@@ -402,10 +414,11 @@ impl Drawing {
 ///
 /// A formula that nests deeper than 64 levels, as `kosmo_math_layout::layout`
 /// counts them, that is beyond [`MAX_MATH_NODES`], [`MAX_MATH_COMMANDS`] or
-/// [`MAX_MATH_ITEMS`], or that is too long to be broken into lines, is shown with parts of what is long left out, each with
-/// the number of these parts beside its mark, as
-/// [`PresentationTree::shortened`] leaves them out. When there is nothing long
-/// in it, it is one line of text in Fira Sans, of at most 4,096 characters.
+/// [`MAX_MATH_ITEMS`], or that is too long to be broken into lines, is shown
+/// with parts of what is long left out, each with the number of these parts
+/// beside its mark, as [`PresentationTree::shortened`] leaves them out. When
+/// there is nothing long in it, it is one line of text in Fira Sans, of at most
+/// 4,096 characters.
 ///
 /// Its accessibility node is a `Role::Math` that is named by the formula
 /// written in one line. The control has no presentation state of its own and

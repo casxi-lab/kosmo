@@ -17,7 +17,8 @@ use kosmo_ui::{
     App, Axis, Binding, ColorToken, Column, CommandId, Constraint, Context, Control, DrawContext,
     Event, Font, FontSize, Handling, Input, Key, Kind, LayoutInput, LayoutTree, Leaf,
     MAX_LAYOUT_INPUT, Measure, MeasureContext, Measured, Message, Mods, Node, Out, Output, Phase,
-    Reveal, Runtime, Scroll, TOKENS, Text, Trigger, View, ViewPass, WidgetId, hit_test, layout,
+    Reveal, Runtime, Scroll, SurfaceId, TOKENS, Text, Trigger, View, ViewPass, WidgetId, hit_test,
+    layout,
 };
 use support::layout::{Checked, NoJobs, failed, font_set};
 use support::{SURFACE, char_press, focus_in, stamp};
@@ -187,9 +188,11 @@ impl Control<Rows> for Piece {
     }
 }
 
-/// The application whose view is the scroll container over the rows.
+/// The application whose view is the scroll container over the rows, with
+/// another view for a second surface, if any.
 struct Rows {
     view: View<Piece>,
+    other: Option<View<Piece>>,
 }
 
 impl App for Rows {
@@ -201,6 +204,10 @@ impl App for Rows {
 
     fn view(&self) -> View<Piece> {
         self.view.clone()
+    }
+
+    fn surface_view(&self, surface: SurfaceId) -> Option<View<Piece>> {
+        self.other.clone().filter(|_| surface != SURFACE)
     }
 }
 
@@ -245,6 +252,7 @@ impl Ids {
 fn laid_out(request: i32, height: i32) -> Checked<(LayoutTree, Ids)> {
     let mut app = Rows {
         view: rows(View::new(Key::new(0), Piece::Asks(px(request)))),
+        other: None,
     };
     let mut runtime = Runtime::new();
     let output = runtime
@@ -357,6 +365,7 @@ fn bound_commands_scroll_in_rounds_and_hit_testing_reads_the_layout_of_the_round
         let mut fonts = font_set()?;
         let mut app = Rows {
             view: rows(View::new(Key::new(0), Piece::Scrolls).focused()),
+            other: None,
         };
         let mut runtime = Runtime::new();
         round(
@@ -428,6 +437,7 @@ fn content_breaks_its_lines_at_the_width_of_a_container_that_wraps() -> Checked 
     let mut size_of = |wraps, content| -> Checked<Size> {
         let mut app = Rows {
             view: in_windows(wraps, content),
+            other: None,
         };
         let mut runtime = Runtime::new();
         round(&mut runtime, &mut app, &mut fonts, Vec::new())?;
@@ -462,6 +472,7 @@ fn a_place_in_a_leaf_comes_into_view_once_for_each_move() -> Checked {
     let mut fonts = font_set()?;
     let mut app = Rows {
         view: in_windows(true, Piece::Sheet(Leaf::new(Sheet(None)))),
+        other: None,
     };
     let mut runtime = Runtime::new();
     round(&mut runtime, &mut app, &mut fonts, Vec::new())?;
@@ -490,5 +501,48 @@ fn a_place_in_a_leaf_comes_into_view_once_for_each_move() -> Checked {
         let found = (across.scroll.x, down.scroll.y);
         assert_eq!(found, (px(offsets.0), px(offsets.1)), "{place:?}");
     }
+
+    // The surface is lost, so a round lays nothing out, and there is a new one:
+    // the containers stay where they are, not where the place of the last move
+    // would be in view.
+    let offsets = |runtime: &Runtime<Rows>, surface| {
+        let laid = runtime.layout(surface)?;
+        let [down, across, _] = laid.boxes() else {
+            return None;
+        };
+        Some((across.scroll.x, down.scroll.y))
+    };
+    for place in [
+        place(150 * 64, 200 * 64, 20, 10, 5)?,
+        place(0, 0, 20, 10, 5)?,
+    ] {
+        app.view = in_windows(true, Piece::Sheet(Leaf::new(Sheet(place))));
+        runtime.mark_view_dirty();
+        round(&mut runtime, &mut app, &mut fonts, Vec::new())?;
+        assert_eq!(offsets(&runtime, SURFACE), Some((px(70), px(160))));
+    }
+    let nothing = LayoutInput::new(&mut fonts, 0, TOKENS);
+    let input = Input::new(MonoTime::ZERO);
+    let _ = runtime.round(&mut app, input).finish_with(&app, nothing);
+    assert_eq!(offsets(&runtime, SURFACE), None);
+    round(&mut runtime, &mut app, &mut fonts, Vec::new())?;
+    assert_eq!(offsets(&runtime, SURFACE), Some((px(70), px(160))));
+
+    // A second surface has a tree of its own, whose controls have the numbers
+    // of those of the first one. Both users make their first move.
+    let other = SurfaceId::new(2);
+    let sheet = |place| in_windows(true, Piece::Sheet(Leaf::new(Sheet(place))));
+    let mut app = Rows {
+        view: sheet(place(150 * 64, 200 * 64, 20, 10, 1)?),
+        other: Some(sheet(place(100 * 64, 300 * 64, 20, 10, 1)?)),
+    };
+    let mut runtime = Runtime::new();
+    let size = PixelSize::new(100, 50).ok_or("no size")?;
+    let layout = LayoutInput::new(&mut fonts, 0, TOKENS);
+    let layout = layout.surface(SURFACE, size).surface(other, size);
+    let input = Input::new(MonoTime::ZERO);
+    let _ = runtime.round(&mut app, input).finish_with(&app, layout);
+    assert_eq!(offsets(&runtime, SURFACE), Some((px(70), px(160))));
+    assert_eq!(offsets(&runtime, other), Some((px(20), px(260))));
     Ok(())
 }

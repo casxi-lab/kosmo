@@ -314,11 +314,13 @@ change of the request alone moves only the container's content and lays
 nothing out.
 
 `Scroll::wrapping()` is for a container along `Axis::X` whose content has lines
-that can be broken. A text in it breaks its lines at the container's own largest
-width instead of nowhere, and `MeasureContext::wrap_width()` gives a measured
-leaf the same width, while `max_width()` stays `MAX_LAYOUT_INPUT`. So only what
-cannot be broken is wider than the container and makes it scroll. In a container
-along `Axis::Y` it changes nothing.
+that can be broken. A text that is its child breaks its lines at the container's
+own largest width instead of nowhere, and `MeasureContext::wrap_width()` gives a
+measured leaf that is its child the same width, while `max_width()` stays
+`MAX_LAYOUT_INPUT`. So only what cannot be broken is wider than the container and
+makes it scroll. Leaves farther inside, as in a column in the container, do not
+get this width and break nowhere. In a container along `Axis::Y` it changes
+nothing.
 
 `Measure::reveal(boxes)` names a place in a measured leaf that the user moved to,
 as a `Reveal`: its rectangle in the coordinates of the leaf, and the number

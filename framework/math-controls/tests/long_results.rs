@@ -7,12 +7,15 @@ mod support;
 use kosmo_controls::ScrollStep;
 use kosmo_math_controls::{MAX_MATH_ITEMS, MAX_MATH_NODES, OmissionStep, Omissions, note_of};
 use kosmo_math_model::display::{Answer, Content, DisplayItem, ValueKind};
-use kosmo_math_model::presentation::{Omission, Opened, shorten_value};
+use kosmo_math_model::presentation::{Elided, Omission, Opened, shorten_value};
 use kosmo_math_model::version::Versions;
 use kosmo_render::Command;
 use kosmo_text::{FontSet, MATH, SANS};
 use kosmo_types::{Fx, Point, Rect};
-use kosmo_ui::{Catalog, ColorToken, FontSize, Locale, Output, TOKENS};
+use kosmo_ui::{
+    Appearance, Catalog, ColorToken, ContrastMode, FontSize, FontTier, Locale, Output, TOKENS,
+    Tokens,
+};
 use support::{Calc, Checked, Ran, SMALLER, SURFACE, Shows, failed, font_set};
 
 /// The value `text` of the versions (0, 0, 0).
@@ -279,6 +282,75 @@ fn a_place_that_is_too_much_to_draw_stays_closed_and_says_so() -> Checked {
     Ok(())
 }
 
+#[test]
+fn a_place_can_be_opened_after_another_one_that_is_too_much_to_draw() -> Checked {
+    let mut fonts = font_set()?;
+    // As above, with a product of 30 factors for the last term.
+    let numbers = vec!["7".repeat(40); 99].join("+");
+    let sum = format!("{numbers}+{}", vec!["a"; 30].join("*"));
+    let item = with_condition(&sum, &format!("{} != 0", "1".repeat(13_500)));
+    let mut omissions = Omissions::new();
+    let mut glyphs = |omissions: &Omissions| -> Checked<usize> {
+        let (_, output) = window(item.clone(), omissions, [900, 300], &mut fonts)?;
+        Ok(Seen::of(&output, &mut fonts)?.glyphs)
+    };
+    for _ in 0..2 {
+        omissions.step(&item, OmissionStep::More);
+    }
+    let forty = glyphs(&omissions)?;
+    // The third step is too much, so the place says that no more fits.
+    omissions.step(&item, OmissionStep::More);
+    let refused = glyphs(&omissions)?;
+    let more = letters("60 more terms do not fit") - letters("60 terms");
+    assert_eq!(refused, forty + more);
+    // The product has room: its thirty factors and the signs between them take
+    // the place of ten, their signs, the mark and its note.
+    omissions.step(&item, OmissionStep::Next);
+    omissions.step(&item, OmissionStep::More);
+    let factors = 30 + 29 - (10 + 10 + 1 + letters("20 factors"));
+    assert_eq!(glyphs(&omissions)?, refused + factors);
+    assert!(refused + factors <= MAX_MATH_ITEMS);
+    Ok(())
+}
+
+#[test]
+fn a_step_with_which_a_value_is_too_long_to_be_broken_is_not_shown() -> Checked {
+    let mut fonts = font_set()?;
+    // As many nodes as there may be, and one character less. In one line it is
+    // longer than the largest coordinate only at twice the font size.
+    let item = value(vec!["mmmmm"; 2_048].join("+"));
+    let mut omissions = Omissions::new();
+    for _ in 0..8 {
+        omissions.step(&item, OmissionStep::More);
+    }
+    assert_eq!(omissions.of(&item), []);
+    let mut glyphs = |tier| -> Checked<usize> {
+        let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+        let mut app = Calc::with_result(item.clone(), Versions::default(), Shows::ResultInScrolls)?;
+        app.omissions = omissions.clone();
+        let (_, output) = Ran::first_with_tokens(app, 900, 300, tokens, &mut fonts)?;
+        Ok(Seen::of(&output, &mut fonts)?.glyphs)
+    };
+    assert_eq!(glyphs(FontTier::Standard)?, 2_048 * 5 + 2_047);
+    let note = letters("1408 more terms do not fit");
+    assert_eq!(glyphs(FontTier::Double)?, 640 * 6 + 1 + note);
+    Ok(())
+}
+
+#[test]
+fn the_notes_are_in_the_language_of_the_interface() -> Checked {
+    let mut fonts = font_set()?;
+    let item = value(vec!["1"; 40].join("+"));
+    for (locale, note) in [(Locale::En, "30 terms"), (Locale::De, "30 Summanden")] {
+        let mut app = Calc::with_result(item.clone(), Versions::default(), Shows::ResultInScrolls)?;
+        app.locale = locale;
+        let (_, output) = Ran::first_on(app, 900, 300, &mut fonts)?;
+        let seen = Seen::of(&output, &mut fonts)?;
+        assert_eq!(seen.glyphs, 21 + letters(note), "{note}");
+    }
+    Ok(())
+}
+
 /// The ground of the selected place in the frame of `output`, moved by the
 /// clips around it.
 fn ground(output: &Output) -> Checked<Option<Rect>> {
@@ -403,4 +475,31 @@ fn steps_open_places_one_after_the_other_and_close_them_again() {
     omissions.clear();
     assert_eq!(counts(&omissions), [20, 40]);
     assert_eq!(omissions.selected(), None);
+}
+
+#[test]
+fn a_place_stays_selected_when_a_step_shows_new_ones_in_front_of_it() {
+    // Each of the 100 numbers has a place of its own.
+    let item = value(vec!["7".repeat(50); 100].join("+"));
+    let mut omissions = Omissions::new();
+    for _ in 0..6 {
+        omissions.step(&item, OmissionStep::Next);
+    }
+    let places = omissions.of(&item);
+    let sum = &places[5];
+    assert_eq!((sum.what(), sum.count()), (Elided::Terms, 90));
+    assert_eq!(omissions.selected(), Some(sum.id()));
+    // The sum shows five numbers more at each end, and then ten.
+    for (count, at) in [(80, 10), (60, 20)] {
+        assert!(omissions.step(&item, OmissionStep::More));
+        assert_eq!(omissions.selected(), Some(sum.id()));
+        let places = omissions.of(&item);
+        assert_eq!((places[at].id(), places[at].count()), (sum.id(), count));
+    }
+    // It is whole now, so the first number that was not there is selected.
+    assert!(omissions.step(&item, OmissionStep::More));
+    let places = omissions.of(&item);
+    assert_eq!(places.len(), 100);
+    assert_eq!(places[20].what(), Elided::Digits);
+    assert_eq!(omissions.selected(), Some(places[20].id()));
 }

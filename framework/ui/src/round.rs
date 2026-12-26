@@ -1,6 +1,7 @@
 //! The round function: the event and update passes, then the view pass,
 //! the layout pass and the drawing pass.
 
+use core::hash::{Hash, Hasher};
 use std::collections::{BTreeMap, BTreeSet};
 
 use kosmo_platform::accesskit::TreeUpdate;
@@ -246,10 +247,8 @@ pub const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 /// What the runtime keeps of a surface's latest drawing, with which the next
 /// drawing pass compares its own.
 struct LastFrame {
-    /// The layout tree that was drawn.
-    laid: LayoutTree,
-    /// The display list of the whole surface.
-    list: DisplayList,
+    /// What was drawn.
+    picture: Picture,
     /// The size of the surface.
     size: PixelSize,
     /// The tokens that gave the colors and widths.
@@ -259,6 +258,69 @@ struct LastFrame {
     /// Whether a driver has shown a picture of its own since, so that the
     /// surface does not show the list and the next frame is whole.
     foreign: bool,
+}
+
+/// What the runtime keeps of what a drawing shows.
+enum Picture {
+    /// The layout tree that was drawn, and the display list of the whole
+    /// surface.
+    Whole { laid: LayoutTree, list: DisplayList },
+    /// The hash of that list, when the rest was dropped for its bytes. It still
+    /// tells whether the next list is the same, so that a surface that shows it
+    /// already gets no frame.
+    Dropped(u64),
+}
+
+impl Picture {
+    /// What the picture counts in [`Runtime::layout_reading`].
+    fn bytes(&self) -> usize {
+        match self {
+            Picture::Whole { laid, list } => laid.bytes() + list.bytes(),
+            Picture::Dropped(_) => 0,
+        }
+    }
+
+    /// Whether the picture is known to be one of `laid`.
+    fn is_of(&self, laid: &LayoutTree) -> bool {
+        matches!(self, Picture::Whole { laid: before, .. } if before == laid)
+    }
+
+    /// The display list of the picture, if it is there or the same as `next`.
+    fn list<'a>(&'a self, next: &'a DisplayList) -> Option<&'a DisplayList> {
+        match self {
+            Picture::Whole { list, .. } => Some(list),
+            Picture::Dropped(hash) => (*hash == hash_of(next)).then_some(next),
+        }
+    }
+
+    /// Keeps only the hash of the list.
+    fn drop_rest(&mut self) {
+        if let Picture::Whole { list, .. } = self {
+            *self = Picture::Dropped(hash_of(list));
+        }
+    }
+}
+
+/// The hash of `list`.
+fn hash_of(list: &DisplayList) -> u64 {
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    list.hash(&mut hash);
+    hash.finish()
+}
+
+/// The hash function FNV-1a with 64 bits, from its offset basis on.
+struct Fnv(u64);
+
+impl Hasher for Fnv {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// The framework's state between rounds: the control tree, the focus of
@@ -287,9 +349,14 @@ pub struct Runtime<A: App> {
     layouts: BTreeMap<SurfaceId, Kept>,
     /// The most bytes of `layouts` and `drawn` that stay after a round.
     most_layout_bytes: usize,
-    /// The number of the last move of each control whose measured leaf has a
-    /// place that was brought into view.
-    revealed: BTreeMap<WidgetId, u64>,
+    /// Whether the latest layout pass left no layouts because they alone were
+    /// more than that.
+    layouts_dropped: bool,
+    /// The number of the last move of each control whose measured leaf had a
+    /// place that was brought into view, with the surface when that has a tree of
+    /// its own, whose controls can have the same numbers as those of the main
+    /// one.
+    revealed: BTreeMap<(Option<SurfaceId>, WidgetId), u64>,
     /// The latest drawing of each surface.
     drawn: BTreeMap<SurfaceId, LastFrame>,
     /// The accessibility tree of each surface as the runtime last gave it
@@ -343,6 +410,7 @@ impl<A: App> Default for Runtime<A> {
             built: false,
             layouts: BTreeMap::new(),
             most_layout_bytes: MAX_LAYOUT_BYTES,
+            layouts_dropped: false,
             revealed: BTreeMap::new(),
             drawn: BTreeMap::new(),
             pushed: BTreeMap::new(),
@@ -687,8 +755,9 @@ impl<A: App> Runtime<A> {
     }
 
     /// The layout tree of `surface` from the latest layout pass that laid it
-    /// out, or `None` when none did or the latest failed. Its
-    /// [`LayoutTree::result`] is what hit testing reads.
+    /// out, or `None` when none did, the latest failed, or the layouts alone are
+    /// more than [`MAX_LAYOUT_BYTES`]. Its [`LayoutTree::result`] is what hit
+    /// testing reads.
     pub fn layout(&self, surface: SurfaceId) -> Option<&LayoutTree> {
         self.layouts.get(&surface).map(Kept::tree)
     }
@@ -802,23 +871,25 @@ impl<A: App> Runtime<A> {
     /// The bytes of the latest drawing of each surface.
     fn drawn_bytes(&self) -> usize {
         let drawn = self.drawn.values();
-        drawn
-            .map(|last| last.laid.bytes() + last.list.bytes())
-            .sum()
+        drawn.map(|last| last.picture.bytes()).sum()
     }
 
-    /// Drops the latest drawings when the layouts and they count more than the
-    /// byte limit, and the layouts too when these alone do. The next round
-    /// makes again what is missing.
+    /// Drops the latest drawings but for a hash when the layouts and they count
+    /// more than the byte limit, and the layouts too when these alone do. The
+    /// next round makes again what is missing. While a key waits, the layouts
+    /// stay for it: the next round comes at once, and may drop them.
     fn keep_within_bytes(&mut self) {
         let Reading {
             bytes, most_bytes, ..
         } = self.layout_reading();
         if bytes > most_bytes {
             let layouts = bytes - self.drawn_bytes();
-            self.drawn.clear();
-            if layouts > most_bytes {
+            for last in self.drawn.values_mut() {
+                last.picture.drop_rest();
+            }
+            if layouts > most_bytes && self.waiting.is_empty() {
                 self.layouts.clear();
+                self.layouts_dropped = true;
             }
         }
     }
@@ -1340,6 +1411,7 @@ impl<A: App> Runtime<A> {
         record: &mut Record,
     ) {
         let mut before = std::mem::take(&mut self.layouts);
+        self.layouts_dropped = false;
         for (&surface, &size) in sizes {
             if self.is_retired_auxiliary(surface) {
                 continue;
@@ -1415,16 +1487,20 @@ impl<A: App> Runtime<A> {
 
     /// Asks the scroll containers around each measured leaf whose user moved to
     /// another place in it for the offsets at which that place is in view. On
-    /// several surfaces the first one that has the leaf decides.
+    /// several surfaces that show the main tree the first one that has the leaf
+    /// decides. A control that has no layout for now, such as while its surface
+    /// is lost, keeps the number of its last move, so that its window does not
+    /// scroll back when it is there again.
     fn reveal(&mut self) {
-        let mut revealed = BTreeMap::new();
-        for (surface, kept) in &self.layouts {
-            let tree = self.surface_trees.get_mut(surface);
-            let tree = tree.unwrap_or(&mut self.tree);
+        let mut seen = BTreeSet::new();
+        for (&surface, kept) in &self.layouts {
+            let (own, tree) = match self.surface_trees.get_mut(&surface) {
+                Some(tree) => (Some(surface), tree),
+                None => (None, &mut self.tree),
+            };
             for (widget, turn) in kept.reveals() {
-                if revealed.insert(widget, turn).is_some()
-                    || self.revealed.get(&widget) == Some(&turn)
-                {
+                let control = (own, widget);
+                if !seen.insert(control) || self.revealed.insert(control, turn) == Some(turn) {
                     continue;
                 }
                 for (container, offset) in kept.revealing(widget) {
@@ -1434,7 +1510,11 @@ impl<A: App> Runtime<A> {
                 }
             }
         }
-        self.revealed = revealed;
+        let (main, others) = (&self.tree, &self.surface_trees);
+        self.revealed.retain(|(own, widget), _| {
+            let tree = own.map_or(Some(main), |surface| others.get(&surface));
+            tree.is_some_and(|tree| tree.control(*widget).is_some())
+        });
     }
 
     /// Returns the first widget laid out on `surface` whose
@@ -1489,7 +1569,9 @@ impl<A: App> Runtime<A> {
             let waiting = pending.get(&surface).filter(|region| !region.is_empty());
             let must = present.contains(&surface);
             let last = match last {
-                Some(last) if !changed && !must && waiting.is_none() && last.laid == *laid => {
+                Some(last)
+                    if !changed && !must && waiting.is_none() && last.picture.is_of(laid) =>
+                {
                     self.drawn.insert(surface, last);
                     continue;
                 }
@@ -1508,12 +1590,13 @@ impl<A: App> Runtime<A> {
                     continue;
                 }
             };
-            let mut region = match &last {
-                Some(last) if !last.foreign => {
+            let last = last.as_ref().filter(|last| !last.foreign);
+            let mut region = match last.and_then(|last| last.picture.list(&list)) {
+                Some(before) => {
                     let none = Damage::new(buffer);
-                    update_region(&last.list, &list, waiting.unwrap_or(&none), buffer)
+                    update_region(before, &list, waiting.unwrap_or(&none), buffer)
                 }
-                _ => whole,
+                None => whole,
             };
             if region.is_empty() && must {
                 region.add(0, 0, 1, 1);
@@ -1523,9 +1606,9 @@ impl<A: App> Runtime<A> {
             }
             // Also without a frame: the next drawing is compared with this
             // layout tree and list.
+            let laid = laid.clone();
             let last = LastFrame {
-                laid: laid.clone(),
-                list,
+                picture: Picture::Whole { laid, list },
                 size,
                 tokens: *tokens,
                 fonts_id,
@@ -2040,6 +2123,11 @@ impl<A: App> Runtime<A> {
         let Some(command) = command else {
             return Some(DispatchOutcome::unhandled());
         };
+        // A command may need to know where things are, and the layout pass of
+        // this round makes the layouts again.
+        if may_wait && self.layouts_dropped {
+            return None;
+        }
         let mut region_moved = false;
         let mut pending_page_switch = None;
         let mut pending_modal_dismiss = false;

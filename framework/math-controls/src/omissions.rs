@@ -128,8 +128,12 @@ impl Omissions {
                 if !place.is_full() {
                     self.opened.open(place.id());
                 }
-                // The places before this one are the same as before the step.
-                self.of(item).get(at).map(Omission::id)
+                // A sum shows more on both sides of its mark, and what it shows
+                // can have places of its own in front of this one. When this one
+                // is gone, the places in front of it are the same as before.
+                let places = self.of(item);
+                let same = places.iter().find(|next| next.id() == place.id());
+                same.or(places.get(at)).map(Omission::id)
             }
             OmissionStep::Less => {
                 let Some(place) = self.opened.close() else {

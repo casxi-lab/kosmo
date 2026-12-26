@@ -58,11 +58,16 @@ impl JobClock for Still {
 const ALT: u16 = 0x04;
 const ALT_SHIFT: u16 = 0x06;
 
-/// Selects the next place where parts are left out, opens it, and closes what
-/// was opened last.
+/// Selects the next place where parts are left out or the one before, opens it,
+/// and closes what was opened last.
 const NEXT: (KeyMeaning, u16) = (KeyMeaning::Char('n'), ALT);
+const PREVIOUS: (KeyMeaning, u16) = (KeyMeaning::Char('b'), ALT);
 const MORE: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::EXECUTE), ALT);
 const LESS: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::EXECUTE), ALT_SHIFT);
+
+/// Scrolls the result to its sides.
+const LEFT: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::LEFT), ALT_SHIFT);
+const RIGHT: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::RIGHT), ALT_SHIFT);
 
 /// Scrolls the result up by most of its height.
 const PAGE_UP: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::PAGE_UP), ALT);
@@ -213,6 +218,14 @@ impl Window {
         let tree = self.shell.runtime().tree();
         let view: WidgetId = tree.children(tree.root().unwrap())[nth];
         tree.state(view).unwrap().offset().units()
+    }
+
+    /// How far the result is scrolled to the right.
+    fn aside(&self) -> i32 {
+        let tree = self.shell.runtime().tree();
+        let view = tree.children(tree.root().unwrap())[RESULT];
+        let aside = tree.children(view)[0];
+        tree.state(aside).unwrap().offset().units()
     }
 
     fn look(&mut self, contrast: ContrastMode, tier: FontTier) {
@@ -407,6 +420,56 @@ fn the_selected_place_comes_into_view() {
     window.press(NEXT);
     assert!(window.offset(RESULT) < offsets[12]);
     assert_eq!(window.offset(HISTORY), 0);
+    // The one before the first is the last.
+    let selected = |window: &Window| window.shell.app().omissions().selected();
+    let places = window.omissions();
+    assert_eq!(selected(&window), Some(places[0].id()));
+    window.press(PREVIOUS);
+    assert_eq!(selected(&window), Some(places[11].id()));
+    window.press(PREVIOUS);
+    assert_eq!(selected(&window), Some(places[10].id()));
+}
+
+#[test]
+fn a_wide_result_scrolls_to_both_sides_and_the_next_one_starts_at_its_left() {
+    let mut window = Window::new(FontTier::Standard);
+    let wide = value(format!("({})/7", product("factor", 20)));
+    window.submit(&wide);
+    assert!(window.counts().is_empty());
+    let mut offsets = vec![window.aside()];
+    for key in [RIGHT, RIGHT, LEFT, RIGHT, LEFT, LEFT, LEFT, RIGHT] {
+        window.press(key);
+        offsets.push(window.aside());
+    }
+    let step = offsets[1];
+    assert!(step > 0);
+    let steps = [0, 1, 2, 1, 2, 1, 0, 0, 1];
+    assert_eq!(offsets, steps.map(|steps| steps * step));
+    window.submit(&wide);
+    assert_eq!(window.aside(), 0);
+}
+
+#[test]
+fn the_shell_gives_the_readings_of_all_classes_with_their_bounds() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(&value("1/2"));
+    // A new line begins without any steps.
+    window.press((KeyMeaning::Char('+'), 0));
+    let readings = window.readings();
+    let mebibyte = 1024 * 1024;
+    let bounds = [
+        (4_096, 4 * mebibyte),
+        (8 * 4_096, 16 * mebibyte),
+        (32, 4 * mebibyte),
+        (200, 8 * mebibyte),
+    ];
+    let found = readings.map(|reading| (reading.most_entries, reading.most_bytes));
+    assert_eq!(found, bounds);
+    for (class, reading) in StoreClass::ALL.into_iter().zip(readings) {
+        assert!(reading.entries > 0, "{class:?}");
+        assert!(reading.bytes > reading.entries, "{class:?}: {reading:?}");
+        assert!(reading.bytes <= reading.most_bytes, "{class:?}");
+    }
 }
 
 #[test]
