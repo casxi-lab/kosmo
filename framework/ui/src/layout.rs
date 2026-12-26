@@ -2530,6 +2530,8 @@ impl<A: App> Pass<'_, '_, A> {
         spacing: Option<Space>,
         mark: &Mark,
     ) -> Result<Laid, LayoutError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::scroll_list");
         self.work.laid += 1;
         let id = self.child(index)?.widget;
         let request = mark.request.list;

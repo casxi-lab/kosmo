@@ -1,6 +1,7 @@
 //! The layout pass of a round: each surface with a size is laid out
 //! under it, only dirty subtrees are laid out again, a scroll request
-//! alone moves only its container, and the offsets are written back.
+//! alone moves only its container, and the offsets and the places of scroll
+//! lists are written back.
 
 use kosmo_platform::PixelSize;
 use kosmo_text::FontSet;
@@ -10,7 +11,9 @@ use super::super::*;
 use crate::app::{Context, DrawContext, Handling, Message, Out, Phase};
 use crate::command::{Command, EVALUATE_SELECTION, MOVE_LEFT, MOVE_RIGHT};
 use crate::hit::hit_test;
-use crate::layout::{Axis, Column, Constraint, Font, Node, Row, Scroll, Text, layout};
+use crate::layout::{
+    Axis, Column, Constraint, Font, ListAnchor, Node, Row, Scroll, ScrollList, Text, layout,
+};
 use crate::testing::{SURFACE, TestPort, font_set, press, stamp};
 use crate::tokens::{FontSize, Space, TOKENS, Tokens};
 use crate::tree::{Key, Kind, View};
@@ -22,7 +25,8 @@ fn px(pixels: i32) -> Fx {
 /// A control of the board: a node of each kind. A scroll container along
 /// its axis scrolls forward by 30 pixels on `MoveRight` and back by 10 on
 /// `MoveLeft`, from the request in its presentation state, and writes back
-/// the offset that the layout gives it.
+/// the offset that the layout gives it. A scroll list does the same with its
+/// place, whose child it keeps in the other field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Piece {
     Row,
@@ -33,10 +37,28 @@ enum Piece {
     /// A scroll container along its axis whose control does not write
     /// the offset back.
     Still(Axis),
+    List,
+    /// A scroll list whose control does not write its place back.
+    StillList,
+}
+
+/// The request of a scroll container, or the place of a scroll list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Asked {
+    offset: Fx,
+    place: ListAnchor,
+}
+
+/// The state of a scroll container that asks for `offset`.
+fn asked(offset: Fx) -> Asked {
+    Asked {
+        offset,
+        place: ListAnchor::default(),
+    }
 }
 
 impl Control<Board> for Piece {
-    type State = Fx;
+    type State = Asked;
 
     fn kind(&self) -> Kind {
         Kind::new(match self {
@@ -45,37 +67,51 @@ impl Control<Board> for Piece {
             Piece::Text(_) => "text",
             Piece::Fixed(..) => "fixed",
             Piece::Scroll(_) | Piece::Still(_) => "scroll",
+            Piece::List | Piece::StillList => "list",
         })
     }
 
-    fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, Board, Fx>) -> Handling {
-        let step = match (self, command.id) {
-            (Piece::Scroll(_), MOVE_RIGHT) => px(30),
-            (Piece::Scroll(_), MOVE_LEFT) => px(-10),
+    fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, Board, Asked>) -> Handling {
+        let step = match command.id {
+            MOVE_RIGHT => px(30),
+            MOVE_LEFT => px(-10),
             _ => return Handling::Unhandled,
         };
-        let request = cx.state().checked_add(step).unwrap();
-        *cx.state_mut() = request;
+        let state = cx.state_mut();
+        match self {
+            Piece::Scroll(_) => state.offset = state.offset.checked_add(step).unwrap(),
+            Piece::List => state.place = state.place.moved_up(step),
+            _ => return Handling::Unhandled,
+        }
         Handling::Handled
     }
 
-    fn layout(&self, request: &Fx) -> Node<'_> {
+    fn layout(&self, state: &Asked) -> Node<'_> {
         match self {
             Piece::Row => Node::Row(Row::new().spacing(Space::S)),
             Piece::Column => Node::Column(Column::new()),
             Piece::Text(text) => Node::Text(Text::new(text, Font::Sans, FontSize::Body)),
             Piece::Fixed(width, height) => Node::Fixed(Size::new(px(*width), px(*height)).unwrap()),
-            Piece::Scroll(axis) | Piece::Still(axis) => Node::Scroll(Scroll::new(*axis, *request)),
+            Piece::Scroll(axis) | Piece::Still(axis) => {
+                Node::Scroll(Scroll::new(*axis, state.offset))
+            }
+            Piece::List | Piece::StillList => Node::ScrollList(ScrollList::new(state.place)),
         }
     }
 
-    fn scrolled(&self, offset: Fx, request: &mut Fx) {
+    fn scrolled(&self, offset: Fx, state: &mut Asked) {
         if let Piece::Scroll(_) = self {
-            *request = offset;
+            state.offset = offset;
         }
     }
 
-    fn draw(&self, _: &mut DrawContext<'_, Fx>) {}
+    fn listed(&self, place: ListPlace, state: &mut Asked) {
+        if let Piece::List = self {
+            state.place = place.anchor;
+        }
+    }
+
+    fn draw(&self, _: &mut DrawContext<'_, Asked>) {}
 }
 
 /// The board: its view is whatever the test sets, and it handles
@@ -493,7 +529,7 @@ fn the_round_writes_offsets_back_so_that_requests_beyond_the_range_do_not_add_up
     // request is the end of the smaller range and not 150 pixels. The
     // layouts that the round kept follow the request written back, also
     // on the surface whose range is larger, and are those of the tree.
-    assert_eq!(runtime.tree().state(scroll), Some(&smaller));
+    assert_eq!(runtime.tree().state(scroll), Some(&asked(smaller)));
     let offset =
         |runtime: &Runtime<Board>, surface| runtime.layout(surface).unwrap().boxes()[0].scroll.y;
     assert_eq!(offset(&runtime, second), smaller);
@@ -511,7 +547,7 @@ fn the_round_writes_offsets_back_so_that_requests_beyond_the_range_do_not_add_up
     let back = smaller.checked_sub(px(10)).unwrap();
     assert_eq!(offset(&runtime, SURFACE), back);
     assert_eq!(offset(&runtime, second), back);
-    assert_eq!(runtime.tree().state(scroll), Some(&back));
+    assert_eq!(runtime.tree().state(scroll), Some(&asked(back)));
     for surface in surfaces {
         assert_whole_on(&runtime, &mut fonts, surface);
     }
@@ -568,7 +604,7 @@ fn every_scroll_container_on_every_surface_follows_the_requests_written_back() {
         ),
     ] {
         for (&container, request) in containers.iter().zip(requests) {
-            runtime.tree.node_mut(container).unwrap().state = request;
+            runtime.tree.node_mut(container).unwrap().state = asked(request);
         }
         laid_out(
             &mut runtime,
@@ -576,12 +612,155 @@ fn every_scroll_container_on_every_surface_follows_the_requests_written_back() {
             Vec::new(),
             two(&mut fonts, surfaces[0], surfaces[1]),
         );
-        let states = containers.map(|container| *runtime.tree().state(container).unwrap());
+        let states = containers.map(|container| runtime.tree().state(container).unwrap().offset);
         assert_eq!(states, written);
         for surface in surfaces {
             assert_whole_on(&runtime, &mut fonts, surface);
         }
     }
+}
+
+/// A focused scroll list, `list`, of ten texts, each in a horizontal scroll
+/// container with a wide leaf below it.
+fn listed_view(list: Piece) -> View<Piece> {
+    let mut view = piece(0, list).focused();
+    let lines = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    for (key, line) in (0..).zip(lines) {
+        let column = piece(0, Piece::Column)
+            .child(text(0, line))
+            .child(piece(1, Piece::Fixed(300, 10)));
+        view.push(piece(key, Piece::Scroll(Axis::X)).child(column));
+    }
+    view
+}
+
+/// The keys of the children of the root that `surface` lays out.
+fn shown(runtime: &Runtime<Board>, surface: SurfaceId) -> Vec<u64> {
+    let boxes = runtime.layout(surface).unwrap().boxes();
+    let children = boxes.iter().filter(|laid| laid.parent == Some(0));
+    let laid = children.filter(|laid| !laid.skipped);
+    laid.map(|laid| laid.key.get()).collect()
+}
+
+#[test]
+fn a_scroll_list_keeps_its_place_and_lays_out_only_what_comes_into_view() {
+    let (mut runtime, mut app, mut fonts) = board(listed_view(Piece::List));
+    let surface = size(100, 80);
+    let mut round = |events: Vec<Event>| {
+        let layout = on(&mut fonts, surface);
+        let output = laid_out(&mut runtime, &mut app, events, layout);
+        assert_whole(&runtime, &mut fonts, surface);
+        let lines = layout_lines(&output).join("; ");
+        let root = runtime.tree().root().unwrap();
+        let place = runtime.tree().state(root).unwrap().place;
+        (lines, shown(&runtime, SURFACE), place)
+    };
+    // An item is a line of 20 pixels and the leaf of 10 below it.
+    let (lines, first, place) = round(vec![focus_in()]);
+    assert_eq!(first, [0, 1, 2]);
+    // The list and, for each item in view, the container, the column and two
+    // leaves.
+    assert_eq!(lines, "layout surface 1 boxes 41 laid 13 texts 3");
+    assert_eq!((place.key, place.offset), (Some(Key::new(0)), Fx::ZERO));
+    // A round without a change takes everything from the one before.
+    let (lines, _, _) = round(Vec::new());
+    assert_eq!(lines, "layout surface 1 boxes 41 laid 0 texts 0");
+    // One step shows one more item.
+    let (lines, second, place) = round(vec![key(NamedKey::RIGHT)]);
+    assert_eq!(second, [1, 2, 3]);
+    assert_eq!(lines, "layout surface 1 boxes 41 laid 5 texts 1");
+    assert_eq!((place.key, place.offset), (Some(Key::new(1)), Fx::ZERO));
+    // Many steps stop at the end, and one step back leaves it at once.
+    let (_, last, end) = round(vec![key(NamedKey::RIGHT); 20]);
+    assert_eq!(last, [7, 8, 9]);
+    let (_, _, back) = round(vec![key(NamedKey::LEFT)]);
+    assert_eq!(back, end.moved_up(px(-10)));
+}
+
+#[test]
+fn an_item_that_leaves_the_view_keeps_the_offset_of_a_container_in_it() {
+    let (mut runtime, mut app, mut fonts) = board(listed_view(Piece::List));
+    let surface = size(100, 80);
+    let list = {
+        let layout = on(&mut fonts, surface);
+        laid_out(&mut runtime, &mut app, vec![focus_in()], layout);
+        runtime.tree().root().unwrap()
+    };
+    let item = runtime.tree().children(list)[0];
+    let end = |runtime: &mut Runtime<Board>, place| {
+        runtime.tree.node_mut(list).unwrap().state.place = place;
+    };
+    runtime.tree.node_mut(item).unwrap().state = asked(px(70));
+    // Far away, the item has an empty box, and its offset stays.
+    let far = ListAnchor {
+        key: None,
+        index: 6,
+        offset: Fx::ZERO,
+    };
+    for place in [far, ListAnchor::default()] {
+        end(&mut runtime, place);
+        for _ in 0..2 {
+            let layout = on(&mut fonts, surface);
+            laid_out(&mut runtime, &mut app, Vec::new(), layout);
+            assert_whole(&runtime, &mut fonts, surface);
+            assert_eq!(runtime.tree().state(item), Some(&asked(px(70))));
+        }
+    }
+    let boxes = runtime.layout(SURFACE).unwrap().boxes();
+    assert_eq!(boxes[1].scroll, Point::new(px(70), Fx::ZERO));
+}
+
+#[test]
+fn the_first_surface_decides_the_place_of_a_list_and_the_others_follow() {
+    let (mut runtime, mut app, mut fonts) = board(listed_view(Piece::List));
+    // At the end of the list, the place on a low surface is not one that a high
+    // surface can have.
+    let second = SurfaceId::new(2);
+    let surfaces = [(SURFACE, size(100, 150)), (second, size(100, 60))];
+    let mut round = |events: Vec<Event>| {
+        let layout = two(&mut fonts, surfaces[0], surfaces[1]);
+        let output = laid_out(&mut runtime, &mut app, events, layout);
+        for surface in surfaces {
+            assert_whole_on(&runtime, &mut fonts, surface);
+        }
+        let count = layout_lines(&output).len();
+        (count, shown(&runtime, SURFACE), shown(&runtime, second))
+    };
+    assert_eq!(
+        round(vec![focus_in()]),
+        (2, vec![0, 1, 2, 3, 4], vec![0, 1])
+    );
+    // Both follow the place that the first one got, and the second one is laid
+    // out again for it.
+    assert_eq!(
+        round(vec![key(NamedKey::RIGHT); 9]),
+        (3, vec![5, 6, 7, 8, 9], vec![5, 6])
+    );
+    assert_eq!(round(Vec::new()), (2, vec![5, 6, 7, 8, 9], vec![5, 6]));
+}
+
+#[test]
+fn a_list_whose_control_keeps_no_place_stays_where_it_asks_to_be() {
+    let (mut runtime, mut app, mut fonts) = board(listed_view(Piece::StillList));
+    let surfaces = [
+        (SURFACE, size(100, 150)),
+        (SurfaceId::new(2), size(100, 60)),
+    ];
+    for index in [0, 9] {
+        if let Some(root) = runtime.tree().root() {
+            runtime.tree.node_mut(root).unwrap().state.place.index = index;
+        }
+        for _ in 0..2 {
+            let layout = two(&mut fonts, surfaces[0], surfaces[1]);
+            let output = laid_out(&mut runtime, &mut app, Vec::new(), layout);
+            assert_eq!(layout_lines(&output).len(), 2);
+            for surface in surfaces {
+                assert_whole_on(&runtime, &mut fonts, surface);
+            }
+        }
+    }
+    assert_eq!(shown(&runtime, SURFACE), [5, 6, 7, 8, 9]);
+    assert_eq!(shown(&runtime, SurfaceId::new(2)), [8, 9]);
 }
 
 #[test]
@@ -619,7 +798,7 @@ fn a_horizontal_scroll_container_writes_its_offset_back_along_x() {
     }
     // Five steps of 30 pixels went beyond the range along `x`: the request
     // written back is the end of the range, and the offset lies along `x`.
-    assert_eq!(runtime.tree().state(scroll), Some(&range));
+    assert_eq!(runtime.tree().state(scroll), Some(&asked(range)));
     assert_eq!(
         runtime.layout(SURFACE).unwrap().boxes()[0].scroll,
         Point::new(range, Fx::ZERO)
