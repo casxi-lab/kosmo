@@ -16,7 +16,7 @@ use kosmo_text::MATH;
 use kosmo_types::Point;
 use support::golden::tree;
 use support::results::conditioned;
-use support::{Calc, Checked, HEIGHT, Names, Ran, Shows, WIDTH, failed, font_set, typed};
+use support::{Calc, Checked, HEIGHT, Names, Ran, Shows, WIDTH, failed, font_set, keyed, typed};
 
 /// The role, the name and the value of the control's node in the first
 /// round over the line `text`.
@@ -112,6 +112,22 @@ fn a_template_is_written_as_the_characters_that_it_stands_for() -> Checked {
     let (_, _, value) = node_of(Calc::over(line))?;
     // The operator between 2 and the fraction is missing.
     assert_eq!(value.as_deref(), Some("2\u{25a1}((x+1)/2)"));
+    Ok(())
+}
+
+#[test]
+fn a_formula_in_two_dimensions_is_the_same_node() -> Checked {
+    for keys in ["", "(1/2x", "x^2→+1/3⇐"] {
+        let line = keyed(keys)?;
+        let set = node_of(Calc::editing(line.clone()))?;
+        assert_eq!(set, node_of(Calc::over(line))?, "{keys}");
+    }
+    // Read as a condition, the line misses a comparison too.
+    let condition = Calc {
+        in_two_dimensions: Some(Start::Condition),
+        ..Calc::over(keyed("x^2")?)
+    };
+    assert_eq!(node_of(condition)?.2.as_deref(), Some("x^2\u{25a1}"));
     Ok(())
 }
 

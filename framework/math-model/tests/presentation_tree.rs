@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::Path;
 use std::{fs, thread};
 
@@ -11,10 +13,11 @@ use kosmo_math_model::presentation::{
     PresentationTree, Symbol, Table, TooDeep,
 };
 use kosmo_math_model::{
-    BinaryOp, Completeness, EditBuffer, Fragment, HoleKind, NodeId, OpId, OpKind, OperationTree,
-    Origin, RelationOp, Start, parse,
+    BinaryOp, Completeness, EditBuffer, Fragment, Hole, HoleKind, Item, Items, NodeId, OpId,
+    OpKind, OperationTree, Origin, Position, RelationOp, Start, TemplateKind, Writing, linear_text,
+    parse,
 };
-use support::formulas::{Binds, FORMULAS, LEVELS, Typed, typed_formulas};
+use support::formulas::{Binds, FORMULAS, LEVELS, Typed, keys_of_formulas, typed, typed_formulas};
 
 /// The node of `kind` without a source.
 fn node(kind: NodeKind) -> Node {
@@ -1275,4 +1278,287 @@ fn dropping_a_tree_leaves_what_another_one_shares() {
 fn a_tree_can_go_to_another_thread() {
     fn moves<T: Send + Sync + 'static>() {}
     moves::<PresentationTree>();
+}
+
+/// `root` and the nodes below it, in reading order.
+fn nodes_of(root: &Node) -> Vec<&Node> {
+    let mut nodes = Vec::new();
+    let mut waiting = vec![root];
+    while let Some(node) = waiting.pop() {
+        nodes.push(node);
+        let first = waiting.len();
+        waiting.extend(node.children());
+        waiting[first..].reverse();
+    }
+    nodes
+}
+
+/// The blocks of a formula, the line first, with the place of each template.
+struct Blocks<'a> {
+    all: Vec<Items<'a>>,
+    templates: BTreeMap<NodeId, Position>,
+}
+
+impl<'a> Blocks<'a> {
+    fn of(line: Items<'a>) -> Blocks<'a> {
+        let mut blocks = Blocks {
+            all: vec![line],
+            templates: BTreeMap::new(),
+        };
+        let mut next = 0;
+        while let Some(&items) = blocks.all.get(next) {
+            for (index, item) in items.items().iter().enumerate() {
+                if let Item::Template(template, _) = *item {
+                    let block = items.block();
+                    blocks.templates.insert(template, Position { block, index });
+                    blocks.all.extend(items.slots(template));
+                }
+            }
+            next += 1;
+        }
+        blocks
+    }
+
+    /// The items of its block that `node` shows, a superscript with its base.
+    /// `None` for a sign that is only drawn.
+    fn shown(&self, node: &Node) -> Option<(NodeId, Range<usize>)> {
+        match node.origin() {
+            Origin::Fragment(items) => Some((items.block(), items.range())),
+            Origin::Template(template) => {
+                let Position { block, index } = self.templates[&template];
+                let base = match node.kind() {
+                    NodeKind::Superscript { base, .. } => self.shown(base),
+                    _ => None,
+                };
+                let start = base.map_or(index, |(_, base)| base.start);
+                Some((block, start..index + 1))
+            }
+            Origin::Frame => None,
+        }
+    }
+
+    /// Checks that the tree below `root` shows every item of every block once
+    /// and in order, and the holes of `read` at their places. `text` names the
+    /// formula in messages.
+    fn check(&self, root: &Node, read: &OperationTree, text: &str) {
+        let line = self.all[0];
+        assert_eq!(
+            self.shown(root),
+            Some((line.block(), 0..line.items().len())),
+            "{text}"
+        );
+        let mut holes = Vec::new();
+        for node in nodes_of(root) {
+            let Some((block, range)) = self.shown(node) else {
+                assert_eq!(node.children().count(), 0, "{text}");
+                continue;
+            };
+            // The nodes inside that show items of the same block follow each
+            // other from the start of the node on, and the others show the
+            // slots of the template.
+            let mut next = range.start;
+            let mut slots = Vec::new();
+            for (inside, items) in node.children().filter_map(|child| self.shown(child)) {
+                if inside == block {
+                    assert_eq!(items.start, next, "{text}: {node:?}");
+                    next = items.end;
+                } else {
+                    slots.push((inside, items));
+                }
+            }
+            match (node.kind(), node.origin()) {
+                (NodeKind::Row(_), _) => assert_eq!(next, range.end, "{text}: {node:?}"),
+                (&NodeKind::Hole(kind), _) => {
+                    assert!(range.is_empty(), "{text}: {node:?}");
+                    let index = range.start;
+                    let position = Position { block, index };
+                    holes.push(Hole { kind, position });
+                }
+                (_, Origin::Template(template)) => {
+                    assert_eq!(next + 1, range.end, "{text}: {node:?}");
+                    let around = self.all.iter().find(|items| items.block() == block);
+                    let expected: Vec<_> = around
+                        .into_iter()
+                        .flat_map(|items| items.slots(template))
+                        .map(|slot| (slot.block(), 0..slot.items().len()))
+                        .collect();
+                    assert_eq!(slots, expected, "{text}: {node:?}");
+                }
+                _ => assert!(node.children().count() == 0 && !range.is_empty(), "{text}"),
+            }
+        }
+        assert_eq!(holes, read.holes(), "{text}");
+    }
+}
+
+/// A source of a node: a block with a range of its items, or a template.
+type Source = (NodeId, Option<(usize, usize)>);
+
+/// The source that `origin` names. `None` for a part that is only drawn.
+fn source_of(origin: Origin) -> Option<Source> {
+    match origin {
+        Origin::Fragment(part) => Some((part.block(), Some((part.start(), part.end())))),
+        Origin::Template(template) => Some((template, None)),
+        Origin::Frame => None,
+    }
+}
+
+/// The sources that have a node of their own in the tree of a formula without
+/// holes, spaces and calls: every block and every template, and by the
+/// operations of the formula their items, those of their signs and those of a
+/// base. The terms of a sum are one row, as the factors of a product are, and
+/// so is what a pair of brackets holds.
+fn own_sources(blocks: &Blocks<'_>, read: &OperationTree) -> BTreeSet<Source> {
+    let whole = |items: &Items<'_>| Fragment::new(items.block(), 0..items.items().len());
+    let wholes = blocks.all.iter().filter_map(whole);
+    let mut own: Vec<Origin> = wholes.map(Origin::Fragment).collect();
+    let chain = |node| match read.kind(node) {
+        OpKind::Binary(BinaryOp::Add | BinaryOp::Subtract) => Some(Binds::Sum),
+        OpKind::Binary(_) => Some(Binds::Product),
+        _ => None,
+    };
+    let mut waiting = vec![(read.root(), false)];
+    while let Some((node, is_joined)) = waiting.pop() {
+        if !is_joined {
+            own.push(read.origin(node));
+        }
+        let template = matches!(read.kind(node), OpKind::Template(_));
+        let sign = read.sign(node).filter(|_| !template);
+        own.extend(sign.map(Origin::Fragment));
+        if let Some(brackets) = read.brackets(node) {
+            own.push(Origin::Fragment(brackets.left));
+            own.extend(brackets.right.map(Origin::Fragment));
+        }
+        let children = read.children(node);
+        waiting.extend(children.iter().enumerate().map(|(count, &child)| {
+            let is_joined = match read.kind(node) {
+                OpKind::Group => !matches!(
+                    read.kind(child),
+                    OpKind::Number | OpKind::Name | OpKind::Template(_) | OpKind::Group
+                ),
+                _ => count == 0 && chain(node).is_some() && chain(node) == chain(child),
+            };
+            (child, is_joined)
+        }));
+        if read.kind(node) == OpKind::Template(TemplateKind::Superscript) {
+            // Of a base that is a template, the brackets have the items.
+            own.extend(read.range(children[0]).map(Origin::Fragment));
+        }
+    }
+    own.into_iter().filter_map(source_of).collect()
+}
+
+/// Checks that no two nodes of the tree below `root` have one source, but for
+/// holes in one place and for a row that only adds holes to one node.
+fn check_sources(root: &Node, text: &str) {
+    let mut seen = BTreeSet::new();
+    let is_hole = |node: &&Node| matches!(node.kind(), NodeKind::Hole(_));
+    for node in nodes_of(root).into_iter().filter(|node| !is_hole(node)) {
+        let others: Vec<&Node> = node.children().filter(|child| !is_hole(child)).collect();
+        let only_adds_holes = matches!(node.kind(), NodeKind::Row(_))
+            && node.children().any(|child| is_hole(&child))
+            && matches!(others.as_slice(), [only] if only.origin() == node.origin());
+        if let Some(source) = source_of(node.origin()).filter(|_| !only_adds_holes) {
+            assert!(seen.insert(source), "{text}: {source:?} has two nodes");
+        }
+    }
+}
+
+/// `node` without its brackets, holes and spaces, and without a row that shows
+/// one node. Names are compared by their characters.
+fn bare(node: &Node) -> Option<String> {
+    let children: Vec<String> = node.children().filter_map(bare).collect();
+    match node.kind() {
+        NodeKind::Hole(_) => None,
+        NodeKind::Text(text) if text.chars().all(|c| c == ' ') => None,
+        NodeKind::Operator(sign) => match sign.symbol() {
+            Symbol::LeftBracket | Symbol::RightBracket => None,
+            symbol => Some(format!("{} {:?}", symbol.written(), sign.form())),
+        },
+        NodeKind::Number(text) | NodeKind::Text(text) => Some(text.clone()),
+        NodeKind::Identifier(name) => Some(name.written().to_owned()),
+        NodeKind::Row(_) if children.len() < 2 => children.into_iter().next(),
+        kind => Some(format!("{}[{}]", kind.name(), children.join(" "))),
+    }
+}
+
+#[test]
+fn each_part_of_a_typed_formula_has_one_node_and_the_nodes_of_its_text() {
+    let formulas = keys_of_formulas(LEVELS);
+    assert_eq!(formulas.len(), FORMULAS);
+    for Typed { line: keys, .. } in &formulas {
+        let snapshot = typed(keys).unwrap().snapshot();
+        let content = snapshot.content();
+        let read = parse(&content, Start::Input);
+        assert_eq!(read.completeness(), Completeness::Complete, "{keys}");
+        let tree = PresentationTree::of_structure(&content, Start::Input).unwrap();
+        let blocks = Blocks::of(content);
+        blocks.check(tree.root(), &read, keys);
+
+        let mut own = BTreeSet::new();
+        let nodes = nodes_of(tree.root());
+        for source in nodes.iter().filter_map(|node| source_of(node.origin())) {
+            assert!(own.insert(source), "{keys}: {source:?} has two nodes");
+        }
+        assert_eq!(own, own_sources(&blocks, &read), "{keys}");
+
+        let converted = linear_text(&content, Start::Input, Writing::Converted);
+        let converted = support::line(converted.text()).unwrap().snapshot();
+        let of_line = PresentationTree::of_line(&converted.content(), Start::Input);
+        assert_eq!(bare(tree.root()), bare(of_line.root()), "{keys}");
+    }
+}
+
+/// What is left of each formula when typing it stops, and lines that nobody
+/// finishes, read from every start symbol.
+#[test]
+fn the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole() {
+    let mut started = BTreeSet::new();
+    for Typed { line: keys, .. } in keys_of_formulas(LEVELS) {
+        started.extend((0..=keys.len()).map(|end| keys[..end].to_owned()));
+    }
+    let odd = [
+        " ",
+        "(",
+        ")",
+        ")(",
+        "((x)",
+        "x)",
+        "1.2.3",
+        "1,2",
+        "f(,",
+        "f(x,,y)",
+        "rootn(2",
+        "!",
+        "x ! 2",
+        "x=",
+        "=1",
+        "x==",
+        "x<y<z",
+        "2x",
+        " x + 1 ",
+        "( x ) ^2",
+        "( x/ 2 > ^",
+        "x^y>z^",
+        "^2>^3>^4",
+        "true/2>",
+        "and(x>0,",
+        "and((x",
+        "and(x>0,(y",
+        "rootn((8+1",
+        "rootn(sin(8 ",
+        "(1/(2",
+    ];
+    started.extend(odd.map(str::to_owned));
+    for keys in &started {
+        let snapshot = typed(keys).unwrap().snapshot();
+        let content = snapshot.content();
+        let blocks = Blocks::of(content);
+        for start in [Start::Input, Start::Condition, Start::Binding] {
+            let read = parse(&content, start);
+            let tree = PresentationTree::of_structure(&content, start).unwrap();
+            blocks.check(tree.root(), &read, keys);
+            check_sources(tree.root(), keys);
+        }
+    }
 }

@@ -23,7 +23,8 @@
 //! A cursor position is a block and an index, and an [`Origin::Template`]
 //! names neither the block that the template is in nor its index there. A
 //! layout finds them from the row that shows the block, so these hold in
-//! every tree made from an editing structure:
+//! every tree that [`PresentationTree::of_structure`] makes from an editing
+//! structure:
 //!
 //! - A block that a single node with a fragment shows, such as one number,
 //!   one name or one pair of brackets, is that node, whose origin is all
@@ -118,6 +119,7 @@ use crate::{HoleKind, Origin};
 
 mod block;
 mod cells;
+mod edit;
 mod elide;
 mod from_tree;
 mod invisible;
