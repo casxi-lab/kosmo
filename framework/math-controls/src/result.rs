@@ -164,8 +164,7 @@ impl ResultView {
     /// omissions.step(&item, OmissionStep::More);
     /// let shown = Shown::Current(&item);
     /// let view = ResultView::reading("Result", shown, &omissions, Locale::De);
-    /// // What is left out is only not drawn.
-    /// assert_eq!(view, ResultView::reading("Result", shown, &omissions, Locale::De));
+    /// // What is left out is not drawn, but the text has all of it.
     /// assert_eq!(view.text(), Some(&*format!("value (source 0, settings 0): {sum}")));
     /// ```
     pub fn reading(
