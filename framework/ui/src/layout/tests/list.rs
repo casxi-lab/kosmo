@@ -141,6 +141,17 @@ fn a_list_reveals_a_child_with_the_least_move() {
     // A child that the list does not have changes nothing.
     let place = reveal(at(4, 20), 77);
     assert_eq!((place.anchor, place.revealed), (at(3, -10), None));
+    // A child that is asked for far from where it can be is put there at once, so
+    // that only the children in view are laid out, and the list.
+    for (offset, rows) in [
+        (5_000, [(1, -20), (2, 10), (3, 40), (4, 70)]),
+        (-5_000, [(4, 0), (5, 30), (6, 60), (7, 90)]),
+    ] {
+        let asked = ScrollList::new(at(4, offset)).reveal(Some(Key::new(4)));
+        let (kept, work) = ten_rows(asked);
+        assert_eq!(laid_children(&kept), rows, "{offset}");
+        assert_eq!(work, Work { laid: 5, texts: 0 }, "{offset}");
+    }
 }
 
 #[test]
