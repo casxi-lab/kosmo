@@ -3,9 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::buffer::{LINE_START, line_tree, most_levels};
 use crate::test_notation::{expand, formulas, read, results, rows, write};
-use crate::tree::OperationTree;
 use crate::version::SourceVersion;
-use crate::{Completeness, SlotRole, Snapshot};
+use crate::{SlotRole, Snapshot};
 
 /// A buffer with a formula, its cursor and its selection.
 fn buffer(formula: &str) -> EditBuffer {
@@ -572,6 +571,8 @@ fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
         ("{sqrt:@x} > 0", "@x > 0"),
         ("1+{sqrt:@true} > x", "1+@true > x"),
         ("{sqrt:@x}+1", "@x+1"),
+        // This was no condition, so it can become one.
+        ("{sqrt:@x > 0}", "@x > 0"),
     ] {
         let line = buffer(before);
         let mut left = line.clone();
@@ -579,12 +580,38 @@ fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
         assert_eq!(written(&left), expected, "{before}");
         for start in [Start::Input, Start::Condition] {
             let trees = [&line, &left].map(|line| line_tree(line.structure.content(), start));
-            let [tree, other] = trees;
-            let is_invalid =
-                |tree: &OperationTree| matches!(tree.completeness(), Completeness::Invalid(_));
-            assert_eq!(is_invalid(&tree), is_invalid(&other), "{before}: {start:?}");
+            assert!(trees[0].is_invalid() || !trees[1].is_invalid(), "{before}");
         }
     }
+
+    // Without such a name the reading as a condition changes nothing.
+    let mut count = 0;
+    for formula in formulas().chain(results()) {
+        if formula.contains("deep(") || formula.contains("mixed(") {
+            continue;
+        }
+        let line = buffer(formula);
+        let content = line.structure.content();
+        for position in content.positions() {
+            let end = content.block(position.block).unwrap().len();
+            for (edge, index) in [(Edge::Start, 0), (Edge::End, end)] {
+                if position.block == NodeId::ROOT || position.index != index {
+                    continue;
+                }
+                let apart = |starts: &[Start]| {
+                    let mut line = line.clone();
+                    line.move_to(position);
+                    line.take_apart_in(edge, starts).map(|()| line.state())
+                };
+                let both = apart(&[Start::Input, Start::Condition]);
+                if !formula.contains("true") {
+                    assert_eq!(both, apart(&[Start::Input]), "{formula}: {position:?}");
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(count, 4_144);
 }
 
 #[test]
