@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::buffer::LINE_START;
 use crate::test_notation::{expand, formulas, read, results, rows, write};
-use crate::tree::Start;
 use crate::version::SourceVersion;
 use crate::{SlotRole, Snapshot};
 
@@ -108,51 +107,66 @@ fn type_one(line: &mut EditBuffer, key: &str) -> Result<(), Rejected> {
 
 #[test]
 fn the_keys_of_the_table() {
-    check_rows("type", 67, type_one);
+    check_rows("type", 100, type_one);
 }
 
 #[test]
 fn the_insertions_of_the_table() {
-    check_rows("insert", 5, |line, what| match what {
-        "fraction" => line.insert_template(TemplateKind::Fraction),
-        "superscript" => line.insert_template(TemplateKind::Superscript),
-        text => line.insert_text(text),
+    check_rows("insert", 64, |line, what| {
+        let kind = match what {
+            "fraction" => Some(TemplateKind::Fraction),
+            "superscript" => Some(TemplateKind::Superscript),
+            name => TemplateKind::ALL
+                .iter()
+                .copied()
+                .find(|kind| kind.function() == Some(name)),
+        };
+        match kind {
+            Some(kind) => line.insert_template(kind),
+            None => line.insert_text(what),
+        }
     });
-    check_rows("fragment", 5, |line, formula| {
+    check_rows("fragment", 16, |line, formula| {
         let copy = copy_of(formula);
         line.insert_fragment(&copy, copy.line())
     });
     // A text that is complete goes in with its templates, and any other text
     // as its characters.
-    check_rows("read", 10, |line, text| {
-        match Snapshot::read_templates(text, Start::Input)? {
-            Some(copy) => line.insert_fragment(&copy, copy.line()),
-            None => line.insert_text(text),
+    check_rows("read", 29, read_text);
+}
+
+/// Inserts `text` with its templates when it is complete, read from the start
+/// symbol at the cursor or as an input, and else as its characters.
+fn read_text(line: &mut EditBuffer, text: &str) -> Result<(), Rejected> {
+    for start in [line.start_at_cursor(Start::Input), Start::Input] {
+        if let Some(copy) = Snapshot::read_templates(text, start)? {
+            return line.insert_fragment(&copy, copy.line());
         }
-    });
+    }
+    line.insert_text(text)
 }
 
 #[test]
 fn the_deletions_of_the_table() {
-    check_rows("backspace", 48, |line, _| line.delete_backward());
-    check_rows("delete", 19, |line, _| line.delete_forward());
+    check_rows("backspace", 132, |line, _| line.delete_backward());
+    check_rows("delete", 52, |line, _| line.delete_forward());
 }
 
 #[test]
 fn the_arrow_keys_of_the_table() {
     type Move = fn(&mut EditBuffer);
     for (key, count, go) in [
-        ("left", 5, EditBuffer::move_left as Move),
-        ("right", 5, EditBuffer::move_right),
-        ("home", 1, EditBuffer::move_to_start),
-        ("end", 1, EditBuffer::move_to_end),
-        ("select all", 1, EditBuffer::select_all),
-        ("extend left", 8, EditBuffer::extend_left),
-        ("extend right", 12, EditBuffer::extend_right),
-        ("next hole", 4, |line| {
+        ("left", 16, EditBuffer::move_left as Move),
+        ("right", 22, EditBuffer::move_right),
+        ("home", 2, EditBuffer::move_to_start),
+        ("end", 2, EditBuffer::move_to_end),
+        ("select all", 2, EditBuffer::select_all),
+        ("extend left", 18, EditBuffer::extend_left),
+        ("extend right", 26, EditBuffer::extend_right),
+        ("next hole", 18, |line| {
             line.move_to_next_hole(Start::Input);
         }),
-        ("previous hole", 4, |line| {
+        ("previous hole", 15, |line| {
             line.move_to_previous_hole(Start::Input);
         }),
     ] {
@@ -180,7 +194,7 @@ fn a_selection_of_the_table_can_be_copied_alone() {
         assert_eq!(written(&alone), format!("{selected}@"), "{case}");
         copied += 1;
     }
-    assert_eq!(copied, 17);
+    assert_eq!(copied, 39);
 }
 
 #[test]
@@ -274,11 +288,34 @@ fn a_cursor_in_a_slot_has_a_path_from_the_line() {
             "2.denominator.3.exponent.2",
             Some(SlotRole::Exponent),
         ),
+        ("{sqrt:@}", "0.radicand.0", Some(SlotRole::Radicand)),
+        ("{rootn:8|3@}", "0.degree.1", Some(SlotRole::Degree)),
+        ("{abs:x@}", "0.content.1", Some(SlotRole::Content)),
+        (
+            "{piecewise:@||}",
+            "0.condition.0",
+            Some(SlotRole::Condition),
+        ),
+        ("{piecewise:|@|}", "0.value.0", Some(SlotRole::Value)),
+        (
+            "{piecewise:||@}",
+            "0.otherwise.0",
+            Some(SlotRole::Otherwise),
+        ),
     ] {
         let line = buffer(formula);
         assert_eq!(line.cursor_path(), path, "{formula}");
         let slot = line.slot(line.cursor().block);
         assert_eq!(slot.map(|slot| slot.role), role, "{formula}");
+        // Only the line itself is read from the start symbol that is given.
+        for start in [Start::Input, Start::Binding] {
+            let expected = match role {
+                None => start,
+                Some(SlotRole::Condition) => Start::Condition,
+                Some(_) => Start::Input,
+            };
+            assert_eq!(line.start_at_cursor(start), expected, "{formula}");
+        }
     }
     let line = buffer("1+{2|3}@");
     assert_eq!(line.slot(NodeId::new(99)), None);
@@ -374,6 +411,9 @@ fn a_fraction_takes_in_the_operand_before_the_cursor() {
         ("substitute(x, y@", "substitute(x, {y|@}"),
         ("substitute(x, y = 2@", "substitute(x, y = {2|@}"),
         ("f(g(x, 2), (x)@", "f(g(x, 2), {x|@}"),
+        // A condition that misses its comparison ends with an operand too.
+        ("{piecewise:x@||}", "{piecewise:{x|@}||}"),
+        ("{piecewise:2*(x+1)@||}", "{piecewise:2*{x+1|@}||}"),
         // Nothing is an operand here.
         ("x^@", "x^{@|}"),
         ("1- @", "1- {@|}"),
@@ -553,7 +593,7 @@ fn the_cursor_passes_every_position_once() {
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
-    assert_eq!(read, 233 + 186 + 4);
+    assert_eq!(read, 628 + 489 + 4);
 }
 
 #[test]

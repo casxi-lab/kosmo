@@ -148,15 +148,30 @@ pub enum MessageId {
     /// Where the cursor is: at a place where something is missing
     /// (`cursor.at_hole`).
     CursorAtHole,
+    /// Where the cursor is: in an absolute value (`cursor.in_absolute`).
+    CursorInAbsolute,
+    /// Where the cursor is: in the condition of a piecewise value
+    /// (`cursor.in_condition`).
+    CursorInCondition,
+    /// Where the cursor is: in the degree of a root (`cursor.in_degree`).
+    CursorInDegree,
     /// Where the cursor is: in a denominator (`cursor.in_denominator`).
     CursorInDenominator,
     /// Where the cursor is: in an exponent (`cursor.in_exponent`).
     CursorInExponent,
-    /// Where the cursor is: in the line, outside every fraction and exponent
+    /// Where the cursor is: in the line, outside every template
     /// (`cursor.in_line`).
     CursorInLine,
     /// Where the cursor is: in a numerator (`cursor.in_numerator`).
     CursorInNumerator,
+    /// Where the cursor is: in the value of a piecewise value where its
+    /// condition does not hold (`cursor.in_otherwise`).
+    CursorInOtherwise,
+    /// Where the cursor is: under a root (`cursor.in_radicand`).
+    CursorInRadicand,
+    /// Where the cursor is: in the value of a piecewise value where its
+    /// condition holds (`cursor.in_value`).
+    CursorInValue,
     /// Modal dialog default OK button label (`dialog.ok`).
     DialogOk,
     /// Modal dialog close button label (`dialog.close`).
@@ -257,7 +272,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 87] = [
+    pub const ALL: [MessageId; 93] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -301,10 +316,16 @@ impl MessageId {
         MessageId::CmdReuseInput,
         MessageId::CmdReuseResult,
         MessageId::CursorAtHole,
+        MessageId::CursorInAbsolute,
+        MessageId::CursorInCondition,
+        MessageId::CursorInDegree,
         MessageId::CursorInDenominator,
         MessageId::CursorInExponent,
         MessageId::CursorInLine,
         MessageId::CursorInNumerator,
+        MessageId::CursorInOtherwise,
+        MessageId::CursorInRadicand,
+        MessageId::CursorInValue,
         MessageId::DialogOk,
         MessageId::DialogClose,
         MessageId::ErrorOutsideDomain,
@@ -393,10 +414,16 @@ impl MessageId {
             MessageId::CmdReuseInput => "cmd.reuse_input",
             MessageId::CmdReuseResult => "cmd.reuse_result",
             MessageId::CursorAtHole => "cursor.at_hole",
+            MessageId::CursorInAbsolute => "cursor.in_absolute",
+            MessageId::CursorInCondition => "cursor.in_condition",
+            MessageId::CursorInDegree => "cursor.in_degree",
             MessageId::CursorInDenominator => "cursor.in_denominator",
             MessageId::CursorInExponent => "cursor.in_exponent",
             MessageId::CursorInLine => "cursor.in_line",
             MessageId::CursorInNumerator => "cursor.in_numerator",
+            MessageId::CursorInOtherwise => "cursor.in_otherwise",
+            MessageId::CursorInRadicand => "cursor.in_radicand",
+            MessageId::CursorInValue => "cursor.in_value",
             MessageId::DialogOk => "dialog.ok",
             MessageId::DialogClose => "dialog.close",
             MessageId::ErrorOutsideDomain => "error.outside_domain",
@@ -1142,7 +1169,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 76] = [
+        let simple_expected: [(MessageId, &str, &str); 82] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1348,6 +1375,21 @@ mod tests {
                 "Hier fehlt etwas",
             ),
             (
+                MessageId::CursorInAbsolute,
+                "In the absolute value",
+                "Im Betrag",
+            ),
+            (
+                MessageId::CursorInCondition,
+                "In the condition",
+                "In der Bedingung",
+            ),
+            (
+                MessageId::CursorInDegree,
+                "In the degree of the root",
+                "Im Wurzelexponenten",
+            ),
+            (
                 MessageId::CursorInDenominator,
                 "In the denominator",
                 "Im Nenner",
@@ -1362,6 +1404,21 @@ mod tests {
                 MessageId::CursorInNumerator,
                 "In the numerator",
                 "Im Zähler",
+            ),
+            (
+                MessageId::CursorInOtherwise,
+                "In the value otherwise",
+                "Im Wert für den Sonst-Fall",
+            ),
+            (
+                MessageId::CursorInRadicand,
+                "Under the root",
+                "Unter der Wurzel",
+            ),
+            (
+                MessageId::CursorInValue,
+                "In the value where the condition holds",
+                "Im Wert, wenn die Bedingung gilt",
             ),
             (
                 MessageId::RefusedCharacter,
@@ -1385,8 +1442,8 @@ mod tests {
             ),
             (
                 MessageId::RefusedTooDeep,
-                "Fractions, exponents and brackets are nested too deep",
-                "Zu tief verschachtelt: Brüche, Exponenten, Klammern",
+                "The formula is nested too deep",
+                "Die Formel ist zu tief verschachtelt",
             ),
             (
                 MessageId::RefusedUnpairedBracket,

@@ -98,8 +98,9 @@ pub fn read_back_as(kind: ValueKind, display_text: &str) -> Result<Snapshot, Not
 }
 
 /// Reads the display text of a value of the kind `kind` back, as
-/// [`read_back_as`] does, with a fraction for each division and a superscript
-/// for each power.
+/// [`read_back_as`] does, with a fraction for each division, a superscript for
+/// each power and a template for each call of `sqrt`, `rootn`, `abs` and
+/// `piecewise`.
 ///
 /// The line has the same operations as the text. The text is taken as it is
 /// written: kalyx 0.2.0 shows `1/pi` as `pi^(-1)`, which is read as `pi` with

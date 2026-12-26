@@ -7,7 +7,7 @@ use kosmo_math_model::HoleKind::{
     EmptyLine, MissingArgument, MissingOperand, MissingOperator, MissingRelation,
     MissingRightBracket,
 };
-use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Rejected};
+use kosmo_math_model::{Completeness, EditBuffer, HoleKind, Rejected, Start, TemplateKind};
 use support::{holes, put_cursor, text};
 
 /// Types each character of `keys` at the cursor.
@@ -168,5 +168,70 @@ fn a_condition_while_it_is_typed() -> Result<(), Rejected> {
     assert_incomplete(&buffer, "piecewise(x", &rest(MissingRelation, 11));
     type_keys(&mut buffer, ">")?;
     assert_incomplete(&buffer, "piecewise(x>", &rest(MissingOperand, 12));
+    Ok(())
+}
+
+/// Checks the holes of the incomplete line of `buffer`, each with the path of
+/// its place, in the order in which the cursor goes to them from the start.
+fn assert_holes(mut buffer: EditBuffer, expected: &[(HoleKind, &str)]) {
+    let kinds: Vec<HoleKind> = match buffer.completeness() {
+        Completeness::Incomplete(holes) => holes.iter().map(|hole| hole.kind).collect(),
+        _ => Vec::new(),
+    };
+    buffer.move_to_first_hole(Start::Input);
+    let mut places = vec![buffer.cursor_path()];
+    while buffer.move_to_next_hole(Start::Input) {
+        places.push(buffer.cursor_path());
+    }
+    let (expected_kinds, expected_places): (Vec<_>, Vec<_>) = expected.iter().copied().unzip();
+    assert_eq!((kinds, places), (expected_kinds, to_owned(expected_places)));
+}
+
+fn to_owned(texts: Vec<&str>) -> Vec<String> {
+    texts.into_iter().map(str::to_owned).collect()
+}
+
+#[test]
+fn an_empty_template_of_each_function() -> Result<(), Rejected> {
+    let expected: [(TemplateKind, &str, &[&str]); 4] = [
+        (TemplateKind::SquareRoot, "0.radicand.0", &["0.radicand.0"]),
+        (
+            TemplateKind::NthRoot,
+            "0.radicand.0",
+            &["0.degree.0", "0.radicand.0"],
+        ),
+        (TemplateKind::Absolute, "0.content.0", &["0.content.0"]),
+        (
+            TemplateKind::Piecewise,
+            "0.condition.0",
+            &["0.value.0", "0.condition.0", "0.otherwise.0"],
+        ),
+    ];
+    for (kind, cursor, places) in expected {
+        let mut buffer = EditBuffer::new();
+        buffer.insert_template(kind)?;
+        assert_eq!(buffer.cursor_path(), cursor);
+        let holes: Vec<_> = places.iter().map(|&at| (MissingOperand, at)).collect();
+        assert_holes(buffer, &holes);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_condition_of_a_piecewise_value_while_it_is_typed() -> Result<(), Rejected> {
+    let mut buffer = EditBuffer::new();
+    buffer.insert_template(TemplateKind::Piecewise)?;
+    let mut holes = [
+        (MissingOperand, "0.value.0"),
+        (MissingRelation, "0.condition.1"),
+        (MissingOperand, "0.otherwise.0"),
+    ];
+    type_keys(&mut buffer, "x")?;
+    assert_holes(buffer.clone(), &holes);
+    type_keys(&mut buffer, ">")?;
+    holes[1] = (MissingOperand, "0.condition.2");
+    assert_holes(buffer.clone(), &holes);
+    type_keys(&mut buffer, "0")?;
+    assert_holes(buffer, &[holes[0], holes[2]]);
     Ok(())
 }

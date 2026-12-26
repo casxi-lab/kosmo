@@ -28,10 +28,11 @@ draws. `tests/character_grids.rs` compares them.
 
 `template-cases.tsv` holds what each operation makes of a formula with
 [templates](../../../../docs/features/math/two-dimensional-editing.md) at each
-place, written by hand before the code. The unit tests in `src/linear_text/`
-read the rows with the actions `display` and `convert`, and those with the action
-`read` that start from an empty line. They also write out the formulas before and
-after the action of every row. Those in `src/buffer/templates/` read all rows but
+place. The rows are written down from the rules on that page and not copied from
+what the program does. The unit tests in `src/linear_text/` read the rows with
+the actions `display` and `convert`, and those with the action `read` that start
+from an empty line. They also write out the formulas before and after the action
+of every row. Those in `src/buffer/templates/` read all rows but
 those with `display` and `convert`, and the arrow keys walk through the formulas
 before and after the action of every row. Its columns:
 
@@ -39,12 +40,14 @@ before and after the action of every row. Its columns:
 | --- | --- |
 | `case` | The name of the row |
 | `before` | The formula with its cursor and its selection |
-| `action` | What is done: a key or a command (`type /`, `backspace`, `delete`, `left`, `extend right`, `next hole`), an insertion (`insert fraction`, `fragment x+1`), reading a text into templates (`read 1/2`), or writing the formula (`display`, `convert`) |
+| `action` | What is done: a key or a command (`type /`, `backspace`, `delete`, `left`, `extend right`, `next hole`), an insertion (`insert fraction`, `insert sqrt`, `fragment x+1`), reading a text into templates (`read 1/2`), or writing the formula (`display`, `convert`) |
 | `after` | The formula afterwards, or its text; `-` when there is no text |
 | `outcome` | `edit` when the content changes, `move` when only the cursor or the selection does, `none` when nothing does, `rejected` when the edit is rejected or the formula is not converted, and `text` for a text |
 
-In a formula `{a|b}` is a fraction, `[a]` a superscript, `@` the cursor and `#`
-the other end of a selection. `deep(n)` is the cursor in `n` numerators, one in
-the other, and `mixed(n)` the cursor in `n` levels that are a bracket, a minus
-sign, a numerator and an exponent in turn; a second argument stands in the place
-of the cursor. Every other character stands for itself.
+In a formula `{a|b}` is a fraction, `[a]` a superscript, `{sqrt:a}` a square
+root, `{rootn:a|n}` the `n`th root of `a`, `{abs:a}` an absolute value and
+`{piecewise:c|a|b}` a value that is `a` where `c` holds and else `b`. `@` is the
+cursor and `#` the other end of a selection. `deep(n)` is the cursor in `n`
+numerators, one in the other, and `mixed(n)` the cursor in `n` levels that are a
+bracket, a minus sign, a numerator and an exponent in turn; a second argument
+stands in the place of the cursor. Every other character stands for itself.

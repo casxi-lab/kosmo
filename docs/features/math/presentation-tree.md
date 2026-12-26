@@ -29,6 +29,7 @@ assumptions.
 | --- | --- |
 | The typed keys `1/`, a fraction without a denominator | A fraction with a hole below its line |
 | The typed characters `sqrt(2)` | A name, two brackets and a number: only templates are drawn in two dimensions while you type |
+| The template of a square root that holds `2` | A root |
 | The line `(x + 1)/2` | A fraction, without the brackets, whose numerator still names them as its source |
 | The line `1/`, which is not complete | One text |
 | The value `-2/3` | A fraction of −2 and 3 |
@@ -230,19 +231,19 @@ with kalyx 0.2.0.
 15. A value of the 16 kinds that are only shown is one row in both character
     sets and is not read back. Test: `tests/presented_results.rs`:
     `a_kind_that_is_only_shown_is_one_row_and_is_not_read_back`.
-16. The tree of an editing structure has one node for each block, each part
-    that was typed and each operation, but for those that stand in the row
-    around them, and it draws every item once and every hole at its position and
-    in the order of the [holes of the
-    line](one-line-editing.md#holes). For a complete formula of
-    fractions and superscripts its nodes are those of the tree of its linear
-    text, but for brackets. Tests: `tests/presentation_tree.rs`:
+16. The tree of an editing structure has one node for each block, each part that
+    was typed and each operation, but for those that stand in the row around
+    them, and it draws every item once and every hole at its position and in the
+    order of the [holes of the line](one-line-editing.md#holes). For a complete
+    formula of templates its nodes are those of the tree of its linear text, but
+    for brackets. Tests: `tests/presentation_tree.rs`:
     `each_part_of_a_typed_formula_has_one_node_and_the_nodes_of_its_text`, over
-    2,906 formulas typed with their keys, and
+    9,182 formulas typed with their keys, and
     `the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole`,
     over what is there after each of their keys and over lines that cannot be
     read, from three start symbols; in `edit::tests`:
     `a_slot_is_a_block_of_its_own`,
+    `a_function_with_a_template_is_drawn_as_its_shape`,
     `a_superscript_covers_its_base_and_what_stands_between`,
     `a_base_with_two_dimensions_gets_brackets_that_are_only_drawn`,
     `operations_of_one_kind_stand_in_one_row`,

@@ -2,8 +2,9 @@
 
 A line of the library `kosmo-math-model` can hold two-dimensional templates
 beside its characters. A template has slots, and each slot is a block of items
-like the line itself, so formulas nest. There are two kinds now, the fraction
-and the superscript; roots, absolute values and piecewise functions come later.
+like the line itself, so formulas nest. There are six kinds: the fraction, the
+superscript, the square root, the nth root, the absolute value and the piecewise
+value.
 
 This page covers what the library does with a formula that has templates: how
 it is stored and read, how it is typed and taken apart, how the cursor and the
@@ -23,20 +24,31 @@ characters has too, and the design rules are in the
 Everything that depends on the kind of a template is in one table in the code,
 with a row for each `TemplateKind`:
 
-| Kind | Slots, in the order in which they are kept and visited | Key | Counts as | Alone, the content of a slot goes back to the line |
-| --- | --- | --- | --- | --- |
-| `Fraction` | Numerator, denominator | `/` | A division | Yes |
-| `Superscript` | Exponent | `^` | A power | No |
+| Kind | Slots, in the order in which they are kept | Order in which they are visited | Written as | Counts as | Alone, the content of a slot goes back to the line |
+| --- | --- | --- | --- | --- | --- |
+| `Fraction` | Numerator, denominator | The same | `(numerator)/(denominator)` | A division | Yes |
+| `Superscript` | Exponent | The same | `(base)^(exponent)` | A power | No |
+| `SquareRoot` | Radicand | The same | `sqrt(radicand)` | A call of `sqrt` | Yes |
+| `NthRoot` | Radicand, degree | Degree, radicand | `rootn(radicand, degree)` | A call of `rootn` | Yes |
+| `Absolute` | Content | The same | `abs(content)` | A call of `abs` | Yes |
+| `Piecewise` | Condition, value, otherwise | Value, condition, otherwise | `piecewise(condition, value, otherwise)` | A call of `piecewise` | Yes, but not that of the condition |
 
 - A template is one item of its block and one operand. The base of a
   superscript is no slot: it is the operand before it in the same block, and
   without one the base is missing.
-- Each slot is read as a value.
+- The slots are kept in the order of the arguments, and the cursor visits them
+  in the order in which one reads the drawn formula. That is the reading order.
+- The condition of a piecewise value is read as a condition, and every other
+  slot as a value. `EditBuffer::start_at_cursor` gives the start symbol of the
+  slot that the cursor is in.
 - Each slot has a role, `SlotRole`, whose name is used in records.
   `EditBuffer::slot` gives the role of a block and where its template stands, and
   `EditBuffer::cursor_path` where the cursor is, such as `1.exponent.0` for the
   start of the exponent of item 1.
-- [Typing](#typing) uses the key, and [deleting](#deleting) the last column.
+- `/` and `^` are the keys of the first two. The other four come from
+  `insert_template` and from a text that is [read into
+  templates](#reading-a-line-into-templates).
+- [Deleting](#deleting) uses the last column.
 
 ## Storing a formula
 
@@ -72,15 +84,18 @@ tree](one-line-editing.md#the-operation-tree) for all of it.
 - The holes come from all blocks in reading order. An empty slot is a missing
   operand at its start, or after its spaces. The invalid part of the line is
   the first one in reading order, in whichever block it is.
-- `true` or `false` at the start of a slot is an ordinary name, so the condition
-  $\frac{\mathrm{true}}{2} = x$ is complete, although `true/2 == x` is not: there
-  the first token is the whole condition.
+- `true` or `false` at the start of a slot that is read as a value is an
+  ordinary name, so the condition $\frac{\mathrm{true}}{2} = x$ is complete,
+  although `true/2 == x` is not: there the first token is the whole condition.
+- A condition slot that holds only a value misses its comparison, and the hole
+  is at the end of what it holds. A comparison in any other slot is invalid.
 
 `OperationTree::same_operations` compares two trees. It does not compare places
-and brackets. A fraction counts as a division, a superscript as a power, an
-empty slot as a missing operand, and a number as what conversion writes for it,
-so `.5` is `0.5`. Two trees with the same operations can differ in their
-completeness, which has to be compared on its own.
+and brackets. A fraction counts as a division, a superscript as a power, each
+other template as the call of its function, an empty slot as a missing operand,
+and a number as what conversion writes for it, so `.5` is `0.5`. Two trees with
+the same operations can differ in their completeness, which has to be compared
+on its own.
 
 ## Typing
 
@@ -110,8 +125,13 @@ there.
   unless it is exactly the base that the superscript would have; spaces at its
   ends do not count. So `23`, selected in `123`, gives $1(23)^□$.
 - The cursor goes to the first slot without content, behind the spaces in it.
-- `insert_template` inserts a template of any kind. It does the same with a
-  selection, and without one it takes nothing in.
+- `insert_template` inserts a template of any kind. Without a selection it takes
+  nothing in, and the cursor goes to the first slot in the order in which they
+  are kept: to the radicand of an nth root and the condition of a piecewise
+  value. What is selected becomes the base of a superscript, as when `^` is
+  typed. In every other template it becomes the content of that slot, without
+  brackets, and the cursor goes to the next slot, or stays at the end of the
+  content when there is only one.
 - An operator never leaves a slot: `1/2+1/3` typed without the arrow keys is
   $\frac{1}{2+\frac{1}{3}}$. Only `)` and `,` do. At the end of a slot without an
   open bracket they would be invalid, so they go behind the nearest template
@@ -130,8 +150,8 @@ formula. At the start and the end of a slot they take the template apart:
 | Slots with content | What takes the place of the template |
 | --- | --- |
 | None | Nothing. The base of a superscript stays |
-| One, and it is not an exponent | The content of that slot |
-| Any other | The characters of its [linear text](#linear-text): the exponent of $x^2$ becomes `^2` |
+| One, and it is neither an exponent nor the condition of a piecewise value | The content of that slot |
+| Any other | The characters of its [linear text](#linear-text): the exponent of $x^2$ becomes `^2`, and a piecewise value with nothing but its condition `piecewise(x > 0, , )` |
 
 - The rest of the line keeps its meaning. When the line would read as other
   operations, or would be complete, incomplete or invalid unlike before, what
@@ -143,7 +163,9 @@ formula. At the start and the end of a slot they take the template apart:
 - Templates in the slots stay as they are and keep their identities.
 - The cursor stays at the same end of the content that it was at, inside the
   added brackets. From an empty slot it goes before or after what remains, in
-  reading order.
+  reading order. When the template becomes characters, it stays where the empty
+  slot is written, between the commas of `piecewise(x > 0, , -x)` for example.
+- Spaces alone are no content, and they go.
 - When a slot with content has a bracket without a partner, the edit is rejected
   with `UnpairedBracket` and changes nothing. A bracket in a template inside the
   slot does not matter.
@@ -153,7 +175,8 @@ formula. At the start and the end of a slot they take the template apart:
 
 `move_left` and `move_right` go through every position in reading order: from a
 place before a template into its first slot, from the end of a slot to the next
-one, and from the last to behind the template.
+one, and from the last to behind the template. In an nth root the degree comes
+before the radicand, and in a piecewise value the value before its condition.
 
 `move_to` goes to a position that you give it, in whichever block it is, such as
 the one above or below the cursor, which only a layout knows.
@@ -236,6 +259,12 @@ innermost template outwards:
    last ones, and at the start of a condition when it would start with the word
    `true` or `false`, or with a call that is a condition.
 
+A root, an absolute value and a piecewise value are written as calls, with a
+comma and a space between their slots. The brackets of the call are enough for
+its slots, and the call needs none around it either, except directly behind a
+name, which would join its own: `x` and $\sqrt{3}$ beside it are copied as
+`x(sqrt(3))`.
+
 | Formula | Text |
 | --- | --- |
 | $\frac{x+1}{2}$ | `(x+1)/2` |
@@ -246,6 +275,9 @@ innermost template outwards:
 | $x^{x^2}$ | `x^(x^2)` |
 | $x$ with the exponent $-1$ | `x^(-1)` |
 | $\frac{\mathrm{true}}{2} = x$ as a condition | `(true/2) == x` |
+| $\sqrt{x+1}$ with the exponent 2 | `sqrt(x+1)^2` |
+| $\sqrt[3]{x}$ | `rootn(x, 3)` |
+| $\lvert x \rvert$ where $x < 0$, and otherwise $\frac{1}{2}$ | `piecewise(x < 0, abs(x), 1/2)` |
 | A fraction with an empty denominator, shown | `1/□` |
 
 Read from the same start symbol, the text of a complete formula has the
@@ -277,12 +309,17 @@ is one item and has three characters, `0..3`.
 ## Reading a line into templates
 
 `Snapshot::read_templates` takes a text and a start symbol and gives the formula
-in which each division is a fraction and each power a superscript:
+in which each division is a fraction, each power a superscript, and each call of
+`sqrt`, `rootn`, `abs` and `piecewise` the template of that function:
 
 - `1/2+1/3` gives two fractions with a plus sign between them, and `x^2/3` a
   fraction with a superscript in its numerator.
-- One pair of brackets around the whole content of a slot is dropped, and so are
-  the spaces beside the sign. The base of a power keeps its brackets.
+- One pair of brackets around the whole content of a numerator, a denominator or
+  an exponent is dropped, and so are the spaces beside the sign. The base of a
+  power keeps its brackets, and so does an argument of a call that becomes a
+  template, as in `sqrt((x))`. The spaces around such an argument are dropped,
+  and the template is written with one behind each comma: `rootn(8,3)` becomes
+  `rootn(8, 3)`.
 - The formula has the same operations as the text. A text that is not complete
   from the start symbol gives no formula. One that is too long, has a character
   outside the [character set](one-line-editing.md#the-line) or nests too deep is
@@ -322,6 +359,7 @@ formula at each place, which its
    ones back. Tests:
    `structure::tests::a_template_takes_one_identity_and_one_for_each_slot`,
    `structure::tests::a_copy_takes_new_identities_in_reading_order`,
+   `structure::tests::a_copied_root_takes_the_identities_of_its_degree_first`,
    `structure::tests::pruning_removes_what_the_root_does_not_hold`,
    `structure::tests::restored_content_keeps_the_counter_above_its_identities`,
    `buffer::tests::a_fragment_with_templates_is_copied_with_new_identities`,
@@ -334,7 +372,10 @@ formula at each place, which its
    `tree::tests::the_holes_and_the_first_invalid_part_come_from_every_block`,
    `tree::tests::a_condition_can_start_with_a_template`,
    `parse::tests::a_template_is_a_token_and_one_operand`,
-   `parse::tests::a_value_is_needed_in_a_slot_only_beside_something_else`.
+   `parse::tests::a_value_is_needed_in_a_slot_only_beside_something_else`,
+   `parse::tests::the_condition_of_a_piecewise_value_is_read_as_one`;
+   `tests/incomplete_inputs.rs`: `an_empty_template_of_each_function`,
+   `the_condition_of_a_piecewise_value_while_it_is_typed`.
 4. Trees are compared by their operations alone. Test:
    `tree::tests::trees_are_compared_without_places_and_brackets`.
 5. The items of all blocks count towards the item limit, and slots, brackets and
@@ -352,9 +393,10 @@ formula at each place, which its
    `linear_text::tests::holes_and_brackets_stand_where_what_they_are_about_is_written`,
    `linear_text::tests::a_line_of_characters_is_its_own_text`;
    `tests/templates.rs`: `a_part_of_a_formula_is_written_alone`.
-7. The parts of a linear text cover it and every item once, each position has its
+7. The parts of a linear text cover it and every item: a character or a space
+   once, and a template with each part of its writing. Each position has its
    place, and bytes lead back to items. Tests:
-   `linear_text::tests::the_parts_cover_the_text_and_every_item_once`,
+   `linear_text::tests::the_parts_cover_the_text_and_every_item`,
    `linear_text::tests::every_position_has_its_place_in_the_text`,
    `linear_text::tests::every_formula_of_the_table_has_its_holes_and_positions_in_the_text`,
    `linear_text::tests::bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them`,
@@ -364,9 +406,10 @@ formula at each place, which its
    `linear_text::tests::a_text_is_read_into_templates_as_the_table_says`,
    `linear_text::tests::the_brackets_and_the_spaces_around_a_slot_are_dropped`,
    `buffer::tests::text_that_is_not_complete_is_not_read_into_templates`.
-9. Requirements 6 and 8 hold for every formula of a bounded size: the 2,906
-   formulas of a name, a number, a minus sign and the five operations that nest
-   up to three deep, of which 2,120 have a template. Each is read into templates,
+9. Requirements 6 and 8 hold for every formula of a bounded size: the 9,182
+   formulas of a name, a number, a minus sign, the five operations, the roots,
+   the absolute value and a piecewise value with a fixed condition that nest up
+   to three deep, of which 8,396 have a template. Each is read into templates,
    written in all three writings and read back as the same formula. Test:
    `tests/templates.rs`:
    `small_formulas_keep_their_operations_in_templates_and_in_linear_text`.
@@ -375,11 +418,12 @@ formula at each place, which its
     `a_template_is_written_as_the_characters_that_it_stands_for`;
     `desktop/calc/src/app/clipboard_tests.rs`:
     `a_line_with_templates_is_copied_as_its_characters`,
+    `the_templates_of_the_functions_are_copied_and_pasted_as_calls`,
     `a_selection_with_templates_is_copied_as_its_characters`,
     `a_history_entry_with_templates_is_shown_and_copied_as_its_characters`;
     `desktop/kosmo/src/output.rs`:
     `a_line_with_templates_is_written_as_characters`.
-11. Typing, inserting and deleting do what the 154 rows of the table for them
+11. Typing, inserting and deleting do what the 393 rows of the table for them
     say. An edit increases the source version by 1, and restoring the state from
     before it brings back the formula, the cursor and the selection, with the
     same identities. What only moves the cursor keeps the version, and a
@@ -400,8 +444,8 @@ formula at each place, which its
     `buffer::templates::tests::what_a_template_leaves_reads_as_before`,
     `buffer::templates::tests::templates_inside_keep_their_identities`.
 14. The arrow keys pass every position once, in either direction: in each
-    formula of the table of cases, before and after its action, and in the 2,906
-    of requirement 9, whose blocks have 28,762 positions together. Tests:
+    formula of the table of cases, before and after its action, and in the 9,182
+    of requirement 9, whose blocks have 110,338 positions together. Tests:
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::the_cursor_passes_every_position_once`;
     `tests/templates.rs`:
@@ -411,12 +455,11 @@ formula at each place, which its
     `buffer::templates::tests::the_cursor_goes_to_any_position_of_the_line_and_to_no_other`,
     `buffer::templates::tests::a_cursor_in_a_slot_has_a_path_from_the_line`.
 15. Extending a selection, selecting the line and going from hole to hole do
-    what the 29 rows of the table for them say, and none of them changes the
+    what the 79 rows of the table for them say, and none of them changes the
     formula or its version. Inserted into an empty line, each selection that
     comes of these rows is what was selected, and so is each selection that one
-    step to the left or to the right makes from a position of the 2,906 formulas.
-    Tests:
-    `buffer::templates::tests::the_arrow_keys_of_the_table`,
+    step to the left or to the right makes from a position of the 9,182
+    formulas. Tests: `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::a_selection_of_the_table_can_be_copied_alone`,
     `buffer::templates::tests::extending_a_selection_keeps_superscripts_with_their_bases`,
     `buffer::templates::tests::the_next_and_the_previous_hole_are_the_nearest_ones`,
@@ -432,11 +475,11 @@ formula at each place, which its
     `only_characters_beside_each_other_become_one_step`,
     `every_edit_at_every_position_of_a_small_formula_is_undone`.
 17. Undoing an edit brings back the formula, the cursor, the selection and the
-    identities, and redoing it does what it did. This holds for 21 edits at each
-    of the 28,762 positions of requirement 14, of which 589,124 change the
-    formula and make one step each and 14,878 only move the cursor or do nothing;
-    nine moves there change neither the formula nor its version. New templates
-    never take an identity that was used. Tests:
+    identities, and redoing it does what it did. This holds for twelve edits at
+    each of the 110,338 positions of requirement 14, of which 1,274,900 change
+    the formula and make one step each and 49,156 only move the cursor or do
+    nothing; six moves there change neither the formula nor its version. New
+    templates never take an identity that was used. Tests:
     `framework/ui/tests/template_undo.rs`:
     `every_edit_at_every_position_of_a_small_formula_is_undone`,
     `undo_brings_identities_back_and_new_ones_are_never_used_twice`.

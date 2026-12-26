@@ -53,7 +53,8 @@ impl std::error::Error for NotConverted {}
 /// fraction is written as a division and a superscript as a power, with
 /// brackets around a slot that is not a single operand, or that is an exponent
 /// with an exponent of its own, and around the whole where kalyx would read
-/// other operations without them. The section "Linear text" of
+/// other operations without them. A root, an absolute value and a piecewise
+/// value are written as calls. The section "Linear text" of
 /// `docs/features/math/two-dimensional-editing.md` states the rules.
 ///
 /// kalyx 0.2.0 reads `pi` and `i` as constants and a call of one of its

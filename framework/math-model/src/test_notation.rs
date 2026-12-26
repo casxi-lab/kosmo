@@ -1,6 +1,8 @@
 //! The notation in which the tests write formulas with templates: `{a|b}` is a
-//! fraction, `[a]` a superscript, `@` the cursor and `#` the other end of a
-//! selection. Every other character stands for itself.
+//! fraction, `[a]` a superscript, `{sqrt:a}`, `{rootn:a|b}`, `{abs:a}` and
+//! `{piecewise:a|b|c}` the templates of the functions with their slots in the
+//! order of the arguments, `@` the cursor and `#` the other end of a selection.
+//! Every other character stands for itself.
 
 use core::mem;
 
@@ -86,12 +88,27 @@ impl Written {
 struct Block {
     id: NodeId,
     items: Vec<Item>,
-    /// The slot of the same template that follows it.
-    next: Option<NodeId>,
+    /// The slots of the same template that follow it.
+    next: Vec<NodeId>,
 }
 
-/// Reads a formula, whose blocks and templates take their identities in
-/// reading order.
+/// The kind of the template that the characters after a `{` name with a colon
+/// after the name, or else a fraction, and how many characters that takes.
+fn kind_named_by(rest: &str) -> (TemplateKind, usize) {
+    for &kind in TemplateKind::ALL {
+        let named = kind.function().filter(|name| {
+            let rest = rest.strip_prefix(name);
+            rest.is_some_and(|rest| rest.starts_with(':'))
+        });
+        if let Some(name) = named {
+            return (kind, name.len() + 1);
+        }
+    }
+    (TemplateKind::Fraction, 0)
+}
+
+/// Reads a formula. A template takes an identity first, its slots the next ones
+/// in the order of the arguments, and then the templates in them.
 pub(crate) fn read(text: &str) -> Written {
     let mut structure = Structure::new();
     let (mut cursor, mut anchor) = (None, None);
@@ -99,9 +116,10 @@ pub(crate) fn read(text: &str) -> Written {
     let mut block = Block {
         id: NodeId::ROOT,
         items: Vec::new(),
-        next: None,
+        next: Vec::new(),
     };
-    for c in text.chars() {
+    let mut characters = text.char_indices();
+    while let Some((at, c)) = characters.next() {
         match c {
             '@' | '#' => {
                 let place = Some(Position {
@@ -115,31 +133,31 @@ pub(crate) fn read(text: &str) -> Written {
                 }
             }
             '{' | '[' => {
-                let kind = if c == '{' {
-                    TemplateKind::Fraction
+                let (kind, name) = if c == '{' {
+                    kind_named_by(&text[at + 1..])
                 } else {
-                    TemplateKind::Superscript
+                    (TemplateKind::Superscript, 0)
                 };
+                for _ in 0..name {
+                    characters.next();
+                }
                 let template = structure.add_template(kind);
                 block.items.push(Item::Template(template, kind));
                 let slots = structure.content().slots(template);
                 let slot = Block {
                     id: slots[0],
                     items: Vec::new(),
-                    next: slots.get(1).copied(),
+                    next: slots[1..].to_vec(),
                 };
                 outer.push(mem::replace(&mut block, slot));
             }
             '|' => {
-                let slot = Block {
-                    id: block.next.expect("a fraction has two slots"),
-                    items: Vec::new(),
-                    next: None,
-                };
-                let before = mem::replace(&mut block, slot);
-                structure.set_block(before.id, before.items);
+                let id = block.next.remove(0);
+                let done = mem::take(&mut block.items);
+                structure.set_block(mem::replace(&mut block.id, id), done);
             }
             '}' | ']' => {
+                assert!(block.next.is_empty(), "{text} lacks a slot");
                 let around = outer.pop().expect("a slot has a block around it");
                 let slot = mem::replace(&mut block, around);
                 structure.set_block(slot.id, slot.items);
@@ -176,15 +194,19 @@ pub(crate) fn write(content: &Content, cursor: Position, anchor: Option<usize>) 
             match items.get(index) {
                 Some(&Item::Char(c)) => text.push(c),
                 Some(&Item::Template(template, kind)) => {
-                    let (open, close) = match kind {
-                        TemplateKind::Fraction => ('{', '}'),
-                        TemplateKind::Superscript => ('[', ']'),
-                    };
+                    let is_raised = kind == TemplateKind::Superscript;
+                    text.push(if is_raised { '[' } else { '{' });
+                    if let Some(name) = kind.function() {
+                        text.push_str(name);
+                        text.push(':');
+                    }
                     for (number, &slot) in content.slots(template).iter().enumerate() {
-                        text.push(if number == 0 { open } else { '|' });
+                        if number > 0 {
+                            text.push('|');
+                        }
                         write_block(content, slot, marks, text);
                     }
-                    text.push(close);
+                    text.push(if is_raised { ']' } else { '}' });
                 }
                 None => {}
             }

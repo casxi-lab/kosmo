@@ -30,8 +30,9 @@ pub const MAX_INPUT_NODES: usize = 8_192;
 /// The most commands of a display list that the formula editing control draws,
 /// its cursor and its selection included; a formula that would draw more is
 /// shown as a line of text, which never does. A formula on the input line has a
-/// command for some of its nodes and one for each font, size and ink, so
-/// [`MAX_INPUT_NODES`] keeps it below this bound.
+/// command for some of its nodes and one for each font, size and ink. Only a root
+/// can have two, and one with two has a row in it, which has none, so
+/// [`MAX_INPUT_NODES`] keeps the formula below this bound.
 pub const MAX_INPUT_COMMANDS: usize = MAX_INPUT_NODES + 64;
 
 /// The most commands besides the formula or the line of text: the selection,

@@ -19,16 +19,29 @@ use kosmo_math_model::{
 use support::random::SplitMix64;
 use support::{Checked, eval_line, line, span_field};
 
-/// A line that is typed in two dimensions, with `>` for the right arrow key.
+#[path = "../../math-model/tests/support/formulas.rs"]
+#[allow(dead_code, reason = "each test file uses some of the helpers")]
+mod formulas;
+
+/// A line that is typed in two dimensions, with the keys of
+/// [`formulas::typed`].
 fn typed(keys: &str) -> Checked<Snapshot> {
-    let mut line = EditBuffer::new();
-    for key in keys.chars() {
-        match key {
-            '>' => line.move_right(),
-            key => line.type_char(key)?,
+    Ok(formulas::typed(keys)?.snapshot())
+}
+
+/// The kinds of the templates of a line, each with its slots in the order of
+/// the arguments, between the characters.
+fn structure(formula: &Items<'_>) -> String {
+    let item = |item: &Item| match *item {
+        Item::Char(c) => c.to_string(),
+        Item::Template(template, kind) => {
+            let slots = formula.slots(template);
+            let slots: Vec<String> = slots.map(|slot| structure(&slot)).collect();
+            format!("{{{kind:?}:{}}}", slots.join("|"))
         }
-    }
-    Ok(line.snapshot())
+        other => format!("{other:?}"),
+    };
+    formula.items().iter().map(item).collect()
 }
 
 /// The block that `path` leads to from the line: the index of a template in
@@ -61,9 +74,9 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
         Range<usize>,
         &'static str,
     );
-    let cases: [Case; 8] = [
+    let cases: [Case; 15] = [
         // In a numerator, a denominator and an exponent.
-        ("(1/0)>/2", "(1/0)/2", 1..4, &[(0, 0)], 0..1, "1/0"),
+        ("(1/0)→/2", "(1/0)/2", 1..4, &[(0, 0)], 0..1, "1/0"),
         ("1/2/0", "1/(2/0)", 3..6, &[(0, 1)], 0..1, "2/0"),
         ("2^1/0", "2^(1/0)", 3..6, &[(1, 0)], 0..1, "1/0"),
         // A division by zero in the denominator is about the whole fraction.
@@ -75,12 +88,42 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
             2..3,
             "(1+1)/(x-x)",
         ),
-        ("1/1-1>+2", "1/(1-1)+2", 0..7, &[], 0..1, "1/(1-1)"),
+        ("1/1-1→+2", "1/(1-1)+2", 0..7, &[], 0..1, "1/(1-1)"),
         // A power is about its base too, and the error can lie in the base.
-        ("0^-1>+1", "0^(-1)+1", 0..6, &[], 0..2, "0^(-1)"),
-        ("1/0>^2", "(1/0)^2", 1..4, &[], 0..1, "(1/0)"),
+        ("0^-1→+1", "0^(-1)+1", 0..6, &[], 0..2, "0^(-1)"),
+        ("1/0→^2", "(1/0)^2", 1..4, &[], 0..1, "(1/0)"),
         // The brackets are around the inner power, not around its base alone.
-        ("log(0)^2>^3", "(log(0)^2)^3", 1..7, &[], 0..6, "log(0)"),
+        ("log(0)^2→^3", "(log(0)^2)^3", 1..7, &[], 0..6, "log(0)"),
+        // In every slot of the templates of the functions, and about a whole
+        // one.
+        ("S1/0", "sqrt(1/0)", 5..8, &[(0, 0)], 0..1, "1/0"),
+        ("N←1/0→→8", "rootn(8, 1/0)", 9..12, &[(0, 1)], 0..1, "1/0"),
+        ("1+A1/0", "1+abs(1/0)", 6..9, &[(2, 0)], 0..1, "1/0"),
+        (
+            "P←1→1/0→>1→2",
+            "piecewise(1/0>1, 1, 2)",
+            10..13,
+            &[(0, 0)],
+            0..1,
+            "1/0",
+        ),
+        (
+            "P←1/0→→x>0→2",
+            "piecewise(x>0, 1/0, 2)",
+            15..18,
+            &[(0, 1)],
+            0..1,
+            "1/0",
+        ),
+        (
+            "P←1→x>0→1/0",
+            "piecewise(x>0, 1, 1/0)",
+            18..21,
+            &[(0, 2)],
+            0..1,
+            "1/0",
+        ),
+        ("2+N←0→8", "2+rootn(8, 0)", 2..13, &[], 2..3, "rootn(8, 0)"),
     ];
     for (keys, text, span, path, items, shown) in cases {
         let snapshot = typed(keys)?;
@@ -105,9 +148,60 @@ fn the_errors_of_kalyx_lead_into_the_slots() -> Checked {
 }
 
 #[test]
+fn the_templates_of_the_functions_are_converted_and_read_back_the_same() -> Checked {
+    // The keys, the text and what kalyx makes of it.
+    for (keys, text, output) in [
+        ("S4", "sqrt(4)", "value\t0\t0\t0\t2"),
+        ("N←3→8", "rootn(8, 3)", "value\t0\t0\t0\t2"),
+        ("A-3", "abs(-3)", "value\t0\t0\t0\t3"),
+        (
+            "P←2→1>0→3",
+            "piecewise(1>0, 2, 3)",
+            "value\t0\t0\t0\tpiecewise(1 > 0, 2, 3)",
+        ),
+        // Each in a fraction.
+        ("S4→/2", "sqrt(4)/2", "value\t0\t0\t0\t1"),
+        ("6/N←3→8", "6/rootn(8, 3)", "value\t0\t0\t0\t3"),
+        ("A-3→/2", "abs(-3)/2", "value\t0\t0\t0\t3/2"),
+        (
+            "P←2→1>0→3→/2",
+            "piecewise(1>0, 2, 3)/2",
+            "value\t0\t0\t0\t1/2*piecewise(1 > 0, 2, 3)",
+        ),
+        // Each in a superscript, of which kalyx needs to know the value.
+        ("2^S4", "2^sqrt(4)", "value\t0\t0\t0\t4"),
+        ("2^N←3→8", "2^rootn(8, 3)", "value\t0\t0\t0\t4"),
+        ("2^A-3", "2^abs(-3)", "value\t0\t0\t0\t8"),
+        (
+            "2^P←2→1>0→3",
+            "2^piecewise(1>0, 2, 3)",
+            "error\t0\t0\t0\tNonIntegerExponent\t2..22\t-\t-\t-\t-\tan exponent is an integer constant",
+        ),
+        // A fraction in every slot, and each as a base.
+        ("S1/4", "sqrt(1/4)", "value\t0\t0\t0\t1/2"),
+        ("N←6/2→→1/8", "rootn(1/8, 6/2)", "value\t0\t0\t0\t1/2"),
+        ("A1/4", "abs(1/4)", "value\t0\t0\t0\t1/4"),
+        (
+            "P←1/2→→1/2→>0→1/3",
+            "piecewise(1/2>0, 1/2, 1/3)",
+            "value\t0\t0\t0\tpiecewise(1/2 > 0, 1/2, 1/3)",
+        ),
+        ("S4→^2", "sqrt(4)^2", "value\t0\t0\t0\t4"),
+    ] {
+        let snapshot = typed(keys)?;
+        assert_eq!(convert(&snapshot)?, text, "{keys}");
+        assert_eq!(eval_line(text)?, output, "{keys}");
+        let back = read_back_in_templates(ValueKind::Term, text)?;
+        let [typed, back] = [&snapshot, &back].map(|line| structure(&line.content()));
+        assert_eq!(back, typed, "{keys}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_span_is_one_of_the_text_from_the_same_start_symbol() -> Checked {
     // As a condition the line has a pair of brackets more.
-    let condition = typed("true/2> == y")?;
+    let condition = typed("true/2→ == y")?;
     let text = convert_from(&condition, Start::Condition)?;
     assert_eq!(text, "(true/2) == y");
     let root = condition.root();
@@ -137,6 +231,10 @@ fn a_value_is_read_back_with_templates() -> Checked {
         (ValueKind::Term, "pi^(-1)"),
         (ValueKind::Term, "x^(x)^(x)"),
         (ValueKind::Term, "(x)^((x))"),
+        (ValueKind::Term, "sqrt(3/4)"),
+        (ValueKind::Term, "rootn(1 + x, 3)*abs(x)"),
+        (ValueKind::Term, "1/2*piecewise(and(x > 0, x/2 < 1), 2, 3)"),
+        (ValueKind::RealSet, "Icc(-sqrt(2), rootn(2, 3))"),
         (ValueKind::RealSet, "union(Iio(1/2), Ioi(2^3))"),
         (ValueKind::NumberField, "field(x^2 - 2, 1)"),
     ] {
@@ -154,6 +252,11 @@ fn a_value_is_read_back_with_templates() -> Checked {
         let items = items.ok_or("the whole line")?;
         assert!(!items.contains(&Item::Char('/')), "{text}");
         assert!(!items.contains(&Item::Char('^')), "{text}");
+        // And no function that has a template as its name.
+        let named = structure(&snapshot.content());
+        for name in ["sqrt(", "rootn(", "abs(", "piecewise("] {
+            assert!(!named.contains(name), "{text}");
+        }
         // The other way of reading a value back stays as it was.
         let plain = read_back_as(kind, text)?;
         assert_eq!(convert_from(&plain, start)?, text);
@@ -214,7 +317,7 @@ fn type_value(line: &mut EditBuffer, random: &mut SplitMix64, depth: usize) -> C
 /// Types a random single operand.
 fn type_operand(line: &mut EditBuffer, random: &mut SplitMix64, depth: usize) -> Checked {
     const LEAVES: [&str; 8] = ["x", "y", "2", "10", ".5", "3.", "pi", "true"];
-    match if depth == 0 { 0 } else { random.below(7) } {
+    match if depth == 0 { 0 } else { random.below(11) } {
         0 => line.insert_text(LEAVES[random.below(LEAVES.len())])?,
         1 => {
             line.insert_char('(')?;
@@ -237,6 +340,34 @@ fn type_operand(line: &mut EditBuffer, random: &mut SplitMix64, depth: usize) ->
         }
         4 | 5 => {
             line.insert_template(TemplateKind::Fraction)?;
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+        }
+        what @ (6 | 7) => {
+            let one = [TemplateKind::SquareRoot, TemplateKind::Absolute];
+            line.insert_template(one[what - 6])?;
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+        }
+        8 => {
+            // The cursor starts in the radicand, which the degree is before.
+            line.insert_template(TemplateKind::NthRoot)?;
+            line.move_left();
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+        }
+        9 => {
+            // The cursor starts in the condition, which the value is before.
+            line.insert_template(TemplateKind::Piecewise)?;
+            line.move_left();
+            type_value(line, random, depth - 1)?;
+            line.move_right();
+            type_value(line, random, depth - 1)?;
+            line.insert_text(" >= ")?;
             type_value(line, random, depth - 1)?;
             line.move_right();
             type_value(line, random, depth - 1)?;

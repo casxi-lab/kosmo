@@ -275,13 +275,14 @@ fn a_copy_replaces_the_selection_and_an_empty_one_without_a_selection_changes_no
 }
 
 #[test]
-fn a_result_with_a_call_of_two_arguments_is_reused() -> Checked {
+fn a_part_of_a_result_with_a_root_is_reused() -> Checked {
     let mut jobs = Jobs::new()?;
     let (mut pad, id) = delivered(&mut jobs, "x", |versions| {
         value(versions, "1 + rootn(2, 3)")
     })?;
-    // All of the value takes brackets after `2*`, and the call none.
-    for (items, expected) in [(0..15, "2*(1 + rootn(2, 3))"), (4..15, "2*rootn(2, 3)")] {
+    // The root is one item. All of the value takes brackets after `2*`, and the
+    // root none.
+    for (items, expected) in [(0..5, "2*(1 + rootn(2, 3))"), (4..5, "2*rootn(2, 3)")] {
         pad.clear()?;
         pad.insert_text("2*")?;
         pad.reuse(id, Part::Result, items)?;
@@ -291,7 +292,7 @@ fn a_result_with_a_call_of_two_arguments_is_reused() -> Checked {
 }
 
 #[test]
-fn a_result_comes_with_a_fraction_for_a_division_and_a_superscript_for_a_power() -> Checked {
+fn a_result_comes_with_its_templates() -> Checked {
     let mut jobs = Jobs::new()?;
     for (value_text, kinds) in [
         ("1/2", &[TemplateKind::Fraction][..]),
@@ -300,6 +301,15 @@ fn a_result_comes_with_a_fraction_for_a_division_and_a_superscript_for_a_power()
             &[TemplateKind::Superscript, TemplateKind::Fraction],
         ),
         ("pi^(-1)", &[TemplateKind::Superscript]),
+        ("sqrt(3/4)", &[TemplateKind::SquareRoot]),
+        (
+            "rootn(x, 3)*abs(x)",
+            &[TemplateKind::NthRoot, TemplateKind::Absolute],
+        ),
+        (
+            "1/2*piecewise(1 > 0, 2, 3)",
+            &[TemplateKind::Fraction, TemplateKind::Piecewise],
+        ),
     ] {
         let (mut pad, id) = delivered(&mut jobs, "x", |versions| value(versions, value_text))?;
         pad.clear()?;

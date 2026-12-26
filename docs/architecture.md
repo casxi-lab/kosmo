@@ -242,14 +242,12 @@ stored in the order of the arguments; the cursor visits them in reading order.
   exponent.
 - The template-kind enum is `#[non_exhaustive]`, and so is each variant with
   fields.
-- The enum has the kinds that are implemented: the fraction and the
-  superscript so far. Each kind has one row in a table of `kosmo-math-model`
-  with its slots, its key, its reading order, its linear form and what taking
-  it apart gives back, and the code reads everything that depends on the kind
-  from there. Conversion, the controls and the copies need no case for a kind:
-  one function writes the [linear
-  text](features/math/two-dimensional-editing.md#linear-text) of a formula for
-  all of them.
+- Each kind has one row in a table of `kosmo-math-model` with its slots, its
+  key, its reading order, its linear form and what taking it apart gives back,
+  and the code reads everything that depends on the kind from there. Conversion,
+  the controls and the copies need no case for a kind: one function writes the
+  [linear text](features/math/two-dimensional-editing.md#linear-text) of a
+  formula for all of them.
 - Brackets in the linear text are written in two cases only, judged from the
   innermost template outwards, once the slots have become characters:
   1. The written content of a slot is not a single operand as
@@ -6461,7 +6459,7 @@ A component is a unit with its own role, contract and level.
 | Workspace base, layout and supply-chain checks | `xtask/` | Tool | A0 | [Building and checking](../CONTRIBUTING.md#building-and-checking) for the steps of `cargo xtask check`, the table of [`std` on the device](#standard-library-on-the-device) in `xtask/std-paths.toml`, and [dependencies](../CONTRIBUTING.md#dependencies) for their rules and the weekly security advisory job; tests in `xtask/src/` |
 | Line-mode terminal frontend (lines, and formulas in two dimensions above them) | `kosmo` | Frontend | A0 | [Line-mode terminal](features/desktop/line-mode-terminal.md); tests in `desktop/kosmo/src/` and `desktop/kosmo/tests/` |
 | One-line editing structure | `kosmo-math-model` | Data-structure core | A1 | [One-line editing](features/math/one-line-editing.md); tests in `framework/math-model/src/` and `framework/math-model/tests/` |
-| Two-dimensional editing (templates, typing, taking apart, selection, linear text) | `kosmo-math-model` | Data-structure core | A1 | [Two-dimensional editing](features/math/two-dimensional-editing.md); tests in `framework/math-model/src/buffer/`, `framework/math-model/src/linear_text/` and `framework/math-model/tests/templates.rs`, and for undo in `framework/ui/tests/template_undo.rs`; the kinds of templates besides the fraction and the superscript `planned` |
+| Two-dimensional editing (templates, typing, taking apart, selection, linear text) | `kosmo-math-model` | Data-structure core | A1 | [Two-dimensional editing](features/math/two-dimensional-editing.md); tests in `framework/math-model/src/buffer/`, `framework/math-model/src/linear_text/` and `framework/math-model/tests/templates.rs`, and for undo in `framework/ui/tests/template_undo.rs`; typing the templates of the functions from their names `planned` |
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
 | Presentation tree (node kinds, origins, linear text, the trees of editing structures, of lines of text and of results, the character grid) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree), those of the [character grid](#character-grid) among them; tests in `framework/math-model/src/presentation/`, `framework/math-model/tests/presentation_tree.rs` and `framework/math-model/tests/character_grids.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back, whose origins cover the line and whose grids all differ; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |

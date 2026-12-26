@@ -9,8 +9,8 @@
 use alloc::collections::BTreeMap;
 use core::{iter, mem, ops::Range};
 
-use super::from_tree::{characters, exactly, symbol_of};
-use super::{Identifier, Node, NodeKind, Notation, Operator, PresentationTree, Symbol};
+use super::from_tree::{OTHERWISE, characters, exactly, symbol_of};
+use super::{Identifier, Node, NodeKind, Notation, Operator, PresentationTree, Symbol, Table};
 use crate::{
     BinaryOp, Fragment, HoleKind, Items, NodeId, OpId, OpKind, OperationTree, Origin, Start,
     TemplateKind, parse,
@@ -21,10 +21,10 @@ impl PresentationTree {
     ///
     /// Templates are drawn in two dimensions and every other item as it was
     /// typed ([`Notation::Typed`]). Each hole of the formula is a
-    /// [`NodeKind::Hole`] at its position. A base that is a fraction or has a
-    /// superscript itself gets brackets that the structure does not have. The
-    /// nodes cover the items as the [module](super) says, and these have a
-    /// node of their own:
+    /// [`NodeKind::Hole`] at its position. A base that is a fraction or a
+    /// piecewise value, or has a superscript itself, gets brackets that the
+    /// structure does not have. The nodes cover the items as the
+    /// [module](super) says, and these have a node of their own:
     ///
     /// - each template;
     /// - each block, with all its items;
@@ -41,7 +41,8 @@ impl PresentationTree {
     /// The tree of a complete formula without characters `/`, `^` and calls
     /// that a line of text draws as a shape has the same nodes as
     /// [`PresentationTree::of_line`] gives for the text that conversion writes
-    /// for the formula, but for brackets.
+    /// for the formula, but for brackets and for the row that is the block
+    /// between two bars.
     ///
     /// It is `None` when the tree would have more than
     /// [`MAX_LEVELS`](super::MAX_LEVELS) levels, as with hundreds of
@@ -360,6 +361,38 @@ impl<'a> Transform<'a> {
                     exponent: one_node(block, exponent)?,
                 })
             }
+            TemplateKind::SquareRoot => {
+                let [radicand] = exactly(operands).ok()?;
+                Some(NodeKind::SquareRoot(one_node(block, radicand)?))
+            }
+            TemplateKind::NthRoot => {
+                let [radicand, degree] = exactly(operands).ok()?;
+                Some(NodeKind::NthRoot {
+                    radicand: one_node(block, radicand)?,
+                    degree: one_node(block, degree)?,
+                })
+            }
+            TemplateKind::Absolute => {
+                let [content] = exactly(operands).ok()?;
+                Some(NodeKind::Row(vec![
+                    added(Operator::opening(Symbol::Bar))?,
+                    one_node(block, content)?,
+                    added(Operator::closing(Symbol::Bar))?,
+                ]))
+            }
+            TemplateKind::Piecewise => {
+                let [condition, value, otherwise] = exactly(operands).ok()?;
+                let cells = vec![
+                    one_node(block, value)?,
+                    one_node(block, condition)?,
+                    one_node(block, otherwise)?,
+                    frame(NodeKind::Text(OTHERWISE.into()))?,
+                ];
+                Some(NodeKind::Row(vec![
+                    added(Operator::opening(Symbol::LeftBrace))?,
+                    frame(NodeKind::Table(Table::new(2, cells)?))?,
+                ]))
+            }
         }
     }
 
@@ -370,12 +403,13 @@ impl<'a> Transform<'a> {
         let operation = *self.tree.children(task.operation).first()?;
         let needs_brackets = matches!(
             self.tree.kind(operation),
-            OpKind::Template(TemplateKind::Fraction | TemplateKind::Superscript)
+            OpKind::Template(
+                TemplateKind::Fraction | TemplateKind::Superscript | TemplateKind::Piecewise
+            )
         );
         let range = base.range.clone();
         let mut node = one_node(block, base)?;
         if needs_brackets {
-            let added = |sign| Node::new(NodeKind::Operator(sign), Origin::Frame).ok();
             let nodes = vec![
                 added(Operator::opening(Symbol::LeftBracket))?,
                 node,
@@ -590,6 +624,16 @@ fn one_node(block: NodeId, mut drawn: Drawn) -> Option<Node> {
 fn row_of(block: NodeId, nodes: Vec<Node>, range: Range<usize>) -> Option<Node> {
     let origin = Origin::Fragment(Fragment::between(block, range.start, range.end));
     Node::new(NodeKind::Row(nodes), origin).ok()
+}
+
+/// A node that no item stands for.
+fn frame(kind: NodeKind) -> Option<Node> {
+    Node::new(kind, Origin::Frame).ok()
+}
+
+/// A sign that no item stands for.
+fn added(sign: Operator) -> Option<Node> {
+    frame(NodeKind::Operator(sign))
 }
 
 /// How characters are drawn that stand in no operation: as the signs that

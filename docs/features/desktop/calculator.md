@@ -209,18 +209,18 @@ Where the two key maps differ, the key of `Host` comes first:
 | Key | Command | What it does |
 | --- | --- | --- |
 | A character | `INSERT_TEXT` | Types the character at the cursor. `/` makes [a fraction and `^` an exponent](#typing-fractions-and-exponents) |
-| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor through the line and through each numerator, denominator and exponent in it |
+| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor through the line and through each part of a fraction, an exponent or another template in it |
 | `Up`, `Down` | `MOVE_UP`, `MOVE_DOWN` | Moves the cursor to what is above or below it in the formula, such as from the numerator to the denominator, and scrolls the history by a line step where there is nothing. In an open menu they move to another row, by `MENU_NAV_BINDINGS` |
-| `Shift+Left`, `Shift+Right` | `EXTEND_LEFT`, `EXTEND_RIGHT` | Extends the selection, which [takes in a whole fraction or exponent](../math/two-dimensional-editing.md#moving-and-selecting) when it leaves a part of one |
+| `Shift+Left`, `Shift+Right` | `EXTEND_LEFT`, `EXTEND_RIGHT` | Extends the selection, which [takes in a whole template](../math/two-dimensional-editing.md#moving-and-selecting), such as a fraction or a root, when it leaves a part of one |
 | `Ctrl+A` (`Alt+A` on `Device`) | `SELECT_ALL` | Selects the whole line |
-| `Ctrl+Left`, `Ctrl+Right`, and on `Host` also `Command+Left`, `Command+Right` | `MOVE_TO_START`, `MOVE_TO_END` | Moves the cursor to the start or the end of the line, also out of a fraction or an exponent |
+| `Ctrl+Left`, `Ctrl+Right`, and on `Host` also `Command+Left`, `Command+Right` | `MOVE_TO_START`, `MOVE_TO_END` | Moves the cursor to the start or the end of the line, also out of a fraction or another template |
 | `Ctrl+,`, `Ctrl+.` (`Alt+,`, `Alt+.` on `Device`) | `PREVIOUS_HOLE`, `NEXT_HOLE` | Moves the cursor to the nearest hole before or after it that the line has [for the operation](#operations) |
-| Delete | `DELETE_BACKWARD` | Deletes the selection or what is before the cursor. Behind a fraction or an exponent it moves the cursor into it, and at the start of a numerator, a denominator or an exponent it [takes the template apart](../math/two-dimensional-editing.md#deleting) |
+| Delete | `DELETE_BACKWARD` | Deletes the selection or what is before the cursor. Behind a template, such as a fraction or a root, it moves the cursor into it, and at the start of a part of one it [takes the template apart](../math/two-dimensional-editing.md#deleting) |
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
 | `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, focused history row, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
-| `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula with fractions and exponents](#operations), or into the `CommandPalette` query `TextInput` |
+| `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula in two dimensions](#operations), or into the `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Moves focus between the input line and Scratchpad history rows once history entries exist so a focused history row can be copied via `COPY` |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
@@ -245,7 +245,7 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   merge within 500 ms; losing window focus (`FocusOut`) or moving the cursor
   closes the active undo group, but the key of a [disabled
   command](#disabled-commands) that moves nothing does not. A `/`, a `^` and a
-  bracket that leaves a denominator or an exponent are undo steps [of their
+  bracket that leaves a part of a template are undo steps [of their
   own](../math/two-dimensional-editing.md#undo). Inserting,
   deleting, undoing and redoing each increase the source version of the line by
   1 whenever content changes; moving the cursor does not.
@@ -260,7 +260,7 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   is empty, incomplete or invalid is not submitted; the input line shows its
   holes. [What is missing](#operations) depends on the operation. In an
   incomplete line Execute moves the cursor to the first hole, also into an empty
-  denominator or exponent;
+  part of a template, such as a denominator;
   an invalid line stays as it is, because no hole is what is wrong with it.
   Each accepted submission adds an entry to the history and commits
   (clears) the input line's local undo/redo stack while leaving history
@@ -299,9 +299,15 @@ everything that you type goes there until a key moves the cursor out. So press
   that it stands on. Pressed one after the other they do not always lead back to
   where the cursor was. Behind a fraction, `Up` goes into the numerator, and
   `Down` from there into the denominator.
-- The line is not simplified and not put in another order. A root such as
-  `sqrt(2)` is typed and drawn as characters on the input line, and drawn as a
-  root in the result.
+- The line is not simplified and not put in another order.
+- A root, an absolute value or a function by cases that you type, such as
+  `sqrt(2)`, stays characters on the input line. One that you paste, such as a
+  copied result, is drawn in two dimensions, and you edit it as you edit a
+  fraction. `Right` goes through the degree of a root before what is under it,
+  and through a value of a function by cases before its condition. `Left` goes
+  the other way.
+- As long as a part is empty, or a condition has no comparison, the line is not
+  complete, and Execute moves the cursor there.
 
 ### Refused edits
 
@@ -316,8 +322,8 @@ and deleting, and for `Cut`, `Paste`, `Undo` and `Redo`:
 | A character outside the [character set](../math/one-line-editing.md#the-line) | `This character cannot be typed here` |
 | An edit after which the line would have more than 4,096 items | `The line would be too long` |
 | A text of more than 4,096 bytes, which is more than the clipboard holds | `The text is too long to insert` |
-| An edit after which fractions, exponents, brackets and minus signs would nest more than 64 deep | `Fractions, exponents and brackets are nested too deep` |
-| Taking apart a fraction or an exponent in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
+| An edit after which templates, brackets and minus signs would nest more than 64 deep | `The formula is nested too deep` |
+| Taking apart a template in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
 
 A paste of a text that is no complete formula inserts nothing either, but shows
 no text.
@@ -365,13 +371,16 @@ operations read it as an expression:
   again. Such a copy is offered as mathematics too when it is complete as its
   operation reads it, or as an expression.
 - A text is pasted as the chosen operation reads it, or else as an expression,
-  and [read into fractions and
-  exponents](../math/two-dimensional-editing.md#reading-a-line-into-templates):
-  `1/2` is one fraction once it is pasted. Mathematics and plain text are pasted
-  in the same way. A text that is complete as neither, such as `1+`, or a
-  comparison while the operation is `Evaluate`, is not pasted
-  (`PasteError::ReadBackFailed`). One that is complete but does not fit into the
-  line is a [refused edit](#refused-edits) (`PasteError::Rejected`).
+  and [read into
+  templates](../math/two-dimensional-editing.md#reading-a-line-into-templates):
+  `1/2` is one fraction once it is pasted, and `sqrt(x)` a root. In a part of a
+  formula it is read as that part is: `x > 0` can be pasted into the condition
+  of a function by cases, whatever the operation is, and into no other part.
+  Mathematics and plain text are pasted in the same way. A text that is complete
+  as neither, such as `1+`, or a comparison while the operation is `Evaluate`,
+  is not pasted (`PasteError::ReadBackFailed`). One that is complete but does
+  not fit into the line is a [refused edit](#refused-edits)
+  (`PasteError::Rejected`).
 - An expression stays one operand where it is pasted: with every operation,
   `x+1` pasted behind `2*` gives `2*(x+1)`. A comparison goes in as it
   is, so `x+1 > 0` gives `2*x+1 > 0` there.
@@ -527,8 +536,8 @@ other. In that of the result is one along `Axis::X`, which is
 - The history gets the rest: its `ScrollView` has the weight `1` and holds the
   single-column weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`).
 - The keys `PageUp` and `PageDown` scroll the history, and so do `Up` and `Down`
-  when the formula has nothing above or below the cursor, as in a line without
-  fractions and exponents. [All four with `Alt`](#keys) scroll the result,
+  when the formula has nothing above or below the cursor, as in a line of
+  characters only. [All four with `Alt`](#keys) scroll the result,
   `Up` and `Down` with `Shift` as well, and `Alt+Shift+Left` and
   `Alt+Shift+Right` scroll it to the side. The command palette has the [ten
   commands](#keys) of the result too; the context menu does not.
@@ -652,11 +661,13 @@ from its own state alone, without the platform, the backend or a time:
   `operation diff x`, as the [table of operations](#operations) writes it;
 - `input <value> cursor <path>`: the value of the input line, with `□`,
   U+25A1, for each hole, and where the cursor is. On the line itself that is its
-  index, such as `cursor 3`. In a fraction or an exponent it is the way there
+  index, such as `cursor 3`. In a part of a template it is the way there
   from the outside, the index of each template and the name of its part, and then
   the index in that part: `cursor 1.exponent.0` is the start of the exponent that
-  is item 1 of the line, and the parts of a fraction are `numerator` and
-  `denominator`;
+  is item 1 of the line. The parts of a fraction are `numerator` and
+  `denominator`, those of a root `radicand` and `degree`, that of an absolute
+  value is `content`, and those of a function by cases are `condition`, `value`
+  and `otherwise`;
 - `result -` for an empty result view, or `result <text>` for each line of
   its text, which is the same when it is drawn in two dimensions;
 - `history <count>` with the number of entries that the list shows, and
@@ -760,7 +771,8 @@ records do not depend on the host that runs the check.
 - It has the seven [operations](#operations) of the table and always takes `x`
   as their variable.
 - Fractions and exponents are the only parts of a formula that you can type in
-  two dimensions; a root or a function by cases is typed as characters.
+  two dimensions; a root, an absolute value or a function by cases is typed as
+  characters.
 - The input line and the result are shown in two dimensions, and the entries of
   the history as text. The input line is not broken into lines. No line of a
   result ends within a fraction, a root or brackets. The parts of a result cannot
@@ -1111,8 +1123,8 @@ subprocess startup and shutdown timeouts.
     pasted as the current operation reads it, or else as an expression. A copy
     that can be pasted in this way is offered as mathematics. A fraction that
     begins with the name `true`, which alone would be a whole condition, is the
-    same fraction after it is copied and pasted. The history of the
-    line-mode terminal is written in the same way. Tests: in `desktop/kosmo`,
+    same fraction after it is copied and pasted. The history of the line-mode
+    terminal is written in the same way. Tests: in `desktop/kosmo`,
     `tests/structured_results.rs`:
     `an_inequality_is_solved_once_its_comparison_is_there`, and
     `output::tests::a_line_in_the_history_is_written_as_its_operation_reads_it`;
@@ -1120,8 +1132,12 @@ subprocess startup and shutdown timeouts.
     `app::tests::a_paste_is_read_as_the_operation_reads_its_line_and_else_as_an_expression`,
     `app::clipboard_tests::an_entry_is_shown_and_copied_as_its_own_operation_reads_it`,
     `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`,
+    `app::clipboard_tests::a_whole_line_is_copied_as_its_operation_reads_it_from_inside_a_template`,
     `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`,
     `app::clipboard_tests::a_fraction_with_the_name_true_is_the_same_after_copying_and_pasting_it`.
+    What stands in a slot is copied and pasted as the slot is read, so a
+    condition goes from one function by cases to another. Test:
+    `app::clipboard_tests::a_slot_is_copied_and_pasted_as_the_slot_is_read`.
 30. A result that is higher than its place scrolls, by its four keys and by their
     commands, also from the command palette, with a line of the history below it,
     also while a job runs; a held key goes on scrolling, steps beyond an end do
@@ -1164,7 +1180,7 @@ subprocess startup and shutdown timeouts.
 32. Every edit that the formula editing control makes of a key of either key map
     reaches the line. `Up` and `Down` move the cursor between the numerator and
     the denominator, and scroll the history below the denominator, above the
-    numerator and in a line without a fraction. Tests:
+    numerator and in a line of characters only. Tests:
     `app::tests::every_edit_of_the_control_reaches_the_input_line`;
     `tests/focus_nav.rs`:
     `up_and_down_move_in_the_formula_and_scroll_the_history_where_it_has_no_line`,

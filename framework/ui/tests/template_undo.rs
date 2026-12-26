@@ -1,8 +1,8 @@
 //! Undo of edits in two dimensions, with `kosmo_ui::UndoStack` over the states
 //! of `kosmo_math_model::EditBuffer`: each edit of the structure is one step,
-//! and undoing it brings back the same formula, cursor and selection. Every
-//! edit is made at every position of every formula of a bounded size, and
-//! random edits follow one another.
+//! and undoing it brings back the same formula, cursor and selection. Twelve
+//! edits are made at every position of every formula of a bounded size, and
+//! these and others follow one another at random.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -16,25 +16,26 @@ use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
 
 type Checked<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
-/// The formulas that are edited: the leaves `x` and `2`, a unary minus and the
-/// five binary operations, nested up to three deep.
-const FORMULAS: usize = 2 + 24 + 5 * 24 * 24;
+/// The formulas that are edited: the leaves `x` and `2`, a minus sign, a square
+/// root and an absolute value over one formula, and the five binary operations,
+/// an nth root and a piecewise value over two, nested up to three deep.
+const FORMULAS: usize = 2 + 3 * 36 + 7 * 36 * 36;
 
-/// The positions of all blocks of these formulas together.
-const POSITIONS: usize = 28_762;
+/// The positions of all blocks of the formulas together.
+const POSITIONS: usize = 110_338;
 
 /// The edits at each position that change the content, those that only move the
 /// cursor or do nothing, and those that are rejected.
-const CHANGED: usize = 589_124;
-const KEPT: usize = 273_736;
+const CHANGED: usize = 1_274_900;
+const KEPT: usize = 711_184;
 const REJECTED: usize = 0;
 
 /// How many threads share the work of a test.
 const WORKERS: usize = 4;
 
-/// A formula as the keys that type it, with `>` for the right arrow key, and
-/// how tightly it binds: 1 for a sum, 2 for a product, 3 for a minus sign and 4
-/// for a single operand, which every template is.
+/// A formula as the keys that type it, which [`typed`] reads, and how tightly it
+/// binds: 1 for a sum, 2 for a product, 3 for a minus sign and 4 for a single
+/// operand, which every template is.
 #[derive(Clone)]
 struct Formula {
     keys: String,
@@ -42,6 +43,10 @@ struct Formula {
 }
 
 impl Formula {
+    fn one(keys: String) -> Formula {
+        Formula { keys, binds: 4 }
+    }
+
     /// The keys, in brackets when the formula binds less tightly than `least`.
     fn beside(&self, least: u8) -> String {
         if self.binds < least {
@@ -51,11 +56,17 @@ impl Formula {
         }
     }
 
+    /// The formula over this one and `right` that `sign` stands for.
     fn joined(&self, sign: char, right: &Formula) -> Formula {
+        let (one, two) = (&self.keys, &right.keys);
         let (keys, binds) = match sign {
             // The fraction takes in the brackets of its numerator.
-            '/' => (format!("({})/{}>", self.keys, right.keys), 4),
-            '^' => (format!("{}^{}>", self.beside(4), right.keys), 4),
+            '/' => (format!("({one})/{two}→"), 4),
+            '^' => (format!("{}^{two}→", self.beside(4)), 4),
+            // The cursor starts in the radicand and in the condition, and the
+            // degree and the first value are to the left of them.
+            'N' => (format!("N←{two}→{one}→"), 4),
+            'P' => (format!("P←{one}→x>0→{two}→"), 4),
             '*' => (format!("{}*{}", self.beside(2), right.beside(3)), 2),
             _ => (format!("{}{sign}{}", self.beside(1), right.beside(2)), 1),
         };
@@ -63,23 +74,22 @@ impl Formula {
     }
 }
 
-/// The keys of the formulas, in which a division is a fraction and a power a
-/// superscript, and other brackets stand only where they are needed.
+/// The keys of the formulas. Brackets stand only where they are needed.
 fn formulas() -> Vec<String> {
-    let leaves = ["x", "2"].map(|leaf| Formula {
-        keys: leaf.to_owned(),
-        binds: 4,
-    });
+    let leaves = ["x", "2"].map(|leaf| Formula::one(leaf.to_owned()));
     let mut formulas = leaves.to_vec();
     for _ in 0..2 {
         let mut deeper = leaves.to_vec();
-        deeper.extend(formulas.iter().map(|formula| Formula {
-            keys: format!("-{}", formula.beside(3)),
-            binds: 3,
-        }));
-        for sign in ['+', '-', '*', '/', '^'] {
-            for left in &formulas {
-                deeper.extend(formulas.iter().map(|right| left.joined(sign, right)));
+        for one in &formulas {
+            deeper.push(Formula {
+                keys: format!("-{}", one.beside(3)),
+                binds: 3,
+            });
+            for key in ['S', 'A'] {
+                deeper.push(Formula::one(format!("{key}{}→", one.keys)));
+            }
+            for sign in ['+', '-', '*', '/', '^', 'N', 'P'] {
+                deeper.extend(formulas.iter().map(|two| one.joined(sign, two)));
             }
         }
         formulas = deeper;
@@ -87,12 +97,19 @@ fn formulas() -> Vec<String> {
     formulas.into_iter().map(|formula| formula.keys).collect()
 }
 
-/// A line in which `keys` were typed.
+/// A line in which `keys` were typed, with `←` and `→` for the arrow keys, and
+/// `S`, `N`, `A` and `P` for what inserts a square root, an nth root, an
+/// absolute value and a piecewise value.
 fn typed(keys: &str) -> Result<EditBuffer, Rejected> {
     let mut line = EditBuffer::new();
     for key in keys.chars() {
         match key {
-            '>' => line.move_right(),
+            '←' => line.move_left(),
+            '→' => line.move_right(),
+            'S' => line.insert_template(TemplateKind::SquareRoot)?,
+            'N' => line.insert_template(TemplateKind::NthRoot)?,
+            'A' => line.insert_template(TemplateKind::Absolute)?,
+            'P' => line.insert_template(TemplateKind::Piecewise)?,
             key => line.type_char(key)?,
         }
     }
@@ -107,10 +124,11 @@ struct Copies {
 
 impl Copies {
     fn new() -> Checked<Copies> {
-        let read = Snapshot::read_templates("x+1/2", Start::Input)?;
+        let read = "piecewise(x>1, rootn(x, 3), abs(x))+sqrt(1/2)^2";
+        let read = Snapshot::read_templates(read, Start::Input)?;
         Ok(Copies {
             read: read.ok_or("the text is no formula")?,
-            fragment: typed("1+x^2")?.snapshot(),
+            fragment: typed("1+x/2→^3→*S4→-N←3→8→+A5→+P←6→x>0→7→")?.snapshot(),
         })
     }
 }
@@ -126,17 +144,56 @@ type Edit = (
 
 const fn nothing(_: &mut EditBuffer) {}
 
-const EDITS: [Edit; 21] = {
+/// The edits, first those that are made at every position of every formula. The
+/// others only come up among the random ones.
+const EDITS: [Edit; 25] = {
     use EditKind::{Atomic, DeleteBackward, DeleteForward, InsertChar};
     [
         ("type 1", nothing, |line, _| line.type_char('1'), InsertChar),
-        ("type x", nothing, |line, _| line.type_char('x'), InsertChar),
-        ("type -", nothing, |line, _| line.type_char('-'), InsertChar),
         ("type (", nothing, |line, _| line.type_char('('), InsertChar),
         ("type )", nothing, |line, _| line.type_char(')'), InsertChar),
         ("type ,", nothing, |line, _| line.type_char(','), InsertChar),
         ("type /", nothing, |line, _| line.type_char('/'), InsertChar),
         ("type ^", nothing, |line, _| line.type_char('^'), InsertChar),
+        (
+            "extend to the left and type /",
+            EditBuffer::extend_left,
+            |line, _| line.type_char('/'),
+            InsertChar,
+        ),
+        (
+            "insert an nth root",
+            nothing,
+            |line, _| line.insert_template(TemplateKind::NthRoot),
+            Atomic,
+        ),
+        (
+            "extend to the right and insert a piecewise value",
+            EditBuffer::extend_right,
+            |line, _| line.insert_template(TemplateKind::Piecewise),
+            Atomic,
+        ),
+        (
+            "delete backward",
+            nothing,
+            |line, _| line.delete_backward(),
+            DeleteBackward,
+        ),
+        (
+            "delete forward",
+            nothing,
+            |line, _| line.delete_forward(),
+            DeleteForward,
+        ),
+        (
+            "insert a fragment",
+            nothing,
+            |line, copies| line.insert_fragment(&copies.fragment, copies.fragment.line()),
+            Atomic,
+        ),
+        // Those that only come up at random.
+        ("type x", nothing, |line, _| line.type_char('x'), InsertChar),
+        ("type -", nothing, |line, _| line.type_char('-'), InsertChar),
         (
             "insert a fraction",
             nothing,
@@ -150,10 +207,16 @@ const EDITS: [Edit; 21] = {
             Atomic,
         ),
         (
-            "extend to the left and type /",
+            "insert a square root",
+            nothing,
+            |line, _| line.insert_template(TemplateKind::SquareRoot),
+            Atomic,
+        ),
+        (
+            "extend to the left and insert an absolute value",
             EditBuffer::extend_left,
-            |line, _| line.type_char('/'),
-            InsertChar,
+            |line, _| line.insert_template(TemplateKind::Absolute),
+            Atomic,
         ),
         (
             "extend to the left and type ^",
@@ -174,18 +237,6 @@ const EDITS: [Edit; 21] = {
             Atomic,
         ),
         (
-            "delete backward",
-            nothing,
-            |line, _| line.delete_backward(),
-            DeleteBackward,
-        ),
-        (
-            "delete forward",
-            nothing,
-            |line, _| line.delete_forward(),
-            DeleteForward,
-        ),
-        (
             "extend to the left and delete",
             EditBuffer::extend_left,
             |line, _| line.delete_backward(),
@@ -203,34 +254,35 @@ const EDITS: [Edit; 21] = {
             |line, copies| line.insert_fragment(&copies.read, copies.read.line()),
             Atomic,
         ),
-        (
-            "insert a fragment",
-            nothing,
-            |line, copies| line.insert_fragment(&copies.fragment, copies.fragment.line()),
-            Atomic,
-        ),
         ("clear", nothing, |line, _| line.clear(), Atomic),
     ]
 };
 
+/// How many of the edits are made at every position.
+const EDITS_EVERYWHERE: usize = 12;
+
 type Move = (&'static str, fn(&mut EditBuffer));
 
-/// What only moves the cursor or the ends of the selection.
+/// What only moves the cursor or the ends of the selection, first what is done
+/// at every position of every formula.
 const MOVES: [Move; 9] = [
     ("left", EditBuffer::move_left),
     ("right", EditBuffer::move_right),
-    ("start", EditBuffer::move_to_start),
-    ("end", EditBuffer::move_to_end),
     ("extend to the left", EditBuffer::extend_left),
     ("extend to the right", EditBuffer::extend_right),
-    ("select all", EditBuffer::select_all),
     ("previous hole", |line| {
         line.move_to_previous_hole(Start::Input);
     }),
     ("next hole", |line| {
         line.move_to_next_hole(Start::Input);
     }),
+    ("start", EditBuffer::move_to_start),
+    ("end", EditBuffer::move_to_end),
+    ("select all", EditBuffer::select_all),
 ];
+
+/// How many of the moves are made at every position.
+const MOVES_EVERYWHERE: usize = 6;
 
 /// The line and its undo history, which records an edit as the Scratchpad does.
 struct Editor {
@@ -318,9 +370,10 @@ fn make(start: &EditBuffer, (name, select, edit, kind): Edit, copies: &Copies) -
     assert_eq!(editor.line.version().get(), version + 1, "{name}");
     assert_eq!(editor.undo.undo_len(), 1, "{name}: {before:?}");
     assert_eq!(after.selection(), None, "{name}: {before:?}");
-    if templates(&editor.line.snapshot()) != templates(&content) {
-        // What follows cannot merge with it.
-        assert!(!editor.undo.is_group_open(), "{name}: {before:?}");
+    if editor.undo.is_group_open() {
+        // What follows can merge with it, so it has made and removed no template.
+        let after = templates(&editor.line.snapshot());
+        assert_eq!(after, templates(&content), "{name}: {before:?}");
     }
     // The formula with its identities, the cursor and the selection.
     assert_eq!(editor.undo(), Ok(UndoOutcome::Applied));
@@ -332,8 +385,8 @@ fn make(start: &EditBuffer, (name, select, edit, kind): Edit, copies: &Copies) -
     [1, 0, 0]
 }
 
-/// Makes every edit and every move at every position of `formulas`. Gives the
-/// number of positions and the outcomes.
+/// Makes the first of the edits and of the moves at every position of
+/// `formulas`. Gives the number of positions and the outcomes.
 fn edit_everywhere(formulas: &[String]) -> Checked<(usize, Outcomes)> {
     let copies = Copies::new()?;
     let mut positions = 0;
@@ -344,13 +397,13 @@ fn edit_everywhere(formulas: &[String]) -> Checked<(usize, Outcomes)> {
         line.move_to_start();
         loop {
             positions += 1;
-            for edit in EDITS {
+            for &edit in &EDITS[..EDITS_EVERYWHERE] {
                 let made = make(&line, edit, &copies);
                 for (all, one) in outcomes.iter_mut().zip(made) {
                     *all += one;
                 }
             }
-            for (name, go) in MOVES {
+            for (name, go) in &MOVES[..MOVES_EVERYWHERE] {
                 let mut moved = line.clone();
                 go(&mut moved);
                 assert_eq!(moved.snapshot(), line.snapshot(), "{name}: {keys}");
@@ -368,12 +421,13 @@ fn edit_everywhere(formulas: &[String]) -> Checked<(usize, Outcomes)> {
 #[test]
 fn every_edit_at_every_position_of_a_small_formula_is_undone() {
     let formulas = formulas();
-    assert_eq!(formulas.len(), FORMULAS);
-    assert_eq!(formulas.iter().collect::<BTreeSet<_>>().len(), FORMULAS);
+    let different: BTreeSet<_> = formulas.iter().collect();
+    assert_eq!((formulas.len(), different.len()), (FORMULAS, FORMULAS));
+    assert_eq!(FORMULAS, 9_182);
     let mut positions = 0;
     let mut outcomes = [0; 3];
     thread::scope(|scope| {
-        let parts = formulas.chunks(FORMULAS.div_ceil(WORKERS));
+        let parts = formulas.chunks(formulas.len().div_ceil(WORKERS));
         let workers: Vec<_> = parts
             .map(|part| scope.spawn(|| edit_everywhere(part)))
             .collect();
@@ -387,9 +441,9 @@ fn every_edit_at_every_position_of_a_small_formula_is_undone() {
     });
     assert_eq!(positions, POSITIONS);
     assert_eq!(outcomes, [CHANGED, KEPT, REJECTED]);
-    let groups = POSITIONS * (EDITS.len() + MOVES.len());
+    let groups = POSITIONS * (EDITS_EVERYWHERE + MOVES_EVERYWHERE);
     assert_eq!(outcomes.iter().sum::<usize>(), groups);
-    assert_eq!(groups, 862_860);
+    assert_eq!(groups, 1_986_084);
 }
 
 const SEED: u64 = 0x6b6f_736d_6f03_0001;
