@@ -214,7 +214,7 @@ with kalyx 0.2.0.
     `every_kind_of_node_keeps_its_children`; `tests/presented_results.rs`:
     `a_long_value_shows_its_ends_and_the_number_of_what_is_left_out`.
 17. No condition and no assumption is shortened, and the levels of a condition
-    leave out nothing of its value. Tests:
+    do not count towards the 16 of its value. Tests:
     `elide::tests::a_condition_beside_a_value_is_never_left_out`,
     `elide::tests::a_condition_does_not_make_its_value_too_deep`,
     `result::tests::only_the_value_is_shortened`,
@@ -236,6 +236,8 @@ with kalyx 0.2.0.
     `a_sum_that_nearly_fills_a_display_text_is_shown_within_the_bounds`,
     `a_formula_never_nests_deeper_than_the_bounds`,
     `a_step_that_does_not_fit_leaves_the_other_places_to_open`,
+    `a_number_that_is_opened_makes_no_room_for_a_step_before_it`,
     `a_step_that_is_too_large_where_the_formula_is_shown_is_refused`,
+    `a_place_with_a_refused_step_stays_open_when_another_step_does_not_fit`,
     `a_step_beyond_the_bounds_is_not_the_one_to_refuse`;
     `result::tests::the_condition_takes_its_nodes_first`.

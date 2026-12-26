@@ -256,7 +256,8 @@ fn a_sum_ends_at_a_relation_in_the_same_row() {
             .iter()
             .map(Omission::count)
             .collect();
-        // Twelve and twenty-two terms, or one more or less than both together.
+        // Twelve and twenty-two terms: both together with a plus or a minus, and
+        // one less with another sign.
         let expected = match sign {
             Symbol::Plus | Symbol::Minus => 34 - 10,
             _ if is_end => 22 - 10,
@@ -430,7 +431,7 @@ fn as_little_as_four_parts_and_two_levels_are_shown() {
         let counts = shown.omissions().iter().map(Omission::count);
         Some(counts.collect::<Vec<_>>())
     };
-    // Six characters are two terms with four signs around them, or less.
+    // Two terms and the two signs beside the mark are four characters.
     assert_eq!(shorten("a+b+c+d+e", 9, 64), Some(vec![]));
     assert_eq!(shorten("a+b+c+d+e", 6, 64), Some(vec![3]));
     assert_eq!(shorten("a+b+c+d+e", 3, 64), None);
@@ -573,6 +574,27 @@ fn a_step_that_does_not_fit_leaves_the_other_places_to_open() {
 }
 
 #[test]
+fn a_number_that_is_opened_makes_no_room_for_a_step_before_it() {
+    // A long number takes six nodes with its mark and its note, and one when it
+    // is opened. The sum is a few nodes too long to show twenty of its terms.
+    let numbers = vec!["1".repeat(41); 570].join(", ");
+    let last = vec!["y"; 29].join(", ");
+    let tree = read(&format!("f({numbers}, {}, {last})", names(100, "+")));
+    let ids: Vec<OmissionId> = short(&tree).omissions().iter().map(Omission::id).collect();
+    let [first, second, .., sum] = ids[..] else {
+        panic!("{ids:?}");
+    };
+    let mut opened = Opened::new();
+    for (place, numbers) in [(sum, 570), (first, 569), (sum, 569), (second, 568)] {
+        opened.open(place);
+        let shown = tree.shortened(&opened, Bounds::SHOWN).unwrap();
+        let mut places = places(&shown);
+        assert_eq!(places.pop(), Some((90, true)));
+        assert_eq!(places, vec![(21, false); numbers]);
+    }
+}
+
+#[test]
 fn a_step_that_is_too_large_where_the_formula_is_shown_is_refused() {
     let sum = names(100, "+");
     let tree = read(&format!("({sum})/({})", names(30, "+")));
@@ -604,6 +626,23 @@ fn a_step_that_is_too_large_where_the_formula_is_shown_is_refused() {
     let refused = refused.refusing_last(&shorten(&refused)).unwrap();
     assert_eq!(places(&shorten(&refused)), [(90, true), (20, false)]);
     assert_eq!(refused.refusing_last(&shorten(&refused)), None);
+}
+
+#[test]
+fn a_place_with_a_refused_step_stays_open_when_another_step_does_not_fit() {
+    let ones = vec!["1"; 5_000].join("+");
+    let tree = read(&format!("({})/({ones})", names(100, "+")));
+    let shorten = |opened: &Opened| tree.shortened(opened, Bounds::SHOWN).unwrap();
+    let ids: Vec<OmissionId> = short(&tree).omissions().iter().map(Omission::id).collect();
+    let mut opened = Opened::new();
+    opened.open(ids[0]);
+    opened.open(ids[0]);
+    let mut opened = opened.refusing_last(&shorten(&opened)).unwrap();
+    assert_eq!(places(&shorten(&opened)), [(80, true), (4_990, false)]);
+    while !shorten(&opened).omissions()[1].is_full() {
+        opened.open(ids[1]);
+        assert_eq!(places(&shorten(&opened))[0], (80, true));
+    }
 }
 
 #[test]

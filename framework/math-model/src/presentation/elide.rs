@@ -197,8 +197,8 @@ impl PresentationTree {
     ///
     /// The tree is one of a value. The conditions of a [list] and those beside
     /// the values of a piecewise value are shown whole, and their levels do not
-    /// count, but they go with a part that is left out. A single condition looks
-    /// like a value, so whoever has the parts of a result calls
+    /// count towards the 16, but they go with a part that is left out. A single
+    /// condition looks like a value, so whoever has the parts of a result calls
     /// [`shorten_value`] instead.
     ///
     /// When the formula is beyond `bounds` without anything opened, all four
@@ -252,15 +252,24 @@ impl PresentationTree {
                 steps.push((number, step.place));
             }
         }
-        // Mostly all of them fit, and otherwise each is tried in its turn.
+        // Whether a step fits is up to the steps before it. Every step shows more,
+        // but a number that is opened can take fewer nodes than its mark and its
+        // note did. So each step fits in its turn when all of them fit together,
+        // and also without those that open a number.
         let mut applied: Vec<OmissionId> = steps.iter().map(|(_, place)| *place).collect();
-        if let Some(all) = build(limits, &applied) {
+        let is_number = |place: &OmissionId| place.what == Elided::Digits;
+        let mut others = applied.clone();
+        others.retain(|place| !is_number(place));
+        let can_fit = others.len() == applied.len() || build(limits, &others).is_some();
+        let all = can_fit.then(|| build(limits, &applied)).flatten();
+        if let Some(all) = all {
             shown = all;
             shown.last = steps.last().map(|(number, _)| *number);
         } else {
             applied.clear();
+            let mut beyond = Vec::new();
             for (number, place) in steps {
-                if refused.contains(&place) {
+                if beyond.contains(&place) {
                     continue;
                 }
                 applied.push(place);
@@ -269,9 +278,10 @@ impl PresentationTree {
                     shown.last = Some(number);
                 } else {
                     applied.pop();
-                    refused.push(place);
+                    beyond.push(place);
                 }
             }
+            refused.extend(beyond);
         }
         for omission in &mut shown.omissions {
             omission.is_full = refused.contains(&omission.id);

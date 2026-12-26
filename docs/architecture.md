@@ -1070,21 +1070,22 @@ is no rewriting: what is shown is as it was, and the reader can open the rest.
   deep the missing part nests itself.
 - Conditions are never shortened. The condition and the assumptions of a result
   are always whole, and so is each condition of a piecewise value that is shown;
-  its levels do not count. When a term or a level with a piecewise value in it is
-  left out, its conditions go with it. States and errors are text and are not
-  shortened either.
+  its levels do not count towards the 16. When a term or a level with a piecewise
+  value in it is left out, its conditions go with it. States and errors are text
+  and are not shortened either.
 - Each time the reader opens a place, both numbers of the table are doubled there
   for a sum, a product or a number: one of 30 terms, of which 10 are shown, is
   then whole. A nested part that is opened is shown as if it were a formula of
   its own. Closing takes back the last step.
 - The formulas of a result have at most 4,096 nodes together, with two more for
   the note beside each mark, and the value at most 12,288 characters and 64
-  levels, in which a prefix sign counts too. The condition and the assumptions
-  take their nodes first. When the value is beyond that without anything
-  opened, all limits of the table are halved, up to three times, but not below 4
-  terms or factors, 8 digits and 2 levels; when that does not help, the result is
-  shown as text. A step that would go beyond the bounds is not taken, and the
-  omission says so. Other places can still be opened.
+  levels, in which a prefix sign and the levels of such a condition count too.
+  The condition and the assumptions take their nodes first. When the value is
+  beyond that without anything opened, all limits of the table are halved, up to
+  three times, but not below 4 terms or factors, 8 digits and 2 levels; when that
+  does not help, the result is shown as text. A step that would go beyond the
+  bounds is not taken, and the omission says so. Other places can still be
+  opened.
 - The linear text of a result, its accessibility value and what is copied are
   those of the whole result.
 
