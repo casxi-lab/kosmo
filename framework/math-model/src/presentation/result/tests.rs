@@ -314,6 +314,7 @@ fn a_state_and_an_error_have_nothing_to_shorten() {
     let error = Content::Error {
         kind: ErrorKind::OutsideDomain,
         place: Place::Line,
+        characters: None,
     };
     for content in [Content::State(long.clone()), error] {
         let shown = item(content);
