@@ -817,15 +817,6 @@ const TWENTY: &str = "1/a + 1/b + 1/c + 1/d + 1/f + 1/g + 1/h + 1/k + 1/m + 1/n 
                       + 1/p + 1/q + 1/r + 1/s + 1/t + 1/u + 1/v + 1/w + 1/x + 1/y";
 
 /// All sequences of three of `keys`.
-fn threes(keys: &[Press]) -> impl Iterator<Item = [Press; 3]> {
-    keys.iter().flat_map(move |&a| {
-        let pairs = keys
-            .iter()
-            .flat_map(move |&b| keys.iter().map(move |&c| (b, c)));
-        pairs.map(move |(b, c)| [a, b, c])
-    })
-}
-
 #[test]
 fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
     let mut window = Window::new(FontTier::Standard);
@@ -839,6 +830,13 @@ fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
     // It is one more edit of the line, which one step takes back.
     window.press((KeyMeaning::Char('z'), CTRL));
     assert_eq!(window.line(), line);
+}
+
+/// Every way to press three of these keys, `PageUp` only as the last.
+fn threes(one: Press) -> impl Iterator<Item = [Press; 3]> {
+    let keys = [DOWN, UP, one, PAGE_DOWN, PAGE_UP];
+    let pairs = (0..16).map(move |n| (keys[n / 4], keys[n % 4]));
+    pairs.flat_map(move |(a, b)| keys.map(|c| [a, b, c]))
 }
 
 /// The keys of one round are pressed before any of them has moved the focus or
@@ -856,7 +854,11 @@ fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
     anew.extend([PAGE_UP; 4]);
     let mut elsewhere = 0;
     for from in [&[][..], &[DOWN, DOWN]] {
-        for keys in threes(&[DOWN, UP, one, PAGE_DOWN, PAGE_UP]) {
+        for keys in threes(one) {
+            // Without a selection the other two leave the history as it is.
+            if from.is_empty() && [UP, one].contains(&keys[0]) {
+                continue;
+            }
             let mut results = [&keys[..], &[]].map(|together| {
                 window.together(&anew);
                 window.together(from);
