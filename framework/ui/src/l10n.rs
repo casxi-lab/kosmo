@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 82] = [
+        let simple_expected: [(MessageId, &str, &str); 91] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
