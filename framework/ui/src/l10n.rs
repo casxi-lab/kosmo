@@ -1286,7 +1286,7 @@ mod tests {
             (
                 MessageId::RefusedTooDeep,
                 "Fractions, exponents and brackets are nested too deep",
-                "Brüche, Exponenten und Klammern sind zu tief verschachtelt",
+                "Zu tief verschachtelt: Brüche, Exponenten, Klammern",
             ),
             (
                 MessageId::RefusedUnpairedBracket,

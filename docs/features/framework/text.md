@@ -414,9 +414,10 @@ string, its font and its code point, such as
 | `operators-and-arrows` | `−∕√∞∑∫∂∆≈≠≤≥⋅←↑→↓` | `−∕√∞∑∫∂≈≠≤≥←↑→↓` |
 
 The Fira Sans group also holds the names of the kinds of errors that a job
-reports, the annotation of a stale result, and the lifecycle states of an
-application with the stop and switch entries of the graphical shell, whose
-wording the planned crate `kosmo-shell` fixes. The Fira Sans group holds 257
+reports, the annotation of a stale result, the reasons why the calculator
+refuses an edit, and the lifecycle states of an application with the stop and
+switch entries of the graphical shell, whose wording the planned crate
+`kosmo-shell` fixes. The Fira Sans group holds 257
 distinct characters and the Fira Mono group 255. The test also fails when the
 group of a font lacks one of the four strings by Unicode block or holds fewer
 distinct characters than these, so one of the four strings that is removed or

@@ -107,7 +107,7 @@ edits](../desktop/calculator.md#refused-edits) describes:
 | `RefusedLineTooLong` | `refused.line_too_long` | — | `The line would be too long` | `Die Zeile würde zu lang` |
 | `RefusedOther` | `refused.other` | — | `The line cannot be changed in this way` | `Die Zeile kann so nicht geändert werden` |
 | `RefusedTextTooLong` | `refused.text_too_long` | — | `The text is too long to insert` | `Der Text ist zum Einfügen zu lang` |
-| `RefusedTooDeep` | `refused.too_deep` | — | `Fractions, exponents and brackets are nested too deep` | `Brüche, Exponenten und Klammern sind zu tief verschachtelt` |
+| `RefusedTooDeep` | `refused.too_deep` | — | `Fractions, exponents and brackets are nested too deep` | `Zu tief verschachtelt: Brüche, Exponenten, Klammern` |
 | `RefusedUnpairedBracket` | `refused.unpaired_bracket` | — | `Bracket without a partner: add one or delete it first` | `Klammer ohne Gegenstück: erst ergänzen oder löschen` |
 | `ShellStop` | `shell.stop` | — | `Stop` | `Stopp` |
 | `ShellSwitch` | `shell.switch` | — | `Switch` | `Wechseln` |
