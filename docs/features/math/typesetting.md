@@ -87,7 +87,9 @@ result is the same with and without `previous`.
 - In a row, nodes are compared from both ends, so what is put in or taken out in
   the middle does not touch the rest. [Laying out
   again](../../architecture.md#laying-out-again) states the rules.
-- After a change of the width alone, `fit` computes no shape again.
+- After a change of the width alone, `fit` computes no shape again while the
+  formula has the sizes that were asked for. What is set smaller is laid out in
+  those sizes first each time, since it may fit now.
 - `previous` can be the layout of any formula, also in other sizes; then less is
   the same, or nothing. It has to have the same metrics: after a change of the
   font, give none.
@@ -104,7 +106,9 @@ and the questions for a glyph.
   more than 64 levels is not laid out. `layout` says which limit it is, and the
   program shows the formula as a line of text.
 - No length is larger than $2^{18}$ pixels. What would be is cut there, so
-  metrics without sense do no harm.
+  metrics without sense do no harm. A formula that has to be broken and reaches
+  that, in one line to the right or in its lines down, is refused by `fit`, since
+  the parts beyond it would be drawn over each other.
 - Nothing is broken inside a fraction, a root, brackets or bars, a script or a
   table, nor a long number or name.
 - No program breaks formulas with the engine yet: the calculator shows a formula
@@ -152,7 +156,8 @@ to add up.
    takes the last one up to which it fits, and only what cannot be broken is too
    wide, after all formulas are set smaller. In the same sizes more width never
    needs more lines, checked for the 48 formulas in every width in whole pixels.
-   Tests: `src/tests/break_lines.rs`, `line_breaking` in `src/tests/rules.rs`.
+   One that reaches $2^{18}$ pixels is refused. Tests:
+   `src/tests/break_lines.rs`, `line_breaking` in `src/tests/rules.rs`.
 8. Eight formulas in a width have the boxes of their goldens: a sum of twelve
    terms in 2,400, 1,080 and 480 pixels, where it just fits, in one pixel less
    and in less than one number, a fraction that is set smaller, and a root that is

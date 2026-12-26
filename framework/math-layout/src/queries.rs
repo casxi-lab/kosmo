@@ -583,13 +583,16 @@ impl MathBoxes {
         // The box of the formula holds all others.
         let holds = |rect: Rect| rect.contains(point) == Some(true);
         let has = |index: &usize| self.outlines(*index).into_iter().any(holds);
-        // Between two lines of a formula there is only the formula.
+        let last = (0..self.boxes.len()).rev().find(has);
+        // Between two lines of a formula there is only the formula, or in a list
+        // the condition.
         let between = || {
-            let mut formulas = self.lines.iter().map(|line| line.formula);
+            let firsts = self.lines.iter().map(|line| (line.first, line.formula));
+            let mut formulas = firsts.filter_map(|(first, own)| (first == own).then_some(own));
             formulas.find(|formula| around(&self.outlines(*formula)).is_some_and(holds))
         };
-        let last = (0..self.boxes.len()).rev().find(has);
-        let mut index = last.or_else(between)?;
+        let inner = last.filter(|index| !is_list(self.boxes[*index].cell.node.kind()));
+        let mut index = inner.or_else(between).or(last)?;
         loop {
             let cell = &self.boxes[index].cell;
             match cell.node.origin() {

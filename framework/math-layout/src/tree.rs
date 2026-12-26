@@ -39,6 +39,9 @@ pub enum TooLarge {
     Glyphs,
     /// The tree nests deeper than [`MAX_DEPTH`].
     Depth,
+    /// The formula has to be broken into lines, and reaches 2^18 pixels in one
+    /// line, or down in several. Only [`fit`](crate::fit()) answers this.
+    Size,
 }
 
 impl fmt::Display for TooLarge {
@@ -47,6 +50,7 @@ impl fmt::Display for TooLarge {
             TooLarge::Nodes => write!(f, "the formula has more than {MAX_NODES} nodes"),
             TooLarge::Glyphs => write!(f, "the formula has more than {MAX_GLYPHS} glyphs"),
             TooLarge::Depth => write!(f, "the formula nests deeper than {MAX_DEPTH} levels"),
+            TooLarge::Size => write!(f, "the formula reaches 2^18 pixels"),
         }
     }
 }

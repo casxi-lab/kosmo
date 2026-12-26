@@ -519,6 +519,15 @@ fn another_width_lays_nothing_out_again() {
     assert!(after.formulas[0].breaks() > 0);
     let work = after.formulas[0].work();
     assert_eq!((work.laid_out, work.glyphs), (0, 0));
+
+    // Of several formulas each has the one in its place.
+    let two = [&sum(3), &tree];
+    let first = fit(&two, sizes, narrow, &mut font, &[]).unwrap().formulas;
+    let previous: Vec<&MathBoxes> = first.iter().collect();
+    let after = fit(&two, sizes, wide, &mut font, &previous).unwrap();
+    for boxes in &after.formulas {
+        assert_eq!((boxes.work().laid_out, boxes.work().glyphs), (0, 0));
+    }
 }
 
 #[test]

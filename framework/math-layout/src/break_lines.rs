@@ -12,7 +12,7 @@ use kosmo_types::Fx;
 
 use crate::boxes::MathBoxes;
 use crate::metrics::MathMetrics;
-use crate::sizes::{MathSizes, bound, fx, pixels_up};
+use crate::sizes::{MOST, MathSizes, bound, fx, pixels_up};
 use crate::tree::{Cell, Reach, TooLarge, item_from, layout, table_after};
 
 /// Formulas that are set together in a width, such as the value and the
@@ -38,14 +38,20 @@ pub struct Fitted {
 /// one when it does not fit up to any. The next line starts with that sign, one
 /// em to the right of the first line, and without the space before the sign.
 /// Its ink is as far below that of the line before it as in a list of
-/// conditions. Each condition of a list is broken by itself.
+/// conditions. Each condition of a list is broken by itself. A space that was
+/// typed before the sign stays where it is, in the middle of the gap behind the
+/// line above, so a line of an edited formula can be that much wider.
 ///
 /// When a line of any formula is still too wide, all are set in the
 /// [smaller](MathSizes::smaller) sizes, and broken anew.
 ///
-/// Each formula has the limits of [`layout`](crate::layout()). `previous` holds
-/// an earlier layout for each of the first formulas, in one line or in several
-/// and in any sizes, for which the same holds as there.
+/// Each formula has the limits of [`layout`](crate::layout()). One that has to be
+/// broken is also too large when it reaches 2^18 pixels, in one line to the right
+/// or in its lines down: every length is cut there, so the parts beyond it would
+/// be drawn over each other.
+///
+/// `previous` holds an earlier layout for each of the first formulas, in one line
+/// or in several and in any sizes, for which the same holds as there.
 pub fn fit(
     trees: &[&PresentationTree],
     sizes: MathSizes,
@@ -60,11 +66,17 @@ pub fn fit(
             let previous = previous.get(index).copied();
             let mut boxes = layout(tree, sizes, metrics, previous)?;
             if boxes.size().width() > width {
+                if is_cut(&boxes) {
+                    return Err(TooLarge::Size);
+                }
                 let units = i64::from(metrics.units_per_em(0)).max(1);
                 let size = sizes.at(0).units();
                 let between = fx(metrics.x_height().into(), size, units);
                 let breaks = tree.line_breaks();
                 let broken = boxes.broken(&breaks, width.units(), between);
+                if is_cut(&broken) {
+                    return Err(TooLarge::Size);
+                }
                 fits &= broken.size().width() <= width;
                 boxes = broken;
             }
@@ -86,6 +98,13 @@ pub fn fit(
         is_smaller: true,
         is_wider: !fits,
     })
+}
+
+/// Whether a part of `boxes` may be at the largest coordinate instead of behind
+/// it.
+fn is_cut(boxes: &MathBoxes) -> bool {
+    let size = boxes.size();
+    size.width().max(size.height()).units() >= MOST
 }
 
 /// A line of a formula that is broken, or a condition of a list in which one
