@@ -20,6 +20,9 @@ const COLUMN_GAP: usize = 2;
 /// reaches into the rows of the conditions, does not look like a part of one.
 const PIECEWISE_GAP: usize = 3;
 
+/// How far a line of a formula that goes on is to the right of its first one.
+const INDENT: usize = 2;
+
 /// The line of a fraction while its parts are put together. In ASCII it becomes
 /// `-` only in the finished grid, so that until then it is no minus sign.
 const LINE: char = '─';
@@ -161,17 +164,49 @@ impl CharacterGrid {
             columns,
             rows,
         };
-        let drawn = pen.tree(tree.root())?;
-        let written = |c| match c {
-            LINE => charset.pick('-', LINE),
-            _ => c,
+        pen.tree(tree.root()).map(|drawn| pen.finished(drawn))
+    }
+
+    /// `tree` as [`CharacterGrid::draw`] draws it when that fits, and otherwise
+    /// with each formula that is too wide broken into lines, or `None` when it
+    /// needs more than `columns` columns or `rows` rows also then.
+    ///
+    /// A line ends before one of [`PresentationTree::line_breaks`], the last
+    /// one that it has room for. The next line starts with the sign, two
+    /// columns to the right of the first line. The lines are as far apart as
+    /// the conditions of a list.
+    ///
+    /// With the feature `call-probes` each call records the same call probe as
+    /// [`CharacterGrid::draw`].
+    ///
+    /// ```
+    /// use kosmo_math_model::presentation::{CharacterGrid, Charset, PresentationTree};
+    /// use kosmo_math_model::{EditBuffer, Start};
+    ///
+    /// let mut line = EditBuffer::new();
+    /// line.insert_text("alpha + beta - gamma*delta")?;
+    /// let tree = PresentationTree::of_line(&line.snapshot().content(), Start::Input);
+    /// let draw = |columns| CharacterGrid::draw_lines(&tree, Charset::Ascii, columns, 40);
+    /// let grid = draw(16).expect("two lines");
+    /// assert_eq!(grid.rows(), ["alpha + beta   ", "  - gamma*delta"]);
+    /// assert_eq!(draw(8), None);
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    pub fn draw_lines(
+        tree: &PresentationTree,
+        charset: Charset,
+        columns: usize,
+        rows: usize,
+    ) -> Option<CharacterGrid> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::draw");
+        let pen = Pen {
+            charset,
+            columns,
+            rows,
         };
-        let row = |row: Vec<char>| row.into_iter().map(written).collect();
-        Some(CharacterGrid {
-            rows: drawn.rows.into_iter().map(row).collect(),
-            columns: drawn.width,
-            baseline: drawn.baseline,
-        })
+        let drawn = pen.tree(tree.root()).or_else(|| pen.lines(tree))?;
+        Some(pen.finished(drawn))
     }
 
     /// The rows from the top to the bottom, each filled with spaces up to the
@@ -193,6 +228,7 @@ impl CharacterGrid {
 
 /// A part of the formula in rows of the same length. What draws nothing has no
 /// rows.
+#[derive(Clone)]
 struct Drawn {
     rows: Vec<Vec<char>>,
     width: usize,
@@ -271,6 +307,108 @@ enum Step<'a> {
 }
 
 impl Pen {
+    /// The grid of what is drawn.
+    fn finished(&self, drawn: Drawn) -> CharacterGrid {
+        let written = |c| match c {
+            LINE => self.charset.pick('-', LINE),
+            _ => c,
+        };
+        let row = |row: Vec<char>| row.into_iter().map(written).collect();
+        CharacterGrid {
+            rows: drawn.rows.into_iter().map(row).collect(),
+            columns: drawn.width,
+            baseline: drawn.baseline,
+        }
+    }
+
+    /// `tree` with each of its formulas in as many lines as it needs.
+    fn lines(&self, tree: &PresentationTree) -> Option<Drawn> {
+        let breaks = tree.line_breaks();
+        let mut lines = Vec::new();
+        for (number, formula) in tree.formulas() {
+            if let Some(line) = self.tree(formula) {
+                lines.push(line);
+            } else {
+                self.break_formula(formula, number, &breaks, &mut lines)?;
+            }
+            if lines.len() > self.rows {
+                return None;
+            }
+        }
+        self.conditions(lines)
+    }
+
+    /// Adds the lines of `formula`, whose node has the number `number`, to
+    /// `lines`, or `None` when a part between two of `breaks` is too wide.
+    fn break_formula(
+        &self,
+        formula: &Node,
+        number: usize,
+        breaks: &[usize],
+        lines: &mut Vec<Drawn>,
+    ) -> Option<()> {
+        // The nodes that stand side by side, the parts of a row with a break
+        // in it instead of the row, and the places of those that can start a
+        // line.
+        let (mut nodes, mut starts) = (Vec::new(), Vec::new());
+        let mut waiting = vec![(formula, number)];
+        while let Some((node, number)) = waiting.pop() {
+            let after = breaks.partition_point(|place| *place <= number);
+            let has_break = breaks
+                .get(after)
+                .is_some_and(|place| *place < number + node.count());
+            if let (NodeKind::Row(_), true) = (node.kind(), has_break) {
+                let first = waiting.len();
+                waiting.extend(node.children().scan(number + 1, |next, child| {
+                    let number = *next;
+                    *next += child.count();
+                    Some((child, number))
+                }));
+                if let Some(children) = waiting.get_mut(first..) {
+                    children.reverse();
+                }
+                continue;
+            }
+            if breaks.binary_search(&number).is_ok() {
+                starts.push(nodes.len());
+            }
+            nodes.push(node.clone());
+        }
+        starts.push(nodes.len());
+        let parts: Vec<Drawn> = nodes
+            .iter()
+            .map(|node| self.tree(node))
+            .collect::<Option<_>>()?;
+
+        let mut ends = starts.into_iter().peekable();
+        let mut from = 0;
+        while from < nodes.len() {
+            let indent = if from == 0 { 0 } else { INDENT };
+            let pen = Pen {
+                columns: self.columns.checked_sub(indent)?,
+                ..*self
+            };
+            // The longest line that fits.
+            let mut line = None;
+            while let Some(end) = ends.peek().copied() {
+                let longer = pen.row(nodes.get(from..end)?, parts.get(from..end)?.to_vec());
+                let Some(longer) = longer else {
+                    break;
+                };
+                line = Some((longer, end));
+                ends.next();
+            }
+            let (line, end) = line?;
+            let (width, height, baseline) = (line.width + indent, line.height(), line.baseline);
+            lines.push(self.place(width, height, baseline, vec![(indent, 0, line)])?);
+            if lines.len() > self.rows {
+                return None;
+            }
+            from = end;
+        }
+        Some(())
+    }
+
     /// The whole tree under `root`.
     fn tree(&self, root: &Node) -> Option<Drawn> {
         let mut drawn: Vec<Drawn> = Vec::new();

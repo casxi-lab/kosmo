@@ -1,6 +1,7 @@
 //! What the boxes of a formula answer about cursor positions, selections and
-//! points: over every formula with up to three levels, 2,906 of them, and
-//! over formulas with holes, typed spaces, roots and an absolute value.
+//! points: over every formula with up to three levels, 2,906 of them, in one
+//! line and broken at every sign that it can be broken at, and over formulas
+//! with holes, typed spaces, roots and an absolute value.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,7 +21,7 @@ use std::thread;
 
 use font::Font;
 use formulas::{FORMULAS, Formula};
-use kosmo_math_layout::{MAX_DEPTH, MathBoxes, MathSizes, TooLarge, layout};
+use kosmo_math_layout::{MAX_DEPTH, MathBoxes, MathSizes, TooLarge, fit, layout};
 use kosmo_math_model::presentation::{
     Elided, Ellipsis, Node, NodeKind, Operator, PresentationTree, Symbol, Table,
 };
@@ -43,6 +44,17 @@ struct Case {
 fn set(root: &Node, mut font: Font) -> MathBoxes {
     let sizes = MathSizes::scaled(Fx::from_units(SIZE), &font);
     layout(&PresentationTree::new(root.clone()), sizes, &mut font, None).unwrap()
+}
+
+/// `root` broken at every sign that it can be broken at. It has the sizes of
+/// [`set`], which are here those one step smaller.
+fn set_broken(root: &Node, mut font: Font) -> MathBoxes {
+    let sizes = MathSizes::new([2 * SIZE, SIZE, 700].map(Fx::from_units));
+    let tree = PresentationTree::new(root.clone());
+    let set = fit(&[&tree], sizes, Fx::ZERO, &mut font, &[]).unwrap();
+    let boxes = set.formulas.into_iter().next().unwrap();
+    assert_eq!(boxes.breaks(), tree.line_breaks().len());
+    boxes
 }
 
 fn case_in(expr: &Expr, font: Font) -> Case {
@@ -204,29 +216,47 @@ impl Case {
     }
 
     /// The selection of any items is one rectangle that reaches from the
-    /// cursor at their start to that at their end, and the selection of what a
-    /// node shows holds the box of the node.
+    /// cursor at their start to that at their end, or one on each line of a
+    /// formula that is broken, of which the first and the last do. The
+    /// selection of what a node shows holds the box of the node on each line.
     fn check_selections(&self) {
         let name = &self.name;
-        let selection = |items: Fragment| {
+        let selection = |items: Fragment| -> Vec<[i32; 4]> {
             let found = self.boxes.selection(items);
-            assert_eq!(found.len(), 1, "{name}: {items:?}");
-            edges(found[0])
+            let most = self.boxes.breaks() + 1;
+            assert!((1..=most).contains(&found.len()), "{name}: {items:?}");
+            let found: Vec<[i32; 4]> = found.into_iter().map(edges).collect();
+            // Each is below the one before.
+            let mut pairs = found.iter().zip(&found[1..]);
+            assert!(pairs.all(|(one, next)| one[3] <= next[1] + 1000), "{name}");
+            found
         };
         let [_, _, width, height] = edges(Rect::new(point(0, 0), self.boxes.size()));
+        let is_broken = self.boxes.breaks() > 0;
         for (block, items) in &self.written.blocks {
             for start in 0..=*items {
                 let none = Fragment::new(*block, start..start).unwrap();
                 assert_eq!(self.boxes.selection(none), [], "{name}: {none:?}");
                 for end in start + 1..=*items {
                     let selected = Fragment::new(*block, start..end).unwrap();
-                    let [left, top, right, bottom] = selection(selected);
+                    let found = selection(selected);
+                    for [left, top, right, bottom] in &found {
+                        assert!(0 <= *left && *right <= width, "{name}: {selected:?}");
+                        assert!(0 <= *top && *bottom <= height, "{name}: {selected:?}");
+                    }
+                    // A cursor before a sign that starts a line stands at the
+                    // end of the line before it, where nothing is selected.
                     let [first, over, _, under] = self.caret(at(*block, start));
-                    let last = self.caret(at(*block, end))[0];
-                    assert!(left <= first && last <= right, "{name}: {selected:?}");
+                    let [left, top, right, bottom] = found[0];
+                    let is_there = top <= over && under <= bottom;
+                    assert!(is_there || is_broken, "{name}: {selected:?}");
+                    assert!(!is_there || left <= first, "{name}: {selected:?}");
+                    assert!(is_there || under <= top + 1000, "{name}: {selected:?}");
+                    let [last, over, _, under] = self.caret(at(*block, end));
+                    let [_, top, end, bottom] = found.last().copied().unwrap_or_default();
+                    assert!(found.len() > 1 || last <= right, "{name}: {selected:?}");
+                    assert!(last <= end, "{name}: {selected:?}");
                     assert!(top <= over && under <= bottom, "{name}: {selected:?}");
-                    assert!(0 <= left && right <= width, "{name}: {selected:?}");
-                    assert!(0 <= top && bottom <= height, "{name}: {selected:?}");
                 }
             }
         }
@@ -243,18 +273,21 @@ impl Case {
             if items.is_empty() {
                 continue;
             }
-            let [left, top, right, bottom] = selection(items);
+            let found = selection(items);
             for own in self.boxes.boxes_of(&origin) {
                 let own = edges(own);
-                assert!(left <= own[0] && own[2] <= right, "{name}: {origin:?}");
-                assert!(top <= own[1] && own[3] <= bottom, "{name}: {origin:?}");
+                let holds = |[left, top, right, bottom]: &[i32; 4]| {
+                    *left <= own[0] && own[2] <= *right && *top <= own[1] && own[3] <= *bottom
+                };
+                assert!(found.iter().any(holds), "{name}: {origin:?}");
             }
         }
     }
 
-    /// Every origin has its box, and every point of the formula leads to the
-    /// innermost origin whose box it is in, the last one drawn of them. One
-    /// point is taken from each field between the edges of all boxes.
+    /// Every origin has its box, or one on each line, and every point of the
+    /// formula leads to the innermost origin whose box it is in, the last one
+    /// drawn of them, and between two lines to that of the formula. One point is
+    /// taken from each field between the edges of all boxes.
     fn check_origins(&self, counted: &mut Counted) {
         let name = &self.name;
         assert_eq!(self.boxes.boxes_of(&Origin::Frame), [], "{name}");
@@ -276,8 +309,21 @@ impl Case {
             // A row or a sign with the origin of holes is not among these.
             let own = boxes.get(before).copied();
             let own = own.unwrap_or_else(|| panic!("{name}: no box of {origin:?}"));
-            found.push((node, edges(own)));
+            if is_hole(&node) {
+                found.push((node, edges(own)));
+            } else {
+                assert!(boxes.len() <= self.boxes.breaks() + 1, "{name}: {origin:?}");
+                found.extend(boxes.into_iter().map(|own| (node.clone(), edges(own))));
+            }
         }
+        // The box of the whole formula, which is around those on its lines.
+        let of_root = |own: &&(Node, [i32; 4])| own.0.origin() == found[0].0.origin();
+        let whole = found.iter().filter(of_root).map(|(_, own)| *own);
+        let whole = whole.reduce(|one, other| {
+            let (left, top) = (one[0].min(other[0]), one[1].min(other[1]));
+            [left, top, one[2].max(other[2]), one[3].max(other[3])]
+        });
+        let whole = whole.unwrap_or_default();
         let mut xs: Vec<i32> = found.iter().flat_map(|(_, own)| [own[0], own[2]]).collect();
         let mut ys: Vec<i32> = found.iter().flat_map(|(_, own)| [own[1], own[3]]).collect();
         for along in [&mut xs, &mut ys] {
@@ -290,8 +336,9 @@ impl Case {
         for x in &xs {
             for y in &ys {
                 let last = found.iter().rposition(|(_, own)| holds(own, *x, *y));
-                let last = last.filter(|_| holds(&found[0].1, *x, *y));
-                let expected = last.map(|last| found[last].0.origin());
+                let last = last.filter(|_| holds(&whole, *x, *y));
+                let between = holds(&whole, *x, *y).then(|| found[0].0.origin());
+                let expected = last.map(|last| found[last].0.origin()).or(between);
                 let origin = self.boxes.origin_at(point(*x, *y));
                 assert_eq!(origin, expected, "{name}: {x} {y}");
                 if let Some(last) = last {
@@ -380,6 +427,28 @@ fn every_formula_with_three_levels_answers() {
         covered: BTreeMap::from([("Row", 1728)]),
     };
     assert_eq!(counted, expected);
+}
+
+#[test]
+fn every_formula_that_is_broken_answers() {
+    let mut counted = Counted::default();
+    let mut broken = 0;
+    for formula in up_to(3) {
+        let written = write(&formula);
+        let case = Case {
+            boxes: set_broken(&written.root, Font::default()),
+            name: written.root.linear_text(),
+            written,
+        };
+        broken += usize::from(case.boxes.breaks() > 0);
+        case.check(&mut counted);
+    }
+    // The sums, differences and products of 24 formulas each, and the products
+    // of two leaves after a minus sign.
+    assert_eq!(broken, 3 * 24 * 24 + 4);
+    // As many positions as in one line, and more moves, from line to line.
+    assert_eq!((counted.positions, counted.shared), (29_142, 0));
+    assert_eq!(counted.moves, 53_086);
 }
 
 #[test]
@@ -776,6 +845,47 @@ fn the_cursors_of_a_list_are_those_of_its_conditions() {
     let selected = boxes.selection(all).into_iter().map(edges);
     let rows = [[0, 0, 540, 1000], [0, 1277, 646, 2606]];
     assert_eq!(selected.collect::<Vec<_>>(), rows);
+}
+
+#[test]
+fn the_lines_of_a_broken_condition_are_next_to_each_other() {
+    // `1+x` and `1+x+1` as conditions, in the block 0 one after the other.
+    let one = |start: usize| shown(NodeKind::Number("1".into()), start..start + 1);
+    let name = |start: usize| x(items(0, start..start + 1));
+    let first = shown(NodeKind::Row(vec![one(0), plus(1..2), name(2)]), 0..3);
+    let second = vec![one(4), plus(5..6), name(6), plus(7..8), one(8)];
+    let second = shown(NodeKind::Row(second), 4..9);
+    let list = shown(NodeKind::ConditionList(vec![first, second]), 0..9);
+    let boxes = set_broken(&list, Font::default());
+    // Down from the start, line by line, and up again. Of a line that starts
+    // an em to the right the place after the sign is the closest, since the one
+    // before the sign is at the end of the line above.
+    let left = Fx::ZERO;
+    let walk = |start: usize, up: bool| {
+        let next = |from: &Position| boxes.vertical(*from, left, up);
+        let start = at(NodeId::new(0), start);
+        let places = core::iter::successors(Some(start), next);
+        places.map(|place| place.index).collect::<Vec<_>>()
+    };
+    assert_eq!(walk(0, false), [0, 2, 4, 6, 8]);
+    assert_eq!(walk(8, true), [8, 6, 4, 2, 0]);
+    // The list has one box, and each condition one on each of its lines.
+    let boxes_of = |range| boxes.boxes_of(&items(0, range)).len();
+    assert_eq!([boxes_of(0..9), boxes_of(0..3), boxes_of(4..9)], [1, 2, 3]);
+    let Origin::Fragment(all) = items(0, 0..9) else {
+        unreachable!();
+    };
+    assert_eq!(boxes.selection(all).len(), 5);
+    // Between two lines of a condition there is that condition, and between two
+    // conditions the list.
+    let of_second = boxes.boxes_of(&items(0, 4..9));
+    let of_first = boxes.boxes_of(&items(0, 0..3));
+    let below = |line: &Rect| line.origin().y.units() + line.size().height().units();
+    let after = |line: &Rect| boxes.origin_at(point(1, below(line)));
+    assert_eq!(after(&of_first[0]), Some(items(0, 0..3)));
+    assert_eq!(after(&of_first[1]), Some(items(0, 0..9)));
+    assert_eq!(after(&of_second[0]), Some(items(0, 4..9)));
+    assert_eq!(after(&of_second[1]), Some(items(0, 4..9)));
 }
 
 #[test]

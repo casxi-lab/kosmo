@@ -5,24 +5,25 @@
 //! and the read-only formula control [`MathView`]. They set formulas in two
 //! dimensions with the engine `kosmo-math-layout`.
 //!
-//! The formula editing control shows the line that the application's
-//! model holds, an `EditBuffer`, with its holes, its cursor and its selection,
-//! and turns the [commands of keys](Formula#keys) into messages of editing operations, keeping
-//! no copy of the line: the application applies each [`Edit`] to its line
-//! in `update`, and the next view gives the control the edited line. The
-//! result view shows the display value that a region's result slot gives:
-//! nothing for an empty slot, or the current or the stale result, with its
-//! condition and its assumptions, in the colour token of its kind. It sets
-//! them in two dimensions behind the heads of their lines, and what it cannot
-//! set is text, bounded by [`MAX_VIEW_BYTES`] and escaped. Below an
-//! error that [`explanation_of`] explains it can show the explanation in the
-//! language of the interface. It takes only that value, so it reads neither
-//! the line nor the region's versions. The read-only formula control shows a
-//! presentation tree. Like the basic controls of `kosmo-controls`, all of
-//! them implement `kosmo_ui::Control` for every application with the
-//! presentation state `kosmo_controls::State`, so an application puts them
-//! and the basic controls into one control enum, as the example below
-//! does with the formula editing control.
+//! The formula editing control shows the line that the application's model
+//! holds, an `EditBuffer`, with its holes, its cursor and its selection, and
+//! turns the [commands of keys](Formula#keys) into messages of editing
+//! operations, keeping no copy of the line: the application applies each
+//! [`Edit`] to its line in `update`, and the next view gives the control the
+//! edited line. The result view shows the display value that a region's
+//! result slot gives: nothing for an empty slot, or the current or the stale
+//! result, with its condition and its assumptions, in the colour token of its
+//! kind. It sets them in two dimensions behind the heads of their lines, and
+//! what it cannot set is text, bounded by [`MAX_VIEW_BYTES`] and escaped.
+//! Below an error that [`explanation_of`] explains it can show the
+//! explanation in the language of the interface. It takes only that value, so
+//! it reads neither the line nor the region's versions. The read-only formula
+//! control shows a presentation tree. [`note_of`] says how many terms,
+//! factors, digits or levels a long formula leaves out. Like the basic
+//! controls of `kosmo-controls`, all of them implement `kosmo_ui::Control`
+//! for every application with the presentation state `kosmo_controls::State`,
+//! so an application puts them and the basic controls into one control enum,
+//! as the example below does with the formula editing control.
 //!
 //! ```
 //! use kosmo_controls::{Label, Stack, State};
@@ -166,8 +167,10 @@
 mod formula;
 mod math_view;
 mod metrics;
+mod omissions;
 mod result;
 
 pub use formula::{Edit, Formula, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
+pub use omissions::note_of;
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

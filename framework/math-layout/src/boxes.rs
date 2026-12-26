@@ -6,6 +6,7 @@ use kosmo_math_model::presentation::NodeKind;
 use kosmo_math_model::{Fragment, Origin};
 use kosmo_types::{Fx, Point, Rect, Size};
 
+use crate::break_lines::{Line, Lines};
 use crate::metrics::MathGlyph;
 use crate::queries::{Stop, stops_of};
 use crate::reuse::Lists;
@@ -109,6 +110,7 @@ pub struct MathBoxes {
     size: Size,
     baseline: Fx,
     pub(crate) sizes: MathSizes,
+    pub(crate) lines: Lines,
     pub(crate) boxes: Vec<NodeBox>,
     pub(crate) lists: Lists,
     /// The places for a cursor, in reading order.
@@ -122,6 +124,8 @@ pub(crate) struct NodeBox {
     pub(crate) cell: Cell,
     pub(crate) x: i32,
     pub(crate) y: i32,
+    /// The right end of the node, on its last line.
+    pub(crate) right: i32,
     ink: Ink,
     /// The number of the first node on the line that it is on.
     pub(crate) line: usize,
@@ -137,9 +141,14 @@ impl AsRef<Cell> for NodeBox {
 }
 
 impl MathBoxes {
-    /// The nodes `cells` with the shapes and places that they were given,
-    /// which draw what is in `lists`.
-    pub(crate) fn placed(cells: Vec<Cell>, lists: Lists, sizes: MathSizes) -> MathBoxes {
+    /// The nodes `cells` with the shapes and places that they were given in one
+    /// line, which draw what is in `lists`, on the lines `lines`.
+    pub(crate) fn placed(
+        cells: Vec<Cell>,
+        lists: Lists,
+        sizes: MathSizes,
+        lines: Lines,
+    ) -> MathBoxes {
         #[cfg(feature = "call-probes")]
         let mut lists = lists;
         #[cfg(feature = "call-probes")]
@@ -151,7 +160,7 @@ impl MathBoxes {
         // Every line of the formula has room for a cursor of one em, three
         // quarters of it above the baseline, so also a line of a sign alone.
         let (mut above, mut below) = (0, 0);
-        for cell in cells {
+        for (index, cell) in cells.into_iter().enumerate() {
             let parent = cell.parent.map(|parent| &boxes[parent]);
             let (x, rise) = parent.map_or((0, 0), |parent| {
                 (bound(parent.x + cell.left), bound(parent.y + cell.rise))
@@ -160,34 +169,42 @@ impl MathBoxes {
                 Some(parent) if parent.ink == Ink::Error => Ink::Error,
                 _ => Ink::of(cell.node.kind()),
             };
+            let own = bound(rise - lines.shift(index).1);
             let size = sizes.at(cell.style.level).units();
             let room = fx(3, size, 4);
-            above = above.max(rise + room);
-            below = below.max(size - room - rise);
-            if let Some(reach) = cell.shape.reach {
-                above = above.max(rise + reach.top);
-                below = below.max(-rise - reach.bottom);
+            above = above.max(own + room);
+            below = below.max(size - room - own);
+            // The nodes in one on several lines have the ink of each.
+            if let Some(reach) = cell.shape.reach.filter(|_| !lines.part(index, cell.end)) {
+                above = above.max(own + reach.top);
+                below = below.max(-own - reach.bottom);
             }
             // The line of an error mark is below the box of the mark.
             let (from, to) = cell.shape.parts;
             for part in &parts[from..to] {
                 if let Drawn::Rule(area) = part {
-                    below = below.max(area.height - area.top - rise);
+                    below = below.max(area.height - area.top - own);
                 }
             }
             boxes.push(NodeBox {
                 cell,
                 x,
                 y: rise,
+                right: 0,
                 ink,
                 line: 0,
                 items: None,
             });
         }
-        // Up to here `y` was the height above the baseline of the formula.
+        // Up to here `x` was the place in one line, and `y` the height above the
+        // baseline there.
         let baseline = bound(above);
-        for own in &mut boxes {
-            own.y = bound(baseline - own.y);
+        for (index, own) in boxes.iter_mut().enumerate() {
+            let (right, down) = lines.shift(index);
+            let (last, _) = lines.shift(own.cell.end - 1);
+            own.right = bound(bound(own.x + own.cell.shape.width) + last);
+            own.x = bound(own.x + right);
+            own.y = bound(baseline - own.y + down);
         }
         let mut draws = Vec::with_capacity(parts.len());
         let mut missing = 0;
@@ -227,16 +244,17 @@ impl MathBoxes {
                 });
             }
         }
-        let stops = stops_of(&mut boxes, sizes);
+        let stops = stops_of(&mut boxes, &lines, sizes);
         // A cursor after a root or a table can be behind it.
-        let width = boxes
-            .first()
-            .map_or(0, |root| root.cell.shape.leaning_width());
+        let whole = || boxes.first().map(|root| root.cell.shape.leaning_width());
+        let ends = lines.iter().map(|line| line.end).max();
+        let width = ends.or_else(whole).unwrap_or(0);
         let width = stops.iter().fold(width, |width, stop| width.max(stop.x));
         MathBoxes {
             size: size_of(width, bound(baseline + below)),
             baseline: Fx::from_units(baseline),
             sizes,
+            lines,
             boxes,
             lists,
             stops,
@@ -253,7 +271,15 @@ impl MathBoxes {
         self.size
     }
 
-    /// How far the baseline of the formula is below its top. It is not
+    /// How often the formula is broken, 0 when it is in one line and when each
+    /// condition of a list is.
+    pub fn breaks(&self) -> usize {
+        let lines = self.lines.iter();
+        lines.filter(|line| line.first != line.formula).count()
+    }
+
+    /// How far the baseline of the formula, or of its first line, is below its
+    /// top. It is not
     /// rounded: whoever draws the formula puts its baseline on a whole pixel,
     /// up to half a pixel above or below where the box of the formula has it.
     pub fn baseline(&self) -> Fx {
@@ -286,8 +312,12 @@ impl MathBoxes {
     /// start.
     ///
     /// The first line is `math-boxes 1`, the format and its version, and the
-    /// second line has the size and the baseline. A line follows for each
-    /// node, in reading order from the root: its number, that of its parent,
+    /// second line has the size and the baseline. When the formula is broken, a
+    /// line follows for each of its lines, with the number of its first node,
+    /// that of the node that is broken, how far it is moved to the right and
+    /// down, and where it ends. A node on several lines has the place where it
+    /// starts, and the width and the ink that it has in one. A line follows for
+    /// each node, in reading order from the root: its number, that of its parent,
     /// its kind, its origin, its script level and style, the left end of its
     /// baseline, its width and how far its ink reaches above and below the
     /// baseline. An origin is `-`, `template 7` or `items 0 2 5`, a block
@@ -308,6 +338,19 @@ impl MathBoxes {
         let (width, height) = (self.size.width().units(), self.size.height().units());
         let baseline = self.baseline.units();
         writeln!(text, "size {width} {height} baseline {baseline}")?;
+        for line in self.lines.iter() {
+            let Line {
+                first,
+                formula,
+                right,
+                down,
+                end,
+            } = line;
+            writeln!(
+                text,
+                "line {first} of {formula} moved {right} {down} end {end}"
+            )?;
+        }
         for (index, NodeBox { cell, x, y, .. }) in self.boxes.iter().enumerate() {
             write!(text, "{index} parent ")?;
             match cell.parent {
@@ -406,6 +449,7 @@ impl PartialEq for MathBoxes {
         // glyph leans is only in the width of the formula.
         self.sizes == other.sizes
             && self.size == other.size
+            && self.lines == other.lines
             && root(self) == root(other)
             && places.eq(other.boxes.iter().map(|own| other.place_of(own)))
             && self.draws == other.draws

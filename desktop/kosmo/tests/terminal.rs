@@ -641,34 +641,131 @@ fn a_formula_of_eighty_columns_is_drawn_and_a_wider_one_is_not() {
 #[test]
 fn a_formula_of_forty_rows_is_drawn_and_a_taller_one_is_not() {
     for (rows, is_drawn) in [(39, true), (40, true), (41, false)] {
-        // Each exponent is one row higher and one column further.
-        let text = vec!["a"; rows].join("^");
-        let written = written_for(&text, Charset::Ascii).unwrap();
+        // Each condition has one row, and none is ever left out.
+        let conditions: Vec<String> = (1..=rows).map(|row| format!("x != {row}")).collect();
+        let text = format!("and({})", conditions.join(", "));
+        let written = written_for_answer(["1", &text, "-"], b"1\n", Charset::Ascii).unwrap();
         let lines: Vec<&str> = written.lines().collect();
-        let (last, grid) = lines.split_last().unwrap();
-        assert_eq!(
-            *last,
-            format!("function-value (source 1, settings 0): {text}")
-        );
-        let expected: Vec<String> = (0..rows)
-            .rev()
-            .map(|column| " ".repeat(column) + "a")
-            .collect();
-        assert_eq!(grid, if is_drawn { expected } else { Vec::new() });
+        let (last, before) = lines.split_last().unwrap();
+        assert_eq!(*last, format!("condition (source 1, settings 0): {text}"));
+        assert_eq!(before[0], "function-value (source 1, settings 0): 1");
+        let grid: &[String] = if is_drawn { &conditions } else { &[] };
+        assert_eq!(before[1..], *grid, "{rows}");
+    }
+}
+
+/// The rows of the grid above the line of `text`, a value of the kind
+/// `function-value` that kalyx would not have to compute.
+fn grid_above(text: &str, charset: Charset) -> Checked<Vec<String>> {
+    let written = written_for(text, charset)?;
+    let mut lines: Vec<String> = written.lines().map(str::to_string).collect();
+    let line = format!("function-value (source 1, settings 0): {text}");
+    assert_eq!(lines.pop(), Some(line));
+    Ok(lines)
+}
+
+#[test]
+fn a_formula_with_many_levels_shows_the_outer_ones() {
+    // Each exponent is one row higher and one column further. Sixteen levels of
+    // them are drawn, and of more the outer eight with the number of the others.
+    let tower = |exponents: usize| {
+        let text = "a".to_string() + &"^a".repeat(exponents);
+        grid_above(&text, Charset::Ascii).unwrap()
+    };
+    let row = |column: usize, text: &str| " ".repeat(column) + text;
+    let rows = |from: usize| (0..from).rev().map(move |column| row(column, "a"));
+    assert_eq!(tower(16), rows(17).collect::<Vec<_>>());
+    for (exponents, note) in [(17, "... [9 levels]"), (40, "... [32 levels]")] {
+        let expected: Vec<String> = [row(8, note)].into_iter().chain(rows(8)).collect();
+        assert_eq!(tower(exponents), expected);
     }
 }
 
 #[test]
-fn a_formula_with_many_levels_is_drawn_while_it_fits() {
-    // 77 levels in 39 rows and 77 columns: a minus sign beside each exponent
-    // makes a level of its own.
-    let text = "a".to_string() + &"^-a".repeat(38);
-    let written = written_for(&text, Charset::Ascii).unwrap();
-    let lines: Vec<&str> = written.lines().collect();
-    assert_eq!(lines.len(), 39 + 1);
-    assert_eq!(lines[0], " ".repeat(75) + "-a");
-    assert_eq!(lines[37..39], [" -a", "a"]);
-    assert!(lines[39].ends_with(&text));
+fn a_long_expansion_shows_its_ends_in_lines_above_all_of_it() {
+    let ran = run_on(b":expand x (x+1)^40\n").unwrap();
+    let output = ran.output();
+    let mut lines: Vec<&str> = output.lines().collect();
+    let line = lines.pop().unwrap();
+    assert_eq!(
+        lines,
+        [
+            "                2         3          4                           36         37",
+            "1 + 40*x + 780*x  + 9880*x  + 91390*x  + ... [31 terms] + 91390*x   + 9880*x",
+            "",
+            "         38       39    40",
+            "  + 780*x   + 40*x   + x",
+        ]
+    );
+    // The line has all 41 terms.
+    let whole = line.strip_prefix("value (source 8, settings 0): ").unwrap();
+    assert_eq!(whole.split(" + ").count(), 41);
+    assert_eq!(whole.matches("137846528820*x^20").count(), 1);
+}
+
+#[test]
+fn a_long_product_shows_its_ends_in_lines() {
+    let factors: Vec<String> = (1..=30).map(|index| format!("factor{index}")).collect();
+    let text = factors.join("*");
+    assert_eq!(
+        grid_above(&text, Charset::Ascii).unwrap(),
+        [
+            "factor1*factor2*factor3*factor4*factor5*... [20 factors]*factor26*factor27",
+            "  *factor28*factor29*factor30",
+        ]
+    );
+    assert_eq!(
+        grid_above(&text, Charset::Unicode).unwrap(),
+        [
+            "factor1⋅factor2⋅factor3⋅factor4⋅factor5⋅⋯ [20 factors]⋅factor26⋅factor27",
+            "  ⋅factor28⋅factor29⋅factor30",
+        ]
+    );
+}
+
+#[test]
+fn a_value_beside_a_condition_with_too_many_nodes_is_still_drawn() {
+    // The condition takes all the nodes that a result may have.
+    let conditions: Vec<String> = (1..=1_100).map(|row| format!("x != {row}")).collect();
+    let condition = format!("and({})", conditions.join(", "));
+    let written = written_for_answer(["x^2/2", &condition, "-"], b"1\n", Charset::Ascii);
+    let written = written.unwrap();
+    let lines = [
+        "  2",
+        " x",
+        "----",
+        " 2",
+        "function-value (source 1, settings 0): x^2/2",
+        &format!("condition (source 1, settings 0): {condition}"),
+    ];
+    assert_eq!(written.lines().collect::<Vec<_>>(), lines);
+}
+
+#[test]
+fn a_long_integer_is_shortened_and_a_long_condition_only_broken() {
+    let digits = "1234567890".repeat(9);
+    let terms: Vec<String> = (1..=30).map(|index| format!("x{index}")).collect();
+    let condition = format!("{} != 0", terms.join(" + "));
+    let written = written_for_answer([&digits, &condition, "-"], b"1\n", Charset::Ascii);
+    let written = written.unwrap();
+    let lines = [
+        "1234567890... [70 digits]1234567890",
+        &format!("function-value (source 1, settings 0): {digits}"),
+        "x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10 + x11 + x12 + x13 + x14 + x15",
+        "  + x16 + x17 + x18 + x19 + x20 + x21 + x22 + x23 + x24 + x25 + x26 + x27 + x28",
+        "  + x29 + x30 != 0",
+        &format!("condition (source 1, settings 0): {condition}"),
+    ];
+    assert_eq!(written.lines().collect::<Vec<_>>(), lines);
+    // A number of 80 digits is left as it is, since one row says nothing new.
+    let digits = &digits[..80];
+    assert_eq!(
+        grid_above(digits, Charset::Ascii).unwrap(),
+        Vec::<String>::new()
+    );
+    let digits = digits.to_string() + "1";
+    let grid = grid_above(&digits, Charset::Ascii).unwrap();
+    assert_eq!(grid, ["1234567890... [61 digits]2345678901"]);
 }
 
 #[test]

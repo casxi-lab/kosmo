@@ -568,3 +568,103 @@ fn a_degree_stands_beside_the_hook_and_reaches_above_the_root() {
         )
     );
 }
+
+/// The rows of `tree` in ASCII, broken into lines of at most `columns`
+/// columns.
+fn lines(tree: &PresentationTree, columns: usize) -> Option<Vec<String>> {
+    let grid = CharacterGrid::draw_lines(tree, Charset::Ascii, columns, 40)?;
+    assert!(grid.rows().iter().all(|row| row.len() == grid.columns()));
+    assert!(grid.columns() <= columns);
+    let rows = grid.rows().iter();
+    Some(rows.map(|row| row.trim_end().to_owned()).collect())
+}
+
+#[test]
+fn a_line_takes_the_last_sign_that_it_has_room_for() {
+    let tree = read("aa + bb*cc - dd");
+    let broken = |columns| lines(&tree, columns);
+    assert_eq!(broken(15), Some(rows(&["aa + bb*cc - dd"])));
+    assert_eq!(broken(14), Some(rows(&["aa + bb*cc", "  - dd"])));
+    assert_eq!(broken(10), Some(rows(&["aa + bb*cc", "  - dd"])));
+    assert_eq!(broken(9), Some(rows(&["aa + bb", "  *cc", "  - dd"])));
+    assert_eq!(broken(7), Some(rows(&["aa + bb", "  *cc", "  - dd"])));
+    assert_eq!(broken(6), Some(rows(&["aa", "  + bb", "  *cc", "  - dd"])));
+    // Two columns of the lines after the first are for the indent.
+    assert_eq!(broken(5), None);
+}
+
+#[test]
+fn a_broken_line_is_drawn_as_that_part_of_the_whole_line() {
+    // The brackets are as high as what they hold, and not as the fraction
+    // beside them, also when the line can end after them.
+    assert_eq!(
+        lines(&read("1/x + (a + b)*c - 345"), 17),
+        Some(rows(&[" 1", "--- + (a + b)*c", " x", "", "  - 345"]))
+    );
+}
+
+/// What never grows is the number of lines. In these formulas the rows do not
+/// become more either. In others they can, when a high part and a deep one
+/// come into the same line.
+#[test]
+fn more_columns_never_need_more_lines() {
+    for line in [
+        "aa + bb*cc - dd + f(x + 1)*g(y) - 12345",
+        "1/(x + 1) + x^2 - sqrt(2)*3 + 1/2",
+        "a*b*c*d*e + 1",
+    ] {
+        let tree = read(line);
+        let mut last = usize::MAX;
+        for columns in 1..=80 {
+            let height = lines(&tree, columns).map_or(usize::MAX, |rows| rows.len());
+            assert!(height <= last, "{line} in {columns} columns");
+            last = height;
+        }
+        assert_eq!(
+            lines(&tree, 80),
+            Some(
+                grid(tree.root().clone())
+                    .0
+                    .iter()
+                    .map(|row| row.trim_end().to_owned())
+                    .collect()
+            )
+        );
+    }
+}
+
+#[test]
+fn tall_lines_are_parted_by_a_blank_row() {
+    let expected = [
+        " 1", "--- + 23", " x", "", "       2", "  + 4*y", "", "  - 567",
+    ];
+    assert_eq!(
+        lines(&read("1/x + 23 + 4*y^2 - 567"), 10),
+        Some(rows(&expected))
+    );
+}
+
+#[test]
+fn a_condition_that_is_too_wide_is_broken_by_itself() {
+    let condition = |line: &str| {
+        let mut buffer = EditBuffer::new();
+        buffer.insert_text(line).unwrap();
+        PresentationTree::of_line(&buffer.snapshot().content(), Start::Condition)
+            .root()
+            .clone()
+    };
+    let list = ["x != 0", "aa + bb + cc > 0", "y > 0"].map(condition);
+    let tree = PresentationTree::new(node(NodeKind::ConditionList(list.to_vec())));
+    assert_eq!(
+        lines(&tree, 10),
+        Some(rows(&["x != 0", "aa + bb", "  + cc > 0", "y > 0"]))
+    );
+}
+
+#[test]
+fn lines_that_are_too_many_are_not_drawn() {
+    let tree = read("a + b + c + d");
+    let draw = |rows| CharacterGrid::draw_lines(&tree, Charset::Unicode, 5, rows);
+    assert_eq!(draw(3).map(|grid| grid.rows().len()), Some(3));
+    assert_eq!(draw(2), None);
+}

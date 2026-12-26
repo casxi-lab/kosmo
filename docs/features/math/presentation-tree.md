@@ -70,11 +70,31 @@ nothing opened and with its place opened once:
 `Shortened::with_notes` puts a badge behind each mark for whoever draws the tree,
 since a layout and a grid draw only the sign of the mark.
 
+### Lines
+
+`PresentationTree::line_breaks` gives the signs before which a long formula may
+go on in the next line: those of relations, sums and products in its outermost
+row. The [architecture](../../architecture.md#lines-of-a-long-formula) states
+which. The layout engine breaks lines there, and so does
+`CharacterGrid::draw_lines`, which draws a tree like `CharacterGrid::draw` when
+it fits. In 44 columns the sum above, with nothing opened and a note, is
+
+```text
+                2         3          4
+1 + 40*x + 780*x  + 9880*x  + 91390*x
+
+                            36         37
+  + ... [31 terms] + 91390*x   + 9880*x
+
+         38       39    40
+  + 780*x   + 40*x   + x
+```
+
 ## Limits
 
 - Only sums, products, numbers and nested parts are shortened. A long list of
-  arguments, a long name and a number with a point are not. No program draws
-  shortened trees yet.
+  arguments, a long name and a number with a point are not. Only the line-mode
+  terminal draws shortened trees so far, and nothing opens a place yet.
 - A tree has at most 65,536 nodes and 512 levels. A line of text that needs more
   is one text. An editing structure never has so many nodes; one that needs more
   levels, a chain of 256 superscripts, has no tree.
@@ -85,7 +105,8 @@ since a layout and a grid draw only the sign of the mark.
   [templates](two-dimensional-editing.md) is one text, with U+FFFD for each of
   them.
 - A grid is drawn whole or not at all: when it needs more columns or rows than
-  it is given, there is none. It is never broken into lines.
+  it is given, also in lines, there is none. What has no sign to break at, such
+  as a wide fraction or a long number, stays in one line.
 - A character outside ASCII in a piece of text is drawn as its code point.
 - The [line-mode
   terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions) draws
@@ -270,3 +291,18 @@ with kalyx 0.2.0.
     `a_place_with_a_refused_step_stays_open_when_another_step_does_not_fit`,
     `a_step_beyond_the_bounds_is_not_the_one_to_refuse`;
     `result::tests::the_condition_takes_its_nodes_first`.
+21. A formula has the same places to break at in the engine and in a grid: the
+    infix signs of relations, sums and products of the outermost row, and none
+    in brackets or in any other node. Tests in `line_breaks::tests`:
+    `a_line_ends_before_the_signs_of_the_outermost_row`,
+    `each_condition_of_a_list_has_lines_of_its_own`,
+    `every_infix_sign_starts_a_line_or_none`.
+22. A grid that fits is the same with and without lines. In one that is broken
+    no row is wider than the columns, each line ends before the last sign up to
+    which it fits, and the next starts with that sign two columns to the right.
+    Tests in `cells::tests`:
+    `a_line_takes_the_last_sign_that_it_has_room_for`,
+    `a_broken_line_is_drawn_as_that_part_of_the_whole_line`,
+    `more_columns_never_need_more_lines`, `tall_lines_are_parted_by_a_blank_row`,
+    `a_condition_that_is_too_wide_is_broken_by_itself`,
+    `lines_that_are_too_many_are_not_drawn`.

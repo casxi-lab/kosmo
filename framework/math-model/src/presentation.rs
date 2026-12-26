@@ -123,6 +123,7 @@ mod edit;
 mod elide;
 mod from_tree;
 mod invisible;
+mod line_breaks;
 mod linear;
 mod result;
 mod symbol;

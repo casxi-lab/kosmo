@@ -799,8 +799,9 @@ current error and a stale value, on a surface of 440 by 48 pixels for the
 values and of 440 by 24 for the error, and the
 drawings, named `math-<case>`, of twelve formulas in the read-only formula
 control, in both contrasts and at the four font sizes. Those of
-`kosmo-math-layout` hold the boxes of its formulas, each set at 16 pixels with
-the made-up font of its tests. Those of `kosmo-compositor` hold the pixel
+`kosmo-math-layout` hold the boxes of its formulas, 48 in one line and 8 long
+ones, `long-<case>`, each in a width, set at 16 pixels with the made-up font of
+its tests. Those of `kosmo-compositor` hold the pixel
 goldens of eight software compositing scenes, named `compose-<case>`, and five
 scan-out format conversions, named `format-<format>` and `convert-<case>`, on a
 surface of 64 by 48 pixels, and of eight outputs, named
@@ -1809,7 +1810,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  107 probes are these, each named after its crate and entry:
+  108 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1851,7 +1852,8 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::parts` | `DisplayItem::parts`, making a block with its presentation tree for each part of a result |
   | `kosmo-math-model::of_line` | `PresentationTree::of_line`, making the presentation tree of a line of text from its start symbol |
   | `kosmo-math-model::of_structure` | `PresentationTree::of_structure`, making the presentation tree of a formula that is edited from its start symbol, also of one that is not complete |
-  | `kosmo-math-model::draw` | `CharacterGrid::draw`, drawing a presentation tree in rows of characters |
+  | `kosmo-math-model::draw` | `CharacterGrid::draw` and `CharacterGrid::draw_lines`, drawing a presentation tree in rows of characters |
+  | `kosmo-math-model::shorten` | `shorten_value`, leaving out parts of the value of a result |
   | `kosmo-math-kalyx::convert` | `convert_from` (also via `convert`), converting a line that is complete from its start symbol into linear text for kalyx |
   | `kosmo-math-kalyx::map_span` | `map_span_from` (also via `map_span` and `RequestLines`), mapping the span of a kalyx error back into the line |
   | `kosmo-math-kalyx::read_back` | `read_back`, reading the display text of a value back into a line |
