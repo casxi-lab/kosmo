@@ -169,8 +169,9 @@ impl LinearText {
     /// The characters of the text that `place` is about, from the first up to
     /// the one after the last, counted from 0. A position gives an empty range
     /// where it stands. `None` for the whole line, and for a place that the
-    /// formula does not have. A bracket that the text adds counts when it is
-    /// around nothing but the items, not when it is around more than them.
+    /// formula does not have. The brackets that the text adds around a template
+    /// or a base count when they are around nothing but the items; those around
+    /// more than the items and those around what a slot holds do not.
     ///
     /// Items are counted within one block, where a template is one. A reader who
     /// sees the line as characters counts these.
@@ -185,21 +186,25 @@ impl LinearText {
             Place::Fragment(fragment) => {
                 let block = fragment.block();
                 let byte = |index| self.offset(Position { block, index });
-                let (start, end) = (byte(fragment.start())?, byte(fragment.end())?);
-                let is_around_more = |part: &TextPart| {
+                let (mut start, mut end) = (byte(fragment.start())?, byte(fragment.end())?);
+                let is_around_more = |part: &&TextPart| {
                     let items = part.items;
                     let is_within =
                         fragment.start() <= items.start() && items.end() <= fragment.end();
                     part.kind == PartKind::Bracket && items.block() == block && !is_within
                 };
-                let mut own = self.parts.iter().filter(|part| {
-                    let is_there = start <= part.bytes.start && part.bytes.end <= end;
-                    is_there && !is_around_more(part)
-                });
-                let first = own.next();
-                let last = own.next_back().or(first);
-                let start = first.map_or(start, |part| part.bytes.start);
-                Some(count(start)?..count(last.map_or(end, |part| part.bytes.end))?)
+                // Those that open at the start and those that close at the end.
+                for part in self.parts.iter().filter(is_around_more) {
+                    if part.bytes.start == start && part.bytes.end <= end {
+                        start = part.bytes.end;
+                    }
+                }
+                for part in self.parts.iter().rev().filter(is_around_more) {
+                    if part.bytes.end == end && start <= part.bytes.start {
+                        end = part.bytes.start;
+                    }
+                }
+                Some(count(start)?..count(end)?)
             }
         }
     }
