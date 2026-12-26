@@ -175,14 +175,18 @@ formula. At the start and the end of a slot they take the template apart:
 - The rest of the line keeps its meaning. When the line would read as other
   operations, or would be complete, incomplete or invalid unlike before, what
   takes the place of the template gets brackets, together with the base of a
-  superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. The line itself keeps its
-  meaning both as a value and as a condition, so $\sqrt{\mathrm{true}} > x$
-  becomes `(true) > x`, because `true > x` is no condition. A line that was
-  invalid as a condition has no such meaning to keep: $\sqrt{x > 0}$ becomes
-  `x > 0`. Some lines that are
-  not complete read differently even so, for the reasons that stand under
-  [linear text](#linear-text): with a name directly before the template, for
-  example, the brackets make a call.
+  superscript: `2` and $\frac{1}{3}$ become `2(1/3)`. With a name directly
+  before the template the brackets make a call. That is one of the reasons,
+  which stand under [linear text](#linear-text), why some lines that are not
+  complete read differently even so.
+- The line itself keeps its meaning both as a value and as a condition, because
+  the operation decides which of the two it is read as. So $\sqrt{\mathrm{true}}
+  > x$ becomes `(true) > x`: `true > x` is no condition. A line that was invalid
+  as a condition is not compared as one, since it has no meaning there that
+  brackets could keep: $\sqrt{x > 0}$ becomes `x > 0`.
+- A `,` that moved the cursor into a slot is no character that could be deleted.
+  After `rootn(8,` the cursor stands at the start of the empty degree, so
+  `delete_backward` takes the root apart and leaves `8`.
 - Templates in the slots stay as they are and keep their identities.
 - The cursor stays at the same end of the content that it was at, inside the
   added brackets. From an empty slot it goes before or after what remains, in
