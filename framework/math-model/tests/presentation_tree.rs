@@ -1353,6 +1353,28 @@ impl<'a> Blocks<'a> {
         inside
     }
 
+    /// The slots of `template`, the item `index` of `block`, with their items in
+    /// the order in which they are read. `None` when it is another item.
+    fn slots_as_read(
+        &self,
+        block: NodeId,
+        index: usize,
+        template: NodeId,
+    ) -> Option<Vec<(NodeId, Range<usize>)>> {
+        let around = self.all.iter().find(|items| items.block() == block)?;
+        let slots: Vec<_> = around
+            .slots(template)
+            .map(|slot| (slot.block(), 0..slot.items().len()))
+            .collect();
+        match around.items().get(index)? {
+            &Item::Template(id, kind) if id == template => {
+                let order = kind.reading_order().iter();
+                order.map(|&slot| slots.get(slot).cloned()).collect()
+            }
+            _ => None,
+        }
+    }
+
     /// Checks that the tree below `root` shows every item of every block once
     /// and in order, and the holes of `read` at their places. `text` names the
     /// formula in messages.
@@ -1392,18 +1414,8 @@ impl<'a> Blocks<'a> {
                 }
                 (_, Origin::Template(template)) => {
                     assert_eq!(next + 1, range.end, "{text}: {node:?}");
-                    let around = self.all.iter().find(|items| items.block() == block);
-                    let around = around.unwrap();
-                    let Item::Template(_, kind) = around.items()[range.end - 1] else {
-                        panic!("{text}: {node:?} is at another item");
-                    };
-                    let of_slots: Vec<_> = around
-                        .slots(template)
-                        .map(|slot| (slot.block(), 0..slot.items().len()))
-                        .collect();
-                    let order = kind.reading_order().iter();
-                    let expected: Vec<_> = order.map(|&slot| of_slots[slot].clone()).collect();
-                    assert_eq!(slots, expected, "{text}: {node:?}");
+                    let expected = self.slots_as_read(block, range.end - 1, template);
+                    assert_eq!(Some(slots), expected, "{text}: {node:?}");
                 }
                 (NodeKind::Row(_), _) => assert_eq!(next, range.end, "{text}: {node:?}"),
                 _ => assert!(node.children().count() == 0 && !range.is_empty(), "{text}"),
@@ -1614,23 +1626,21 @@ fn the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole() {
     ];
     started.extend(odd.map(str::to_owned));
     let started: Vec<String> = started.into_iter().collect();
+    let check = |keys: &str| {
+        let snapshot = typed(keys).unwrap().snapshot();
+        let content = snapshot.content();
+        let blocks = Blocks::of(content);
+        for start in [Start::Input, Start::Condition, Start::Binding] {
+            let read = parse(&content, start);
+            let tree = PresentationTree::of_structure(&content, start).unwrap();
+            blocks.check(tree.root(), &read, keys);
+            check_sources(tree.root(), keys);
+        }
+    };
     // Four threads share the work.
     std::thread::scope(|scope| {
         for part in started.chunks(started.len().div_ceil(4)) {
-            scope.spawn(|| part.iter().for_each(|keys| check_unfinished(keys)));
+            scope.spawn(|| part.iter().for_each(|keys| check(keys)));
         }
     });
-}
-
-/// Checks the tree of what `keys` typed, read from every start symbol.
-fn check_unfinished(keys: &str) {
-    let snapshot = typed(keys).unwrap().snapshot();
-    let content = snapshot.content();
-    let blocks = Blocks::of(content);
-    for start in [Start::Input, Start::Condition, Start::Binding] {
-        let read = parse(&content, start);
-        let tree = PresentationTree::of_structure(&content, start).unwrap();
-        blocks.check(tree.root(), &read, keys);
-        check_sources(tree.root(), keys);
-    }
 }

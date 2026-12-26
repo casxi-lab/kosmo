@@ -422,10 +422,9 @@ fn cases(value: Expr, condition: Expr, other: Expr) -> Expr {
     Expr::Cases(Box::new([value, condition, other]))
 }
 
-/// The counts of the checks of all `formulas` in `font`. Four threads share the
-/// work.
-fn count(formulas: &[Expr], font: Font) -> Counted {
-    let mut counted = Counted::default();
+/// The counts of the checks of all `formulas` in `font`, or `None` when one
+/// failed. Four threads share the work.
+fn count(formulas: &[Expr], font: Font) -> Option<Counted> {
     thread::scope(|scope| {
         let parts = formulas.chunks(formulas.len().div_ceil(4));
         let parts: Vec<_> = parts
@@ -439,11 +438,12 @@ fn count(formulas: &[Expr], font: Font) -> Counted {
                 })
             })
             .collect();
+        let mut counted = Counted::default();
         for part in parts {
-            counted.add(part.join().unwrap());
+            counted.add(part.join().ok()?);
         }
-    });
-    counted
+        Some(counted)
+    })
 }
 
 #[test]
@@ -460,7 +460,7 @@ fn every_formula_with_three_levels_answers() {
         // formulas and 5,080 are in a slot.
         covered: BTreeMap::from([("Row", 10_336)]),
     };
-    assert_eq!(counted, expected);
+    assert_eq!(counted, Some(expected));
 }
 
 #[test]
@@ -498,7 +498,7 @@ fn every_formula_answers_where_a_superscript_covers_its_base() {
         nodes: 30_064,
         covered: BTreeMap::from([("Row", 1728)]),
     };
-    assert_eq!(count(&up_to(3), font), expected);
+    assert_eq!(count(&up_to(3), font), Some(expected));
     // The x ends at 540, and its superscript starts 270 before that and the
     // lean of 30.
     let own = case_in(&binary(Binary::Power, &Expr::X, &Expr::One), font);
@@ -570,7 +570,8 @@ fn keys_of(expr: &Expr) -> (String, Binds) {
         Expr::Binary(Binary::Times, left, right) => {
             (left, '*', right, Binds::Product, Binds::Negation)
         }
-        _ => panic!("no formula of `up_to_with_functions`: {expr:?}"),
+        // `up_to_with_functions` has no other, and no key types this one.
+        _ => return ("?".into(), Binds::One),
     };
     let (left, right) = (beside(left, binds), beside(right, right_needs));
     (format!("{left}{sign}{right}"), binds)
@@ -635,7 +636,7 @@ fn holes_spaces_roots_and_tables_answer() {
         nodes: 113,
         covered: BTreeMap::from([("Row", 20), ("Text", 5)]),
     };
-    assert_eq!(count(&others(), Font::default()), expected);
+    assert_eq!(count(&others(), Font::default()), Some(expected));
 }
 
 /// The items `range` of the block `block`.

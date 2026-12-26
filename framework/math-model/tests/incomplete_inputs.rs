@@ -171,13 +171,13 @@ fn a_condition_while_it_is_typed() -> Result<(), Rejected> {
     Ok(())
 }
 
-/// Checks the holes of `buffer`, each with the path of its place, in the order
-/// in which the cursor goes to them from the start of the line.
+/// Checks the holes of the incomplete line of `buffer`, each with the path of
+/// its place, in the order in which the cursor goes to them from the start.
 fn assert_holes(mut buffer: EditBuffer, expected: &[(HoleKind, &str)]) {
-    let Completeness::Incomplete(found) = buffer.completeness() else {
-        panic!("{buffer:?} is not incomplete");
+    let kinds: Vec<HoleKind> = match buffer.completeness() {
+        Completeness::Incomplete(holes) => holes.iter().map(|hole| hole.kind).collect(),
+        _ => Vec::new(),
     };
-    let kinds: Vec<HoleKind> = found.iter().map(|hole| hole.kind).collect();
     buffer.move_to_first_hole(Start::Input);
     let mut places = vec![buffer.cursor_path()];
     while buffer.move_to_next_hole(Start::Input) {

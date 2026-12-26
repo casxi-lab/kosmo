@@ -288,11 +288,34 @@ fn a_cursor_in_a_slot_has_a_path_from_the_line() {
             "2.denominator.3.exponent.2",
             Some(SlotRole::Exponent),
         ),
+        ("{sqrt:@}", "0.radicand.0", Some(SlotRole::Radicand)),
+        ("{rootn:8|3@}", "0.degree.1", Some(SlotRole::Degree)),
+        ("{abs:x@}", "0.content.1", Some(SlotRole::Content)),
+        (
+            "{piecewise:@||}",
+            "0.condition.0",
+            Some(SlotRole::Condition),
+        ),
+        ("{piecewise:|@|}", "0.value.0", Some(SlotRole::Value)),
+        (
+            "{piecewise:||@}",
+            "0.otherwise.0",
+            Some(SlotRole::Otherwise),
+        ),
     ] {
         let line = buffer(formula);
         assert_eq!(line.cursor_path(), path, "{formula}");
         let slot = line.slot(line.cursor().block);
         assert_eq!(slot.map(|slot| slot.role), role, "{formula}");
+        // Only the line itself is read from the start symbol that is given.
+        for start in [Start::Input, Start::Binding] {
+            let expected = match role {
+                None => start,
+                Some(SlotRole::Condition) => Start::Condition,
+                Some(_) => Start::Input,
+            };
+            assert_eq!(line.start_at_cursor(start), expected, "{formula}");
+        }
     }
     let line = buffer("1+{2|3}@");
     assert_eq!(line.slot(NodeId::new(99)), None);
@@ -388,6 +411,8 @@ fn a_fraction_takes_in_the_operand_before_the_cursor() {
         ("substitute(x, y@", "substitute(x, {y|@}"),
         ("substitute(x, y = 2@", "substitute(x, y = {2|@}"),
         ("f(g(x, 2), (x)@", "f(g(x, 2), {x|@}"),
+        // The word `true` is a name in a fraction, also in a condition.
+        ("{piecewise:true@||}", "{piecewise:{true|@}||}"),
         // Nothing is an operand here.
         ("x^@", "x^{@|}"),
         ("1- @", "1- {@|}"),
