@@ -11,7 +11,9 @@ mod support;
 
 use kosmo_math_controls::{Edit, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 use kosmo_math_model::presentation::PresentationTree;
-use kosmo_math_model::{EditBuffer, Start, TemplateKind, Writing, linear_text};
+use kosmo_math_model::{
+    EditBuffer, MAX_PARSE_DEPTH, Snapshot, Start, TemplateKind, Writing, linear_text,
+};
 use kosmo_render::{Command, PathElement};
 use kosmo_text::{FontSet, MATH, MONO};
 use kosmo_types::{Fx, KeyAction, KeyMeaning, NamedKey, Point, Rect};
@@ -389,6 +391,37 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
     let deep = keyed(&format!("x{}", "^2→".repeat(256)))?;
     assert!(nodes_of(&deep).is_err());
     assert!(drawn_on(&deep, ROOM, &mut fonts)?.is_a_line_of_text());
+    Ok(())
+}
+
+/// Roots and absolute values nested as deep as a line can be are still drawn in
+/// two dimensions. The brace of a piecewise value is put together of more parts
+/// the higher it is, so piecewise values in one another reach the bound of the
+/// items first.
+#[test]
+fn templates_in_one_another_are_drawn_up_to_the_bounds() -> Checked {
+    let mut fonts = font_set()?;
+    for ([before, behind], levels) in [
+        (["sqrt(", ")"], MAX_PARSE_DEPTH),
+        (["rootn(", ", 3)"], MAX_PARSE_DEPTH),
+        (["abs(", ")"], MAX_PARSE_DEPTH),
+        (["piecewise(x > 0, ", ", 2)"], 53),
+    ] {
+        for (levels, is_text) in [(levels, false), (levels + 1, true)] {
+            if levels > MAX_PARSE_DEPTH {
+                break;
+            }
+            let formula = format!("{}1{}", before.repeat(levels), behind.repeat(levels));
+            let read = Snapshot::read_templates(&formula, Start::Input).map_err(failed)?;
+            let read = read.ok_or("no formula")?;
+            let mut line = EditBuffer::new();
+            line.insert_fragment(&read, read.line()).map_err(failed)?;
+            let drawn = drawn_on(&line, ROOM, &mut fonts)?;
+            assert_eq!(drawn.is_a_line_of_text(), is_text, "{levels} of {before}");
+            assert!(drawn.items() <= MAX_INPUT_ITEMS, "{levels} of {before}");
+            drawn.cursor()?;
+        }
+    }
     Ok(())
 }
 

@@ -89,6 +89,31 @@ fn a_slot_is_a_block_of_its_own() {
 }
 
 #[test]
+fn a_function_with_a_template_is_drawn_as_its_shape() {
+    check(
+        Start::Input,
+        &[
+            ("{sqrt:2}", "row@0:0..1[squareroot@t1[2@2:0..1]]"),
+            ("{sqrt:}", "row@0:0..1[squareroot@t1[□@2:0]]"),
+            // The degree is read before the radicand.
+            ("{rootn:8|3}", "row@0:0..1[nthroot@t1[3@3:0..1 8@2:0..1]]"),
+            ("{rootn:|}", "row@0:0..1[nthroot@t1[□@3:0 □@2:0]]"),
+            ("{abs:x}", "row@0:0..1[row@t1[|⟂ x@2:0..1 |⟂]]"),
+            (
+                "{abs:-x}+1",
+                "row@0:0..3[row@t1[|⟂ row@2:0..2[−›@2:0..1 x@2:1..2] |⟂] +@0:1..2 1@0:2..3]",
+            ),
+            // Each value stands before its condition.
+            (
+                "{piecewise:x>0|1|}",
+                "row@0:0..1[row@t1[{⟂ table[1@3:0..1 row@2:0..3[x@2:0..1 >@2:1..2 0@2:2..3] \
+                 □@4:0 \"otherwise\"]]]",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn a_superscript_covers_its_base_and_what_stands_between() {
     check(
         Start::Input,
@@ -124,6 +149,20 @@ fn a_base_with_two_dimensions_gets_brackets_that_are_only_drawn() {
             (
                 "x[a][b]",
                 "row@0:0..3[sup@t3[row@0:0..2[(⟂ sup@t1[x@0:0..1 a@2:0..1] )⟂] b@4:0..1]]",
+            ),
+            (
+                "{piecewise:x|1|2}[2]",
+                "row@0:0..2[sup@t5[row@0:0..1[(⟂ row@t1[{⟂ table[1@3:0..1 \
+                 row@2:0..1[x@2:0..1 □rel@2:1] 2@4:0..1 \"otherwise\"]] )⟂] 2@6:0..1]]",
+            ),
+            // A root and bars stand for themselves.
+            (
+                "{sqrt:x}[2]",
+                "row@0:0..2[sup@t3[squareroot@t1[x@2:0..1] 2@4:0..1]]",
+            ),
+            (
+                "{abs:x}[2]",
+                "row@0:0..2[sup@t3[row@t1[|⟂ x@2:0..1 |⟂] 2@4:0..1]]",
             ),
             (
                 "{1|2} [2]",

@@ -206,7 +206,7 @@ fn the_holes_and_the_first_invalid_part_come_from_every_block() {
             .map(|hole| (hole.kind, hole.position.block.get(), hole.position.index))
             .collect()
     };
-    use HoleKind::{MissingOperand, MissingOperator, MissingRightBracket};
+    use HoleKind::{MissingOperand, MissingOperator, MissingRelation, MissingRightBracket};
     assert_eq!(
         holes("{|  }"),
         [(MissingOperand, 2, 0), (MissingOperand, 3, 2)]
@@ -223,6 +223,17 @@ fn the_holes_and_the_first_invalid_part_come_from_every_block() {
             (MissingRightBracket, 2, 2)
         ]
     );
+    // The degree is read before the radicand, and the first value before its
+    // condition, which misses its comparison when it holds a value only.
+    assert_eq!(
+        holes("{rootn:|}"),
+        [(MissingOperand, 3, 0), (MissingOperand, 2, 0)]
+    );
+    assert_eq!(
+        holes("{piecewise:||}"),
+        [3, 2, 4].map(|slot| (MissingOperand, slot, 0))
+    );
+    assert_eq!(holes("{piecewise:x|1|2}"), [(MissingRelation, 2, 1)]);
     let invalid = |formula: &str| match tree_of(formula, Start::Input).completeness() {
         Completeness::Invalid(Invalid { kind, fragment }) => {
             (kind, fragment.block().get(), fragment.range())
@@ -237,6 +248,12 @@ fn the_holes_and_the_first_invalid_part_come_from_every_block() {
     // A slot holds a value, not a condition.
     let condition = InvalidKind::MisplacedCondition;
     assert_eq!(invalid("{x>0|2}"), (condition, 2, 1..2));
+    for formula in ["{sqrt:x>0}", "{rootn:x>0|2}", "{abs:x>0}"] {
+        assert_eq!(invalid(formula), (condition, 2, 1..2), "{formula}");
+    }
+    assert_eq!(invalid("{piecewise:x>0|1|x>0}"), (condition, 4, 1..2));
+    // The value comes first, although the condition is kept before it.
+    assert_eq!(invalid("{piecewise:x>0)|1)|2)}"), (surplus, 3, 1..2));
 }
 
 #[test]
@@ -268,6 +285,10 @@ fn slots_brackets_and_minus_signs_add_up_to_the_depth() {
     assert_eq!(depth("-{1|2}+{1|{(2)|3}}"), 3);
     assert_eq!(depth("({1|2}"), 2);
     assert_eq!(depth("(1){1|2}"), 1);
+    for one in ["{sqrt:1}", "{rootn:1|2}", "{abs:1}", "{piecewise:x>0|1|2}"] {
+        assert_eq!(depth(one), 1, "{one}");
+    }
+    assert_eq!(depth("{piecewise:{abs:x}>0|{rootn:8|-3}|1}"), 3);
 }
 
 #[test]
@@ -278,6 +299,10 @@ fn trees_are_compared_without_places_and_brackets() {
     for (one, other) in [
         ("{x+1|2}", "(x+1)/2"),
         ("{x|(2)}", "((x))/2"),
+        ("{sqrt:x+1}", "sqrt((x+1))"),
+        ("{rootn:x|3}", "rootn(x, 3)"),
+        ("{abs:-x}", "abs(-x)"),
+        ("{piecewise:x>0|{1|x}|2}", "piecewise(x > 0, 1/x, 2)"),
         ("x[2]", "x^2"),
         ("x[2][3]", "(x^2)^3"),
         ("{|2}", "/2"),
@@ -289,6 +314,11 @@ fn trees_are_compared_without_places_and_brackets() {
     }
     for (one, other) in [
         ("{x|2}", "2/x"),
+        ("{sqrt:x}", "abs(x)"),
+        ("{sqrt:x}", "x"),
+        ("{rootn:x|3}", "rootn(3, x)"),
+        ("{rootn:x|2}", "sqrt(x)"),
+        ("{piecewise:x>0|1|2}", "piecewise(x > 0, 2, 1)"),
         ("{x|2}", "x^2"),
         ("x[2][3]", "x^2^3"),
         ("x", "y"),

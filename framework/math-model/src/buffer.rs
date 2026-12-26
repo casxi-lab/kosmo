@@ -346,7 +346,8 @@ impl EditBuffer {
     ///
     /// - without content in any slot it is removed;
     /// - the content of its only slot that has any goes back to the block
-    ///   around it, except that of an exponent;
+    ///   around it, except that of an exponent and of the condition of a
+    ///   piecewise value;
     /// - otherwise it becomes the characters of its linear text.
     ///
     /// What takes the place of the template is put in brackets where the line
@@ -786,13 +787,16 @@ impl Snapshot {
         self.content.items_of(fragment)
     }
 
-    /// The line that `text` is when each division in it is a fraction and each
-    /// power a superscript, or `None` when `text` is not complete from the
-    /// start symbol `start`.
+    /// The line that `text` is when each division in it is a fraction, each
+    /// power a superscript and each call of `sqrt`, `rootn`, `abs` and
+    /// `piecewise` the template of that function, or `None` when `text` is not
+    /// complete from the start symbol `start`.
     ///
-    /// The slots hold what the operations work on, without the pair of
-    /// brackets around the whole of it and without the spaces beside the sign.
-    /// The base of a power keeps its brackets. The line has the same
+    /// The slots of a fraction and a superscript hold what the operations work
+    /// on, without the pair of brackets around the whole of it and without the
+    /// spaces beside the sign. The base of a power keeps its brackets, and so
+    /// does an argument, with its spaces but for one behind a comma. The line
+    /// has the same
     /// operations as `text`, as
     /// [`same_operations`](OperationTree::same_operations) compares them.
     ///

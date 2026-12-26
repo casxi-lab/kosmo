@@ -366,9 +366,9 @@ impl OperationTree {
 
     /// Whether this tree and `other` have the same operations on the same
     /// operands. Where they stand and brackets are not compared; a fraction
-    /// counts as a division, a superscript as a power, an empty slot as a
-    /// missing operand, and a number as what conversion writes for it, so
-    /// that `.5` is `0.5`.
+    /// counts as a division, a superscript as a power, each other template as
+    /// the call of its function, an empty slot as a missing operand, and a
+    /// number as what conversion writes for it, so that `.5` is `0.5`.
     ///
     /// Trees with the same operations can differ in their completeness, which
     /// is not compared: `(x` misses a bracket and `x` nothing.

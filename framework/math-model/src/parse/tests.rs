@@ -617,6 +617,12 @@ fn a_template_is_a_token_and_one_operand() {
         (" {1|} ", false),
         ("x[2]", false),
         ("x[2][3]", false),
+        ("{sqrt:x+1}", false),
+        ("{rootn:x|3}[2]", false),
+        ("{abs:}", false),
+        ("{piecewise:x>0|1|2}", false),
+        ("x{sqrt:3}", true),
+        ("-{abs:x}", true),
         ("-x[2]", true),
         ("2{1|2}", true),
         ("{1|2}+1", true),
@@ -638,4 +644,32 @@ fn a_value_is_needed_in_a_slot_only_beside_something_else() {
     assert!(!at(2, 0));
     assert!(at(3, 2) && !at(3, 1));
     assert!(!at(0, 0) && !at(0, 1));
+}
+
+#[test]
+fn the_condition_of_a_piecewise_value_is_read_as_one() {
+    let state = |formula: &str| {
+        let formula = test_notation::read(formula);
+        parse(&formula.items(), Start::Input).completeness()
+    };
+    for condition in ["x>0", "true", "and(x>0, y>0)", "is_real(x)", "{1|x} != 2"] {
+        let formula = format!("{{piecewise:{condition}|1|2}}");
+        assert_eq!(state(&formula), Completeness::Complete, "{formula}");
+    }
+    for value in ["x+1", "{1|x}", "sin(x)", "{piecewise:x>0|1|2}"] {
+        let formula = format!("{{piecewise:{value}|1|2}}");
+        let Completeness::Incomplete(holes) = state(&formula) else {
+            panic!("{formula} is not incomplete");
+        };
+        let [hole] = holes[..] else {
+            panic!("{formula} has other holes: {holes:?}");
+        };
+        assert_eq!(hole.kind, HoleKind::MissingRelation, "{formula}");
+        assert_eq!(hole.position.block, NodeId::new(2), "{formula}");
+    }
+    // `true` is a name in the place of a value.
+    assert_eq!(
+        state("{piecewise:true|true|{sqrt:true}}"),
+        Completeness::Complete
+    );
 }
