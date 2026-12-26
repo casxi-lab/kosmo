@@ -1972,6 +1972,42 @@ fn execute_goes_to_the_first_hole_in_the_templates() {
     }
 }
 
+/// The name of a function with a template and its `(` become the template, and
+/// its commas and its `)` move the cursor through the slots.
+#[test]
+fn a_typed_function_is_a_template_and_after_an_undo_its_characters() {
+    let (mut app, _jobs) = calculator();
+    for (keys, value, path) in [
+        (
+            "piecewise(",
+            "piecewise(\u{25a1}, \u{25a1}, \u{25a1})",
+            "0.condition.0",
+        ),
+        ("x>0", "piecewise(x>0, \u{25a1}, \u{25a1})", "0.condition.3"),
+        (",x", "piecewise(x>0, x, \u{25a1})", "0.value.1"),
+        (",-x)", "piecewise(x>0, x, -x)", "1"),
+        (
+            "+abs(",
+            "piecewise(x>0, x, -x)+abs(\u{25a1})",
+            "2.content.0",
+        ),
+    ] {
+        type_keys(&mut app, keys);
+        assert_eq!(app.input().value(), value, "{keys}");
+        assert_eq!(app.pad.line().cursor_path(), path, "{keys}");
+    }
+    assert!(!app.can_evaluate());
+
+    // One step back the characters are there. They stay what they are, and with
+    // their bracket the line can be submitted.
+    assert_eq!(app.pad.undo(), Ok(UndoOutcome::Applied));
+    assert_eq!(app.pad.line().cursor_path(), "6");
+    type_keys(&mut app, "2)");
+    assert_eq!(app.input().value(), "piecewise(x>0, x, -x)+abs(2)");
+    assert_eq!(app.pad.line().cursor_path(), "8");
+    assert!(app.can_evaluate());
+}
+
 /// An inequality can be pasted into the line of the operation that solves it,
 /// and into no other. An expression can be pasted into every line.
 #[test]
