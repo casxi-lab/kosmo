@@ -267,9 +267,10 @@ enum Picture {
     /// The layout tree that was drawn, and the display list of the whole
     /// surface.
     Whole { laid: LayoutTree, list: DisplayList },
-    /// The hashes of both, when they were dropped for their bytes. They still
-    /// tell whether the next ones are the same, so that a surface that shows them
-    /// already gets no frame.
+    /// The hashes of both, when they were dropped for their bytes. That of the
+    /// list tells whether the next one is the same, so that a surface that shows
+    /// it already gets no frame. That of the tree has of a measured leaf only its
+    /// type, not its content or its boxes.
     Dropped { laid: u64, list: u64 },
 }
 
@@ -282,7 +283,11 @@ impl Picture {
         }
     }
 
-    /// Whether the picture is known to be one of `laid`.
+    /// Whether the picture is one of `laid`. When the tree was dropped, this does
+    /// not tell that a measured leaf has other content in a box of the same size.
+    /// So it is asked only in a round with nothing noted as changed: a rebuilt
+    /// view and a control that took its state are noted, except for a control
+    /// that asked for a paced frame, whose tick draws the surface in any case.
     fn is_of(&self, laid: &LayoutTree) -> bool {
         match self {
             Picture::Whole { laid: before, .. } => before == laid,

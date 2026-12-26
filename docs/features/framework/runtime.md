@@ -2037,5 +2037,6 @@ wall clock.
     `a_new_store_in_the_source_is_not_in_the_table`; `round::tests::layout::`
     `layouts_that_are_discarded_are_gone_until_the_round_lays_out`;
     `round::tests::draw::`
-    `a_pending_region_is_drawn_together_with_a_change_that_waits_for_a_tick`;
+    `a_pending_region_is_drawn_together_with_a_change_that_waits_for_a_tick`,
+    `a_leaf_with_other_content_in_the_same_box_is_drawn_again`;
     `shell::tests::the_first_frame_after_a_direct_presentation_is_whole`.
