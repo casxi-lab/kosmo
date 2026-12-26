@@ -133,9 +133,10 @@ work there.
 - `insert_template` inserts a template of any kind. Without a selection it takes
   nothing in, and the cursor goes to the first slot in the order in which they
   are kept: to the radicand of an nth root and the condition of a piecewise
-  value. What is selected becomes the content of that slot, without brackets.
-  The cursor goes to the next slot then, or stays at the end of the content when
-  the template has only one.
+  value. What is selected becomes the base of a superscript, as when `^` is
+  typed. In every other template it becomes the content of that slot, without
+  brackets, and the cursor goes to the next slot, or stays at the end of the
+  content when there is only one.
 - `sqrt(`, `rootn(`, `abs(` and `piecewise(` become their templates. The name is
   the whole name before the bracket, so `absx(` and `x_abs(` stay characters,
   and `2abs(` becomes a number beside an absolute value. What stands behind the
@@ -337,9 +338,10 @@ in which each division is a fraction, each power a superscript, and each call of
   fraction with a superscript in its numerator.
 - One pair of brackets around the whole content of a numerator, a denominator or
   an exponent is dropped, and so are the spaces beside the sign. The base of a
-  power keeps its brackets. An argument of a call keeps its brackets too, as in
-  `sqrt((x))`, and its spaces but for one behind a comma, so that the line is
-  written as it was.
+  power keeps its brackets, and so does an argument of a call that becomes a
+  template, as in `sqrt((x))`. The spaces around such an argument are dropped,
+  and the template is written with one behind each comma: `rootn(8,3)` becomes
+  `rootn(8, 3)`.
 - The formula has the same operations as the text. A text that is not complete
   from the start symbol gives no formula. One that is too long, has a character
   outside the [character set](one-line-editing.md#the-line) or nests too deep is
@@ -379,6 +381,7 @@ formula at each place, which its
    ones back. Tests:
    `structure::tests::a_template_takes_one_identity_and_one_for_each_slot`,
    `structure::tests::a_copy_takes_new_identities_in_reading_order`,
+   `structure::tests::a_copied_root_takes_the_identities_of_its_degree_first`,
    `structure::tests::pruning_removes_what_the_root_does_not_hold`,
    `structure::tests::restored_content_keeps_the_counter_above_its_identities`,
    `buffer::tests::a_fragment_with_templates_is_copied_with_new_identities`,
@@ -412,9 +415,10 @@ formula at each place, which its
    `linear_text::tests::holes_and_brackets_stand_where_what_they_are_about_is_written`,
    `linear_text::tests::a_line_of_characters_is_its_own_text`;
    `tests/templates.rs`: `a_part_of_a_formula_is_written_alone`.
-7. The parts of a linear text cover it and every item once, each position has its
+7. The parts of a linear text cover it and every item: a character or a space
+   once, and a template with each part of its writing. Each position has its
    place, and bytes lead back to items. Tests:
-   `linear_text::tests::the_parts_cover_the_text_and_every_item_once`,
+   `linear_text::tests::the_parts_cover_the_text_and_every_item`,
    `linear_text::tests::every_position_has_its_place_in_the_text`,
    `linear_text::tests::every_formula_of_the_table_has_its_holes_and_positions_in_the_text`,
    `linear_text::tests::bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them`,
