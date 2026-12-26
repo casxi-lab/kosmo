@@ -14,8 +14,11 @@ mod font;
 mod formulas;
 #[path = "support/trees.rs"]
 mod trees;
+#[allow(dead_code, reason = "the lines of text are not used here")]
+#[path = "../../math-model/tests/support/formulas.rs"]
+mod typed;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::thread;
 
 use font::Font;
@@ -24,7 +27,7 @@ use kosmo_math_layout::{MAX_DEPTH, MathBoxes, MathSizes, TooLarge, layout};
 use kosmo_math_model::presentation::{
     Elided, Ellipsis, Node, NodeKind, Operator, PresentationTree, Symbol, Table,
 };
-use kosmo_math_model::{Fragment, HoleKind, NodeId, Origin, Position};
+use kosmo_math_model::{Fragment, HoleKind, NodeId, Origin, Position, Start};
 use kosmo_types::{Fx, Point, Rect};
 use trees::{Binary, Expr, Written, binary, negate, up_to, write};
 
@@ -86,6 +89,9 @@ fn nodes_of(root: &Node) -> Vec<Node> {
     }
     nodes
 }
+
+/// The positions of all blocks of the 2,906 formulas together.
+const POSITIONS: usize = 28_762;
 
 /// What the checks of a formula counted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -406,6 +412,44 @@ fn every_formula_answers_where_a_superscript_covers_its_base() {
         [269, 270, 539].map(origin),
         [base, script, script].map(Some)
     );
+}
+
+/// The cursor goes through each formula with the arrow keys, from its start to
+/// its end, and every position that it has on the way is one of the layout.
+#[test]
+fn the_positions_of_typed_formulas_are_those_of_their_cursors() {
+    let mut passed = 0;
+    let formulas = typed::keys_of_formulas(typed::LEVELS);
+    assert_eq!(formulas.len(), typed::FORMULAS);
+    for keys in formulas.into_iter().map(|formula| formula.line) {
+        let mut line = typed::typed(&keys).unwrap();
+        let tree = PresentationTree::of_structure(&line.snapshot().content(), Start::Input);
+        let boxes = set(tree.unwrap().root(), Font::default());
+        let end = line.cursor();
+        line.move_to_start();
+        let mut positions = vec![line.cursor()];
+        while line.cursor() != end {
+            line.move_right();
+            positions.push(line.cursor());
+        }
+        let mut carets = HashSet::new();
+        for &position in &positions {
+            let caret = boxes.caret(position).map(edges);
+            let [x, top, _, bottom] = caret.unwrap_or_else(|| panic!("{keys}: {position:?}"));
+            assert!(carets.insert([x, top, bottom]), "{keys}: {position:?}");
+            let middle = point(x, top + (bottom - top) / 2);
+            assert_eq!(boxes.hit(middle), position, "{keys}");
+            // The next index is a position too, or the block ends here.
+            let next = at(position.block, position.index + 1);
+            assert_eq!(
+                boxes.caret(next).is_some(),
+                positions.contains(&next),
+                "{keys}"
+            );
+        }
+        passed += positions.len();
+    }
+    assert_eq!(passed, POSITIONS);
 }
 
 #[test]
