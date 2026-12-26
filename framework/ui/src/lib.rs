@@ -189,8 +189,8 @@
 //! learns its offset through [`Control::scrolled`]; a control that keeps
 //! its request in its presentation state writes the offset back there,
 //! and by default a control writes nothing. The control of each scroll list
-//! learns its [`ListPlace`] through [`Control::listed`] in the same way. When a measured leaf has another
-//! place to [bring into view](Measure::reveal) than before, the scroll
+//! learns its [`ListPlace`] through [`Control::listed`] in the same way. When a
+//! measured leaf has another place to [bring into view](Measure::reveal) than before, the scroll
 //! containers around it that have to move are told so through
 //! [`Control::reveal`].
 //!

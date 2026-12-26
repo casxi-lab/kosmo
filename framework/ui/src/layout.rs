@@ -1065,8 +1065,8 @@ impl LayoutTree {
 /// It returns [`LayoutError::InputOutOfRange`] and no tree for a
 /// constraint whose smallest size exceeds its largest, for a constraint,
 /// a fixed-size leaf, the size of a paragraph, a scroll request or the place
-/// that a scroll list asks for beyond [`MAX_LAYOUT_INPUT`], and for a table of tokens with a negative spacing,
-/// a spacing beyond [`MAX_LAYOUT_INPUT`] or a font size that `kosmo-text`
+/// that a scroll list asks for beyond [`MAX_LAYOUT_INPUT`], and for a table
+/// of tokens with a negative spacing, a spacing beyond [`MAX_LAYOUT_INPUT`] or a font size that `kosmo-text`
 /// does not lay out; and [`LayoutError::Overflow`] when a sum of lengths,
 /// or a position that the text layout gives, does not fit the numeric
 /// representation. It never panics.
@@ -1481,8 +1481,8 @@ pub(crate) struct Work {
 /// container's offset always follows its current request, so a change of
 /// the request alone moves only the container's content. A scroll list whose
 /// request changed goes through its children again, and lays out those that
-/// come into view; its own size stays. With another constraint, other tokens or another font set the whole tree is laid out
-/// again. A measured leaf that is measured again is given its content and
+/// come into view; its own size stays. With another constraint, other tokens
+/// or another font set the whole tree is laid out again. A measured leaf that is measured again is given its content and
 /// boxes of `kept`, unless the font set is another one. The result is that
 /// of [`layout`] byte for byte.
 pub(crate) fn relayout<A: App>(

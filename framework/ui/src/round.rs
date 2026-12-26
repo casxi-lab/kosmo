@@ -518,8 +518,8 @@ impl<A: App> Round<'_, A> {
     /// constraint, a layout boundary, whose baseline stays. A change of the
     /// request of a scroll container alone moves only the container's
     /// content, and that of a [scroll list](crate::ScrollList) lays out the
-    /// children that come into view. Another size, other tokens or another font set lays the
-    /// surface out whole. The result is that of [`layout`](crate::layout())
+    /// children that come into view. Another size, other tokens or another font
+    /// set lays the surface out whole. The result is that of [`layout`](crate::layout())
     /// byte for byte.
     ///
     /// After the layout pass, each scroll container learns its offset

@@ -28,8 +28,8 @@ use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::Script;
 use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 
-/// The public framework entries that laying out the calculator's view, evaluating a submission, and querying the
-/// accessibility tree reach, in lexicographical order.
+/// The public framework entries that laying out the calculator's view,
+/// evaluating a submission, and querying the accessibility tree reach, in lexicographical order.
 const ENTRIES: [&str; 39] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",

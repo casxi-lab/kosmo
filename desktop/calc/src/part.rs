@@ -19,8 +19,8 @@ use crate::history::{HistoryEntry, HistoryList};
 
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls`, the math controls of `kosmo-math-controls` or one of its
-/// own for the history, to which it delegates its kind, bindings, handling of commands, focus and timer
-/// callbacks, layout, the write-back of scroll offsets and places, accessibility node (including
+/// own for the history, to which it delegates its kind, bindings, handling of
+/// commands, focus and timer callbacks, layout, the write-back of scroll offsets and places, accessibility node (including
 /// `Role::TextRun` data for `TextInput`) and drawing. The root window closes
 /// the active undo group when focus leaves the surface. All of them share the
 /// presentation state `kosmo_controls::State`, which is the state of this

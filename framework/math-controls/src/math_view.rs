@@ -446,8 +446,8 @@ impl Drawing {
 /// one of many.
 ///
 /// Its accessibility node is a `Role::Math` with its name, which is the formula
-/// written in one line unless it was given another one. The control has no presentation state of its own and
-/// handles no command.
+/// written in one line unless it was given another one. The control has no
+/// presentation state of its own and handles no command.
 ///
 /// ```
 /// use kosmo_math_controls::MathView;
