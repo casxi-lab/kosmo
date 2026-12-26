@@ -19,6 +19,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use super::*;
+use crate::entry::{LARGEST_FRAME, PARTS};
 use crate::{MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
 
 /// The clock of the job layer, which the calculator's submissions, without
@@ -720,6 +721,84 @@ fn the_cursor_the_result_and_the_history_show_beside_a_high_and_a_wide_formula()
     }
 }
 
+/// Every reason why the line refuses an edit that has a text of its own, and one
+/// that has the text for all others.
+const REFUSALS: [Rejected; 6] = [
+    Rejected::Character(';'),
+    Rejected::InsertTooLong,
+    Rejected::TooManyItems,
+    Rejected::TooDeep,
+    Rejected::UnpairedBracket,
+    Rejected::NotInSnapshot,
+];
+
+#[test]
+fn a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines() {
+    // The least of this window's parts is left here: a job runs, too.
+    let high = "1/2/3/4/5/6/7/8/9/8/7/6";
+    for tier in FontTier::ALL {
+        let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+        let line = tokens.line_height(FontSize::Body).unwrap().units();
+        for locale in [Locale::En, Locale::De] {
+            for refusal in [None].into_iter().chain(REFUSALS.map(Some)) {
+                let (mut app, mut jobs) = calculator();
+                app.set_locale(locale);
+                submit(&mut app, &mut jobs, "y", value("y"), Some(Gate::Finished));
+                app.set_progress_phase(Some(40));
+                app.pad.clear().unwrap();
+                type_keys(&mut app, high);
+                app.refusal = refusal;
+                let (runtime, output) = first_round(&mut app, tier);
+                let what = format!("{refusal:?} at {tier:?} in {locale:?}");
+                let (cursor, room) = cursor_and_its_room(&output);
+                assert!(cursor[1] >= room[1] && cursor[3] <= room[3], "{what}");
+
+                let boxes = runtime.layout(SurfaceId::new(1)).unwrap().boxes();
+                let of = |key: u64| {
+                    let is_it = |laid: &&TreeBox| laid.parent == Some(0);
+                    let mut children = boxes.iter().filter(is_it);
+                    children.find(|laid| laid.key == Key::new(key)).unwrap()
+                };
+                let height = |key| of(key).size.height().units();
+                if refusal.is_some() {
+                    let bottom = of(4).position.y.units() + height(4);
+                    assert!(bottom <= crate::SURFACE_HEIGHT.cast_signed() * 64, "{what}");
+                    continue;
+                }
+                // What the padding, the progress bar and the gaps leave.
+                let space = |space| tokens.space(space).units();
+                let left = crate::SURFACE_HEIGHT.cast_signed() * 64
+                    - 2 * space(Space::M)
+                    - 3 * space(Space::S)
+                    - height(3);
+                assert_eq!(height(0), (left - 3 * line).max(left / 2), "{what}");
+                if tier == FontTier::Standard {
+                    assert!(left - 3 * line > left / 2, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_place_of_the_cursor_is_described_in_the_language_of_the_interface() {
+    for (locale, text) in [
+        (Locale::En, "In the denominator"),
+        (Locale::De, "Im Nenner"),
+    ] {
+        let (mut app, _) = calculator();
+        app.set_locale(locale);
+        type_keys(&mut app, "1/2");
+        let (_, output) = first_round(&mut app, FontTier::Standard);
+        let mut nodes = output
+            .accessibility
+            .iter()
+            .flat_map(|(_, tree)| &tree.nodes);
+        let input = nodes.find(|(_, node)| node.label() == Some(INPUT_NAME));
+        assert_eq!(input.unwrap().1.description(), Some(text));
+    }
+}
+
 #[test]
 fn every_edit_of_the_control_reaches_the_input_line() {
     // What the control makes of the commands of both key maps, which are all
@@ -933,6 +1012,7 @@ fn the_largest_frame_fits_one_display_list() {
             deliver(&mut app, &mut jobs);
         }
         app.pad.clear().unwrap();
+        app.refusal = Some(Rejected::TooDeep);
         let fractions = empty_fractions(11).snapshot();
         let time = MonoTime::ZERO;
         let add = |app: &mut Calc| {
@@ -956,21 +1036,66 @@ fn the_largest_frame_fits_one_display_list() {
             assert!(record[2].len() > 14_000, "{}", record[2].len());
         }
 
+        let [most_items, most_commands] = LARGEST_FRAME;
         let (items, commands) = largest_frame(&mut app);
-        assert!(items <= MAX_ITEMS, "{items} items");
-        assert!(commands <= MAX_COMMANDS, "{commands} commands");
+        assert!(items <= most_items, "{items} items");
+        assert!(commands <= most_commands, "{commands} commands");
         // Every control was drawn: the glyphs of the texts, those of the
         // formula and the marks of the holes.
         assert!(items > least, "{items} items, not {least}");
+        // A line, two frames and the sign between two of them for each fraction.
+        assert!(commands > 4 * 2_048, "{commands} commands");
 
         // Twice as many, which are as much as a line holds.
         add(&mut app);
         let line = app.pad.line().items().len();
         assert_eq!(line, kosmo_sdk::kosmo_math_model::MAX_ITEMS);
         let (items, commands) = largest_frame(&mut app);
-        assert!(items <= MAX_ITEMS, "{items} items");
-        assert!(commands <= MAX_COMMANDS, "{commands} commands");
+        assert!(items <= most_items, "{items} items");
+        assert!(commands <= most_commands, "{commands} commands");
     }
+}
+
+/// The parts of the window besides the input line, the result and the history
+/// draw no more than their share, even together with an empty line, an empty
+/// result and an entry of one character.
+#[test]
+fn the_other_parts_of_the_window_draw_little() {
+    let [.., [most_items, most_commands]] = PARTS;
+    for locale in [Locale::En, Locale::De] {
+        for refusal in REFUSALS {
+            let (mut app, mut jobs) = calculator();
+            app.set_locale(locale);
+            submit(&mut app, &mut jobs, "x", value("x"), Some(Gate::Finished));
+            app.set_progress_phase(Some(40));
+            app.pad.clear().unwrap();
+            app.refusal = Some(refusal);
+            let (items, commands) = largest_frame(&mut app);
+            let what = format!("{refusal:?} in {locale:?}");
+            assert!(items <= most_items, "{what}: {items} items");
+            assert!(commands <= most_commands, "{what}: {commands} commands");
+        }
+    }
+}
+
+/// The table of the documentation has the bounds that the crate is built with.
+#[test]
+fn the_documentation_has_the_bounds_of_the_largest_frame() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let page = manifest.join("../../docs/features/desktop/calculator.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    let head = "| Part of the window | Items at most | Commands at most |";
+    let rows = page.lines().skip_while(|line| *line != head).skip(2);
+    let rows = rows.take_while(|line| line.starts_with('|'));
+    let numbers: Vec<[usize; 2]> = rows
+        .map(|row| {
+            let mut cells = row.trim_matches('|').rsplit('|');
+            let mut number = || cells.next().unwrap().trim().replace(',', "").parse();
+            let commands = number().unwrap();
+            [number().unwrap(), commands]
+        })
+        .collect();
+    assert_eq!(numbers, [&PARTS[..], &[LARGEST_FRAME]].concat());
 }
 
 /// The text size and the contrast belong to the drawing alone: the result is

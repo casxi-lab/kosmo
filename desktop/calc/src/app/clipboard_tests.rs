@@ -24,7 +24,9 @@ use crate::{
     CalcAuxSurfaces, ClipboardOfferSource, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
     main_surface, resources, run_to_idle, step_aux_surfaces,
 };
-use kosmo_sdk::kosmo_math_model::{Completeness, EditBuffer, Item, parse};
+use kosmo_sdk::kosmo_math_model::{
+    Completeness, EditBuffer, Item, MAX_ITEMS, MAX_PARSE_DEPTH, parse,
+};
 
 struct StillClock;
 
@@ -1383,7 +1385,7 @@ fn a_pasted_text_has_a_fraction_for_a_division_and_brackets_where_it_needs_them(
 
     // A text that is a formula but too long for the line is another error than
     // one that is none.
-    let long = "1".repeat(kosmo_sdk::kosmo_math_model::MAX_ITEMS);
+    let long = "1".repeat(MAX_ITEMS);
     for (text, error) in [
         (long.as_str(), PasteError::Rejected),
         ("1+", PasteError::ReadBackFailed),
@@ -1395,6 +1397,65 @@ fn a_pasted_text_has_a_fraction_for_a_division_and_brackets_where_it_needs_them(
         let explained = error == PasteError::Rejected;
         assert_eq!(h.shell.app().refusal.is_some(), explained);
     }
+}
+
+/// The text of the line below the input that says why an edit was refused, as
+/// the last round of the window has it.
+fn explained(h: &CalcHarness) -> Option<&str> {
+    let tree = h.shell.runtime().tree();
+    let parts = tree.children(tree.root()?).iter();
+    let mut labels = parts.filter_map(|&id| match tree.control(id) {
+        Some(Part::Label(label)) => Some(label.text()),
+        _ => None,
+    });
+    labels.next()
+}
+
+#[test]
+fn a_refused_paste_or_cut_is_explained_before_the_next_key() {
+    let brackets = MAX_PARSE_DEPTH + 1;
+    let deep = format!("{}1{}", "(".repeat(brackets), ")".repeat(brackets));
+    for (text, reason) in [
+        // One item more than there is room for beside the first 1.
+        ("1".repeat(MAX_ITEMS), "The line would be too long"),
+        (
+            deep,
+            "Fractions, exponents and brackets are nested too deep",
+        ),
+    ] {
+        let mut h = CalcHarness::new();
+        h.type_text(h.main, "1");
+        assert_eq!(explained(&h), None);
+        let types = vec![MIME_TEXT_PLAIN.to_owned()];
+        let snapshot = ClipboardSnapshot::new(types, text.into_bytes());
+        h.platform.set_clipboard(h.main, snapshot).unwrap();
+        h.press_char(h.main, 'v', 0x01);
+        assert_eq!(h.shell.app().input().value(), "1");
+        assert_eq!(explained(&h), Some(reason));
+        h.press_named(h.main, NamedKey::LEFT, 0);
+        assert_eq!(explained(&h), None);
+    }
+
+    // No clipboard holds a text that is too long for one insertion.
+    let long = "1".repeat(MAX_CLIPBOARD_BYTES + 1);
+    let Err(NotPasted::Rejected(rejected)) = read_line(&long, Start::Input) else {
+        panic!("a text of {} bytes is read", long.len());
+    };
+    let reason = texts(Locale::En)(refusal_message(rejected), "");
+    assert_eq!(reason, "The text is too long to insert");
+
+    // Without the first 1 the line has one more minus sign that nests.
+    let line = format!("1{}1", "-".repeat(MAX_PARSE_DEPTH + 1));
+    let mut h = CalcHarness::new();
+    let pad = &mut h.shell.app_mut().pad;
+    pad.insert_text(&line).unwrap();
+    pad.move_to_start();
+    pad.extend_right();
+    h.press_char(h.main, 'x', 0x01);
+    assert_eq!(h.shell.app().last_copy_error(), None);
+    assert_eq!(h.shell.app().input().value(), line);
+    let reason = "Fractions, exponents and brackets are nested too deep";
+    assert_eq!(explained(&h), Some(reason));
 }
 
 #[test]

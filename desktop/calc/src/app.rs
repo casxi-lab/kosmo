@@ -1516,7 +1516,8 @@ impl<B: JobBackend> Calculator<B> {
     /// single atomic undoable edit ONLY when `result` is `Ok(())` and `guard`
     /// still matches the source buffer/selection captured when `Cut` was
     /// queued. Any error or mismatch records `last_copy_error` and leaves source
-    /// text intact. Returns `true` when the calculator model was mutated.
+    /// text intact. Returns `true` when the window shows something else then:
+    /// the source range is gone, or the line refused to lose it.
     pub fn commit_clipboard_write(
         &mut self,
         target: ClipboardTarget,
@@ -1547,7 +1548,7 @@ impl<B: JobBackend> Calculator<B> {
                     self.pad.clear_at(time)
                 };
                 self.refusal = done.err();
-                self.pad.line().version() != before
+                self.pad.line().version() != before || self.refusal.is_some()
             }
             ClipboardTarget::PaletteQuery => {
                 let Some(palette) = self.active_palette.as_mut() else {

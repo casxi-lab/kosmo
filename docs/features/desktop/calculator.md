@@ -302,14 +302,14 @@ everything that you type goes there until a key moves the cursor out. So press
 An edit that the line cannot take changes nothing, and a line of text below the
 input says why, in `ColorToken::Error` and in the language of the interface. It
 is a label, so a screen reader finds it too. The next key that does something in
-the calculator removes it. This holds for typing and deleting, and for `Cut`,
-`Paste`, `Undo` and `Redo`:
+the calculator removes it, and so does leaving the window. This holds for typing
+and deleting, and for `Cut`, `Paste`, `Undo` and `Redo`:
 
 | What is refused | Text in English |
 | --- | --- |
 | A character outside the [character set](../math/one-line-editing.md#the-line) | `This character cannot be typed here` |
 | An edit after which the line would have more than 4,096 items | `The line would be too long` |
-| A text of more than 4,096 bytes | `The text is too long to insert` |
+| A text of more than 4,096 bytes, which is more than the clipboard holds | `The text is too long to insert` |
 | An edit after which fractions, exponents, brackets and minus signs would nest more than 64 deep | `Fractions, exponents and brackets are nested too deep` |
 | Taking apart a fraction or an exponent in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
 
@@ -463,14 +463,15 @@ The two bounds and those of the two formulas keep the largest frame within one
 display list, which holds at most 65,536 items and 16,384 commands. Without
 them, the drawing pass would refuse a frame that is too long as a whole:
 
-| Part of the window | Items at most |
-| --- | --- |
-| The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 |
-| The result, [in two dimensions](../framework/controls.md#the-result-view), which is more than one that is text can have | 16,384 |
-| Eight entries of the history, made of the characters whose escapes give the most glyphs for a byte | 25,888 |
-| Together | 62,752 |
+| Part of the window | Items at most | Commands at most |
+| --- | --- | --- |
+| The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 | 8,256 |
+| The result, [in two dimensions](../framework/controls.md#the-result-view), which is more than one that is text can have | 16,384 | 4,096 |
+| Eight entries of the history, made of the characters whose escapes give the most glyphs for a byte | 25,888 | 40 |
+| All else: the reason of a refused edit, the progress bar and the groups around the parts | 128 | 128 |
+| Together | 62,880 | 12,520 |
 
-The build of `kosmo-calc` fails when the sum is more than a display list holds.
+The build of `kosmo-calc` fails when a sum is more than a display list holds.
 An input line that would have more items than its bound, more than 8,192 nodes or
 too many levels is drawn as one line of text around the cursor. It can still be
 edited and submitted.
@@ -589,9 +590,11 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
-  for it. The `Clear Input` dialog and the accessible names of the window's
-  controls and of the palette's query, list and scroll view are in English in
-  every locale.
+  for it. So do the reason of a [refused edit](#refused-edits) and the
+  description of where the cursor is in the formula. The `Clear Input` dialog and
+  the [constant names](#the-window-and-its-controls) of the window's controls
+  and of the palette's query, list and scroll view are in English in every
+  locale.
 
 ### The selected row
 
@@ -831,9 +834,12 @@ subprocess startup and shutdown timeouts.
 8. The frame of the largest model, eight entries, the result and the input line
    at their bounds, fits one display list, with a result that is text and with
    one in two dimensions. So does the frame with an input line of 4,096 empty
-   fractions, as many as it holds, which is drawn as text. Test:
-   `app::tests::the_largest_frame_fits_one_display_list`. The sum of the bounds
-   is checked when the crate is built, in `src/entry.rs`.
+   fractions, as many as it holds, which is drawn as text. Tests:
+   `app::tests::the_largest_frame_fits_one_display_list`,
+   `app::tests::the_other_parts_of_the_window_draw_little`. The sums of the
+   bounds, of items and of commands, are checked when the crate is built, in
+   `src/entry.rs`, and the table of them on this page by
+   `app::tests::the_documentation_has_the_bounds_of_the_largest_frame`.
 9. At the end of each script, the query by role and name finds the window
    at the root of the accessibility tree, the input line with the line and
    the focus, the result view with the result of job 2, the history grid
@@ -1133,14 +1139,20 @@ subprocess startup and shutdown timeouts.
     `calculator_history_scrolls_on_four_scroll_commands`.
 33. With a formula that is higher or wider than its place the whole cursor is in
     view, and a line of the result and one of the history show below it, also
-    while a job runs, at every font size; the reason of a refused edit shows with
-    its whole height then. Test:
-    `app::tests::the_cursor_the_result_and_the_history_show_beside_a_high_and_a_wide_formula`.
+    while a job runs, at every font size; the reason of a refused edit, each in
+    English and in German, shows with its whole height then. A formula
+    that is higher than its place leaves three lines below it, but no more than
+    half of the room. Tests:
+    `app::tests::the_cursor_the_result_and_the_history_show_beside_a_high_and_a_wide_formula`,
+    `app::tests::a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines`.
 34. A character that the line does not take, one too many, a bracket that would
     nest too deep and a deletion that would leave a bracket without its partner
     change nothing, and a label says why, in English and in German, until the
-    next key. Test:
-    `app::tests::a_rejected_edit_is_explained_below_the_input_until_the_next_key`.
+    next key. A cut and a paste that the line refuses are explained at once too,
+    and the place of the cursor is described in the same language. Tests:
+    `app::tests::a_rejected_edit_is_explained_below_the_input_until_the_next_key`,
+    `app::tests::the_place_of_the_cursor_is_described_in_the_language_of_the_interface`,
+    `app::clipboard_tests::a_refused_paste_or_cut_is_explained_before_the_next_key`.
 35. A pasted `1/2` is one fraction, also as plain text, and `x+1` pasted behind
     `2*` gets brackets. A text that is no complete formula is not pasted, and one
     that is too long for the line is refused with a reason; the line stays as it

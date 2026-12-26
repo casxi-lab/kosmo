@@ -18,8 +18,8 @@ use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_B
 use kosmo_sdk::kosmo_types::{DamageRect, Fx, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, Appearance, ExitReason, ExitStatus, FocusManager, FocusNode,
-    FocusTree, FontTier, Key, LayoutTree, MenuItem, MenuModel, MenuTarget, PageId, RegionId,
-    RoundEnd, ScopeId, Shell, ShellError, SurfaceManager, WidgetId,
+    FocusTree, FontTier, Key, LayoutTree, MenuItem, MenuModel, MenuTarget, PageId, PasteError,
+    RegionId, RoundEnd, ScopeId, Shell, ShellError, SurfaceManager, WidgetId,
 };
 
 use crate::app::{Calculator, ClipboardTarget, MenuHeights};
@@ -479,6 +479,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
             _ => main_surface,
         };
         let res = platform.get_clipboard(target_surface, &read_req.wanted_type);
+        // The window shows why the line refused the text.
         if matches!(
             shell.app_mut().apply_clipboard_paste(
                 read_req.target,
@@ -487,7 +488,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
                 res,
                 read_req.time,
             ),
-            Ok(true)
+            Ok(true) | Err(PasteError::Rejected)
         ) {
             shell.runtime_mut().mark_view_dirty();
             progress = true;

@@ -4,11 +4,13 @@
 use std::fmt::Write as _;
 
 use kosmo_sdk::kosmo_jobs::{StopReason, TerminalState};
-use kosmo_sdk::kosmo_math_controls::{MAX_INPUT_ITEMS, MAX_MATH_ITEMS, MAX_VIEW_BYTES};
+use kosmo_sdk::kosmo_math_controls::{
+    MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_VIEW_BYTES,
+};
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_sdk::kosmo_math_model::{Place, Writing, linear_text};
-use kosmo_sdk::kosmo_render::MAX_ITEMS;
+use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
 use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 
 /// The most entries that the history list shows: the newest of the
@@ -30,9 +32,8 @@ pub const MAX_SHOWN_ENTRIES: usize = 8;
 /// list: [`MAX_SHOWN_ENTRIES`] entries at this bound, made of characters
 /// that the escape writes with the most glyphs for a byte, an input line at
 /// the bound of a formula that is edited, and the result view at that of a
-/// result in two dimensions draw at most 62,752 of the 65,536 items of a
-/// display list, about 60,500 in the unit test
-/// `the_largest_frame_fits_one_display_list`.
+/// result in two dimensions draw no more than a display list holds. The build
+/// of this crate checks it.
 pub const MAX_ENTRY_BYTES: usize = 896;
 
 /// The most glyphs of `bytes` bytes of an escaped text: a character of two
@@ -41,17 +42,44 @@ const fn escaped(bytes: usize) -> usize {
     bytes * 7 / 2
 }
 
-// The largest frame, whatever it shows. The lines that are cut in an entry
-// have at most 100 glyphs more to say so.
-const _: () = {
-    let result = if MAX_MATH_ITEMS > escaped(MAX_VIEW_BYTES) {
-        MAX_MATH_ITEMS
-    } else {
-        escaped(MAX_VIEW_BYTES)
-    };
-    let history = MAX_SHOWN_ENTRIES * (escaped(MAX_ENTRY_BYTES) + 100);
-    assert!(MAX_INPUT_ITEMS + result + history <= MAX_ITEMS);
+/// The most items and the most commands of a display list that each part of the
+/// window draws, whatever it shows. The page of the calculator has them in a
+/// table, which a test compares with these.
+pub(crate) const PARTS: [[usize; 2]; 4] = [
+    // The input line, in two dimensions or as text.
+    [MAX_INPUT_ITEMS, MAX_INPUT_COMMANDS],
+    // The result, in two dimensions or as text.
+    [
+        if MAX_MATH_ITEMS > escaped(MAX_VIEW_BYTES) {
+            MAX_MATH_ITEMS
+        } else {
+            escaped(MAX_VIEW_BYTES)
+        },
+        MAX_MATH_COMMANDS,
+    ],
+    // The history. The lines that are cut in an entry have at most 100 glyphs
+    // more to say so. An entry has at most three lines and a group around them.
+    [
+        MAX_SHOWN_ENTRIES * (escaped(MAX_ENTRY_BYTES) + 100),
+        MAX_SHOWN_ENTRIES * 5,
+    ],
+    // The reason of a refused edit, the progress bar and all other groups.
+    [REST, REST],
+];
+
+/// More than all other parts of the window draw together, of each.
+const REST: usize = 128;
+
+/// The most items and the most commands of the frame of the window.
+pub(crate) const LARGEST_FRAME: [usize; 2] = {
+    let [input, result, history, rest] = PARTS;
+    [
+        input[0] + result[0] + history[0] + rest[0],
+        input[1] + result[1] + history[1] + rest[1],
+    ]
 };
+
+const _: () = assert!(LARGEST_FRAME[0] <= MAX_ITEMS && LARGEST_FRAME[1] <= MAX_COMMANDS);
 
 /// The entries that the history list shows, newest first, each with the
 /// identity of its group and its text.
