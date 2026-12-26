@@ -7,7 +7,7 @@ use super::{Edge, EditBuffer, Rejected, in_character_set, tree_of};
 use crate::linear_text::brackets_pair;
 use crate::parse::is_blank;
 use crate::structure::{Content, Item, NodeId, Position};
-use crate::template::{LinearForm, TemplateKind};
+use crate::template::TemplateKind;
 use crate::tree::OpKind;
 
 impl EditBuffer {
@@ -277,15 +277,11 @@ impl Written {
         slots: &[&[Item]],
     ) -> Written {
         let mut written = Written::default();
-        let (sign, before_the_first) = match kind.linear_form() {
-            LinearForm::Between(sign) => (sign, false),
-            LinearForm::AfterBase(sign) => (sign, true),
-        };
+        let form = kind.linear_form();
         let blocks = content.slots(template);
         for (slot, (items, &block)) in slots.iter().zip(blocks).enumerate() {
-            if slot > 0 || before_the_first {
-                written.items.push(Item::Char(sign));
-            }
+            let sign = form.before(slot, items).chars();
+            written.items.extend(sign.map(Item::Char));
             let brackets = tree_of(content, block, items).needs_brackets_in(kind);
             if brackets {
                 written.items.push(Item::Char('('));
@@ -297,6 +293,7 @@ impl Written {
                 written.items.push(Item::Char(')'));
             }
         }
+        written.items.extend(form.end().chars().map(Item::Char));
         written
     }
 }

@@ -28,7 +28,7 @@ use kosmo_math_controls::{Edit, Formula, MathView, Omissions, ResultView};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
-use kosmo_math_model::{EditBuffer, Rejected, Start, Writing, linear_text};
+use kosmo_math_model::{EditBuffer, Rejected, Start, TemplateKind, Writing, linear_text};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_text::FontSet;
 use kosmo_types::{
@@ -441,7 +441,9 @@ fn placed(math: &Placed) -> View<Part> {
 
 /// The line in which `keys` were pressed: `←` and `→` move the cursor by one
 /// position, `⇐` and `⇒` extend the selection by one, `⇔` selects everything,
-/// `⌫` deletes, and any other character is typed with `EditBuffer::type_char`.
+/// `⌫` deletes, `S`, `N`, `A` and `P` insert a square root, an nth root, an
+/// absolute value and a piecewise value, and any other character is typed with
+/// `EditBuffer::type_char`.
 pub fn keyed(keys: &str) -> Checked<EditBuffer> {
     let mut line = EditBuffer::new();
     for key in keys.chars() {
@@ -452,12 +454,20 @@ pub fn keyed(keys: &str) -> Checked<EditBuffer> {
             '⇒' => line.extend_right(),
             '⇔' => line.select_all(),
             '⌫' => line.delete_backward().map_err(failed)?,
+            'S' => insert(&mut line, TemplateKind::SquareRoot)?,
+            'N' => insert(&mut line, TemplateKind::NthRoot)?,
+            'A' => insert(&mut line, TemplateKind::Absolute)?,
+            'P' => insert(&mut line, TemplateKind::Piecewise)?,
             c => line
                 .type_char(c)
                 .map_err(|error| format!("{keys}: {error}"))?,
         }
     }
     Ok(line)
+}
+
+fn insert(line: &mut EditBuffer, kind: TemplateKind) -> Checked {
+    line.insert_template(kind).map_err(failed)
 }
 
 /// The linear text of `line`, with U+25A1 for each hole.

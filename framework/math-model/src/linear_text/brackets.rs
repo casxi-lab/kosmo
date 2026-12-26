@@ -51,6 +51,7 @@ impl Bracketed {
         }
         for node in tree.nodes() {
             bracketed.judge_start(&blocks, tree, node);
+            bracketed.judge_function(&blocks, tree, node);
         }
         for &whole in bracketed.templates.values() {
             bracketed
@@ -83,7 +84,8 @@ impl Bracketed {
     }
 
     /// Judges `child`, the operand of `node` with this index, if it is a
-    /// template that stands beside something in its block.
+    /// template that stands beside something in its block and is written with a
+    /// sign.
     fn judge_operand(
         &mut self,
         blocks: &Blocks<'_>,
@@ -97,7 +99,10 @@ impl Bracketed {
         else {
             return;
         };
-        let raised = kind.operation() == BinaryOp::Power;
+        if kind.function().is_some() {
+            return;
+        }
+        let raised = kind.has_base();
         let binds = match (tree.kind(node), index) {
             // What stands alone in a slot gets the brackets of the slot.
             (OpKind::Template(around), index) if index >= usize::from(around.has_base()) => return,
@@ -127,6 +132,10 @@ impl Bracketed {
         else {
             return;
         };
+        // The brackets of a function are around its slots already.
+        if kind.function().is_some() {
+            return;
+        }
         let contents = tree
             .children(node)
             .iter()
@@ -153,7 +162,8 @@ impl Bracketed {
         else {
             return;
         };
-        if kind.has_base() || !tree.starts_condition(node) || blocks.is_open(template) {
+        let is_written_with_a_sign = !kind.has_base() && kind.function().is_none();
+        if !is_written_with_a_sign || !tree.starts_condition(node) || blocks.is_open(template) {
             return;
         }
         let Some(slot) = blocks.slots(template).next() else {
@@ -190,6 +200,22 @@ impl Bracketed {
         }
     }
 
+    /// Judges `node`, if it is a template that stands for a function: its name
+    /// would go on with one directly before it.
+    fn judge_function(&mut self, blocks: &Blocks<'_>, tree: &OperationTree, node: OpId) {
+        let (OpKind::Template(kind), Some(template), Some(whole)) =
+            (tree.kind(node), tree.template(node), tree.range(node))
+        else {
+            return;
+        };
+        if kind.function().is_some()
+            && !blocks.is_open(template)
+            && blocks.follows_a_name(whole)
+        {
+            self.templates.insert(template, whole);
+        }
+    }
+
     /// Whether the characters of `template`, whose items are `whole`, would
     /// run into what follows them.
     fn runs_on(&self, blocks: &Blocks<'_>, template: NodeId, whole: Fragment) -> bool {
@@ -198,30 +224,29 @@ impl Bracketed {
             .items(whole.block())
             .get(whole.end()..)
             .unwrap_or_default();
-        let next = match rest.first() {
-            Some(&Item::Char(c)) => Some(c),
-            _ => None,
-        };
+        let next = rest.first().and_then(first_character);
         match end {
             End::Closed => false,
             End::Number => next.is_some_and(|c| c.is_ascii_digit() || c == '.'),
             // Spaces do not keep a bracket from the name of a call.
             End::Name { spaced } => {
                 let after = rest.iter().find(|&&item| item != Item::Char(' '));
-                starts_with_bracket(after)
+                after.and_then(first_character) == Some('(')
                     || !spaced && next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
             }
             // Neither spaces nor characters that cannot be read keep an
             // operand from a missing one.
             End::Open => {
-                let after = first_readable(rest);
-                starts_with_bracket(after)
-                    || matches!(after, Some(&Item::Char(c)) if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+                let after = first_readable(rest).and_then(first_character);
+                after.is_some_and(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, '(' | '_' | '.' | '-')
+                })
             }
         }
     }
 
-    /// What the linear text of `template` ends with: its last slot.
+    /// What the linear text of `template` ends with: the bracket of a function,
+    /// or else its last slot.
     fn end(&self, blocks: &Blocks<'_>, mut template: NodeId) -> End {
         let mut spaced = false;
         loop {
@@ -248,7 +273,9 @@ impl Bracketed {
                 _ => return End::Closed,
             }
             match slot.items().get(last.fragment.start()) {
-                Some(&Item::Template(inner, _)) if !self.templates.contains_key(&inner) => {
+                Some(&Item::Template(inner, kind))
+                    if kind.function().is_none() && !self.templates.contains_key(&inner) =>
+                {
                     template = inner;
                 }
                 _ => return End::Closed,
@@ -319,6 +346,15 @@ impl<'a> Blocks<'a> {
             .flatten()
     }
 
+    /// Whether a name ends directly before `whole`.
+    fn follows_a_name(&self, whole: Fragment) -> bool {
+        let before = self.items(whole.block()).get(..whole.start());
+        let tokens = tokens_of(whole.block(), before.unwrap_or_default());
+        tokens.last().is_some_and(|last| {
+            last.kind == TokenKind::Name && last.fragment.end() == whole.start()
+        })
+    }
+
     /// Whether the token before `whole` is a comma or an equals sign, apart
     /// from characters that cannot be read.
     fn follows_a_separator(&self, whole: Fragment) -> bool {
@@ -347,14 +383,15 @@ fn first_readable(mut items: &[Item]) -> Option<&Item> {
     }
 }
 
-/// Whether the characters of `item`, which comes after an operand, start with
-/// a left bracket.
-const fn starts_with_bracket(item: Option<&Item>) -> bool {
-    match item {
-        Some(&Item::Char(c)) => c == '(',
-        // It follows an operand, so it is in brackets.
-        Some(&Item::Template(_, kind)) => !kind.has_base(),
-        None => false,
+/// The first character of what `item` is written as, which comes after a
+/// template.
+fn first_character(item: &Item) -> Option<char> {
+    match *item {
+        Item::Char(c) => Some(c),
+        Item::Template(_, kind) if kind.has_base() => None,
+        // One that is written with a sign is in brackets, since it follows an
+        // operand. The name of a function is not, after a template.
+        Item::Template(_, kind) => kind.function().map_or(Some('('), |name| name.chars().next()),
     }
 }
 

@@ -10,14 +10,16 @@ use kosmo_math_model::{
     Completeness, EditBuffer, Item, Items, OperationTree, Position, Snapshot, Start, TemplateKind,
     Writing, linear_text, parse,
 };
-use support::formulas::{FORMULAS, LEVELS, keys_of_formulas, typed, typed_formulas};
+use support::formulas::{
+    FORMULAS_WITH_FUNCTIONS, LEVELS, formulas_with_functions, keys_of_formulas, typed,
+};
 use support::line;
 
-/// The formulas that have a division or a power, and so a template.
-const WITH_TEMPLATES: usize = 2120;
+/// The formulas that have a division, a power or a function, and so a template.
+const WITH_TEMPLATES: usize = 8_396;
 
-/// The positions of all blocks of these formulas together.
-const POSITIONS: usize = 28_762;
+/// The positions of all blocks of all formulas together.
+const POSITIONS: usize = 110_338;
 
 fn tree(snapshot: &Snapshot) -> OperationTree {
     parse(&snapshot.content(), Start::Input)
@@ -25,9 +27,9 @@ fn tree(snapshot: &Snapshot) -> OperationTree {
 
 #[test]
 fn small_formulas_keep_their_operations_in_templates_and_in_linear_text() {
-    let formulas = typed_formulas(LEVELS).into_iter().map(|typed| typed.line);
-    let formulas: BTreeSet<String> = formulas.collect();
-    assert_eq!(formulas.len(), FORMULAS);
+    let formulas = formulas_with_functions(LEVELS).into_iter();
+    let formulas: BTreeSet<String> = formulas.map(|typed| typed.line).collect();
+    assert_eq!(formulas.len(), FORMULAS_WITH_FUNCTIONS);
     let read = |text: &str| Snapshot::read_templates(text, Start::Input).unwrap();
     let mut with_templates = 0;
     for text in &formulas {
@@ -38,9 +40,16 @@ fn small_formulas_keep_their_operations_in_templates_and_in_linear_text() {
         let items = formula.items();
         let templates = items.iter().any(|item| matches!(item, Item::Template(..)));
         with_templates += usize::from(templates);
-        assert_eq!(templates, text.contains(['/', '^']), "{text}");
-        assert!(!items.contains(&Item::Char('/')), "{text}");
-        assert!(!items.contains(&Item::Char('^')), "{text}");
+        let functions = ["sqrt(", "rootn(", "abs(", "piecewise("];
+        let has_function = functions.iter().any(|name| text.contains(name));
+        assert_eq!(
+            templates,
+            has_function || text.contains(['/', '^']),
+            "{text}"
+        );
+        for sign in ['/', '^', ','] {
+            assert!(!items.contains(&Item::Char(sign)), "{text}");
+        }
         assert!(tree(&formula).same_operations(&tree(&typed)), "{text}");
 
         let write = |writing| linear_text(&formula.content(), Start::Input, writing).into_text();
@@ -57,9 +66,9 @@ fn small_formulas_keep_their_operations_in_templates_and_in_linear_text() {
 fn shape(formula: &Items<'_>) -> String {
     let items = formula.items().iter().map(|item| match *item {
         Item::Char(c) => c.to_string(),
-        Item::Template(template, _) => {
+        Item::Template(template, kind) => {
             let slots = formula.slots(template).map(|slot| shape(&slot));
-            format!("{{{}}}", slots.collect::<Vec<_>>().join("|"))
+            format!("{{{kind:?}:{}}}", slots.collect::<Vec<_>>().join("|"))
         }
         ref other => format!("{other:?}"),
     });
@@ -94,7 +103,8 @@ fn the_arrow_keys_pass_every_position_of_every_small_formula() {
         assert_eq!(unique.len(), positions.len(), "{keys}");
         passed += positions.len();
     }
-    assert_eq!((formulas.len(), passed), (FORMULAS, POSITIONS));
+    let expected = (FORMULAS_WITH_FUNCTIONS, POSITIONS);
+    assert_eq!((formulas.len(), passed), expected);
 }
 
 #[test]
@@ -127,7 +137,7 @@ fn a_selection_from_every_position_of_a_small_formula_can_be_copied_alone() {
             line.move_right();
         }
     }
-    assert_eq!(copied, 2 * (POSITIONS - FORMULAS));
+    assert_eq!(copied, 2 * (POSITIONS - FORMULAS_WITH_FUNCTIONS));
 }
 
 #[test]

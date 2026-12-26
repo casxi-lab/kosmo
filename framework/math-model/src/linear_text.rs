@@ -37,7 +37,6 @@ use core::ops::Range;
 
 use crate::parse::{parse, tokens_of};
 use crate::structure::{Fragment, Item, NodeId, Place, Position};
-use crate::template::LinearForm;
 use crate::tree::{Items, Start};
 use crate::{Hole, HoleKind, TokenKind};
 use brackets::Bracketed;
@@ -46,7 +45,7 @@ pub(crate) use brackets::brackets_pair;
 pub(crate) use read::with_templates;
 
 /// What stands for a hole in the text that is shown.
-const HOLE: char = '\u{25a1}';
+const HOLE: &str = "\u{25a1}";
 
 /// What a linear text is for, which decides how holes and numbers are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,7 +72,8 @@ pub enum PartKind {
     Space,
     /// The `□` of a hole.
     Hole(HoleKind),
-    /// The sign of a template, such as the `/` of a fraction.
+    /// What a template is written with beside its slots, such as the `/` of a
+    /// fraction, or the `sqrt(` and the `)` of a square root.
     Sign,
     /// A bracket that the block does not hold.
     Bracket,
@@ -287,7 +287,7 @@ pub fn linear_text(items: &Items<'_>, start: Start, writing: Writing) -> LinearT
             Step::Block(items) => steps.extend(writer.block(&items)),
             Step::Place(position) => writer.place(position),
             Step::Token(kind, items, chars) => writer.token(kind, items, &chars),
-            Step::Mark(kind, items, c) => writer.mark(kind, items, c),
+            Step::Mark(kind, items, text) => writer.mark(kind, items, text),
         }
     }
     writer.written
@@ -301,8 +301,8 @@ enum Step<'a> {
     Place(Position),
     /// A token with its characters.
     Token(TokenKind, Fragment, Vec<char>),
-    /// One character that is no token.
-    Mark(PartKind, Fragment, char),
+    /// Characters that are no token.
+    Mark(PartKind, Fragment, &'static str),
 }
 
 struct Writer {
@@ -344,43 +344,40 @@ impl Writer {
                 }
             }
             for &whole in opened {
-                steps.push(Step::Mark(PartKind::Bracket, whole, '('));
+                steps.push(Step::Mark(PartKind::Bracket, whole, "("));
             }
             steps.append(&mut base);
             match items.items().get(index) {
                 None => {}
                 Some(Item::Char(' ')) => {
-                    steps.push(Step::Mark(PartKind::Space, part(index, index + 1), ' '));
+                    steps.push(Step::Mark(PartKind::Space, part(index, index + 1), " "));
                 }
                 Some(&Item::Template(template, kind)) => {
                     // The tokenizer gives a template as a token of its own.
                     let _ = tokens.next_if(|token| token.fragment.start() == index);
                     let item = part(index, index + 1);
-                    let sign = |sign| Step::Mark(PartKind::Sign, item, sign);
-                    if let LinearForm::AfterBase(after) = kind.linear_form() {
-                        steps.push(sign(after));
-                    }
+                    let form = kind.linear_form();
+                    let sign = |sign: &'static str| {
+                        (!sign.is_empty()).then_some(Step::Mark(PartKind::Sign, item, sign))
+                    };
                     for (count, slot) in items.slots(template).enumerate() {
                         self.written
                             .around
                             .insert(slot.block(), Position { block, index });
-                        if let LinearForm::Between(between) = kind.linear_form()
-                            && count > 0
-                        {
-                            steps.push(sign(between));
-                        }
+                        steps.extend(sign(form.before(count, slot.items())));
                         let content = Fragment::between(slot.block(), 0, slot.items().len());
                         let bracketed = self.bracketed.slot(slot.block());
                         if bracketed {
-                            steps.push(Step::Mark(PartKind::Bracket, content, '('));
+                            steps.push(Step::Mark(PartKind::Bracket, content, "("));
                         }
                         steps.push(Step::Block(slot));
                         if bracketed {
-                            steps.push(Step::Mark(PartKind::Bracket, content, ')'));
+                            steps.push(Step::Mark(PartKind::Bracket, content, ")"));
                         }
                     }
+                    steps.extend(sign(form.end()));
                     if let Some(whole) = self.bracketed.template(template) {
-                        steps.push(Step::Mark(PartKind::Bracket, whole, ')'));
+                        steps.push(Step::Mark(PartKind::Bracket, whole, ")"));
                     }
                 }
                 Some(Item::Char(_)) => {
@@ -433,9 +430,9 @@ impl Writer {
         self.end_part(PartKind::Token(kind), items, start);
     }
 
-    fn mark(&mut self, kind: PartKind, items: Fragment, c: char) {
+    fn mark(&mut self, kind: PartKind, items: Fragment, text: &str) {
         let start = self.written.text.len();
-        self.written.text.push(c);
+        self.written.text.push_str(text);
         self.end_part(kind, items, start);
     }
 

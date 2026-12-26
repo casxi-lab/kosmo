@@ -1420,7 +1420,7 @@ fn a_refused_paste_or_cut_is_explained_before_the_next_key() {
         ("1".repeat(MAX_ITEMS), "The line would be too long"),
         (
             deep,
-            "Fractions, exponents and brackets are nested too deep",
+            "The formula is nested too deep",
         ),
     ] {
         let mut h = CalcHarness::new();
@@ -1454,7 +1454,7 @@ fn a_refused_paste_or_cut_is_explained_before_the_next_key() {
     h.press_char(h.main, 'x', 0x01);
     assert_eq!(h.shell.app().last_copy_error(), None);
     assert_eq!(h.shell.app().input().value(), line);
-    let reason = "Fractions, exponents and brackets are nested too deep";
+    let reason = "The formula is nested too deep";
     assert_eq!(explained(&h), Some(reason));
 }
 

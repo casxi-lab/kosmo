@@ -329,6 +329,11 @@ fn empty_fractions(count: usize) -> Checked<EditBuffer> {
     let mut one = EditBuffer::new();
     one.insert_template(TemplateKind::Fraction)
         .map_err(failed)?;
+    side_by_side(&one, count)
+}
+
+/// A line of `count` copies of `one`, which is one item.
+fn side_by_side(one: &EditBuffer, count: usize) -> Checked<EditBuffer> {
     let mut line = EditBuffer::new();
     // The line doubles for each binary digit of the count.
     for digit in (0..usize::BITS - count.leading_zeros()).rev() {
@@ -384,6 +389,33 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
     let deep = keyed(&format!("x{}", "^2→".repeat(256)))?;
     assert!(nodes_of(&deep).is_err());
     assert!(drawn_on(&deep, ROOM, &mut fonts)?.is_a_line_of_text());
+    Ok(())
+}
+
+/// A root draws a line and, when it is high, a sign that is put together, so it
+/// is the one node with two commands of its own. The others that such formulas
+/// have draw none for each root, and the bound of the nodes keeps the commands
+/// below theirs.
+#[test]
+fn a_formula_has_no_more_commands_than_nodes_and_some_for_its_glyphs() -> Checked {
+    let mut fonts = font_set()?;
+    let high = format!("{}1/1/1/1", "S".repeat(12));
+    for (one, count) in [
+        ("S", 2_730),
+        ("N", 2_048),
+        ("A", 1_000),
+        ("P", 700),
+        (high.as_str(), 60),
+    ] {
+        let line = side_by_side(&keyed(one)?, count)?;
+        let nodes = nodes_of(&line)?;
+        assert!(nodes <= MAX_INPUT_NODES, "{one}: {nodes}");
+        let drawn = drawn_on(&line, ROOM, &mut fonts)?;
+        assert!(!drawn.is_a_line_of_text(), "{one}");
+        let commands = drawn.commands.len();
+        assert!(commands <= nodes + 64, "{one}: {commands} for {nodes} nodes");
+        assert!(drawn.items() <= MAX_INPUT_ITEMS, "{one}");
+    }
     Ok(())
 }
 

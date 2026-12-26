@@ -904,7 +904,7 @@ fn a_rejected_edit_is_explained_below_the_input_until_the_next_key() {
             Locale::En,
             &*deep,
             KeyMeaning::Char('('),
-            "Fractions, exponents and brackets are nested too deep",
+            "The formula is nested too deep",
         ),
         (
             Locale::En,

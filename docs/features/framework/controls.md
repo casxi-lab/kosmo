@@ -360,6 +360,12 @@ language of the interface; without the call the node has no description:
 | In a numerator | `CursorInNumerator` | `In the numerator` |
 | In a denominator | `CursorInDenominator` | `In the denominator` |
 | In an exponent | `CursorInExponent` | `In the exponent` |
+| Under a root | `CursorInRadicand` | `Under the root` |
+| In the degree of a root | `CursorInDegree` | `In the degree of the root` |
+| In an absolute value | `CursorInAbsolute` | `In the absolute value` |
+| In the value of a piecewise value where its condition holds | `CursorInValue` | `In the value where the condition holds` |
+| In the condition of a piecewise value | `CursorInCondition` | `In the condition` |
+| In the value of a piecewise value where its condition does not hold | `CursorInOtherwise` | `In the value otherwise` |
 | On the line outside every template | `CursorInLine` | `In the line` |
 
 In a slot inside another one the description names the innermost.

@@ -316,7 +316,7 @@ and deleting, and for `Cut`, `Paste`, `Undo` and `Redo`:
 | A character outside the [character set](../math/one-line-editing.md#the-line) | `This character cannot be typed here` |
 | An edit after which the line would have more than 4,096 items | `The line would be too long` |
 | A text of more than 4,096 bytes, which is more than the clipboard holds | `The text is too long to insert` |
-| An edit after which fractions, exponents, brackets and minus signs would nest more than 64 deep | `Fractions, exponents and brackets are nested too deep` |
+| An edit after which fractions, exponents, brackets and minus signs would nest more than 64 deep | `The formula is nested too deep` |
 | Taking apart a fraction or an exponent in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
 
 A paste of a text that is no complete formula inserts nothing either, but shows

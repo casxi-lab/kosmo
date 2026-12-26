@@ -34,8 +34,8 @@ stale-result = value (source 0, settings 0, stale): 1/2
 lifecycle = Starting Running Not responding Exited Stop Switch
 
 # The reasons why the calculator refuses an edit, in English and in German.
-refused-en = This character cannot be typed here The line would be too long The line cannot be changed in this way The text is too long to insert Fractions, exponents and brackets are nested too deep Bracket without a partner: add one or delete it first
-refused-de = Dieses Zeichen kann hier nicht eingegeben werden Die Zeile würde zu lang Die Zeile kann so nicht geändert werden Der Text ist zum Einfügen zu lang Zu tief verschachtelt: Brüche, Exponenten, Klammern Klammer ohne Gegenstück: erst ergänzen oder löschen
+refused-en = This character cannot be typed here The line would be too long The line cannot be changed in this way The text is too long to insert The formula is nested too deep Bracket without a partner: add one or delete it first
+refused-de = Dieses Zeichen kann hier nicht eingegeben werden Die Zeile würde zu lang Die Zeile kann so nicht geändert werden Der Text ist zum Einfügen zu lang Die Formel ist zu tief verschachtelt Klammer ohne Gegenstück: erst ergänzen oder löschen
 
 [firamono/FiraMono-Regular.ttf]
 

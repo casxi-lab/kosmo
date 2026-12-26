@@ -431,14 +431,19 @@ impl OperationTree {
     /// The kind of `node`, that of its operation for a template.
     fn operation(&self, node: OpId) -> OpKind {
         match self.kind(node) {
-            OpKind::Template(kind) => OpKind::Binary(kind.operation()),
+            OpKind::Template(kind) => kind.operation(),
             kind => kind,
         }
     }
 
-    /// The name or the number of `node` as conversion writes it.
+    /// The name or the number of `node` as conversion writes it. A template
+    /// that stands for a function has the name of that.
     fn written(&self, node: OpId) -> impl Iterator<Item = char> {
-        let text = self.text(node).unwrap_or_default();
+        let text = match self.kind(node) {
+            OpKind::Template(kind) => kind.function(),
+            _ => self.text(node),
+        };
+        let text = text.unwrap_or_default();
         let number = self.kind(node) == OpKind::Number;
         let missing = (number && text.starts_with('.')).then_some('0');
         let text = if number {
@@ -464,11 +469,13 @@ impl OperationTree {
             .any(|gap| gap.block() == at.block && gap.start() <= at.index && at.index <= gap.end())
     }
 
-    /// Whether `node` is one operand: a number, a name, or a call or a
-    /// bracketed expression whose bracket is closed.
+    /// Whether `node` is one operand also when it is written as characters: a
+    /// number, a name, a call or a bracketed expression whose bracket is
+    /// closed, or a template that stands for a function.
     fn is_primary(&self, node: OpId) -> bool {
         match self.kind(node) {
             OpKind::Number | OpKind::Name | OpKind::Invalid => true,
+            OpKind::Template(kind) => kind.function().is_some(),
             OpKind::Call | OpKind::Group => self
                 .brackets(node)
                 .is_some_and(|brackets| brackets.right.is_some()),
@@ -550,8 +557,9 @@ impl OperationTree {
         self.node(node)?.missing
     }
 
-    /// The characters of the name or the number of `node`.
-    fn text(&self, node: OpId) -> Option<&str> {
+    /// The characters of the name or the number of `node`; for a call the name
+    /// of the function.
+    pub(crate) fn text(&self, node: OpId) -> Option<&str> {
         let (start, end) = self.node(node)?.name?;
         self.names.get(start..end)
     }
@@ -586,8 +594,11 @@ impl OperationTree {
 
     /// Whether the characters of the block need brackets as a slot of a
     /// template of `kind` that becomes characters itself. The templates in the
-    /// block stay as they are.
+    /// block stay as they are. Those of a function are there already.
     pub(crate) fn needs_brackets_in(&self, kind: TemplateKind) -> bool {
+        if kind.function().is_some() {
+            return false;
+        }
         match self.tightness(self.root(), &self.strays()) {
             Tightness::Empty | Tightness::Single => false,
             Tightness::Raised => kind.has_base(),
@@ -623,7 +634,8 @@ pub(crate) struct Strays(BTreeMap<NodeId, Range<usize>>);
 pub(crate) enum Tightness {
     /// There are none.
     Empty,
-    /// They are a number, a name, a call or a pair of brackets.
+    /// They are a number, a name, a call or a pair of brackets, where a
+    /// template that stands for a function is a call.
     Single,
     /// They are such an operand with an exponent.
     Raised,

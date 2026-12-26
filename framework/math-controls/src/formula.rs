@@ -352,6 +352,12 @@ fn place_of(line: &EditBuffer, written: &LinearText) -> MessageId {
         Some(SlotRole::Numerator) => MessageId::CursorInNumerator,
         Some(SlotRole::Denominator) => MessageId::CursorInDenominator,
         Some(SlotRole::Exponent) => MessageId::CursorInExponent,
+        Some(SlotRole::Radicand) => MessageId::CursorInRadicand,
+        Some(SlotRole::Degree) => MessageId::CursorInDegree,
+        Some(SlotRole::Content) => MessageId::CursorInAbsolute,
+        Some(SlotRole::Condition) => MessageId::CursorInCondition,
+        Some(SlotRole::Value) => MessageId::CursorInValue,
+        Some(SlotRole::Otherwise) => MessageId::CursorInOtherwise,
         // The line itself, and a role that a later release adds.
         _ => MessageId::CursorInLine,
     }
