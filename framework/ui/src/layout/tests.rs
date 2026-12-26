@@ -329,7 +329,7 @@ enum Part {
     Flex {
         axis: Axis,
         weights: Vec<u16>,
-        limit: Option<(usize, HeightSpec)>,
+        limits: Vec<(usize, HeightSpec)>,
         spacing: Option<Space>,
         padding: Option<Space>,
         align: Align,
@@ -366,15 +366,15 @@ impl Control<Layouts> for Part {
             Part::Flex {
                 axis,
                 weights,
-                limit,
+                limits,
                 spacing,
                 padding,
                 align,
             } => {
-                let mut node = Flex::new(*axis).weights(weights).align(*align);
-                if let Some((child, rest)) = limit {
-                    node = node.limit(*child, *rest);
-                }
+                let mut node = Flex::new(*axis)
+                    .weights(weights)
+                    .limits(limits)
+                    .align(*align);
                 if let Some(spacing) = spacing {
                     node = node.spacing(*spacing);
                 }
@@ -515,7 +515,7 @@ fn flex(
         part: Part::Flex {
             axis,
             weights,
-            limit: None,
+            limits: Vec::new(),
             spacing,
             padding,
             align,
@@ -1658,11 +1658,11 @@ fn flex_bounds_scroll_viewport_and_preserves_preorder_when_flex_precedes_fixed()
 #[test]
 fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_the_rest() {
     let mut fonts = fonts();
-    let mut lay = |limit, weights: Vec<u16>, content: i32, height: i32| {
+    let mut lay = |limit: Option<_>, weights: Vec<u16>, content: i32, height: i32| {
         let part = Part::Flex {
             axis: Axis::Y,
             weights,
-            limit,
+            limits: limit.into_iter().collect(),
             spacing: Some(Space::S),
             padding: Some(Space::S),
             align: Align::Start,
@@ -1690,8 +1690,8 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
     };
     let limit = Some((1, line));
     assert_eq!(
-        Flex::column().limit(1, line).weights(&[0, 0, 1]),
-        Flex::column().weights(&[0, 0, 1]).limit(1, line)
+        Flex::column().limits(&[(1, line)]).weights(&[0, 0, 1]),
+        Flex::column().weights(&[0, 0, 1]).limits(&[(1, line)])
     );
     // 100 px less the header, two gaps of 4 px and the padding on both sides
     // leave 64 px, 4096 units.
@@ -1717,7 +1717,7 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
     let part = Part::Flex {
         axis: Axis::Y,
         weights: vec![0, 1],
-        limit: Some((0, too_long)),
+        limits: vec![(0, too_long)],
         spacing: None,
         padding: None,
         align: Align::Start,
@@ -1728,6 +1728,62 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
         layout(&tree, constraint(0, 0, 100, 100), &TOKENS, &mut fonts),
         Err(LayoutError::InputOutOfRange)
     );
+}
+
+#[test]
+fn limited_children_get_their_lengths_in_the_order_of_the_limits() {
+    let mut fonts = fonts();
+    let lines = |count| HeightSpec::Lines {
+        size: FontSize::Body,
+        count,
+    };
+    let mut lay = |limits: &[(usize, HeightSpec)], contents: [i32; 2], height: i32| {
+        let part = Part::Flex {
+            axis: Axis::Y,
+            weights: vec![0, 0, 0, 1],
+            limits: limits.to_vec(),
+            spacing: None,
+            padding: None,
+            align: Align::Start,
+        };
+        let [first, second] = contents.map(|content| scroll(Axis::Y, 0, fixed(80, content)));
+        let last = scroll(Axis::Y, 0, fixed(80, 300));
+        let children = vec![fixed(80, 10), first, second, last];
+        let laid = layout(
+            &build(&Spec { part, children }),
+            constraint(100, height, 100, height),
+            &TOKENS,
+            &mut fonts,
+        );
+        let laid = laid.unwrap();
+        // The scroll containers are the boxes 2, 4 and 6.
+        [2, 4, 6].map(|index: usize| laid.boxes()[index].size.height().units())
+    };
+    // The first leaves three lines of 1229 units, and the second leaves one of
+    // what remains.
+    let [one, three] = [1229, 3687];
+    let both = [(1, lines(3)), (2, lines(1))];
+    // 140 px less the first child are 8320 units.
+    assert_eq!(
+        lay(&both, [300, 300], 140),
+        [8320 - three, three - one, one]
+    );
+    // What the first does not need is there for the others.
+    assert_eq!(lay(&both, [10, 300], 140), [640, 8320 - 640 - one, one]);
+    assert_eq!(lay(&both, [10, 10], 140), [640, 640, 8320 - 2 * 640]);
+    // In 3200 units half of the room is more than what the lines leave: half
+    // of it for the first, and half of the other half for the second.
+    assert_eq!(lay(&both, [300, 300], 60), [1600, 800, 800]);
+    // The order is that of the limits, not that of the children.
+    let turned = [(2, lines(3)), (1, lines(1))];
+    assert_eq!(
+        lay(&turned, [300, 300], 140),
+        [three - one, 8320 - three, one]
+    );
+    // Of two limits of one child the first counts, and one of a child that is
+    // not there does nothing.
+    let more = [(1, lines(3)), (1, lines(1)), (9, lines(1)), (2, lines(1))];
+    assert_eq!(lay(&more, [300, 300], 140), lay(&both, [300, 300], 140));
 }
 
 #[test]
