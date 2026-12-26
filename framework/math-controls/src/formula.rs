@@ -27,9 +27,9 @@ use leaf::{Content, Marks, Vertical};
 /// An editing operation of a line, the message that the formula editing
 /// control outputs for a command.
 ///
-/// Each operation is one method of `EditBuffer`, which
-/// [`Edit::apply`] calls: the application applies the operation to the
-/// line in its model when `update` handles the message.
+/// Each operation is one method of `EditBuffer`, which [`Edit::apply`] calls,
+/// and typing a `(` calls a second one: the application applies the operation
+/// to the line in its model when `update` handles the message.
 ///
 /// ```
 /// use kosmo_math_controls::Edit;
@@ -49,7 +49,8 @@ use leaf::{Content, Marks, Vertical};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edit {
     /// Types the character at the cursor, where `/` makes a fraction and `^` a
-    /// superscript: `EditBuffer::type_char`.
+    /// superscript: `EditBuffer::type_char`. A `(` then makes a template of the
+    /// name of a function that has one: `EditBuffer::complete_function`.
     TypeChar(char),
     /// Deletes the selection or the item before the cursor:
     /// `EditBuffer::delete_backward`.

@@ -1,6 +1,6 @@
 //! Undo of edits in two dimensions, with `kosmo_ui::UndoStack` over the states
 //! of `kosmo_math_model::EditBuffer`: each edit of the structure is one step,
-//! and undoing it brings back the same formula, cursor and selection. Twelve
+//! and undoing it brings back the same formula, cursor and selection. Thirteen
 //! edits are made at every position of every formula of a bounded size, and
 //! these and others follow one another at random.
 
@@ -9,7 +9,7 @@ use std::error::Error;
 use std::thread;
 
 use kosmo_math_model::{
-    EditBuffer, EditState, Item, NodeId, Rejected, Snapshot, Start, TemplateKind,
+    EditBuffer, EditState, Fragment, Item, NodeId, Rejected, Snapshot, Start, TemplateKind,
 };
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
@@ -258,7 +258,8 @@ const EDITS: [Edit; 25] = {
     ]
 };
 
-/// How many of the edits are made at every position.
+/// How many of the edits are made at every position; [`make_a_function`] is one
+/// more.
 const EDITS_EVERYWHERE: usize = 12;
 
 type Move = (&'static str, fn(&mut EditBuffer));
@@ -432,6 +433,14 @@ fn make_a_function(start: &EditBuffer) -> Checked<()> {
     assert_eq!(before, &start.state());
     assert_eq!(characters.cursor().block, cursor.block, "{before:?}");
     assert_eq!(characters.cursor().index, cursor.index + 4, "{before:?}");
+    // `x` is the only name in the formulas.
+    let line = start.snapshot();
+    let before_it = (cursor.index > 0)
+        .then(|| Fragment::new(cursor.block, cursor.index - 1..cursor.index))
+        .flatten()
+        .and_then(|item| line.items_of(item));
+    let continues_a_name = before_it == Some(&[Item::Char('x')]);
+    assert_eq!(template.is_empty(), continues_a_name, "{before:?}");
     if let [(_, template)] = template {
         // The cursor is in the slot of a new template.
         assert!(template.cursor().block.get() > start.cursor().block.get());

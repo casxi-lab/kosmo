@@ -244,11 +244,14 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   changes nothing and [says why](#refused-edits). Consecutive mergeable edits
   merge within 500 ms; losing window focus (`FocusOut`) or moving the cursor
   closes the active undo group, but the key of a [disabled
-  command](#disabled-commands) that moves nothing does not. A `/`, a `^` and a
-  bracket that leaves a part of a template are undo steps [of their
-  own](../math/two-dimensional-editing.md#undo). Inserting,
-  deleting, undoing and redoing each increase the source version of the line by
-  1 whenever content changes; moving the cursor does not.
+  command](#disabled-commands) that moves nothing does not. A `/`, a `^`, and a
+  bracket or a comma that goes behind a fraction or an exponent are undo steps
+  [of their own](../math/two-dimensional-editing.md#undo), and so is the
+  template that the name of a function becomes at its `(`. Inserting, deleting,
+  undoing and redoing each increase the source version of the line by 1 whenever
+  content changes, so the `(` of such a function increases it by 2: once as a
+  character and once for the template. Moving the cursor does not increase it,
+  also when a `)` or a `,` moves it out of a part of a function.
 - Execute prepares the line with the operation, kosmo's [default
   limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
   submits it through the calculator's execution port, `Jobs`, which submits,
@@ -312,6 +315,9 @@ line, and their commas and their `)` move the cursor on:
 - `Right` goes through the degree of a root before what is under it, and through a
   value of a function by cases before its condition. `Left` goes the other way. A
   `,` goes to the next argument, as in the line.
+- That `,` only moves the cursor, so `Backspace` right after it does not take it
+  back. It takes the function [apart](../math/two-dimensional-editing.md#deleting):
+  `rootn(8,` becomes `8`. To go back, move the cursor.
 - As long as a part is empty, or a condition has no comparison, the line is not
   complete, and Execute moves the cursor there.
 
@@ -816,9 +822,8 @@ records do not depend on the host that runs the check.
   server (`--display <path>`) or in script-driven tests.
 - It has the seven [operations](#operations) of the table and always takes `x`
   as their variable.
-- Fractions and exponents are the only parts of a formula that you can type in
-  two dimensions; a root, an absolute value or a function by cases is typed as
-  characters.
+- Derivatives, integrals, sums and matrices are not typed in two dimensions: a
+  call such as `derivative(u, x, 1)` stays in one line.
 - The input line and the result are shown in two dimensions, and the entries of
   the history as text. The input line is not broken into lines. No line of a
   result ends within a fraction, a root or brackets. The parts of a result cannot

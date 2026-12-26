@@ -571,8 +571,15 @@ fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
         ("{sqrt:@x} > 0", "@x > 0"),
         ("1+{sqrt:@true} > x", "1+@true > x"),
         ("{sqrt:@x}+1", "@x+1"),
-        // This was no condition, so it can become one.
+        // These can be conditions afterwards, whether they could before or not.
         ("{sqrt:@x > 0}", "@x > 0"),
+        ("{true|@}", "true@"),
+        ("{f(x)|@}", "f(x)@"),
+        ("{abs:@f(x)}", "@f(x)"),
+        // A slot is read in one way only, the denominator as a value and the
+        // condition as a condition, also when it is invalid.
+        ("{1|{abs:@true}+1}", "{1|@true+1}"),
+        ("{piecewise:true > 2{3|@}||}", "{piecewise:true > 2(3@)||}"),
     ] {
         let line = buffer(before);
         let mut left = line.clone();
@@ -584,7 +591,7 @@ fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
         }
     }
 
-    // Without such a name the reading as a condition changes nothing.
+    // Without `true` it makes no difference that the line can be a condition.
     let mut count = 0;
     for formula in formulas().chain(results()) {
         if formula.contains("deep(") || formula.contains("mixed(") {
@@ -598,14 +605,15 @@ fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
                 if position.block == NodeId::ROOT || position.index != index {
                     continue;
                 }
-                let apart = |starts: &[Start]| {
+                let apart = |or_condition| {
                     let mut line = line.clone();
                     line.move_to(position);
-                    line.take_apart_in(edge, starts).map(|()| line.state())
+                    let taken = line.take_apart_in(edge, or_condition);
+                    taken.map(|()| line.state())
                 };
-                let both = apart(&[Start::Input, Start::Condition]);
+                let either = apart(true);
                 if !formula.contains("true") {
-                    assert_eq!(both, apart(&[Start::Input]), "{formula}: {position:?}");
+                    assert_eq!(either, apart(false), "{formula}: {position:?}");
                     count += 1;
                 }
             }
