@@ -4,15 +4,16 @@
 //! repeats move again and releases do nothing; a character outside the
 //! character set is an edit that the line rejects; a key without a
 //! binding gives no frame; and a command that only bubbles up to the
-//! control from a focused child below it is no edit.
+//! control from a focused child below it is no edit. In two dimensions the
+//! commands of the whole key maps for moving and selecting are edits too.
 
 mod support;
 
 use kosmo_math_controls::Edit;
-use kosmo_math_model::Rejected;
+use kosmo_math_model::{EditBuffer, Rejected, Start};
 use kosmo_types::{KeyAction, KeyMeaning, NamedKey};
-use kosmo_ui::{CANCEL_JOB, EVALUATE_SELECTION, ViewPass};
-use support::{Calc, Checked, Ran, Shows, font_set, key, keys, press, text_of, typed};
+use kosmo_ui::{CANCEL_JOB, EVALUATE_SELECTION, KeyMapProfile, ViewPass};
+use support::{Calc, Checked, Ran, Shows, font_set, key, keyed, keys, press, text_of, typed};
 
 #[test]
 fn the_four_keys_of_the_minimal_key_map_become_edits_of_the_line() -> Checked {
@@ -139,6 +140,108 @@ fn a_character_with_ctrl_has_no_binding_and_gives_no_frame() -> Checked {
     assert_eq!(output.view, ViewPass::Skipped);
     assert!(output.frames.is_empty());
     assert!(output.paint_errors.is_empty());
+    Ok(())
+}
+
+/// A key with its modifiers, the name of its command, the edit that it becomes
+/// and the method of the line that the edit names.
+type KeyRow = (KeyMeaning, u16, &'static str, Edit, fn(&mut EditBuffer));
+
+#[test]
+fn the_keys_for_moving_and_selecting_become_edits_of_a_formula_in_two_dimensions() -> Checked {
+    // Bits 0 to 3 of the HID modifiers are the left Ctrl, Shift, Alt and GUI
+    // keys.
+    const CTRL: u16 = 1;
+    const SHIFT: u16 = 2;
+    const ALT: u16 = 4;
+    const GUI: u16 = 8;
+    let left = KeyMeaning::Named(NamedKey::LEFT);
+    let right = KeyMeaning::Named(NamedKey::RIGHT);
+    let of_both = |with_letters| -> [KeyRow; 7] {
+        [
+            (
+                left,
+                SHIFT,
+                "ExtendLeft",
+                Edit::ExtendLeft,
+                EditBuffer::extend_left,
+            ),
+            (
+                right,
+                SHIFT,
+                "ExtendRight",
+                Edit::ExtendRight,
+                EditBuffer::extend_right,
+            ),
+            (
+                left,
+                CTRL,
+                "MoveToStart",
+                Edit::MoveToStart,
+                EditBuffer::move_to_start,
+            ),
+            (
+                right,
+                CTRL,
+                "MoveToEnd",
+                Edit::MoveToEnd,
+                EditBuffer::move_to_end,
+            ),
+            (
+                KeyMeaning::Char('a'),
+                with_letters,
+                "SelectAll",
+                Edit::SelectAll,
+                EditBuffer::select_all,
+            ),
+            (
+                KeyMeaning::Char(','),
+                with_letters,
+                "PreviousHole",
+                Edit::MoveToPreviousHole(Start::Input),
+                |line| _ = line.move_to_previous_hole(Start::Input),
+            ),
+            (
+                KeyMeaning::Char('.'),
+                with_letters,
+                "NextHole",
+                Edit::MoveToNextHole(Start::Input),
+                |line| _ = line.move_to_next_hole(Start::Input),
+            ),
+        ]
+    };
+    let [_, _, to_start, to_end, ..] = of_both(CTRL);
+    let mut on_host = of_both(CTRL).to_vec();
+    on_host.extend([to_start, to_end].map(|(key, _, name, edit, by)| (key, GUI, name, edit, by)));
+    let on_device = of_both(ALT).to_vec();
+
+    let mut fonts = font_set()?;
+    // The cursor is at the start of the denominator, between two holes.
+    let line = keyed("/→2←+*3→+←←←←")?;
+    for (profile, table) in [
+        (KeyMapProfile::Host, on_host),
+        (KeyMapProfile::Device, on_device),
+    ] {
+        for (meaning, mods, name, edit, by) in table {
+            let mut expected = line.clone();
+            by(&mut expected);
+            assert_ne!(expected, line, "{name}");
+            let (mut ran, _) = Ran::first(Calc::editing(line.clone()), &mut fonts)?;
+            ran.runtime.set_keymap_profile(profile);
+            let output = ran.round(vec![key(meaning, mods, KeyAction::Press)], &mut fonts)?;
+            let handled = format!(" handled kosmo.{name} by control {}", ran.formula()?);
+            let pressed = keys(&output);
+            assert!(pressed[0].ends_with(&handled), "{profile:?}: {pressed:?}");
+            assert_eq!(ran.app.edits(), [edit]);
+            assert_eq!(ran.app.line, expected);
+
+            // On one line the control has the keys of the minimal key map alone.
+            let (mut ran, _) = Ran::first(Calc::over(line.clone()), &mut fonts)?;
+            ran.runtime.set_keymap_profile(profile);
+            ran.round(vec![key(meaning, mods, KeyAction::Press)], &mut fonts)?;
+            assert!(ran.app.edits.is_empty(), "{name}");
+        }
+    }
     Ok(())
 }
 

@@ -35,9 +35,10 @@ use kosmo_types::{
     Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, Point, Size,
 };
 use kosmo_ui::{
-    App, Axis, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext, EVALUATE_SELECTION,
-    Event, Handling, Input, JobPort, Key, Kind, LayoutInput, Message, Node, Out, Output, Phase,
-    ResultSlot, Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
+    App, Axis, Binding, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext,
+    EVALUATE_SELECTION, Event, Handling, Input, JobPort, Key, Kind, LayoutInput, MOVE_DOWN,
+    MOVE_UP, Message, Node, Out, Output, Phase, ResultSlot, Runtime, Space, Stamp, SurfaceId,
+    TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -133,6 +134,10 @@ impl Control<Calc> for Part {
 
     fn kind(&self) -> Kind {
         each!(self, control => Control::<Calc>::kind(control))
+    }
+
+    fn bindings(&self) -> &'static [Binding] {
+        each!(self, control => Control::<Calc>::bindings(control))
     }
 
     fn handle(
@@ -361,7 +366,7 @@ impl App for Calc {
     }
 
     fn command(&self, command: &Command) -> Option<Msg> {
-        [EVALUATE_SELECTION, CANCEL_JOB]
+        [EVALUATE_SELECTION, CANCEL_JOB, MOVE_UP, MOVE_DOWN]
             .contains(&command.id)
             .then_some(Msg::Command(command.id))
     }

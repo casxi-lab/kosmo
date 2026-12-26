@@ -53,6 +53,24 @@ impl fmt::Display for CommandId {
 pub const MOVE_LEFT: CommandId = CommandId::new("kosmo", "MoveLeft", true);
 /// Move the cursor right.
 pub const MOVE_RIGHT: CommandId = CommandId::new("kosmo", "MoveRight", true);
+/// Move the cursor up to the closest place above it.
+pub const MOVE_UP: CommandId = CommandId::new("kosmo", "MoveUp", true);
+/// Move the cursor down to the closest place below it.
+pub const MOVE_DOWN: CommandId = CommandId::new("kosmo", "MoveDown", true);
+/// Move the cursor to the start of the line.
+pub const MOVE_TO_START: CommandId = CommandId::new("kosmo", "MoveToStart", true);
+/// Move the cursor to the end of the line.
+pub const MOVE_TO_END: CommandId = CommandId::new("kosmo", "MoveToEnd", true);
+/// Move the end of the selection that moves to the left.
+pub const EXTEND_LEFT: CommandId = CommandId::new("kosmo", "ExtendLeft", true);
+/// Move the end of the selection that moves to the right.
+pub const EXTEND_RIGHT: CommandId = CommandId::new("kosmo", "ExtendRight", true);
+/// Select the whole line.
+pub const SELECT_ALL: CommandId = CommandId::new("kosmo", "SelectAll", false);
+/// Move the cursor to the nearest hole before it.
+pub const PREVIOUS_HOLE: CommandId = CommandId::new("kosmo", "PreviousHole", true);
+/// Move the cursor to the nearest hole after it.
+pub const NEXT_HOLE: CommandId = CommandId::new("kosmo", "NextHole", true);
 /// Delete backwards.
 pub const DELETE_BACKWARD: CommandId = CommandId::new("kosmo", "DeleteBackward", true);
 /// Submit the current line.
@@ -410,6 +428,15 @@ pub const SCROLL_BINDINGS: &[Binding] = &[
     ),
 ];
 
+/// The table of a control whose cursor moves up and down, which binds `Up` and
+/// `Down`. It shadows the scrolling of [`SCROLL_BINDINGS`] while the control has
+/// focus. Where the cursor can go no further, the control leaves the command to
+/// the controls around it and to the application, which can then scroll.
+pub const CURSOR_LINE_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, MOVE_UP),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, MOVE_DOWN),
+];
+
 /// Inner-scope binding table active while a menu or submenu holds focus,
 /// shadowing arrow, Execute, and Cancel keys so navigation stays inside the
 /// open menu and never leaks to background controls.
@@ -570,6 +597,17 @@ pub const HOST_KEY_MAP: &[Binding] = &[
     bind(Trigger::Char('c'), Mods::CTRL, COPY),
     bind(Trigger::Char('x'), Mods::CTRL, CUT),
     bind(Trigger::Char('v'), Mods::CTRL, PASTE),
+    bind(Trigger::Named(NamedKey::LEFT), Mods::SHIFT, EXTEND_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::SHIFT, EXTEND_RIGHT),
+    bind(Trigger::Char('a'), Mods::CTRL, SELECT_ALL),
+    bind(Trigger::Named(NamedKey::LEFT), Mods::CTRL, MOVE_TO_START),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::CTRL, MOVE_TO_END),
+    // A host can keep `Ctrl` with an arrow key for itself, as macOS does to
+    // change the desktop.
+    bind(Trigger::Named(NamedKey::LEFT), Mods::GUI, MOVE_TO_START),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::GUI, MOVE_TO_END),
+    bind(Trigger::Char(','), Mods::CTRL, PREVIOUS_HOLE),
+    bind(Trigger::Char('.'), Mods::CTRL, NEXT_HOLE),
     bind(Trigger::Char(']'), Mods::CTRL, FOCUS_NEXT),
     bind(Trigger::Char('['), Mods::CTRL, FOCUS_PREV),
     bind(Trigger::Named(NamedKey::UP), Mods::ALT, FOCUS_UP),
@@ -615,6 +653,13 @@ pub const DEVICE_KEY_MAP: &[Binding] = &[
     bind(Trigger::Char('c'), Mods::ALT, COPY),
     bind(Trigger::Char('x'), Mods::ALT, CUT),
     bind(Trigger::Char('v'), Mods::ALT, PASTE),
+    bind(Trigger::Named(NamedKey::LEFT), Mods::SHIFT, EXTEND_LEFT),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::SHIFT, EXTEND_RIGHT),
+    bind(Trigger::Char('a'), Mods::ALT, SELECT_ALL),
+    bind(Trigger::Named(NamedKey::LEFT), Mods::CTRL, MOVE_TO_START),
+    bind(Trigger::Named(NamedKey::RIGHT), Mods::CTRL, MOVE_TO_END),
+    bind(Trigger::Char(','), Mods::ALT, PREVIOUS_HOLE),
+    bind(Trigger::Char('.'), Mods::ALT, NEXT_HOLE),
     bind(Trigger::Char(']'), Mods::ALT, FOCUS_NEXT),
     bind(Trigger::Char('['), Mods::ALT, FOCUS_PREV),
     bind(Trigger::Named(NamedKey::UP), Mods::ALT, FOCUS_UP),

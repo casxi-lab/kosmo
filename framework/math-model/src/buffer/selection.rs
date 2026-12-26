@@ -60,12 +60,13 @@ impl EditBuffer {
     }
 
     /// Moves the cursor to the nearest hole after it in reading order, in
-    /// whichever block it is, and ends the selection. The holes are those of
-    /// the line read as an input, and those at the cursor do not count. Without
-    /// a hole after it nothing changes and the answer is `false`.
-    pub fn move_to_next_hole(&mut self) -> bool {
+    /// whichever block it is, and ends the selection. The holes are those that
+    /// the line has when it is read from `start`, and those at the cursor do
+    /// not count. Without a hole after it nothing changes and the answer is
+    /// `false`.
+    pub fn move_to_next_hole(&mut self, start: Start) -> bool {
         let content = self.structure.content();
-        let holes = holes(content);
+        let holes = holes(content, start);
         let places = content.positions().into_iter();
         let hole = places
             .skip_while(|&place| place != self.cursor)
@@ -77,9 +78,9 @@ impl EditBuffer {
     /// Moves the cursor to the nearest hole before it in reading order, as
     /// [`move_to_next_hole`](EditBuffer::move_to_next_hole) does to the one
     /// after it.
-    pub fn move_to_previous_hole(&mut self) -> bool {
+    pub fn move_to_previous_hole(&mut self, start: Start) -> bool {
         let content = self.structure.content();
-        let holes = holes(content);
+        let holes = holes(content, start);
         let before = content.positions().into_iter();
         let hole = before
             .take_while(|&place| place != self.cursor)
@@ -174,9 +175,9 @@ impl Bases {
     }
 }
 
-/// The places of the holes of a line that is read as an input.
-fn holes(content: &Content) -> BTreeSet<(NodeId, usize)> {
-    let tree = line_tree(content, Start::Input);
+/// The places of the holes of a line that is read from `start`.
+fn holes(content: &Content, start: Start) -> BTreeSet<(NodeId, usize)> {
+    let tree = line_tree(content, start);
     tree.holes().iter().map(|hole| key(hole.position)).collect()
 }
 
