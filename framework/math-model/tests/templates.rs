@@ -7,10 +7,10 @@ mod support;
 use std::collections::BTreeSet;
 
 use kosmo_math_model::{
-    Completeness, EditBuffer, Item, Items, OperationTree, Position, Rejected, Snapshot, Start,
-    TemplateKind, Writing, linear_text, parse,
+    Completeness, EditBuffer, Item, Items, OperationTree, Position, Snapshot, Start, TemplateKind,
+    Writing, linear_text, parse,
 };
-use support::formulas::{FORMULAS, LEVELS, keys_of_formulas, typed_formulas};
+use support::formulas::{FORMULAS, LEVELS, keys_of_formulas, typed, typed_formulas};
 use support::line;
 
 /// The formulas that have a division or a power, and so a template.
@@ -64,18 +64,6 @@ fn shape(formula: &Items<'_>) -> String {
         ref other => format!("{other:?}"),
     });
     items.collect()
-}
-
-/// A line in which `keys` were typed, with `>` for the right arrow key.
-fn typed(keys: &str) -> Result<EditBuffer, Rejected> {
-    let mut line = EditBuffer::new();
-    for key in keys.chars() {
-        match key {
-            '>' => line.move_right(),
-            key => line.type_char(key)?,
-        }
-    }
-    Ok(line)
 }
 
 #[test]

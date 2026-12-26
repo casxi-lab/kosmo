@@ -1,6 +1,8 @@
 //! Every small formula as a line of text, and as the keys that type it with
 //! fractions and superscripts.
 
+use kosmo_math_model::{EditBuffer, Rejected};
+
 /// How tightly the parts of a row hold together, the loosest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Binds {
@@ -52,6 +54,18 @@ pub fn typed_formulas(levels: usize) -> Vec<Typed> {
 /// Both are single operands, and no slot needs brackets.
 pub fn keys_of_formulas(levels: usize) -> Vec<Typed> {
     formulas(levels, true)
+}
+
+/// A line in which `keys` were typed, with `>` for the right arrow key.
+pub fn typed(keys: &str) -> Result<EditBuffer, Rejected> {
+    let mut line = EditBuffer::new();
+    for key in keys.chars() {
+        match key {
+            '>' => line.move_right(),
+            key => line.type_char(key)?,
+        }
+    }
+    Ok(line)
 }
 
 fn formulas(levels: usize, with_templates: bool) -> Vec<Typed> {

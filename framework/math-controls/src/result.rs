@@ -405,7 +405,8 @@ struct Rows {
 impl Rows {
     /// Adds the part of the line `line`: its formula behind the head of the
     /// line, or below it when there is no room, or the line when it has no
-    /// formula. `None` when a place does not fit the numeric representation.
+    /// formula. `None` when a place does not fit the numeric representation or
+    /// all formulas together have too many items.
     fn add(
         &mut self,
         line: &str,
@@ -443,7 +444,9 @@ impl Rows {
             Fx::from_units(x).checked_add(formula.left)?,
             Fx::from_units(self.baseline - top),
         );
-        self.laid.drawing.add(&formula.boxes, at, cx)?;
+        self.laid
+            .drawing
+            .add(&formula.boxes, at, MAX_MATH_ITEMS, cx)?;
         self.width = self.width.max(x + formula.width);
         self.laid.formulas.push(Some(formula.boxes));
         Some(())
