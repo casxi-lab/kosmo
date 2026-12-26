@@ -37,7 +37,7 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, COPY, Command, ContrastMode, CopyError, FontTier, Reading, Shell, Stamp,
+    Appearance, COPY, Command, ContrastMode, CopyError, FontTier, Locale, Reading, Shell, Stamp,
     StoreClass, SurfaceId, WidgetId,
 };
 
@@ -428,6 +428,29 @@ fn the_selected_place_comes_into_view() {
     assert_eq!(selected(&window), Some(places[11].id()));
     window.press(PREVIOUS);
     assert_eq!(selected(&window), Some(places[10].id()));
+
+    // The first move in a result counts as another one than the first in the
+    // result before.
+    let mut window = Window::new(FontTier::Standard);
+    for _ in 0..2 {
+        window.submit(&content);
+        assert_eq!(window.offset(RESULT), 0);
+        window.press(PREVIOUS);
+        assert!(window.offset(RESULT) > 0);
+    }
+}
+
+#[test]
+fn what_is_left_out_is_said_in_the_language_of_the_interface() {
+    let pixels = |locale, content: &Content| {
+        let mut window = Window::new(FontTier::Standard);
+        window.shell.app_mut().set_locale(locale);
+        window.submit(content);
+        window.pixels()
+    };
+    let [short, long] = [value("1/2"), value(expansion())];
+    assert!(pixels(Locale::En, &short) == pixels(Locale::De, &short));
+    assert!(pixels(Locale::En, &long) != pixels(Locale::De, &long));
 }
 
 #[test]

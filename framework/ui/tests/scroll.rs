@@ -17,8 +17,8 @@ use kosmo_ui::{
     App, Axis, Binding, ColorToken, Column, CommandId, Constraint, Context, Control, DrawContext,
     Event, Font, FontSize, Handling, Input, Key, Kind, LayoutInput, LayoutTree, Leaf,
     MAX_LAYOUT_INPUT, Measure, MeasureContext, Measured, Message, Mods, Node, Out, Output, Phase,
-    Reveal, Runtime, Scroll, SurfaceId, TOKENS, Text, Trigger, View, ViewPass, WidgetId, hit_test,
-    layout,
+    Reveal, Row, Runtime, Scroll, SurfaceId, TOKENS, Text, Trigger, View, ViewPass, WidgetId,
+    hit_test, layout,
 };
 use support::layout::{Checked, NoJobs, failed, font_set};
 use support::{SURFACE, char_press, focus_in, stamp};
@@ -59,6 +59,8 @@ enum Piece {
     Scrolls,
     /// A column.
     Column,
+    /// A row.
+    Row,
     /// A row of 100 × 20 pixels, which fills its box with the accent colour
     /// when it is true, for an even key, and with the background colour
     /// otherwise.
@@ -86,7 +88,8 @@ impl Measure for Sheet {
         reason = "the width is at most the largest layout input"
     )]
     fn measure(&self, _: FontSize, cx: &mut MeasureContext<'_>) -> Measured<()> {
-        assert_eq!(cx.max_width(), MAX_LAYOUT_INPUT);
+        // Beside a row of 100 pixels there is as much less.
+        assert!(cx.max_width() >= Fx::from_units(MAX_LAYOUT_INPUT.units() - 100 * 64));
         Measured {
             size: Size::new(cx.wrap_width().max(px(300)), px(400)).expect("a sheet has a size"),
             baseline: Fx::ZERO,
@@ -106,6 +109,7 @@ impl Control<Rows> for Piece {
         Kind::new(match self {
             Piece::Asks(_) | Piece::Scrolls => "scroll",
             Piece::Column => "column",
+            Piece::Row => "row",
             Piece::Line(_) => "line",
             Piece::Window(..) => "window",
             Piece::Words(_) => "words",
@@ -149,6 +153,7 @@ impl Control<Rows> for Piece {
             Piece::Asks(asked) => Node::Scroll(Scroll::new(Axis::Y, *asked)),
             Piece::Scrolls => Node::Scroll(Scroll::new(Axis::Y, *request)),
             Piece::Column => Node::Column(Column::new()),
+            Piece::Row => Node::Row(Row::new()),
             Piece::Line(_) => Node::Fixed(Size::new(px(100), px(20)).expect("a row has a size")),
             Piece::Window(axis, wraps) => {
                 let scroll = Scroll::new(*axis, *request);
@@ -544,5 +549,54 @@ fn a_place_in_a_leaf_comes_into_view_once_for_each_move() -> Checked {
     let _ = runtime.round(&mut app, input).finish_with(&app, layout);
     assert_eq!(offsets(&runtime, SURFACE), Some((px(70), px(160))));
     assert_eq!(offsets(&runtime, other), Some((px(20), px(260))));
+
+    // A surface that closed is forgotten: the first move of one with the same
+    // number that opens later comes into view.
+    let view = app.other.take();
+    round(&mut runtime, &mut app, &mut fonts, Vec::new())?;
+    assert_eq!(offsets(&runtime, other), None);
+    app.other = view;
+    let layout = LayoutInput::new(&mut fonts, 0, TOKENS);
+    let layout = layout.surface(SURFACE, size).surface(other, size);
+    let input = Input::new(MonoTime::ZERO);
+    let _ = runtime.round(&mut app, input).finish_with(&app, layout);
+    assert_eq!(offsets(&runtime, other), Some((px(20), px(260))));
+    Ok(())
+}
+
+/// The leaf stands below and to the right of other content, in both containers
+/// or in the inner one alone.
+#[test]
+fn a_place_in_a_leaf_behind_other_content_comes_into_view() -> Checked {
+    let mut fonts = font_set()?;
+    let size = Size::new(px(20), px(10)).ok_or("no size")?;
+    let rect = Rect::new(Point::new(px(150), px(200)), size);
+    let leaf = Piece::Sheet(Leaf::new(Sheet(Some(Reveal { rect, turn: 1 }))));
+    // A row of 100 × 20 pixels in front of `content`.
+    let behind = |piece, content: View<Piece>| {
+        let line = View::new(Key::new(1), Piece::Line(true));
+        View::new(Key::new(0), piece).child(line).child(content)
+    };
+    let window = |axis, content| View::new(Key::new(0), Piece::Window(axis, true)).child(content);
+    let sheet = || View::new(Key::new(0), leaf.clone());
+    let across = window(Axis::X, behind(Piece::Row, sheet()));
+    for (view, x) in [
+        (
+            window(Axis::Y, behind(Piece::Column, window(Axis::X, sheet()))),
+            70,
+        ),
+        (window(Axis::Y, behind(Piece::Column, across)), 170),
+    ] {
+        let mut app = Rows { view, other: None };
+        let mut runtime = Runtime::new();
+        round(&mut runtime, &mut app, &mut fonts, Vec::new())?;
+        let laid = runtime.layout(SURFACE).ok_or("no layout")?;
+        let offsets: Vec<Point> = laid.boxes().iter().map(|laid| laid.scroll).collect();
+        let x = offsets
+            .iter()
+            .any(|offset| *offset == Point::new(px(x), Fx::ZERO));
+        assert!(x, "{offsets:?}");
+        assert_eq!(offsets[0], Point::new(Fx::ZERO, px(20 + 200 + 10 - 50)));
+    }
     Ok(())
 }

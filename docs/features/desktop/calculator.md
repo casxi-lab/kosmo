@@ -1054,7 +1054,10 @@ subprocess startup and shutdown timeouts.
     `another_result_forgets_what_was_opened_and_an_edit_does_not`,
     `the_result_leaves_out_what_the_terminal_does`,
     `a_text_beyond_its_bound_is_cut_and_not_copied_whatever_is_opened`,
-    `the_selected_place_comes_into_view`.
+    `the_selected_place_comes_into_view`,
+    `what_is_left_out_is_said_in_the_language_of_the_interface`,
+    `a_wide_result_scrolls_to_both_sides_and_the_next_one_starts_at_its_left`;
+    `app::tests::what_was_opened_is_forgotten_when_the_slot_shows_another_value`.
 32. A change of the text size drops the masks of glyphs and the layouts, and the
     window then looks like one that never had another size; a change of the
     contrast drops no masks. What the calculator [keeps between
@@ -1062,5 +1065,7 @@ subprocess startup and shutdown timeouts.
     each of 20 changes of the text size and back, of 20 ways through the history
     and back, and of 20 submissions with a full history. Tests:
     `tests/long_results.rs`:
+    `the_shell_gives_the_readings_of_all_classes_with_their_bounds`,
     `another_text_size_drops_the_caches_and_another_contrast_does_not`,
-    `what_is_kept_does_not_grow_when_the_same_is_done_again`.
+    `what_is_kept_does_not_grow_when_the_same_is_done_again`; `app::tests::`
+    `the_steps_of_the_line_and_of_the_query_of_the_palette_are_counted_together`.

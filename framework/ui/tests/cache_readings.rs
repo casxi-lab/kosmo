@@ -19,8 +19,9 @@ use kosmo_text::{FontSet, MAX_GLYPH_BYTES, MAX_GLYPH_ENTRIES, SANS, TextStyle};
 use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 use kosmo_ui::{
     App, ColorToken, Column, Control, DEFAULT_UNDO_BYTES, DrawContext, Event, Font, FontSize,
-    Input, Key, Kind, LayoutInput, MAX_LAYOUT_BYTES, Message, Node, Out, Output, Reading, Runtime,
-    STORES, Store, StoreClass, SurfaceId, TOKENS, Text, TextModel, View,
+    Input, Key, Kind, LayoutInput, Leaf, MAX_LAYOUT_BYTES, Measure, MeasureContext, Measured,
+    Message, Node, Out, Output, Reading, Runtime, STORES, Store, StoreClass, SurfaceId, TOKENS,
+    Text, TextModel, View,
 };
 use support::SURFACE;
 use support::layout::{Checked, NoJobs, failed, font_set};
@@ -110,12 +111,34 @@ fn a_new_glyph_counts_one_entry_and_the_pixels_of_its_mask() -> Checked {
 
 // Layouts.
 
-/// A control: a column, a bar that fills its box, or a line of text.
+/// A control: a column, a bar that fills its box, a line of text, or a leaf
+/// with a [`Weight`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Piece {
     Column,
     Bar,
     Line(String),
+    Leaf(Leaf),
+}
+
+/// Content that draws nothing and says that it takes up this many bytes.
+#[derive(Debug, PartialEq, Eq)]
+struct Weight(usize);
+
+impl Measure for Weight {
+    type Boxes = ();
+
+    fn measure(&self, _: FontSize, _: &mut MeasureContext<'_>) -> Measured<()> {
+        Measured {
+            size: Size::ZERO,
+            baseline: Fx::ZERO,
+            boxes: (),
+        }
+    }
+
+    fn bytes(&self, (): &()) -> usize {
+        self.0
+    }
 }
 
 impl Control<Page> for Piece {
@@ -126,6 +149,7 @@ impl Control<Page> for Piece {
             Piece::Column => "column",
             Piece::Bar => "bar",
             Piece::Line(_) => "line",
+            Piece::Leaf(_) => "leaf",
         })
     }
 
@@ -134,12 +158,16 @@ impl Control<Page> for Piece {
             Piece::Column => Node::Column(Column::new()),
             Piece::Bar => Node::Fixed(Size::new(BAR, BAR).unwrap_or(Size::ZERO)),
             Piece::Line(text) => Node::Text(Text::new(text, Font::Sans, FontSize::Body)),
+            Piece::Leaf(leaf) => Node::Measured {
+                leaf,
+                size: FontSize::Body,
+            },
         }
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, ()>) {
         match self {
-            Piece::Column => {}
+            Piece::Column | Piece::Leaf(_) => {}
             Piece::Bar => cx.fill_rect(Rect::new(Point::default(), cx.size()), ColorToken::Accent),
             Piece::Line(_) => {
                 let run = cx.text().map(|text| {
@@ -246,6 +274,11 @@ fn a_new_control_counts_one_box_and_what_it_draws() -> Checked {
     let more = bytes("ooo")? - bytes("oo")?;
     assert!(more > 0);
     grew(short, long, 0, 2 * more + 1 + 32);
+
+    // A measured leaf says how much it takes up. Both layouts share it.
+    let leaf = |bytes| vec![Piece::Leaf(Leaf::new(Weight(bytes)))];
+    let light = drawn_once(leaf(1), &mut fonts)?;
+    grew(light, drawn_once(leaf(1_001), &mut fonts)?, 0, 1_000);
     Ok(())
 }
 
