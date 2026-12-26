@@ -385,8 +385,9 @@ does not use this rule.
 
 The cursor leaves a slot by moving. Right at the end of a slot goes to the next
 slot in reading order and, after the last, behind the template; Left is
-symmetric; Up and Down move by geometry; Home and End go to the ends of the
-root block. Typing an operator never leaves a slot:
+symmetric; Up and Down move by geometry; `Ctrl+Left` and `Ctrl+Right` go to the
+ends of the root block, since there is no key meaning for Home and End. Typing
+an operator never leaves a slot:
 
 - `1/2+1/3` typed without Right is $1/(2 + 1/3)$, which is $3/7$.
 - `1/2`, Right, `+1/3` is $1/2 + 1/3$, which is $5/6$.
@@ -3007,7 +3008,10 @@ insertion binding:
   conflict-free bindings: `Ctrl+]`/`Ctrl+[` for `FocusNext`/`FocusPrev` and
   `Alt+Up/Down/Left/Right` for four-way spatial navigation) and
   `OVERLAY_BINDINGS` (`Cancel` for `DismissOverlay` inside active overlay
-  scopes).
+  scopes). `CURSOR_LINE_BINDINGS` is the table of a control whose cursor moves
+  up and down: it shadows the scrolling that the whole key maps give `Up` and
+  `Down`, and where the cursor can go no further the command goes on to the
+  application.
 
 ### Platform interface
 

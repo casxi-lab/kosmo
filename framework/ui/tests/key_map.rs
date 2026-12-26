@@ -11,16 +11,17 @@ use kosmo_platform::{
 };
 use kosmo_types::{KeyAction, KeyMeaning, MonoTime, NamedKey};
 use kosmo_ui::{
-    Binding, CANCEL_JOB, COPY, CUT, Catalog, ClipboardOfferState, CommandId, Conflict, CopyError,
-    DEVICE_FOCUS_NAV_BINDINGS, DEVICE_KEY_MAP, DEVICE_TEXT_EDIT_BINDINGS, DISMISS_OVERLAY,
-    EVALUATE_SELECTION, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV,
-    FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP, HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile,
-    Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU,
-    MENU_PREV, MIME_TEXT_PLAIN, MINIMAL_KEY_MAP, MOVE_LEFT, MOVE_RIGHT, MessageId, Mods,
-    OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS, PALETTE_NAV_BINDINGS, PASTE,
-    PasteError, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP,
-    TextModel, Trigger, UNDO, UndoOutcome, check_table, copy_text_model, cut_text_model,
-    paste_text_model, resolve, shortcut_for_profile,
+    Binding, CANCEL_JOB, COPY, CURSOR_LINE_BINDINGS, CUT, Catalog, ClipboardOfferState, CommandId,
+    Conflict, CopyError, DEVICE_FOCUS_NAV_BINDINGS, DEVICE_KEY_MAP, DEVICE_TEXT_EDIT_BINDINGS,
+    DISMISS_OVERLAY, EVALUATE_SELECTION, EXTEND_LEFT, EXTEND_RIGHT, FOCUS_DOWN, FOCUS_LEFT,
+    FOCUS_NAV_BINDINGS, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, HOST_KEY_MAP,
+    HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
+    MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MIME_TEXT_PLAIN, MINIMAL_KEY_MAP,
+    MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_TO_END, MOVE_TO_START, MOVE_UP, MessageId, Mods,
+    NEXT_HOLE, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS, PALETTE_NAV_BINDINGS,
+    PASTE, PREVIOUS_HOLE, PasteError, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, SELECT_ALL, TextModel, Trigger, UNDO, UndoOutcome, check_table,
+    copy_text_model, cut_text_model, paste_text_model, resolve, shortcut_for_profile,
 };
 use support::{ALL, Calc, Driver, Shape, UNRELATED, focus_in, key, key_on, stamp};
 
@@ -149,6 +150,7 @@ fn the_minimal_key_map_has_nine_bindings_without_conflict() {
     assert_eq!(DEVICE_FOCUS_NAV_BINDINGS.len(), 6);
     assert_eq!(OVERLAY_BINDINGS.len(), 1);
     assert_eq!(SCROLL_BINDINGS.len(), 4);
+    assert_eq!(CURSOR_LINE_BINDINGS.len(), 2);
     assert_eq!(MENU_NAV_BINDINGS.len(), 6);
     assert_eq!(PALETTE_NAV_BINDINGS.len(), 4);
     assert_eq!(check_table(MINIMAL_KEY_MAP), Ok(()));
@@ -156,6 +158,7 @@ fn the_minimal_key_map_has_nine_bindings_without_conflict() {
     assert_eq!(check_table(DEVICE_FOCUS_NAV_BINDINGS), Ok(()));
     assert_eq!(check_table(OVERLAY_BINDINGS), Ok(()));
     assert_eq!(check_table(SCROLL_BINDINGS), Ok(()));
+    assert_eq!(check_table(CURSOR_LINE_BINDINGS), Ok(()));
     assert_eq!(check_table(MENU_NAV_BINDINGS), Ok(()));
     assert_eq!(check_table(PALETTE_NAV_BINDINGS), Ok(()));
     assert_eq!(check_table(UNRELATED), Ok(()));
@@ -181,8 +184,20 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
         OPEN_CONTEXT_MENU,
         OPEN_COMMAND_PALETTE,
         INSERT_TEXT,
+        EXTEND_LEFT,
+        EXTEND_RIGHT,
+        SELECT_ALL,
+        MOVE_TO_START,
+        MOVE_TO_END,
+        PREVIOUS_HOLE,
+        NEXT_HOLE,
     ] {
         assert!(host_cmds.contains(&cmd), "missing {cmd}");
+    }
+
+    // Up and Down scroll, except in a control whose cursor moves up and down.
+    for command in [MOVE_UP, MOVE_DOWN] {
+        assert!(!host_cmds.contains(&command), "{command}");
     }
 
     let focus_cmds: BTreeSet<CommandId> = [
@@ -214,6 +229,13 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
         (REDO, "Ctrl+Y", "Alt+Y"),
         (OPEN_CONTEXT_MENU, "Ctrl+M", "Alt+M"),
         (OPEN_COMMAND_PALETTE, "Ctrl+P", "Alt+P"),
+        (EXTEND_LEFT, "Shift+Left", "Shift+Left"),
+        (EXTEND_RIGHT, "Shift+Right", "Shift+Right"),
+        (SELECT_ALL, "Ctrl+A", "Alt+A"),
+        (MOVE_TO_START, "Ctrl+Left", "Ctrl+Left"),
+        (MOVE_TO_END, "Ctrl+Right", "Ctrl+Right"),
+        (PREVIOUS_HOLE, "Ctrl+,", "Alt+,"),
+        (NEXT_HOLE, "Ctrl+.", "Alt+."),
     ] {
         assert_eq!(
             shortcut_for_profile(cmd, KeyMapProfile::Host, &[]).as_deref(),
@@ -250,6 +272,19 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
 
     for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
         let outer = profile.bindings();
+        for (nk, inside, outside) in [
+            (NamedKey::UP, MOVE_UP, SCROLL_UP),
+            (NamedKey::DOWN, MOVE_DOWN, SCROLL_DOWN),
+        ] {
+            for action in [KeyAction::Press, KeyAction::Repeat] {
+                let ev = key(named(nk), action, 0);
+                assert_eq!(
+                    resolve(&ev, [CURSOR_LINE_BINDINGS, outer]).map(|c| c.id),
+                    Some(inside)
+                );
+                assert_eq!(resolve(&ev, [outer]).map(|c| c.id), Some(outside));
+            }
+        }
         for (nk, expected) in [
             (NamedKey::UP, MENU_PREV),
             (NamedKey::DOWN, MENU_NEXT),
