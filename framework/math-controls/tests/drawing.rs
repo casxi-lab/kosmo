@@ -739,6 +739,39 @@ fn a_formula_beyond_a_bound_without_something_long_is_one_line_of_text() -> Chec
 }
 
 #[test]
+fn a_formula_that_is_too_long_to_be_broken_is_shown_in_part() -> Checked {
+    // Within the bounds of nodes and items, and in one line longer than the
+    // largest coordinate only at twice the font size.
+    let mut nodes = Vec::new();
+    for _ in 0..2_048 {
+        if !nodes.is_empty() {
+            nodes.push(formulas::infix(Symbol::Plus, Origin::Frame));
+        }
+        nodes.push(formulas::number("1234567", Origin::Frame));
+    }
+    let sum = formulas::row(nodes, Origin::Frame);
+    assert_eq!(sum.count(), MAX_MATH_NODES);
+    let mut fonts = font_set()?;
+    let mut glyphs = |tier| -> Checked<usize> {
+        let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+        let commands = drawn_formula(sum.clone(), tokens, &mut fonts)?;
+        assert!(!is_a_line_of_text(&commands), "{tier:?}");
+        let glyphs = commands.iter().map(|command| match command {
+            Command::Glyphs { glyphs, .. } => glyphs.len(),
+            _ => 0,
+        });
+        Ok(glyphs.sum())
+    };
+    let whole = 2_048 * 7 + 2_047;
+    assert!(whole <= MAX_MATH_ITEMS);
+    assert_eq!(glyphs(FontTier::Standard)?, whole);
+    // Ten numbers and ten signs, the mark, and the note with its nine characters.
+    let note = "2038 terms".split(' ').map(str::len).sum::<usize>();
+    assert_eq!(glyphs(FontTier::Double)?, 10 * 7 + 10 + 1 + note);
+    Ok(())
+}
+
+#[test]
 fn a_formula_with_more_commands_than_the_bound_is_shown_in_part() -> Checked {
     // Roots in roots have as many commands as nodes, and more where the sign of
     // a root is assembled from parts. Such a sign has many items: with deeper

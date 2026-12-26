@@ -342,7 +342,7 @@ fn the_result_leaves_out_what_the_terminal_does() {
     });
     for (content, expected) in [
         (value(expansion()), (Elided::Terms, 31)),
-        (value(product("x", 30)), (Elided::Factors, 20)),
+        (value(product("factor", 30)), (Elided::Factors, 20)),
         (answer, (Elided::Digits, 70)),
     ] {
         let mut window = Window::new(FontTier::Standard);

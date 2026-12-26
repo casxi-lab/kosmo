@@ -401,8 +401,8 @@ impl Drawing {
 /// container that wraps.
 ///
 /// A formula that nests deeper than 64 levels, as `kosmo_math_layout::layout`
-/// counts them, or that is beyond [`MAX_MATH_NODES`], [`MAX_MATH_COMMANDS`] or
-/// [`MAX_MATH_ITEMS`], is shown with parts of what is long left out, each with
+/// counts them, that is beyond [`MAX_MATH_NODES`], [`MAX_MATH_COMMANDS`] or
+/// [`MAX_MATH_ITEMS`], or that is too long to be broken into lines, is shown with parts of what is long left out, each with
 /// the number of these parts beside its mark, as
 /// [`PresentationTree::shortened`] leaves them out. When there is nothing long
 /// in it, it is one line of text in Fira Sans, of at most 4,096 characters.

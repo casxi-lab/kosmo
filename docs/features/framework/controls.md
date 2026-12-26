@@ -928,9 +928,10 @@ clock.
     and all that the formula draws goes with it. A bar that is assembled from
     parts has no seam, and the rule of a root meets its hook. Twelve formulas
     match their goldens, and each golden scene has room for its formula. Parts of
-    a formula beyond a bound are left out, and one that has nothing to leave out
-    is one line of text. Each constant of the math font is
-    the one that the layout engine asks for. The node is a `Role::Math` named by
+    a formula beyond a bound, or longer in one line than the layout engine can
+    break, are left out, and one that has nothing to leave out is one line of
+    text. Each constant of the math font is the one that the layout engine asks
+    for. The node is a `Role::Math` named by
     the formula written in one line. Tests: `kosmo-math-controls`
     `metrics::tests::each_constant_is_the_one_of_its_name`;
     `tests/drawing.rs`:
@@ -940,6 +941,7 @@ clock.
     `a_bar_of_parts_has_no_seam`,
     `the_rule_of_a_root_meets_its_hook`,
     `a_formula_beyond_a_bound_without_something_long_is_one_line_of_text`,
+    `a_formula_that_is_too_long_to_be_broken_is_shown_in_part`,
     `a_formula_with_more_commands_than_the_bound_is_shown_in_part`;
     `tests/golden.rs`:
     `a_fraction_matches_its_golden`,
