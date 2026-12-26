@@ -8,7 +8,7 @@ use kosmo_controls::ScrollStep;
 use kosmo_math_controls::{MAX_MATH_ITEMS, MAX_MATH_NODES, OmissionStep, Omissions, note_of};
 use kosmo_math_model::display::{Answer, Content, DisplayItem, ValueKind};
 use kosmo_math_model::presentation::{Elided, Omission, Opened, shorten_value};
-use kosmo_math_model::version::Versions;
+use kosmo_math_model::version::{SettingsVersion, Versions};
 use kosmo_render::Command;
 use kosmo_text::{FontSet, MATH, SANS};
 use kosmo_types::{Fx, Point, Rect};
@@ -498,6 +498,20 @@ fn a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula() -> Chec
     // The result and the read-only formula keep their text too.
     let result = |text| Calc::with_result(value(text), Versions::default(), Shows::Result);
     assert_eq!(bytes(result("1/234"))? - bytes(result("1/23"))?, digit + 1);
+    // The head of a result is a paragraph beside its formula. One more digit
+    // there is a glyph of it and an item of the display list.
+    let headed = |settings| {
+        let versions = Versions {
+            settings: SettingsVersion::new(settings),
+            ..Versions::default()
+        };
+        let item = DisplayItem {
+            versions,
+            ..value("1/23")
+        };
+        Calc::with_result(item, versions, Shows::Result)
+    };
+    assert_eq!(bytes(headed(10))? - bytes(headed(1))?, 16 + 32);
     let formula = |text| {
         let parts = value(text).parts().map_err(failed)?;
         Ok(Calc::with_math(parts[0].tree().clone(), Point::default()))

@@ -528,10 +528,10 @@ other. In that of the result is one along `Axis::X`, which is
   single-column weighted `Grid` (`Grid::weighted(&[1]).with_name(HISTORY_NAME)`).
 - The keys `PageUp` and `PageDown` scroll the history, and so do `Up` and `Down`
   when the formula has nothing above or below the cursor, as in a line without
-  fractions and exponents. [All four with `Alt`](#keys) scroll the result, the
-  first two with `Shift` as well, and `Alt+Shift+Left` and `Alt+Shift+Right`
-  scroll it to the side. The command palette has the [ten commands](#keys) of the
-  result too; the context menu does not.
+  fractions and exponents. [All four with `Alt`](#keys) scroll the result,
+  `Up` and `Down` with `Shift` as well, and `Alt+Shift+Left` and
+  `Alt+Shift+Right` scroll it to the side. The command palette has the [ten
+  commands](#keys) of the result too; the context menu does not.
 - The result of a new submission starts at its top, at the left. An edit, which
   makes the result stale, a change of the contrast and one of the text size leave
   it where it is, as far as its new height allows.
