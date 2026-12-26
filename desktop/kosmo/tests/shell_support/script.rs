@@ -193,8 +193,9 @@ fn submenu(calc: &CalcClient) -> Option<String> {
 ///   submitted;
 /// - `left-out <notes>` asserts what is left out of the result, and nothing is
 ///   without notes;
-/// - `checkpoint <label>` writes what the calculator shows, and `same <label>`
-///   asserts that the frame is the one of that checkpoint.
+/// - `checkpoint <label>` writes what the calculator shows, with the error that
+///   the node of the input line gives while a part of the formula is marked, and
+///   `same <label>` asserts that the frame is the one of that checkpoint.
 ///
 /// Every node of every accessibility tree of the calculator, also of a menu, has
 /// a role and a name, but for the pieces of a text, the containers that only
@@ -285,6 +286,9 @@ pub fn execute(script: &str) -> Ran {
                 let _ = writeln!(record, "checkpoint {label}");
                 for line in calc.shell.app().record() {
                     let _ = writeln!(record, "calculator {line}");
+                }
+                if let Some(error) = &calc.input_error {
+                    let _ = writeln!(record, "marked {error}");
                 }
                 if let Some(notes) = left_out(&calc) {
                     let _ = writeln!(record, "left out {notes}");

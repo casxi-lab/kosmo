@@ -889,6 +889,9 @@ pub struct CalcClient {
     /// a role or a name, but for the pieces of a text, the containers that only
     /// place others, and separators.
     pub unnamed: Vec<String>,
+    /// What the node of the input line says first while it is invalid: the error
+    /// that is marked in the formula.
+    pub input_error: Option<String>,
     applied_reports: usize,
     sync_mode: Arc<AtomicBool>,
 }
@@ -963,6 +966,7 @@ impl CalcClient {
             keys_received: 0,
             last_main_a11y: None,
             unnamed: Vec::new(),
+            input_error: None,
             applied_reports: 0,
             sync_mode,
         }
@@ -1058,6 +1062,7 @@ impl CalcClient {
             keys_received: 0,
             last_main_a11y: None,
             unnamed: Vec::new(),
+            input_error: None,
             applied_reports: 0,
             sync_mode,
         }
@@ -1317,6 +1322,11 @@ impl CalcClient {
             let needs_name = !only_places && node.role() != Role::TextRun;
             if node.role() == Role::Unknown || needs_name && !is_named {
                 self.unnamed.push(format!("{id:?} {:?}", node.role()));
+            }
+            if surface == self.surface && node.role() == Role::TextInput {
+                let says = node.description().unwrap_or_default().lines().next();
+                let error = node.invalid().and(says);
+                self.input_error = error.map(str::to_owned);
             }
         }
         if surface == self.surface {
