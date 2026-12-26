@@ -31,12 +31,13 @@ const SUM_LINE: &str = "value\t9\t0\t0\t6";
 
 /// The public framework entries that typing, undoing, redoing,
 /// submitting and querying reach, in lexicographical order.
-const ENTRIES: [&str; 42] = [
+const ENTRIES: [&str; 44] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
+    "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
@@ -73,6 +74,7 @@ const ENTRIES: [&str; 42] = [
     "kosmo-ui::measured_leaf",
     "kosmo-ui::redo",
     "kosmo-ui::run_round",
+    "kosmo-ui::scroll_list",
     "kosmo-ui::undo",
 ];
 

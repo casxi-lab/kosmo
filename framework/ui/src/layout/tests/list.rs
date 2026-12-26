@@ -59,7 +59,7 @@ fn a_list_lays_out_only_its_children_in_view() {
     let start = place(&kept);
     assert_eq!(start.anchor, at(0, 0));
     assert_eq!(start.viewport, px(100));
-    assert!(start.at_start);
+    assert!(start.at_start && !start.at_end);
     assert_eq!(kept.tree.boxes()[0].size, size_px(100, 100));
     // The others have empty boxes, which the text of the tree marks.
     let skipped = &kept.tree.boxes()[5];
@@ -80,7 +80,7 @@ fn a_list_puts_the_child_that_it_asks_for_at_its_place_and_the_others_around_it(
     );
     // The place names the first child in view.
     assert_eq!(place(&kept).anchor, at(3, -10));
-    assert!(!place(&kept).at_start);
+    assert!(!place(&kept).at_start && !place(&kept).at_end);
     // A child whose top is at the top of the list.
     let (kept, _) = ten_rows(ScrollList::new(at(4, 0)));
     assert_eq!(laid_children(&kept), [(4, 0), (5, 30), (6, 60), (7, 90)]);
@@ -108,6 +108,7 @@ fn a_list_leaves_no_room_at_its_ends() {
             [(6, -20), (7, 10), (8, 40), (9, 70)],
             "{asked:?}"
         );
+        assert!(place(&kept).at_end && !place(&kept).at_start, "{asked:?}");
     }
     // Children that all fit start at the top, and the list is as high as they
     // are.
@@ -452,10 +453,10 @@ fn random_lists_are_laid_out_as_if_all_children_were_and_stay_at_their_place() {
         let got = place(&kept);
         let first = wanted[0].0;
         assert_eq!(got.at_start, first == 0, "case {case}");
-        let fits = first == 0
-            && wanted
-                .last()
-                .is_some_and(|last| last.1 <= whole_down(Fx::from_units(height)));
+        let last = wanted.last().unwrap();
+        let ends = last.1 <= whole_down(Fx::from_units(height));
+        assert_eq!(got.at_end, ends && last.2, "case {case}");
+        let fits = first == 0 && ends;
         moved += usize::from(first != 0);
         revealed += usize::from(child.is_some());
         tall += usize::from(child.is_some_and(|at| heights[at] > i64::from(height)));

@@ -31,10 +31,10 @@ use kosmo_sdk::kosmo_types::{
 use kosmo_sdk::kosmo_ui::{
     App, Appearance, Binding, Command, CommandId, ContrastMode, Control, DEFAULT_SCROLL_LINE_STEP,
     DEVICE_KEY_MAP, DrawContext, Event, FOCUS_NAV_BINDINGS, FontSize, FontTier, HOST_KEY_MAP,
-    Input, JobPort, Key, Kind, LayoutInput, MENU_ACTIVATE, MENU_NEXT, MINIMAL_KEY_MAP, MOVE_DOWN,
-    MOVE_UP, MenuItem, Message, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, Out, Runtime,
-    SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp,
-    SurfaceId, TOKENS, Tokens, View, WidgetId, check_table,
+    Input, JobPort, Key, Kind, LayoutInput, ListPlace, MENU_ACTIVATE, MENU_NEXT, MINIMAL_KEY_MAP,
+    MenuItem, Message, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, Out, Runtime, SCROLL_BINDINGS,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Stamp, SurfaceId, TOKENS,
+    Tokens, View, WidgetId, check_table,
 };
 
 #[derive(Default)]
@@ -176,7 +176,7 @@ fn press_key(usage_id: u16, meaning: KeyMeaning, t: u64) -> KeyEvent {
 }
 
 #[test]
-fn calculator_history_scrolls_on_four_scroll_commands() {
+fn the_history_scrolls_by_pages_from_end_to_end() {
     let mut backend = ControllableBackend::new();
     for idx in 0..12 {
         let payload = format!("value\t{}\t0\t0\t{}\n", (idx + 1) * 3, idx + 1);
@@ -212,9 +212,7 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
         ))
         .unwrap();
     let mut fonts = kosmo_sdk::kosmo_text::FontSet::new(sans, mono, math).unwrap();
-    // Use a 320x150 viewport so 8 shown history entries exceed the viewport by
-    // more than one full page + line step, exercising both in-range viewport
-    // page stepping and over-end clamping without accumulation.
+    // In a window this small the entries take several pages.
     let size = PixelSize::new(320, 150).unwrap();
 
     let mut init = Input::new(MonoTime::ZERO);
@@ -275,22 +273,16 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
         LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
     );
 
-    let scroll_widget = rt
-        .tree()
-        .root()
-        .and_then(|root| rt.tree().children(root).get(2).copied())
-        .unwrap();
-    let init_state = *rt.tree().state(scroll_widget).unwrap();
-    let viewport = init_state.viewport();
-    let max_offset = init_state.range();
-    assert_eq!(init_state.offset(), Fx::ZERO);
-    assert!(viewport > Fx::ZERO);
-    assert!(
-        max_offset > viewport.checked_add(DEFAULT_SCROLL_LINE_STEP).unwrap(),
-        "expected history scroll range ({max_offset:?}) > viewport ({viewport:?}) + line step"
-    );
+    let place = |rt: &Runtime<Calculator<ControllableBackend>>| {
+        let tree = rt.tree();
+        let list = tree.children(tree.root().unwrap())[2];
+        tree.state(list).unwrap().list().place
+    };
+    let start = place(&rt);
+    assert!(start.viewport > Fx::ZERO);
+    assert!(start.at_start && !start.at_end);
 
-    let mut send = |nk: NamedKey, expected_cmd: kosmo_sdk::kosmo_ui::CommandId| -> Fx {
+    let mut send = |nk: NamedKey, expected_cmd: kosmo_sdk::kosmo_ui::CommandId| {
         t += 1;
         let mut inp = Input::new(MonoTime::from_nanos(t));
         inp.events.push(Event::Key {
@@ -307,67 +299,51 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
                 .text()
                 .contains(&format!("handled {expected_cmd} by app"))
         );
-        rt.tree().state(scroll_widget).unwrap().offset()
+        place(&rt)
     };
 
-    assert_eq!(send(NamedKey::DOWN, MOVE_DOWN), DEFAULT_SCROLL_LINE_STEP);
-    let after_pgdn = DEFAULT_SCROLL_LINE_STEP.checked_add(viewport).unwrap();
-    assert_eq!(send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN), after_pgdn);
-    assert_eq!(send(NamedKey::UP, MOVE_UP), viewport);
-    assert_eq!(send(NamedKey::PAGE_UP, SCROLL_PAGE_UP), Fx::ZERO);
-
-    // Press PageDown 25 times past the end: offset must clamp at `max_offset`
-    // without accumulating debt, so a single Up moves immediately to
-    // `max_offset - DEFAULT_SCROLL_LINE_STEP` and a single PageUp after
-    // another 25 PageDowns moves immediately to `max_offset - viewport`.
-    let mut at_end = Fx::ZERO;
-    for _ in 0..25 {
-        at_end = send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN);
+    // To the end and back, by pages of the height of the list.
+    let mut pages = vec![start];
+    while !pages.last().unwrap().at_end {
+        pages.push(send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN));
     }
-    assert_eq!(at_end, max_offset);
-    assert_eq!(
-        send(NamedKey::UP, MOVE_UP),
-        max_offset.checked_sub(DEFAULT_SCROLL_LINE_STEP).unwrap()
-    );
-    for _ in 0..25 {
-        at_end = send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN);
-    }
-    assert_eq!(at_end, max_offset);
-    assert_eq!(
-        send(NamedKey::PAGE_UP, SCROLL_PAGE_UP),
-        max_offset.checked_sub(viewport).unwrap()
-    );
+    assert!(pages.len() > 3, "{pages:?}");
+    // The keys of the entries are smaller the older they are.
+    let keys = pages.iter().map(|place| place.anchor.key);
+    assert!(keys.is_sorted_by(|a, b| a >= b), "{pages:?}");
+    let end = *pages.last().unwrap();
+    let above_the_end = send(NamedKey::PAGE_UP, SCROLL_PAGE_UP);
+    assert!(!above_the_end.at_end && !above_the_end.at_start);
+    while !send(NamedKey::PAGE_UP, SCROLL_PAGE_UP).at_start {}
 
-    // A burst (5 PageDown + 1 Up in a single round) must clamp at `max_offset`
-    // per step so a single Up steps directly to `max_offset - line_step`. The Up
-    // waits for the layout of the input line, which the next round has.
-    t += 1;
-    let mut burst = Input::new(MonoTime::from_nanos(t));
-    for _ in 0..5 {
+    // What goes beyond an end does not add up, neither over rounds nor in one.
+    for _ in 0..25 {
+        send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN);
+    }
+    assert_eq!(send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN), end);
+    assert_eq!(send(NamedKey::PAGE_UP, SCROLL_PAGE_UP), above_the_end);
+    assert_eq!(send(NamedKey::PAGE_DOWN, SCROLL_PAGE_DOWN), end);
+    let mut burst = |keys: [NamedKey; 6]| {
         t += 1;
-        burst.events.push(Event::Key {
-            surface,
-            stamp,
-            event: press_key(0x4E, KeyMeaning::Named(NamedKey::PAGE_DOWN), t),
-        });
-    }
-    t += 1;
-    burst.events.push(Event::Key {
-        surface,
-        stamp,
-        event: press_key(0x52, KeyMeaning::Named(NamedKey::UP), t),
-    });
-    t += 1;
-    for input in [burst, Input::new(MonoTime::from_nanos(t))] {
+        let mut input = Input::new(MonoTime::from_nanos(t));
+        for key in keys {
+            t += 1;
+            input.events.push(Event::Key {
+                surface,
+                stamp,
+                event: press_key(0x4E, KeyMeaning::Named(key), t),
+            });
+        }
         rt.round(&mut app, input).finish_with(
             &app,
             LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
         );
-    }
-    assert_eq!(
-        rt.tree().state(scroll_widget).unwrap().offset(),
-        max_offset.checked_sub(DEFAULT_SCROLL_LINE_STEP).unwrap()
-    );
+        place(&rt)
+    };
+    let (up, down) = (NamedKey::PAGE_UP, NamedKey::PAGE_DOWN);
+    assert_eq!(burst([down, down, down, down, down, up]), above_the_end);
+    while !burst([up; 6]).at_start {}
+    assert_eq!(burst([up, up, up, up, up, down]), pages[1]);
 
     // Mounting the same Calculator (whose scroll step queue still holds prior
     // steps) into a fresh Runtime must adopt the watermark on first layout
@@ -379,31 +355,23 @@ fn calculator_history_scrolls_on_four_scroll_commands() {
         &app,
         LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
     );
-    let fresh_scroll = fresh_rt
-        .tree()
-        .root()
-        .and_then(|root| fresh_rt.tree().children(root).get(2).copied())
-        .unwrap();
     assert_eq!(
-        fresh_rt.tree().state(fresh_scroll).unwrap().offset(),
-        Fx::ZERO,
+        place(&fresh_rt),
+        start,
         "fresh Runtime must not replay prior scroll steps"
     );
     t += 2;
-    let mut next_down = Input::new(MonoTime::from_nanos(t));
-    next_down.events.push(Event::Key {
+    let mut next_page = Input::new(MonoTime::from_nanos(t));
+    next_page.events.push(Event::Key {
         surface,
         stamp,
-        event: press_key(0x51, KeyMeaning::Named(NamedKey::DOWN), t),
+        event: press_key(0x4E, KeyMeaning::Named(NamedKey::PAGE_DOWN), t),
     });
-    fresh_rt.round(&mut app, next_down).finish_with(
+    fresh_rt.round(&mut app, next_page).finish_with(
         &app,
         LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size),
     );
-    assert_eq!(
-        fresh_rt.tree().state(fresh_scroll).unwrap().offset(),
-        DEFAULT_SCROLL_LINE_STEP
-    );
+    assert_eq!(place(&fresh_rt), pages[1]);
     let _ = <kosmo_sdk::kosmo_backend_headless::HeadlessBackend as SurfacePort>::destroy_surface;
 }
 
@@ -543,6 +511,12 @@ impl Window {
         tree.children(tree.root().unwrap())[nth]
     }
 
+    /// Where the history is scrolled to.
+    fn place(&self) -> ListPlace {
+        let tree = self.shell.runtime().tree();
+        tree.state(self.view(HISTORY)).unwrap().list().place
+    }
+
     fn offset(&self, nth: usize) -> i32 {
         let tree = self.shell.runtime().tree();
         tree.state(self.view(nth)).unwrap().offset().units()
@@ -580,7 +554,7 @@ fn a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_f
         // One line of the history shows.
         let tokens = Tokens::for_appearance(window.shell.app().appearance());
         let one_line = tokens.line_height(FontSize::Body).unwrap().units();
-        assert_eq!(window.heights(HISTORY).0, one_line, "{tier:?}");
+        assert_eq!(window.place().viewport.units(), one_line, "{tier:?}");
 
         for by_key in [true, false] {
             let mut expected = 0;
@@ -620,7 +594,7 @@ fn a_result_higher_than_its_place_scrolls_by_its_own_keys_and_commands_at_each_f
                 window.scroll(NamedKey::PAGE_UP, ALT);
             }
         }
-        assert_eq!(window.offset(HISTORY), 0);
+        assert!(window.place().at_start);
     }
 }
 
@@ -680,60 +654,66 @@ fn the_result_and_the_history_scroll_each_on_its_own_at_each_font_size() {
         let mut window = Window::new(tier);
         window.submit(TWELVE);
         window.submit(TWELVE);
-        assert!(window.range(RESULT) > 0 && window.range(HISTORY) > 0);
-        let mut offsets = [0, 0];
+        assert!(window.range(RESULT) > 0 && !window.place().at_end);
+        let shown = |window: &Window| (window.offset(RESULT), window.place());
+        let mut before = shown(&window);
         for (key, mods, moved) in [
             (NamedKey::DOWN, ALT_SHIFT, RESULT),
-            (NamedKey::DOWN, 0, HISTORY),
+            (NamedKey::PAGE_DOWN, 0, HISTORY),
             (NamedKey::PAGE_DOWN, 0, HISTORY),
             (NamedKey::PAGE_DOWN, ALT, RESULT),
-            (NamedKey::UP, 0, HISTORY),
+            (NamedKey::PAGE_UP, 0, HISTORY),
             (NamedKey::UP, ALT_SHIFT, RESULT),
             (NamedKey::PAGE_UP, ALT, RESULT),
             (NamedKey::PAGE_UP, 0, HISTORY),
         ] {
             window.scroll(key, mods);
-            let now = [window.offset(RESULT), window.offset(HISTORY)];
-            for nth in [RESULT, HISTORY] {
-                let same = now[nth - 1] == offsets[nth - 1];
-                assert_eq!(same, nth != moved, "{tier:?}: {offsets:?} to {now:?}");
-            }
-            offsets = now;
+            let now = shown(&window);
+            assert_eq!(now.0 != before.0, moved == RESULT, "{tier:?}: {now:?}");
+            assert_eq!(now.1 != before.1, moved == HISTORY, "{tier:?}: {now:?}");
+            before = now;
         }
     }
 }
 
 #[test]
-fn up_and_down_move_in_the_formula_and_scroll_the_history_where_it_has_no_line() {
+fn up_and_down_move_in_the_formula_and_down_selects_an_entry_where_it_has_no_line() {
     let mut window = Window::new(FontTier::Standard);
     window.submit(TWELVE);
     window.submit(TWELVE);
-    let line = DEFAULT_SCROLL_LINE_STEP.units();
     let shown = |window: &Window| window.shell.app().record()[1].clone();
+    let newest = window.shell.app().scratchpad().history()[1].id();
 
     // The two digits that were submitted are the numerator.
     window.press(KeyMeaning::Char('/'), 0);
     window.press(KeyMeaning::Char('2'), 0);
-    for (key, path, offset) in [
-        (NamedKey::UP, "0.numerator.1", 0),
-        (NamedKey::DOWN, "0.denominator.1", 0),
-        // Below the denominator there is no line, and above the numerator none.
-        (NamedKey::DOWN, "0.denominator.1", line),
-        (NamedKey::UP, "0.numerator.1", line),
-        (NamedKey::UP, "0.numerator.1", 0),
+    for (key, path, selected) in [
+        (NamedKey::UP, "0.numerator.1", None),
+        // Above the numerator there is no line, and nothing else happens.
+        (NamedKey::UP, "0.numerator.1", None),
+        (NamedKey::DOWN, "0.denominator.1", None),
+        (NamedKey::DOWN, "0.denominator.1", Some(newest)),
+        // Back in the line the cursor is where it was.
+        (NamedKey::UP, "0.denominator.1", None),
+        (NamedKey::UP, "0.numerator.1", None),
     ] {
         window.scroll(key, 0);
         assert_eq!(shown(&window), format!("input 11/2 cursor {path}"));
-        assert_eq!(window.offset(HISTORY), offset, "{key:?} to {path}");
+        assert_eq!(window.focus().1, selected, "{key:?} to {path}");
+        assert!(window.place().at_start);
     }
 
     // A formula of one line leaves both keys to the history.
     window.press(KeyMeaning::Char('a'), CTRL);
     window.press(KeyMeaning::Char('3'), 0);
-    for (key, offset) in [(NamedKey::DOWN, line), (NamedKey::UP, 0)] {
+    for (key, selected) in [
+        (NamedKey::UP, None),
+        (NamedKey::DOWN, Some(newest)),
+        (NamedKey::UP, None),
+    ] {
         window.scroll(key, 0);
         assert_eq!(shown(&window), "input 3 cursor 1");
-        assert_eq!(window.offset(HISTORY), offset, "{key:?}");
+        assert_eq!(window.focus().1, selected, "{key:?}");
     }
     assert_eq!(window.offset(RESULT), 0);
 }
@@ -747,7 +727,7 @@ fn the_context_menu_scrolls_the_history_and_not_the_result() {
     window.scroll(NamedKey::PAGE_DOWN, 0);
     let result = window.offset(RESULT);
     for (id, by) in [(SCROLL_UP, -1), (SCROLL_DOWN, 1)] {
-        let before = window.offset(HISTORY);
+        let before = window.place().anchor;
         window.command(OPEN_CONTEXT_MENU);
         let menu = window.shell.app().active_menu().unwrap().open().model();
         let mut entries = menu.items().iter().filter(|item| !item.is_separator());
@@ -757,8 +737,8 @@ fn the_context_menu_scrolls_the_history_and_not_the_result() {
         }
         window.command(MENU_ACTIVATE);
         assert!(window.shell.app().active_menu().is_none(), "{id}");
-        let step = by * DEFAULT_SCROLL_LINE_STEP.units();
-        assert_eq!(window.offset(HISTORY), before + step, "{id}");
+        let step = Fx::from_units(by * DEFAULT_SCROLL_LINE_STEP.units());
+        assert_eq!(window.place().anchor, before.moved_up(step), "{id}");
         assert_eq!(window.offset(RESULT), result, "{id}");
     }
 }

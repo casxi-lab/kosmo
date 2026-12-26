@@ -69,6 +69,8 @@ enum Note {
     Asked,
     /// A control received a focus change or a timer.
     Told,
+    /// Whether the line was told that its boxes may be out of date.
+    Outdated(bool),
 }
 
 /// The message of a line that saw `words` and their edges.
@@ -90,6 +92,9 @@ enum Way {
     /// The sheet and the line output a message for each focus change and
     /// timer.
     Telling,
+    /// The line outputs for `DeleteBackward` whether its boxes may be out of
+    /// date.
+    Wondering,
 }
 
 /// A control of the pad. Its presentation state counts the focus changes
@@ -142,6 +147,9 @@ impl Control<Pad> for Part {
             Part::Sheet { .. } => return Handling::Unhandled,
             Part::Line { way, .. } => match (command.id, command.text) {
                 (INSERT_TEXT, Some(character)) => cx.message(Note::Typed(character)),
+                (DELETE_BACKWARD, _) if *way == Way::Wondering => {
+                    cx.message(Note::Outdated(cx.is_outdated()));
+                }
                 (DELETE_BACKWARD, _) => cx.message(Note::Erased),
                 (MOVE_LEFT, _) if *way == Way::Passing => {
                     cx.message(Note::Tried);
@@ -802,6 +810,23 @@ fn only_the_message_of_an_earlier_key_puts_the_boxes_out_of_date() {
     );
     assert_eq!(output.next_deadline, None);
     assert_eq!(desk.app.log, [moved("ab")]);
+}
+
+/// A handler can ask whether the boxes may be out of date without a need for
+/// them: they are behind a key that output a message, and after the driver has
+/// marked the view.
+#[test]
+fn a_handler_learns_whether_the_boxes_may_be_out_of_date() {
+    let way = Way::Wondering;
+    let mut desk = Desk::new(Pad { way, ..pad() }, &[SURFACE]);
+    let ask = || press(NamedKey::DELETE, stamp(1, 1));
+    let cancel = press(NamedKey::CANCEL, stamp(1, 1));
+    desk.round(10, vec![cancel, ask(), ask()]);
+    desk.round(20, vec![ask()]);
+    desk.runtime.mark_view_dirty();
+    desk.round(30, vec![ask()]);
+    let answers = [false, true, false, true];
+    assert_eq!(desk.app.log, answers.map(Note::Outdated));
 }
 
 /// The messages of focus changes and timers do not make a key of the same

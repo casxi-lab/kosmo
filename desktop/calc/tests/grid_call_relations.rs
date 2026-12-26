@@ -1,9 +1,10 @@
-//! Call relations for grid layout through the calculator's history view:
+//! Call relations for grid and list layout through the calculator's history:
 //! running `tests/scripts/calls.script` on the headless backend and querying
 //! the accessibility tree that it leaves reaches the public framework
-//! entries with call probes that `ENTRIES` lists, `kosmo-ui::grid` among
-//! them, and no other entry with a probe, and exposes the calculator history
-//! inside a scrollable `Role::Grid`.
+//! entries with call probes that `ENTRIES` lists, `kosmo-ui::grid` and
+//! `kosmo-ui::scroll_list` among them, and no other entry with a probe, and
+//! exposes the history as a `Role::List` with an item for each entry, in which
+//! its formula and its value are.
 //!
 //! Because probe records are process-wide, this test owns its test binary:
 //! it is the only test in this file.
@@ -18,8 +19,7 @@ mod support;
 use std::path::Path;
 
 use kosmo_calc::{
-    HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, RESULT_NAME, RESULT_SCROLL_NAME,
-    RESULT_SIDE_SCROLL_NAME, WINDOW_NAME,
+    HISTORY_NAME, INPUT_NAME, RESULT_NAME, RESULT_SCROLL_NAME, RESULT_SIDE_SCROLL_NAME, WINDOW_NAME,
 };
 use kosmo_sdk::kosmo_platform::PlatformTestHooks;
 use kosmo_sdk::kosmo_platform::accesskit::Role;
@@ -28,15 +28,15 @@ use kosmo_sdk::kosmo_testkit::query::find;
 use kosmo_sdk::kosmo_testkit::script::Script;
 use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 
-/// The public framework entries that laying out the calculator's
-/// flex/scroll/grid view, evaluating a submission, and querying the
+/// The public framework entries that laying out the calculator's view, evaluating a submission, and querying the
 /// accessibility tree reach, in lexicographical order.
-const ENTRIES: [&str; 37] = [
+const ENTRIES: [&str; 39] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
+    "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
@@ -69,13 +69,14 @@ const ENTRIES: [&str; 37] = [
     "kosmo-ui::l10n_format",
     "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
+    "kosmo-ui::scroll_list",
 ];
 
-/// Expected history entry rendered inside the history grid.
+/// The name of the entry in the history.
 const EXPECTED_ENTRY: &str = "job 1: diff x x^2 => value (source 3, settings 0): 2*x";
 
 #[test]
-fn calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid() {
+fn the_history_reaches_the_grid_and_the_list_and_is_a_list_of_its_entries() {
     let before = probes::check(&ENTRIES).unwrap_err();
     assert_eq!(before.entries, ENTRIES);
 
@@ -98,17 +99,20 @@ fn calculator_history_grid_reaches_grid_probe_and_exposes_scrollable_grid() {
             "the result must live inside its own scroll viewports"
         );
     }
-    let scroll_id = find(tree, Role::ScrollView, HISTORY_SCROLL_NAME).unwrap();
-    let grid_id = find(tree, Role::Grid, HISTORY_NAME).unwrap();
-    assert!(
-        tree.node(scroll_id).unwrap().children().contains(&grid_id),
-        "history grid must live inside the vertical history scroll viewport"
+    let list = find(tree, Role::List, HISTORY_NAME).unwrap();
+    let entry = find(tree, Role::ListItem, EXPECTED_ENTRY).unwrap();
+    assert_eq!(tree.node(list).unwrap().children(), [entry]);
+    let entry = tree.node(entry).unwrap();
+    assert_eq!(
+        (entry.position_in_set(), entry.size_of_set()),
+        (Some(1), Some(1))
     );
-    let entry_id = find(tree, Role::ListItem, EXPECTED_ENTRY).unwrap();
-    assert!(
-        tree.node(grid_id).unwrap().children().contains(&entry_id),
-        "history entry must be a child of the history grid"
-    );
+    let lines = [
+        find(tree, Role::Math, "x^2").unwrap(),
+        find(tree, Role::Math, "2*x").unwrap(),
+    ];
+    // The name of the operation stands above them.
+    assert_eq!(entry.children()[1..], lines);
 
     assert_eq!(probes::check(&ENTRIES), Ok(()));
     assert_eq!(probes::recorded(), ENTRIES);

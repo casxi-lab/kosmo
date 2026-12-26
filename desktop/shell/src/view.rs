@@ -242,7 +242,8 @@ pub fn layout_overflow_detail(
         if let Some(parent_idx) = b.parent
             && let Some(parent) = boxes.get(parent_idx)
         {
-            let is_scroll = parent.kind.name() == "scroll";
+            // The history of the calculator scrolls too.
+            let is_scroll = matches!(parent.kind.name(), "scroll" | "history");
             if !is_scroll {
                 if b.position.x < Fx::ZERO
                     || b.position.y < Fx::ZERO
