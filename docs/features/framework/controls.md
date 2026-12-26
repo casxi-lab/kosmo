@@ -328,8 +328,9 @@ the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
   A character outside the character set of the line still becomes an edit, which
   the line rejects without a change.
 - `Up` and `Down` go to the place above or below that `MathBoxes::vertical` of
-  the layout engine gives: into a template right beside the cursor, to the next
-  slot of the same template, or out to the line around it.
+  the layout engine gives: into a template right beside the cursor that has a
+  slot on that side, to the next slot of the same template, or out to the line
+  around it.
   Where there is none, and in a formula that is drawn as a line of text, the
   command goes on to the application, which can scroll with it.
 - Pressed again, they keep aiming at the place across the line where the first

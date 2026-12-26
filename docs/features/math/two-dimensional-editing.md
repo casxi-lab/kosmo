@@ -316,9 +316,10 @@ in which each division is a fraction, each power a superscript, and each call of
   fraction with a superscript in its numerator.
 - One pair of brackets around the whole content of a numerator, a denominator or
   an exponent is dropped, and so are the spaces beside the sign. The base of a
-  power keeps its brackets, and so does an argument of a call, as in
-  `sqrt((x))`. The spaces around an argument are dropped, and the line is written
-  with one behind each comma: `rootn(8,3)` becomes `rootn(8, 3)`.
+  power keeps its brackets, and so does an argument of a call that becomes a
+  template, as in `sqrt((x))`. The spaces around such an argument are dropped,
+  and the template is written with one behind each comma: `rootn(8,3)` becomes
+  `rootn(8, 3)`.
 - The formula has the same operations as the text. A text that is not complete
   from the start symbol gives no formula. One that is too long, has a character
   outside the [character set](one-line-editing.md#the-line) or nests too deep is
@@ -358,6 +359,7 @@ formula at each place, which its
    ones back. Tests:
    `structure::tests::a_template_takes_one_identity_and_one_for_each_slot`,
    `structure::tests::a_copy_takes_new_identities_in_reading_order`,
+   `structure::tests::a_copied_root_takes_the_identities_of_its_degree_first`,
    `structure::tests::pruning_removes_what_the_root_does_not_hold`,
    `structure::tests::restored_content_keeps_the_counter_above_its_identities`,
    `buffer::tests::a_fragment_with_templates_is_copied_with_new_identities`,

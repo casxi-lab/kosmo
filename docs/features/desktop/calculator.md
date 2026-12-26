@@ -245,7 +245,7 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   merge within 500 ms; losing window focus (`FocusOut`) or moving the cursor
   closes the active undo group, but the key of a [disabled
   command](#disabled-commands) that moves nothing does not. A `/`, a `^` and a
-  bracket that leaves a denominator or an exponent are undo steps [of their
+  bracket that leaves a part of a template are undo steps [of their
   own](../math/two-dimensional-editing.md#undo). Inserting,
   deleting, undoing and redoing each increase the source version of the line by
   1 whenever content changes; moving the cursor does not.
@@ -1132,6 +1132,7 @@ subprocess startup and shutdown timeouts.
     `app::tests::a_paste_is_read_as_the_operation_reads_its_line_and_else_as_an_expression`,
     `app::clipboard_tests::an_entry_is_shown_and_copied_as_its_own_operation_reads_it`,
     `app::clipboard_tests::a_line_is_copied_and_pasted_as_the_current_operation_reads_it`,
+    `app::clipboard_tests::a_whole_line_is_copied_as_its_operation_reads_it_from_inside_a_template`,
     `app::clipboard_tests::a_selection_is_copied_as_the_current_operation_reads_it`,
     `app::clipboard_tests::a_fraction_with_the_name_true_is_the_same_after_copying_and_pasting_it`.
     What stands in a slot is copied and pasted as the slot is read, so a
@@ -1179,7 +1180,7 @@ subprocess startup and shutdown timeouts.
 32. Every edit that the formula editing control makes of a key of either key map
     reaches the line. `Up` and `Down` move the cursor between the numerator and
     the denominator, and scroll the history below the denominator, above the
-    numerator and in a line without a fraction. Tests:
+    numerator and in a line of characters only. Tests:
     `app::tests::every_edit_of_the_control_reaches_the_input_line`;
     `tests/focus_nav.rs`:
     `up_and_down_move_in_the_formula_and_scroll_the_history_where_it_has_no_line`,

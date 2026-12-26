@@ -471,8 +471,8 @@ fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
 
 #[test]
 fn bytes_of_the_text_stand_for_items_of_the_innermost_block_around_them() {
-    // The blocks take their numbers in reading order, the root 0, and a
-    // template one before its slots.
+    // The root has the number 0. A template takes one first, its slots the next
+    // ones in the order of the arguments, and then the templates in them.
     let fragment = |block, items: Range<usize>| {
         Some(Place::Fragment(
             Fragment::new(NodeId::new(block), items).unwrap(),

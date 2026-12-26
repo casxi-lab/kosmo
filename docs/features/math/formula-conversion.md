@@ -32,10 +32,10 @@ and `map_span_from` does so for the snapshot and the start symbol of
 `convert_from`. `read_back` takes the display text of a value and gives a
 snapshot of a separate line, or the reason why the value cannot be reused.
 `read_back_as` does so for a value of any kind, from the start symbol of that
-kind, and `read_back_in_templates` with a template for each of its divisions,
-powers, roots, absolute values and piecewise values. `RequestLines` converts
-the lines of a request, reads its output line and maps the errors in them. A
-request that has
+kind, and `read_back_in_templates` with a template for each of its divisions
+and powers and each call of `sqrt`, `rootn`, `abs` and `piecewise`.
+`RequestLines` converts the lines of a request, reads its output line and maps
+the errors in them. A request that has
 [operands](#operands-of-a-request) beside its input needs it, and so does one
 whose input is a condition. The crate documentation has an example, which
 `cargo test` runs.
@@ -356,8 +356,8 @@ expression. Only the text of the value is read back: a condition or an
 assumption of the value does not come along.
 
 `read_back_in_templates` takes the kind and the text too, and gives a line in
-which each division, power, root, absolute value and piecewise value is a
-template, as [reading a line into
+which each division, each power and each call of `sqrt`, `rootn`, `abs` and
+`piecewise` is a template, as [reading a line into
 templates](two-dimensional-editing.md#reading-a-line-into-templates) describes.
 That line has the same operations as the text, but not always the same linear
 text, because the brackets that a slot does not need are gone. The text is read
