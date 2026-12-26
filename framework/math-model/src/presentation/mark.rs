@@ -23,12 +23,12 @@ impl PresentationTree {
     ///
     /// ```
     /// use kosmo_math_model::presentation::{NodeKind, PresentationTree};
-    /// use kosmo_math_model::{Fragment, NodeId, Place, Snapshot, Start};
+    /// use kosmo_math_model::{Fragment, Place, Snapshot, Start};
     ///
     /// let line = Snapshot::read_templates("x+1/0", Start::Input)?.ok_or("no formula")?;
     /// let tree = PresentationTree::of_structure(&line.content(), Start::Input);
     /// // The fraction is the item after the sign.
-    /// let fraction = Fragment::new(NodeId::ROOT, 2..3).ok_or("no fragment")?;
+    /// let fraction = Fragment::new(line.content().block(), 2..3).ok_or("no fragment")?;
     /// let marked = tree.and_then(|tree| tree.marked(Place::Fragment(fraction)));
     /// let marked = marked.ok_or("too deep")?;
     /// let last = marked.root().children().last().map(|node| node.kind());
