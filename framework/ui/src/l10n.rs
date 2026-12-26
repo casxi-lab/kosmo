@@ -152,6 +152,22 @@ pub enum MessageId {
     CmdReuseInput,
     /// Reuse history entry result command label (`cmd.reuse_result`).
     CmdReuseResult,
+    /// Command label: delete the selected entry of the history (`cmd.delete_entry`).
+    CmdDeleteEntry,
+    /// Command label: delete every entry of the history (`cmd.clear_history`).
+    CmdClearHistory,
+    /// Command label: undo an edit of the line (`cmd.undo_edit`).
+    CmdUndoEdit,
+    /// Command label: undo the deletion of an entry (`cmd.undo_deletion`).
+    CmdUndoDeletion,
+    /// Command label: undo the clearing of the history (`cmd.undo_clearing`).
+    CmdUndoClearing,
+    /// Command label: make an edit of the line again (`cmd.redo_edit`).
+    CmdRedoEdit,
+    /// Command label: make the deletion of an entry again (`cmd.redo_deletion`).
+    CmdRedoDeletion,
+    /// Command label: make the clearing of the history again (`cmd.redo_clearing`).
+    CmdRedoClearing,
     /// Where the cursor is: at a place where something is missing
     /// (`cursor.at_hole`).
     CursorAtHole,
@@ -254,6 +270,18 @@ pub enum MessageId {
     ReasonNothingToUndo,
     /// Disabled reason: there is no undone edit to redo (`reason.nothing_to_redo`).
     ReasonNothingToRedo,
+    /// Disabled reason: no entry of the history is selected (`reason.no_entry`).
+    ReasonNoEntry,
+    /// Disabled reason: the entry has no result, or none yet (`reason.no_result`).
+    ReasonNoResult,
+    /// Disabled reason: the result of the entry is an error (`reason.result_error`).
+    ReasonResultError,
+    /// Disabled reason: the result of the entry is a state, not a value (`reason.result_state`).
+    ReasonResultState,
+    /// Disabled reason: the line takes no result of this kind (`reason.result_kind`).
+    ReasonResultKind,
+    /// Disabled reason: the history has no entry (`reason.history_empty`).
+    ReasonHistoryEmpty,
     /// Why an edit changed nothing: the line does not take the character
     /// (`refused.character`).
     RefusedCharacter,
@@ -298,6 +326,10 @@ pub enum MessageId {
     /// What is wrong in the line: anything else that cannot stand where it does
     /// (`wrong.token`).
     WrongToken,
+    /// Note below the line: the conditions of a value that was reused are not in the line (`note.left_out`).
+    NoteLeftOut,
+    /// Note below the line: the operation that a recalled input came with (`note.operation`).
+    NoteOperation,
     /// Shell stop action label (`shell.stop`).
     ShellStop,
     /// Shell switch action label (`shell.switch`).
@@ -306,7 +338,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 105] = [
+    pub const ALL: [MessageId; 121] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -352,6 +384,14 @@ impl MessageId {
         MessageId::CmdShowLess,
         MessageId::CmdReuseInput,
         MessageId::CmdReuseResult,
+        MessageId::CmdDeleteEntry,
+        MessageId::CmdClearHistory,
+        MessageId::CmdUndoEdit,
+        MessageId::CmdUndoDeletion,
+        MessageId::CmdUndoClearing,
+        MessageId::CmdRedoEdit,
+        MessageId::CmdRedoDeletion,
+        MessageId::CmdRedoClearing,
         MessageId::CursorAtHole,
         MessageId::CursorInAbsolute,
         MessageId::CursorInCondition,
@@ -395,6 +435,12 @@ impl MessageId {
         MessageId::ReasonNoRoom,
         MessageId::ReasonNothingToUndo,
         MessageId::ReasonNothingToRedo,
+        MessageId::ReasonNoEntry,
+        MessageId::ReasonNoResult,
+        MessageId::ReasonResultError,
+        MessageId::ReasonResultState,
+        MessageId::ReasonResultKind,
+        MessageId::ReasonHistoryEmpty,
         MessageId::RefusedCharacter,
         MessageId::RefusedLineTooLong,
         MessageId::RefusedOther,
@@ -410,6 +456,8 @@ impl MessageId {
         MessageId::WrongNumber,
         MessageId::WrongRepeatedName,
         MessageId::WrongToken,
+        MessageId::NoteLeftOut,
+        MessageId::NoteOperation,
         MessageId::ShellStop,
         MessageId::ShellSwitch,
     ];
@@ -462,6 +510,14 @@ impl MessageId {
             MessageId::CmdShowLess => "cmd.show_less",
             MessageId::CmdReuseInput => "cmd.reuse_input",
             MessageId::CmdReuseResult => "cmd.reuse_result",
+            MessageId::CmdDeleteEntry => "cmd.delete_entry",
+            MessageId::CmdClearHistory => "cmd.clear_history",
+            MessageId::CmdUndoEdit => "cmd.undo_edit",
+            MessageId::CmdUndoDeletion => "cmd.undo_deletion",
+            MessageId::CmdUndoClearing => "cmd.undo_clearing",
+            MessageId::CmdRedoEdit => "cmd.redo_edit",
+            MessageId::CmdRedoDeletion => "cmd.redo_deletion",
+            MessageId::CmdRedoClearing => "cmd.redo_clearing",
             MessageId::CursorAtHole => "cursor.at_hole",
             MessageId::CursorInAbsolute => "cursor.in_absolute",
             MessageId::CursorInCondition => "cursor.in_condition",
@@ -505,6 +561,12 @@ impl MessageId {
             MessageId::ReasonNoRoom => "reason.no_room",
             MessageId::ReasonNothingToUndo => "reason.nothing_to_undo",
             MessageId::ReasonNothingToRedo => "reason.nothing_to_redo",
+            MessageId::ReasonNoEntry => "reason.no_entry",
+            MessageId::ReasonNoResult => "reason.no_result",
+            MessageId::ReasonResultError => "reason.result_error",
+            MessageId::ReasonResultState => "reason.result_state",
+            MessageId::ReasonResultKind => "reason.result_kind",
+            MessageId::ReasonHistoryEmpty => "reason.history_empty",
             MessageId::RefusedCharacter => "refused.character",
             MessageId::RefusedLineTooLong => "refused.line_too_long",
             MessageId::RefusedOther => "refused.other",
@@ -520,6 +582,8 @@ impl MessageId {
             MessageId::WrongNumber => "wrong.number",
             MessageId::WrongRepeatedName => "wrong.repeated_name",
             MessageId::WrongToken => "wrong.token",
+            MessageId::NoteLeftOut => "note.left_out",
+            MessageId::NoteOperation => "note.operation",
             MessageId::ShellStop => "shell.stop",
             MessageId::ShellSwitch => "shell.switch",
         }
@@ -542,6 +606,8 @@ impl MessageId {
             | MessageId::MathOmittedFactors
             | MessageId::MathOmittedLevels
             | MessageId::MathOmittedTerms => &["count"],
+            MessageId::NoteLeftOut => &["conditions"],
+            MessageId::NoteOperation => &["operation"],
             MessageId::ProgressPercent => &["percent"],
             MessageId::ProgressStep => &["current", "total"],
             _ => &[],
@@ -1227,7 +1293,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 94] = [
+        let simple_expected: [(MessageId, &str, &str); 108] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1348,6 +1414,38 @@ mod tests {
                 "Reuse Result",
                 "Ergebnis übernehmen",
             ),
+            (MessageId::CmdDeleteEntry, "Delete Entry", "Eintrag löschen"),
+            (
+                MessageId::CmdClearHistory,
+                "Clear History",
+                "Verlauf löschen",
+            ),
+            (
+                MessageId::CmdUndoEdit,
+                "Undo Edit",
+                "Eingabe rückgängig machen",
+            ),
+            (
+                MessageId::CmdUndoDeletion,
+                "Undo Delete Entry",
+                "Löschen des Eintrags rückgängig machen",
+            ),
+            (
+                MessageId::CmdUndoClearing,
+                "Undo Clear History",
+                "Löschen des Verlaufs rückgängig machen",
+            ),
+            (MessageId::CmdRedoEdit, "Redo Edit", "Eingabe wiederholen"),
+            (
+                MessageId::CmdRedoDeletion,
+                "Redo Delete Entry",
+                "Löschen des Eintrags wiederholen",
+            ),
+            (
+                MessageId::CmdRedoClearing,
+                "Redo Clear History",
+                "Löschen des Verlaufs wiederholen",
+            ),
             (MessageId::DialogOk, "OK", "OK"),
             (MessageId::DialogClose, "Close", "Schließen"),
             (
@@ -1429,6 +1527,36 @@ mod tests {
                 MessageId::ReasonNothingToRedo,
                 "Nothing to redo",
                 "Nichts zu wiederholen",
+            ),
+            (
+                MessageId::ReasonNoEntry,
+                "No entry is selected",
+                "Kein Eintrag ist ausgewählt",
+            ),
+            (
+                MessageId::ReasonNoResult,
+                "There is no result",
+                "Es gibt kein Ergebnis",
+            ),
+            (
+                MessageId::ReasonResultError,
+                "The result is an error",
+                "Das Ergebnis ist ein Fehler",
+            ),
+            (
+                MessageId::ReasonResultState,
+                "The result is not a value",
+                "Das Ergebnis ist kein Wert",
+            ),
+            (
+                MessageId::ReasonResultKind,
+                "The line cannot take this result",
+                "Die Zeile kann dieses Ergebnis nicht aufnehmen",
+            ),
+            (
+                MessageId::ReasonHistoryEmpty,
+                "The history is empty",
+                "Der Verlauf ist leer",
             ),
             (
                 MessageId::CursorAtHole,
@@ -1560,7 +1688,7 @@ mod tests {
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
         // Nine counts and two messages about progress have placeholders.
-        assert_eq!(simple_expected.len() + 9 + 2, MessageId::ALL.len());
+        assert_eq!(simple_expected.len() + 9 + 4, MessageId::ALL.len());
         for (id, want_en, want_de) in simple_expected {
             assert_eq!(id.expected_placeholders(), &[] as &[&str]);
             assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));
@@ -1659,6 +1787,23 @@ mod tests {
             de.format_count(MessageId::CalcHistoryCount, ("count", 5), &[]),
             Ok("5 Einträge".to_string())
         );
+
+        for (id, name, want) in [
+            (
+                MessageId::NoteLeftOut,
+                "conditions",
+                ["Not in the line: x", "Nicht in der Zeile: x"],
+            ),
+            (
+                MessageId::NoteOperation,
+                "operation",
+                ["Current operation: x", "Aktuelle Operation: x"],
+            ),
+        ] {
+            assert_eq!(id.expected_placeholders(), &[name]);
+            let got = [&en, &de].map(|catalog| catalog.format(id, &[(name, "x")]));
+            assert_eq!(got, want.map(|text| Ok(text.to_string())));
+        }
 
         assert_eq!(
             MessageId::ProgressPercent.expected_placeholders(),

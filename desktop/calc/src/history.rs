@@ -10,25 +10,28 @@ use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::Origin;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, Freshness};
 use kosmo_sdk::kosmo_math_model::presentation::{
-    self, NodeKind, Operator, PresentationTree, ResultRole, Symbol, TooDeep,
+    self, NodeKind, Operator, PresentationTree, ResultPart, ResultRole, Symbol, TooDeep,
 };
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 use kosmo_sdk::kosmo_types::{Fx, Point, Rect};
 use kosmo_sdk::kosmo_ui::{
-    Binding, CURSOR_LINE_BINDINGS, ColorToken, Command, Context, Control, DEFAULT_SCROLL_LINE_STEP,
+    Binding, ColorToken, Command, Context, Control, DEFAULT_SCROLL_LINE_STEP,
     DEFAULT_SCROLL_PAGE_STEP, DrawContext, Grid, Handling, INSERT_TEXT, Key, Kind, ListAnchor,
     ListPlace, Locale, MOVE_DOWN, MOVE_UP, MessageId, Node, Phase, SCROLL_DOWN, SCROLL_PAGE_DOWN,
     SCROLL_PAGE_UP, SCROLL_UP, ScrollList, SizeToken, Space, View,
 };
 
-use crate::HISTORY_NAME;
 use crate::app::{Action, Calculator, HistoryMove, Operation, texts};
 use crate::entry::{self, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS};
 use crate::part::Part;
+use crate::{DELETE_ENTRY, HISTORY_ENTRY_BINDINGS, HISTORY_NAME, REUSE_INPUT, REUSE_RESULT};
 
 /// The most characters of the name of an operation above its formula.
 const MOST_OF_OPERATION: usize = 40;
+
+/// The most characters of the conditions of a value below the input line.
+const MOST_LEFT_OUT: usize = 40;
 
 /// The most that the formula of an entry draws, and the most that its value
 /// does. A line of text in the place of the value has as many characters.
@@ -236,10 +239,42 @@ fn value_lines(item: &DisplayItem, is_equal: bool, locale: Locale) -> Option<Vec
             formula(tree, name, locale)
         }
     }];
+    let (conditions, name) = conditions_among(conditions, locale);
+    if conditions.is_empty() {
+        return Some(lines);
+    }
+    let rows = conditions.iter().map(|(word, node)| after_word(word, node));
+    let rows = rows.collect::<Result<_, _>>().ok()?;
+    // A single one is a list too, because no part of a condition is left out.
+    let conditions = NodeKind::ConditionList(rows);
+    let conditions = presentation::Node::new(conditions, Origin::Frame).ok()?;
+    lines.push(Line::Formula(MathView::within(
+        PresentationTree::new(conditions),
+        name,
+        locale,
+        MOST_OF_CONDITIONS,
+    )));
+    Some(lines)
+}
+
+/// The conditions and the assumptions of the value that `item` has, in linear
+/// text and cut to be named below the input line, or `None` when it has none.
+pub(crate) fn conditions_of(item: &DisplayItem, locale: Locale) -> Option<String> {
+    let parts = item.parts().ok()?;
+    let (_, name) = conditions_among(parts.get(1..)?, locale);
+    (!name.is_empty()).then(|| within(&name, MOST_LEFT_OUT))
+}
+
+/// Each condition and each assumption of `parts`, the parts of a result after its
+/// value, with the word before it, and the escaped text of all of them together.
+fn conditions_among(
+    parts: &[ResultPart],
+    locale: Locale,
+) -> (Vec<(String, &presentation::Node)>, String) {
     let text = texts(locale);
-    let mut rows = Vec::new();
+    let mut conditions = Vec::new();
     let mut name = String::new();
-    for part in conditions {
+    for part in parts {
         let root = part.tree().root();
         let nodes = match root.kind() {
             NodeKind::ConditionList(nodes) => nodes.as_slice(),
@@ -255,22 +290,10 @@ fn value_lines(item: &DisplayItem, is_equal: bool, locale: Locale) -> Option<Vec
             let written = entry::escape(&written);
             let space = if name.is_empty() { "" } else { " " };
             name.push_str(&format!("{space}{word} {written}"));
-            rows.push(after_word(&word, node).ok()?);
+            conditions.push((word, node));
         }
     }
-    if rows.is_empty() {
-        return Some(lines);
-    }
-    // A single one is a list too, because no part of a condition is left out.
-    let conditions = NodeKind::ConditionList(rows);
-    let conditions = presentation::Node::new(conditions, Origin::Frame).ok()?;
-    lines.push(Line::Formula(MathView::within(
-        PresentationTree::new(conditions),
-        name,
-        locale,
-        MOST_OF_CONDITIONS,
-    )));
-    Some(lines)
+    (conditions, name)
 }
 
 /// The formula `= value`. A line of it can break wherever one of `value` can.
@@ -428,7 +451,7 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
     }
 
     fn bindings(&self) -> &'static [Binding] {
-        CURSOR_LINE_BINDINGS
+        HISTORY_ENTRY_BINDINGS
     }
 
     fn handle(
@@ -454,6 +477,8 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
             cx.message(Action::Edit(Edit::TypeChar(typed)));
         } else if let Some(to) = history_move(command) {
             cx.message(Action::History(place, to));
+        } else if matches!(command.id, REUSE_RESULT | REUSE_INPUT | DELETE_ENTRY) {
+            cx.message(Action::AtEntry(self.id, command.id));
         } else {
             return Handling::Unhandled;
         }

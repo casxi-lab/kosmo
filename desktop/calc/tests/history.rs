@@ -22,7 +22,7 @@ use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Relea
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
 };
-use kosmo_sdk::kosmo_platform::accesskit::Role;
+use kosmo_sdk::kosmo_platform::accesskit::{Node, Role};
 use kosmo_sdk::kosmo_platform::{
     Capabilities, ClipboardPort, PlatformCaps, PlatformEvent, PlatformTestHooks, SurfacePort,
     WaitEnd,
@@ -60,6 +60,9 @@ const PIXEL: i32 = 64;
 const CTRL: u16 = 0x01;
 const ALT: u16 = 0x04;
 
+/// Shift, in the modifiers of a key.
+const SHIFT: u16 = 0x02;
+
 /// A key with its modifiers.
 type Press = (KeyMeaning, u16);
 
@@ -76,6 +79,7 @@ const ONE: Press = (KeyMeaning::Char('1'), 0);
 const SELECT_ALL: Press = (KeyMeaning::Char('a'), CTRL);
 const COPY: Press = (KeyMeaning::Char('c'), CTRL);
 const CUT: Press = (KeyMeaning::Char('x'), CTRL);
+const SHIFT_EXECUTE: Press = (KeyMeaning::Named(NamedKey::EXECUTE), SHIFT);
 
 /// An entry in view: its number, that of the first job of its group, and its top
 /// and its height in the list, in 1/64 pixel.
@@ -486,6 +490,16 @@ impl Window {
     /// What the last round left.
     fn last(&self) -> Seen {
         self.seen.last().unwrap().clone()
+    }
+
+    /// What the window says below the input line, in the order of the window.
+    fn notes(&self) -> Vec<String> {
+        let tree = self.backend.a11y_tree(self.main).unwrap().unwrap();
+        let window = tree.node(tree.root()).unwrap();
+        let children = window.children().iter().filter_map(|id| tree.node(*id));
+        let labels = children.filter(|node| node.role() == Role::Label);
+        let text = |node: &Node| node.label().or(node.value()).unwrap().to_string();
+        labels.map(text).collect()
     }
 
     /// The text that the input line holds, with its cursor.
@@ -1184,4 +1198,42 @@ fn a_value_that_is_too_deep_for_its_sign_keeps_its_condition() {
     };
     assert!(condition.ends_with(": x != 0"), "{condition}");
     assert!(assumption.ends_with(": x: real"), "{assumption}");
+}
+
+/// The keys that do one thing at the input line and another at an entry, or that
+/// move between them.
+const OF_ENTRIES: [Press; 6] = [DOWN, UP, EXECUTE, SHIFT_EXECUTE, BACKSPACE, ONE];
+
+/// Three keys do the same in one round as in rounds of their own, also when one of
+/// them changes the line, the history or the operation.
+#[test]
+fn keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own() {
+    let ways = (0..216).map(|n| [n / 36, n / 6 % 6, n % 6].map(|key| OF_ENTRIES[key]));
+    let mut differ = Vec::new();
+    for from in [&[][..], &[DOWN, DOWN]] {
+        for keys in ways.clone() {
+            let [together, apart] = [true, false].map(|is_together| {
+                let mut window = Window::new(FontTier::Standard);
+                window.submit(MIXED[1]);
+                window.command(OP_DIFF);
+                window.submit(("x^2", "value", "2*x"));
+                window.command(OP_EVAL);
+                window.submit(MIXED[0]);
+                window.together(from);
+                if is_together {
+                    window.together(&keys);
+                } else {
+                    keys.iter().for_each(|key| window.press(*key));
+                }
+                (window.shell.app().record(), window.notes())
+            });
+            if together != apart {
+                differ.push((from.len(), keys, together, apart));
+            }
+        }
+    }
+    for d in &differ {
+        println!("{:?}\n  {:?}\n  {:?}\n  {:?}", (d.0, d.1), 0, d.2, d.3);
+    }
+    assert_eq!(differ.len(), 0);
 }

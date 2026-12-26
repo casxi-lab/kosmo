@@ -21,7 +21,10 @@ use kosmo_sdk::kosmo_math_model::{
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
 };
-use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId, GroupRequest, Pending, Prepared, Scratchpad};
+use kosmo_sdk::kosmo_scratchpad::{
+    Change, Entry, GroupId, GroupRequest, NotReused, Part as EntryPart, Pending, Prepared,
+    Scratchpad,
+};
 use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
     self, App, Appearance, Axis, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog,
@@ -41,11 +44,12 @@ use crate::history::{self, HistoryList, Selection, ShownEntry, history_move};
 use crate::part::Part;
 use crate::port::{JobReport, Jobs};
 use crate::{
-    BINDINGS, CLEAR_LINE, INPUT_NAME, NEXT_OMISSION, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR,
-    OP_FEXPR, OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, PROGRESS_NAME, RESULT_NAME, RESULT_SCROLL_NAME,
-    RESULT_SIDE_SCROLL_NAME, REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT,
-    SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP,
-    SHOW_LESS, SHOW_MORE, SWITCH_OPERATION,
+    BINDINGS, CLEAR_HISTORY, CLEAR_LINE, DELETE_ENTRY, HISTORY_ENTRY_BINDINGS, INPUT_NAME,
+    NEXT_OMISSION, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS,
+    PREVIOUS_OMISSION, PROGRESS_NAME, RESULT_NAME, RESULT_SCROLL_NAME, RESULT_SIDE_SCROLL_NAME,
+    REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN,
+    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP, SHOW_LESS, SHOW_MORE,
+    SWITCH_OPERATION,
 };
 
 /// Maximum queued relative scroll steps of the list of the history, or of a
@@ -224,6 +228,14 @@ pub enum Action {
     /// Move in the history, by a key that was pressed at an entry or, without
     /// one, at the input line.
     History(Option<GroupId>, HistoryMove),
+    /// Run a command of an entry of the history, by a key that was pressed at
+    /// this entry.
+    AtEntry(GroupId, CommandId),
+    /// Go back to the calculation of the selected entry, by a key that was
+    /// pressed at the input line.
+    ReuseInput,
+    /// Delete every entry of the history.
+    ClearHistory,
     /// Move in the result.
     MoveInResult(ResultMove),
     /// Open the calculator's context menu on a popup surface.
@@ -369,6 +381,20 @@ enum Blocked {
     LineEmpty,
     /// The line has a hole or an invalid part, so it has no text to submit.
     LineIncomplete,
+    /// No entry of the history is selected.
+    NoEntry,
+    /// The entry has no result, or none yet.
+    NoResult,
+    /// Its result is an error.
+    ResultError,
+    /// Its result is a state.
+    ResultState,
+    /// The line takes no result of its kind.
+    ResultKind,
+    /// The line does not take it, for example because it would be too long.
+    Refused(Rejected),
+    /// The history has no entry.
+    HistoryEmpty,
 }
 
 impl Blocked {
@@ -388,8 +414,60 @@ impl Blocked {
                 MessageId::ReasonLineIncomplete,
                 "The line is incomplete or invalid",
             ),
+            Blocked::NoEntry => (MessageId::ReasonNoEntry, "No entry is selected"),
+            Blocked::NoResult => (MessageId::ReasonNoResult, "There is no result"),
+            Blocked::ResultError => (MessageId::ReasonResultError, "The result is an error"),
+            Blocked::ResultState => (MessageId::ReasonResultState, "The result is not a value"),
+            Blocked::ResultKind => (
+                MessageId::ReasonResultKind,
+                "The line cannot take this result",
+            ),
+            Blocked::Refused(rejected) => (
+                refusal_message(rejected),
+                "The line cannot be changed in this way",
+            ),
+            Blocked::HistoryEmpty => (MessageId::ReasonHistoryEmpty, "The history is empty"),
         }
     }
+
+    /// Why an entry is not reused, as the Scratchpad says it.
+    const fn from_reuse(reason: &NotReused) -> Blocked {
+        match reason {
+            NotReused::NotFound(_) | NotReused::Evicted(_) | NotReused::Deleted(_) => {
+                Blocked::NoEntry
+            }
+            NotReused::NoResultYet | NotReused::NoLine(_) => Blocked::NoResult,
+            NotReused::Error => Blocked::ResultError,
+            NotReused::State => Blocked::ResultState,
+            NotReused::Rejected(rejected) => Blocked::Refused(*rejected),
+            // A result that is not read, or not read back, and the reasons that a
+            // later release adds.
+            _ => Blocked::ResultKind,
+        }
+    }
+}
+
+/// The one line that the window shows below the input line. A new one takes the
+/// place of the one before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Notice {
+    /// Why the line rejected the last edit, until the next key.
+    Refused(Rejected),
+    /// The conditions of the value that was put into the line without them, until
+    /// the next key.
+    LeftOut(String),
+    /// The operation that an input came back with, as long as the line and the
+    /// operation are the same.
+    Operation(Operation, SourceVersion),
+}
+
+/// An input that came back with its operation: the step of the line that undo
+/// takes back, and the operations before it and after it.
+#[derive(Clone, Copy, Debug)]
+struct Recall {
+    step: u64,
+    before: Operation,
+    after: Operation,
 }
 
 /// What the layout said about the scroll offset of a list that follows its
@@ -726,8 +804,11 @@ pub struct Calculator<B> {
     last_paste_error: Option<PasteError>,
     /// Most recently negotiated clipboard media type used on paste.
     last_clipboard_media_type: Option<String>,
-    /// Why the line rejected the last edit, until the next key.
-    refusal: Option<Rejected>,
+    /// What the window shows below the input line.
+    notice: Option<Notice>,
+    /// The inputs that came back with another operation, for undo and redo, the
+    /// oldest first. The user's own choice of an operation ends them.
+    recalls: VecDeque<Recall>,
     /// What was wrong with the line when it was to be calculated last, and the
     /// version of it that was not submitted for this.
     wrong: Option<(SourceVersion, Invalid)>,
@@ -777,7 +858,8 @@ impl<B: JobBackend> Calculator<B> {
             last_copy_error: None,
             last_paste_error: None,
             last_clipboard_media_type: None,
-            refusal: None,
+            notice: None,
+            recalls: VecDeque::new(),
             wrong: None,
             backend: PhantomData,
         }
@@ -1174,17 +1256,16 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Attaches a live context menu to `popup_surface`, capturing `target` and
-    /// building its [`Self::popup_menu_model`] for `profile`.
+    /// building its [`Self::context_menu_model`] for `profile`.
     pub fn attach_context_menu(
         &mut self,
         popup_surface: SurfaceId,
         target: MenuTarget,
         profile: KeyMapProfile,
     ) {
-        self.selection.clear();
         self.observed_focus = Some((target.surface, target.effective_gen));
         self.last_menu_error = None;
-        let open = OpenMenu::open(self.popup_menu_model(profile), target);
+        let open = OpenMenu::open(self.context_menu_model(profile), target);
         self.active_menu = Some(ActiveMenu {
             surface: popup_surface,
             open,
@@ -1644,8 +1725,8 @@ impl<B: JobBackend> Calculator<B> {
                 } else {
                     self.pad.clear_at(time)
                 };
-                self.refusal = done.err();
-                self.pad.line().version() != before || self.refusal.is_some()
+                self.show_refusal(done);
+                self.pad.line().version() != before || self.notice.is_some()
             }
             ClipboardTarget::PaletteQuery => {
                 let Some(palette) = self.active_palette.as_mut() else {
@@ -1757,7 +1838,7 @@ impl<B: JobBackend> Calculator<B> {
                     let error = match reason {
                         NotPasted::Incomplete => PasteError::ReadBackFailed,
                         NotPasted::Rejected(rejected) => {
-                            self.refusal = Some(rejected);
+                            self.notice = Some(Notice::Refused(rejected));
                             PasteError::Rejected
                         }
                     };
@@ -1775,9 +1856,9 @@ impl<B: JobBackend> Calculator<B> {
     ///
     /// A running job blocks no command while the job layer has a place left,
     /// because the line can be edited and submitted again while it runs. The
-    /// commands of the clipboard and of a history entry have conditions of their
-    /// own, which depend on their source or target.
-    fn blocked(&self, id: CommandId) -> Option<Blocked> {
+    /// commands of the clipboard have conditions of their own, which depend on
+    /// their source or target. The commands of a history entry are for `entry`.
+    fn blocked(&self, id: CommandId, entry: Option<GroupId>) -> Option<Blocked> {
         let line = self.pad.line();
         match id {
             EVALUATE_SELECTION | CLEAR_LINE if line.items().is_empty() => Some(Blocked::LineEmpty),
@@ -1793,6 +1874,14 @@ impl<B: JobBackend> Calculator<B> {
             CANCEL_JOB if self.pad.cancel_target().is_none() => Some(Blocked::NoJob),
             UNDO if !self.pad.can_undo() => Some(Blocked::NothingToUndo),
             REDO if !self.pad.can_redo() => Some(Blocked::NothingToRedo),
+            CLEAR_HISTORY if self.pad.history().is_empty() => Some(Blocked::HistoryEmpty),
+            REUSE_RESULT => entry.map_or(Some(Blocked::NoEntry), |entry| {
+                let refused = self.pad.can_reuse(entry, EntryPart::Result).err()?;
+                Some(Blocked::from_reuse(&refused))
+            }),
+            REUSE_INPUT | DELETE_ENTRY if entry.is_none_or(|id| self.pad.entry(id).is_none()) => {
+                Some(Blocked::NoEntry)
+            }
             _ => None,
         }
     }
@@ -1801,7 +1890,7 @@ impl<B: JobBackend> Calculator<B> {
     /// now. A running job does not prevent it, because several jobs can run at
     /// once, up to the places of the job layer.
     pub fn can_evaluate(&self) -> bool {
-        self.blocked(EVALUATE_SELECTION).is_none()
+        self.blocked(EVALUATE_SELECTION, None).is_none()
     }
 
     /// The number of jobs that were submitted and have no answer yet.
@@ -1809,25 +1898,16 @@ impl<B: JobBackend> Calculator<B> {
         self.pending.iter().map(Pending::jobs).sum()
     }
 
-    /// Whether the input expression of history entry `id` is non-empty and reusable.
+    /// Whether the user can go back to the calculation of the entry `id` of the
+    /// history.
     pub fn can_reuse_input(&self, id: GroupId) -> bool {
-        self.pad
-            .entry(id)
-            .is_some_and(|entry| !entry.input().items().is_empty())
+        self.blocked(REUSE_INPUT, Some(id)).is_none()
     }
 
-    /// Whether the result of history entry `id` is a value whose text can be
-    /// read back into a line for reuse.
+    /// Whether the line takes the result of the entry `id` of the history at its
+    /// cursor now.
     pub fn can_reuse_result(&self, id: GroupId) -> bool {
-        let Some(entry) = self.pad.entry(id) else {
-            return false;
-        };
-        let Some(item) = shown_item(entry) else {
-            return false;
-        };
-        item.content
-            .input_text()
-            .is_some_and(|text| read_line(text, Start::Input).is_ok())
+        self.blocked(REUSE_RESULT, Some(id)).is_none()
     }
 
     /// Derives the live [`CommandState`] table of the calculator for `profile`
@@ -1836,22 +1916,38 @@ impl<B: JobBackend> Calculator<B> {
     /// [`Locale`].
     ///
     /// This table is the single source of truth consumed by [`Self::menu_model`],
-    /// [`Self::edit_menu_model`], [`Self::operation_menu_model`], and the scroll
-    /// submenu of [`Self::history_entry_menu_model`].
+    /// [`Self::edit_menu_model`], [`Self::operation_menu_model`], and
+    /// [`Self::history_entry_menu_model`]. The commands of a history entry are for
+    /// the selected one.
     pub fn command_states(&self, profile: KeyMapProfile) -> Vec<CommandState> {
+        self.command_states_at(self.selection.entry(), profile)
+    }
+
+    /// The table with the commands of a history entry for `entry`.
+    fn command_states_at(
+        &self,
+        entry: Option<GroupId>,
+        profile: KeyMapProfile,
+    ) -> Vec<CommandState> {
         let text = texts(self.locale);
         let state = |id: CommandId, label: String| {
-            let state = CommandState::new(id, label).with_profile_shortcut(profile, BINDINGS);
-            match self.blocked(id).map(Blocked::reason) {
+            let keys = match id {
+                REUSE_RESULT | DELETE_ENTRY => HISTORY_ENTRY_BINDINGS,
+                _ => BINDINGS,
+            };
+            let state = CommandState::new(id, label).with_profile_shortcut(profile, keys);
+            match self.blocked(id, entry).map(Blocked::reason) {
                 Some((message, english)) => state.disabled_because(text(message, english)),
                 None => state,
             }
         };
+        let (undo, undo_english) = undo_label(self.pad.next_undo());
+        let (redo, redo_english) = redo_label(self.pad.next_redo());
         let mut states = vec![
             state(EVALUATE_SELECTION, text(MessageId::CmdEvaluate, "Evaluate")),
             state(CANCEL_JOB, text(MessageId::CmdCancel, "Cancel")),
-            state(UNDO, text(MessageId::CmdUndo, "Undo")),
-            state(REDO, text(MessageId::CmdRedo, "Redo")),
+            state(UNDO, text(undo, undo_english)),
+            state(REDO, text(redo, redo_english)),
             state(COPY, text(MessageId::CmdCopy, "Copy")).enabled(self.can_copy()),
             state(CUT, text(MessageId::CmdCut, "Cut")).enabled(self.can_cut()),
             state(PASTE, text(MessageId::CmdPaste, "Paste")).enabled(self.can_paste()),
@@ -1864,8 +1960,22 @@ impl<B: JobBackend> Calculator<B> {
                 text(MessageId::CmdSwitchOperation, "Switch Operation"),
             ),
             state(CLEAR_LINE, text(MessageId::CmdClearLine, "Clear Line")),
-            state(SCROLL_UP, text(MessageId::CmdScrollUp, "Scroll Up")),
-            state(SCROLL_DOWN, text(MessageId::CmdScrollDown, "Scroll Down")),
+            state(
+                REUSE_RESULT,
+                text(MessageId::CmdReuseResult, "Reuse Result"),
+            ),
+            state(REUSE_INPUT, text(MessageId::CmdReuseInput, "Reuse Input")),
+            state(
+                DELETE_ENTRY,
+                text(MessageId::CmdDeleteEntry, "Delete Entry"),
+            ),
+            state(
+                CLEAR_HISTORY,
+                text(MessageId::CmdClearHistory, "Clear History"),
+            ),
+            // The keys of these two select an entry of the history instead.
+            state(SCROLL_UP, text(MessageId::CmdScrollUp, "Scroll Up")).shortcut(None),
+            state(SCROLL_DOWN, text(MessageId::CmdScrollDown, "Scroll Down")).shortcut(None),
             state(SCROLL_PAGE_UP, text(MessageId::CmdPageUp, "Page Up")),
             state(SCROLL_PAGE_DOWN, text(MessageId::CmdPageDown, "Page Down")),
             state(
@@ -1977,6 +2087,8 @@ impl<B: JobBackend> Calculator<B> {
             MenuItem::Separator,
             act(SCROLL_UP),
             act(SCROLL_DOWN),
+            MenuItem::Separator,
+            act(CLEAR_HISTORY),
         ];
         titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
@@ -2000,6 +2112,8 @@ impl<B: JobBackend> Calculator<B> {
             MenuItem::Separator,
             act(SCROLL_UP),
             act(SCROLL_DOWN),
+            MenuItem::Separator,
+            act(CLEAR_HISTORY),
         ];
         titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
@@ -2046,31 +2160,29 @@ impl<B: JobBackend> Calculator<B> {
         titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
 
-    /// Builds the history-entry context [`MenuModel`] for `entry_id`, deriving
-    /// `ReuseInput` and `ReuseResult` (via `read_line`) from the real history
-    /// entry alongside the `Scroll` submenu sourced from [`Self::command_states`].
+    /// The menu that [`OPEN_CONTEXT_MENU`] opens now: that of the selected entry
+    /// of the history, or without one [`Self::popup_menu_model`].
+    pub fn context_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        self.selection.entry().map_or_else(
+            || self.popup_menu_model(profile),
+            |entry| self.history_entry_menu_model(entry, profile),
+        )
+    }
+
+    /// Builds the context [`MenuModel`] of the entry `entry_id` of the history,
+    /// with the states of [`Self::command_states`] for this entry.
     pub fn history_entry_menu_model(&self, entry_id: GroupId, profile: KeyMapProfile) -> MenuModel {
         let text = texts(self.locale);
-        let states = self.command_states(profile);
+        let states = self.command_states_at(Some(entry_id), profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
-        let entry_act = |id, label, enabled| {
-            MenuItem::action(
-                CommandState::new(id, label)
-                    .enabled(enabled)
-                    .with_profile_shortcut(profile, BINDINGS),
-            )
-        };
         let items = vec![
-            entry_act(
-                REUSE_INPUT,
-                text(MessageId::CmdReuseInput, "Reuse Input"),
-                self.can_reuse_input(entry_id),
-            ),
-            entry_act(
-                REUSE_RESULT,
-                text(MessageId::CmdReuseResult, "Reuse Result"),
-                self.can_reuse_result(entry_id),
-            ),
+            act(REUSE_RESULT),
+            act(REUSE_INPUT),
+            act(DELETE_ENTRY),
+            act(CLEAR_HISTORY),
+            MenuItem::Separator,
+            act(UNDO),
+            act(REDO),
             MenuItem::Separator,
             MenuItem::submenu(
                 text(MessageId::MenuScroll, "Scroll"),
@@ -2137,6 +2249,9 @@ impl<B: JobBackend> Calculator<B> {
             let text = entry::text(entry);
             lines.extend(text.lines().map(|line| format!("entry {k} {line}")));
         }
+        let selected = self.selection.entry();
+        let selected = entries.iter().rev().position(|e| Some(e.id()) == selected);
+        lines.extend(selected.map(|at| format!("selected {}", at.saturating_add(1))));
         lines
     }
 
@@ -2158,13 +2273,50 @@ impl<B: JobBackend> Calculator<B> {
         }
     }
 
-    /// The line below the input: why the last edit was rejected, or else what is
-    /// wrong with the line.
+    /// The line below the input: the latest notice, or else what is wrong with the
+    /// line.
     fn below_input(&self) -> Option<Label> {
-        let refusal = self.refusal.map(refusal_message);
-        let wrong = || Some(explanation_of_invalid(self.wrong()?.kind));
-        let text = texts(self.locale)(refusal.or_else(wrong)?, "");
-        Some(Label::new(text).color(ColorToken::Error))
+        let wrong = || {
+            let wrong = explanation_of_invalid(self.wrong()?.kind);
+            Some((texts(self.locale)(wrong, ""), ColorToken::Error))
+        };
+        let (text, color) = self.notice().or_else(wrong)?;
+        Some(Label::new(text).color(color))
+    }
+
+    /// The text of the latest notice, if it still holds, and its color.
+    fn notice(&self) -> Option<(String, ColorToken)> {
+        let text = texts(self.locale);
+        let catalog = Catalog::builtin(self.locale).ok()?;
+        let with = |id, name, value: &str| catalog.format(id, &[(name, value)]).ok();
+        Some(match self.notice.as_ref()? {
+            Notice::Refused(rejected) => (text(refusal_message(*rejected), ""), ColorToken::Error),
+            Notice::LeftOut(conditions) => (
+                with(MessageId::NoteLeftOut, "conditions", conditions)?,
+                ColorToken::Text,
+            ),
+            Notice::Operation(operation, version) => {
+                if (*operation, *version) != (self.operation, self.pad.line().version()) {
+                    return None;
+                }
+                let (message, english) = operation.label();
+                (
+                    with(
+                        MessageId::NoteOperation,
+                        "operation",
+                        &text(message, english),
+                    )?,
+                    ColorToken::Text,
+                )
+            }
+        })
+    }
+
+    /// Shows why the line rejected an edit, if it did.
+    fn show_refusal(&mut self, done: Result<impl Sized, Rejected>) {
+        if let Err(rejected) = done {
+            self.notice = Some(Notice::Refused(rejected));
+        }
     }
 
     /// The first thing that is wrong with the line as it is now, if that is why
@@ -2267,7 +2419,114 @@ impl<B: JobBackend> Calculator<B> {
                 Ok(())
             }
         };
-        self.refusal = done.err();
+        self.show_refusal(done);
+    }
+
+    /// Submits the line, or shows where an unfinished one goes on, and in one that
+    /// is wrong the first thing that is.
+    fn execute(&mut self, time: MonoTime, out: &mut Out<Self>) {
+        let start = self.operation.start();
+        let line = self.pad.line();
+        let version = line.version();
+        match convert_from(&line.snapshot(), start) {
+            Err(NotConverted::Incomplete(_)) => _ = self.pad.move_to_first_hole(start),
+            Err(NotConverted::Invalid(invalid)) => self.wrong = Some((version, invalid)),
+            _ => {}
+        }
+        self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
+    }
+
+    /// Runs `command`, one of the commands of a history entry, for the entry
+    /// `id`. One that is [blocked](Self::blocked) changes nothing.
+    fn run_at_entry(&mut self, command: CommandId, id: GroupId, time: MonoTime) {
+        match command {
+            REUSE_RESULT => self.reuse_result(id, time),
+            REUSE_INPUT => self.recall(id, time),
+            DELETE_ENTRY => self.delete_entry(id),
+            _ => {}
+        }
+    }
+
+    /// Inserts the result of the entry `id` at the cursor, and names the
+    /// conditions of the value, which are not in the line.
+    fn reuse_result(&mut self, id: GroupId, time: MonoTime) {
+        match self.pad.reuse_whole_at(id, EntryPart::Result, time) {
+            Ok(()) => {
+                let item = self.pad.entry(id).and_then(shown_item);
+                let left_out = item.and_then(|item| history::conditions_of(&item, self.locale));
+                self.notice = left_out.map(Notice::LeftOut);
+                self.selection.go(Some(id), None);
+            }
+            Err(NotReused::Rejected(rejected)) => self.notice = Some(Notice::Refused(rejected)),
+            Err(_) => {}
+        }
+    }
+
+    /// Goes back to the calculation of the entry `id`: its input replaces the line,
+    /// and its operation is the current one. One undo takes both back.
+    fn recall(&mut self, id: GroupId, time: MonoTime) {
+        let operation = self.pad.entry(id).and_then(Operation::of);
+        match self.pad.recall_at(id, time) {
+            Ok(()) => {
+                self.selection.go(Some(id), None);
+                let (before, after) = (self.operation, operation.unwrap_or(self.operation));
+                if let Some(step) = self.pad.next_undo_step().filter(|_| before != after) {
+                    if self.recalls.len() >= self.pad.undo_capacity() {
+                        self.recalls.pop_front();
+                    }
+                    self.recalls.push_back(Recall {
+                        step,
+                        before,
+                        after,
+                    });
+                    self.come_back_with(after);
+                }
+            }
+            Err(NotReused::Rejected(rejected)) => self.notice = Some(Notice::Refused(rejected)),
+            Err(_) => {}
+        }
+    }
+
+    /// Makes `operation` the current one, with the line that is there now, and
+    /// names it, because nothing else in the window does.
+    fn come_back_with(&mut self, operation: Operation) {
+        self.operation = operation;
+        self.notice = Some(Notice::Operation(operation, self.pad.line().version()));
+    }
+
+    /// Undoes the last change of the line or of the history, and the change of the
+    /// operation with it.
+    fn undo(&mut self) {
+        let step = self.pad.next_undo_step();
+        let done = self.pad.undo();
+        let recall = self.recalls.iter().find(|recall| Some(recall.step) == step);
+        if let Some(before) = recall.filter(|_| done.is_ok()).map(|recall| recall.before) {
+            self.operation = before;
+        }
+        self.show_refusal(done);
+        self.show_entries();
+    }
+
+    /// Makes the change again that was undone last.
+    fn redo(&mut self) {
+        let step = self.pad.next_redo_step();
+        let done = self.pad.redo();
+        let recall = self.recalls.iter().find(|recall| Some(recall.step) == step);
+        if let Some(after) = recall.filter(|_| done.is_ok()).map(|recall| recall.after) {
+            self.come_back_with(after);
+        }
+        self.show_refusal(done);
+        self.show_entries();
+    }
+
+    /// Deletes the entry `id` and selects the next older one, or else the next
+    /// newer one.
+    fn delete_entry(&mut self, id: GroupId) {
+        let next = self.pad.entry_before(id).or(self.pad.entry_after(id));
+        if self.pad.delete_entry(id) {
+            self.selection.go(Some(id), next);
+            self.show_entries();
+        }
     }
 
     /// The submission of the line with the operation, which waits for its
@@ -2375,35 +2634,51 @@ impl<B: JobBackend> App for Calculator<B> {
 
     fn update(&mut self, message: kosmo_ui::Message<Self>, out: &mut Out<Self>) {
         let time = out.time();
-        if let kosmo_ui::Message::Own(_) = &message {
-            self.refusal = None;
+        if let kosmo_ui::Message::Own(action) = &message {
+            // The focus can come and go without a key.
+            let is_key = !matches!(action, Action::FocusLost | Action::SelectHistoryEntry(_));
+            let stays = matches!(self.notice, Some(Notice::Operation(..)));
+            if is_key && !stays {
+                self.notice = None;
+            }
         }
         match message {
-            kosmo_ui::Message::Own(Action::Edit(edit)) => {
-                // An earlier key of the round can have selected an entry, which
-                // leaves every key of the line but those that type.
-                let types = matches!(edit, Edit::TypeChar(_));
-                if types || self.selection.at(None).is_none() {
+            kosmo_ui::Message::Own(Action::Edit(edit)) => match (self.selection.at(None), edit) {
+                // An earlier key of the round selected an entry, where Backspace
+                // deletes it and only typing goes to the line.
+                (Some(entry), Edit::DeleteBackward) => {
+                    self.run_at_entry(DELETE_ENTRY, entry, time);
+                }
+                (None, _) | (Some(_), Edit::TypeChar(_)) => {
                     self.selection.clear();
                     self.edit(edit, time);
                 }
+                (Some(_), _) => {}
+            },
+            kosmo_ui::Message::Own(Action::AtEntry(place, command)) => {
+                match (self.selection.at(Some(place)), command) {
+                    (Some(entry), command) => self.run_at_entry(command, entry, time),
+                    // An earlier key of the round went back to the input line.
+                    (None, REUSE_RESULT) => self.execute(time, out),
+                    (None, DELETE_ENTRY) => self.edit(Edit::DeleteBackward, time),
+                    (None, _) => {}
+                }
+            }
+            kosmo_ui::Message::Own(Action::ReuseInput) => {
+                if let Some(entry) = self.selection.at(None) {
+                    self.run_at_entry(REUSE_INPUT, entry, time);
+                }
+            }
+            kosmo_ui::Message::Own(Action::ClearHistory) => {
+                self.dispatch_menu_command(CLEAR_HISTORY, time, out);
             }
             kosmo_ui::Message::Own(Action::SwitchOperation) => {
                 self.dispatch_menu_command(SWITCH_OPERATION, time, out);
             }
-            kosmo_ui::Message::Own(Action::Execute) => {
-                // The key shows where an unfinished line goes on, and in one that
-                // is wrong the first thing that is.
-                let start = self.operation.start();
-                let line = self.pad.line();
-                let version = line.version();
-                match convert_from(&line.snapshot(), start) {
-                    Err(NotConverted::Incomplete(_)) => _ = self.pad.move_to_first_hole(start),
-                    Err(NotConverted::Invalid(invalid)) => self.wrong = Some((version, invalid)),
-                    _ => {}
-                }
-                self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
-            }
+            kosmo_ui::Message::Own(Action::Execute) => match self.selection.at(None) {
+                Some(entry) => self.run_at_entry(REUSE_RESULT, entry, time),
+                None => self.execute(time, out),
+            },
             kosmo_ui::Message::Own(Action::Cancel) => {
                 self.dispatch_menu_command(CANCEL_JOB, time, out);
             }
@@ -2734,6 +3009,8 @@ impl<B: JobBackend> App for Calculator<B> {
             COPY => Some(Action::Copy),
             CUT => Some(Action::Cut),
             PASTE => Some(Action::Paste),
+            REUSE_INPUT => Some(Action::ReuseInput),
+            CLEAR_HISTORY => Some(Action::ClearHistory),
             // The input line leaves `Up` and `Down` to the history when its cursor
             // has no line above or below it.
             id => history_move(command)
@@ -2770,19 +3047,18 @@ impl<B: JobBackend> App for Calculator<B> {
 impl<B: JobBackend> Calculator<B> {
     /// Runs `cmd_id`, chosen in a menu or the palette or by its key, unless it
     /// is [blocked](Calculator::blocked).
-    fn dispatch_menu_command(&mut self, cmd_id: CommandId, _time: MonoTime, out: &mut Out<Self>) {
+    fn dispatch_menu_command(&mut self, cmd_id: CommandId, time: MonoTime, out: &mut Out<Self>) {
+        let entry = self.selection.entry();
         // These return the focus to the line, also when they cannot run.
-        if matches!(
-            cmd_id,
-            EVALUATE_SELECTION | UNDO | REDO | CLEAR_LINE | OPEN_CONTEXT_MENU
-        ) {
+        if matches!(cmd_id, EVALUATE_SELECTION | UNDO | REDO | CLEAR_LINE) {
             self.selection.clear();
         }
-        if self.blocked(cmd_id).is_some() {
+        if self.blocked(cmd_id, entry).is_some() {
             return;
         }
         match cmd_id {
             EVALUATE_SELECTION => {
+                self.notice = None;
                 if let Some(group) = self.submission() {
                     out.submit(group);
                 }
@@ -2790,12 +3066,16 @@ impl<B: JobBackend> Calculator<B> {
             CANCEL_JOB => {
                 self.pad.cancel();
             }
-            UNDO => {
-                self.refusal = self.pad.undo().err();
-                self.show_entries();
+            UNDO => self.undo(),
+            REDO => self.redo(),
+            REUSE_RESULT | REUSE_INPUT | DELETE_ENTRY => {
+                if let Some(entry) = entry {
+                    self.run_at_entry(cmd_id, entry, time);
+                }
             }
-            REDO => {
-                self.refusal = self.pad.redo().err();
+            CLEAR_HISTORY => {
+                self.selection.clear();
+                self.pad.clear_history();
                 self.show_entries();
             }
             SWITCH_OPERATION => self.switch_to(self.operation.switched()),
@@ -2833,10 +3113,11 @@ impl<B: JobBackend> Calculator<B> {
         }
     }
 
-    /// Makes `operation` the current one. What was wrong with the line for
-    /// another can be right for it.
+    /// Makes `operation`, which the user chose, the current one. Undo leaves it as
+    /// it is, and what was wrong with the line for another can be right for it.
     fn switch_to(&mut self, operation: Operation) {
         if self.operation != operation {
+            self.recalls.clear();
             self.operation = operation;
             self.wrong = None;
         }
@@ -3246,8 +3527,28 @@ fn place_of_error(content: &Content) -> Option<(&ErrorKind, Place)> {
     (is_of_the_line || place != Place::Line).then_some((kind, place))
 }
 
+/// The name of an undo that takes `change` back, with its English text.
+const fn undo_label(change: Option<Change>) -> (MessageId, &'static str) {
+    match change {
+        Some(Change::Edit) => (MessageId::CmdUndoEdit, "Undo Edit"),
+        Some(Change::Deletion(_)) => (MessageId::CmdUndoDeletion, "Undo Delete Entry"),
+        Some(Change::Clearing(_)) => (MessageId::CmdUndoClearing, "Undo Clear History"),
+        _ => (MessageId::CmdUndo, "Undo"),
+    }
+}
+
+/// The name of a redo that makes `change` again, with its English text.
+const fn redo_label(change: Option<Change>) -> (MessageId, &'static str) {
+    match change {
+        Some(Change::Edit) => (MessageId::CmdRedoEdit, "Redo Edit"),
+        Some(Change::Deletion(_)) => (MessageId::CmdRedoDeletion, "Redo Delete Entry"),
+        Some(Change::Clearing(_)) => (MessageId::CmdRedoClearing, "Redo Clear History"),
+        _ => (MessageId::CmdRedo, "Redo"),
+    }
+}
+
 /// The message that says why the line rejected an edit.
-fn refusal_message(rejected: Rejected) -> MessageId {
+const fn refusal_message(rejected: Rejected) -> MessageId {
     match rejected {
         Rejected::Character(_) => MessageId::RefusedCharacter,
         Rejected::InsertTooLong => MessageId::RefusedTextTooLong,

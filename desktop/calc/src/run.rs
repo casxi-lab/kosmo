@@ -506,7 +506,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
             .and_then(|root| shell.runtime().tree().children(root).first().copied());
         let target = MenuTarget::new(main_surface, input_widget, main_eff);
         let profile = shell.runtime().keymap_profile();
-        let model = shell.app().popup_menu_model(profile);
+        let model = shell.app().context_menu_model(profile);
         let parent_bounds = shell
             .size(main_surface)
             .unwrap_or_else(|| platform.caps().output());
@@ -783,6 +783,11 @@ impl FocusPlaces {
         })
     }
 
+    /// Whether the focus can be at the control `widget`.
+    fn has(&self, widget: WidgetId) -> bool {
+        widget == self.input || self.entries.iter().any(|(entry, _)| *entry == widget)
+    }
+
     /// The control of the entry `selected`, or the input line.
     fn of_selection(&self, selected: Option<GroupId>) -> WidgetId {
         let mut entries = self.entries.iter();
@@ -830,7 +835,22 @@ fn follow_selection<B: JobBackend>(
     let Some((stamp, _)) = shell.runtime().focus(main_surface) else {
         return;
     };
-    let is_attached = shell.runtime().focus_manager(main_surface).is_some();
+    let manager = shell.runtime().focus_manager(main_surface);
+    let is_attached = manager.is_some();
+    let wanted = places.of_selection(shell.app().focused_history_entry());
+    if manager
+        .and_then(FocusManager::focused)
+        .is_some_and(|focused| !places.has(focused))
+    {
+        // The focus leaves an entry that is gone before the tree loses it, so that
+        // the keys that wait for the next round are not lost. A key that is held
+        // there does not go on in the input line.
+        let runtime = shell.runtime_mut();
+        let _ = runtime.request_focus(main_surface, places.root, wanted);
+        if wanted == places.input {
+            runtime.end_held_keys(main_surface);
+        }
+    }
     if aux.focus_places.as_ref() != Some(&places) || !is_attached {
         // Without an entry the input line has the focus as it is.
         if places.entries.is_empty() && !is_attached {
@@ -851,7 +871,6 @@ fn follow_selection<B: JobBackend>(
         }
         aux.focus_places = Some(places.clone());
     }
-    let wanted = places.of_selection(shell.app().focused_history_entry());
     let manager = shell.runtime().focus_manager(main_surface);
     if manager.and_then(FocusManager::focused) != Some(wanted) {
         let runtime = shell.runtime_mut();
