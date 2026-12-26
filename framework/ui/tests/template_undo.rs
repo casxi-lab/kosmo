@@ -14,13 +14,12 @@ use kosmo_math_model::{
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, UndoOutcome, UndoStack};
 
-#[path = "../../math-model/tests/support/formulas.rs"]
-#[allow(dead_code, reason = "each test file uses some of the helpers")]
-mod formulas;
-
-use formulas::{FORMULAS_WITH_FUNCTIONS, LEVELS, keys_of_formulas, typed};
-
 type Checked<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+/// The formulas that are edited: the leaves `x` and `2`, a minus sign, a square
+/// root and an absolute value over one formula, and the five binary operations,
+/// an nth root and a piecewise value over two, nested up to three deep.
+const FORMULAS: usize = 2 + 3 * 36 + 7 * 36 * 36;
 
 /// The positions of all blocks of the formulas together.
 const POSITIONS: usize = 110_338;
@@ -34,10 +33,87 @@ const REJECTED: usize = 0;
 /// How many threads share the work of a test.
 const WORKERS: usize = 4;
 
-/// The keys of the formulas that are edited.
+/// A formula as the keys that type it, which [`typed`] reads, and how tightly it
+/// binds: 1 for a sum, 2 for a product, 3 for a minus sign and 4 for a single
+/// operand, which every template is.
+#[derive(Clone)]
+struct Formula {
+    keys: String,
+    binds: u8,
+}
+
+impl Formula {
+    fn one(keys: String) -> Formula {
+        Formula { keys, binds: 4 }
+    }
+
+    /// The keys, in brackets when the formula binds less tightly than `least`.
+    fn beside(&self, least: u8) -> String {
+        if self.binds < least {
+            format!("({})", self.keys)
+        } else {
+            self.keys.clone()
+        }
+    }
+
+    /// The formula over this one and `right` that `sign` stands for.
+    fn joined(&self, sign: char, right: &Formula) -> Formula {
+        let (one, two) = (&self.keys, &right.keys);
+        let (keys, binds) = match sign {
+            // The fraction takes in the brackets of its numerator.
+            '/' => (format!("({one})/{two}→"), 4),
+            '^' => (format!("{}^{two}→", self.beside(4)), 4),
+            // The cursor starts in the radicand and in the condition, and the
+            // degree and the first value are to the left of them.
+            'N' => (format!("N←{two}→{one}→"), 4),
+            'P' => (format!("P←{one}→x>0→{two}→"), 4),
+            '*' => (format!("{}*{}", self.beside(2), right.beside(3)), 2),
+            _ => (format!("{}{sign}{}", self.beside(1), right.beside(2)), 1),
+        };
+        Formula { keys, binds }
+    }
+}
+
+/// The keys of the formulas. Brackets stand only where they are needed.
 fn formulas() -> Vec<String> {
-    let formulas = keys_of_formulas(LEVELS).into_iter();
-    formulas.map(|formula| formula.line).collect()
+    let leaves = ["x", "2"].map(|leaf| Formula::one(leaf.to_owned()));
+    let mut formulas = leaves.to_vec();
+    for _ in 0..2 {
+        let mut deeper = leaves.to_vec();
+        for one in &formulas {
+            deeper.push(Formula {
+                keys: format!("-{}", one.beside(3)),
+                binds: 3,
+            });
+            for key in ['S', 'A'] {
+                deeper.push(Formula::one(format!("{key}{}→", one.keys)));
+            }
+            for sign in ['+', '-', '*', '/', '^', 'N', 'P'] {
+                deeper.extend(formulas.iter().map(|two| one.joined(sign, two)));
+            }
+        }
+        formulas = deeper;
+    }
+    formulas.into_iter().map(|formula| formula.keys).collect()
+}
+
+/// A line in which `keys` were typed, with `←` and `→` for the arrow keys, and
+/// `S`, `N`, `A` and `P` for what inserts a square root, an nth root, an
+/// absolute value and a piecewise value.
+fn typed(keys: &str) -> Result<EditBuffer, Rejected> {
+    let mut line = EditBuffer::new();
+    for key in keys.chars() {
+        match key {
+            '←' => line.move_left(),
+            '→' => line.move_right(),
+            'S' => line.insert_template(TemplateKind::SquareRoot)?,
+            'N' => line.insert_template(TemplateKind::NthRoot)?,
+            'A' => line.insert_template(TemplateKind::Absolute)?,
+            'P' => line.insert_template(TemplateKind::Piecewise)?,
+            key => line.type_char(key)?,
+        }
+    }
+    Ok(line)
 }
 
 /// What some of the edits insert.
@@ -294,9 +370,10 @@ fn make(start: &EditBuffer, (name, select, edit, kind): Edit, copies: &Copies) -
     assert_eq!(editor.line.version().get(), version + 1, "{name}");
     assert_eq!(editor.undo.undo_len(), 1, "{name}: {before:?}");
     assert_eq!(after.selection(), None, "{name}: {before:?}");
-    if templates(&editor.line.snapshot()) != templates(&content) {
-        // What follows cannot merge with it.
-        assert!(!editor.undo.is_group_open(), "{name}: {before:?}");
+    if editor.undo.is_group_open() {
+        // What follows can merge with it, so it has made and removed no template.
+        let after = templates(&editor.line.snapshot());
+        assert_eq!(after, templates(&content), "{name}: {before:?}");
     }
     // The formula with its identities, the cursor and the selection.
     assert_eq!(editor.undo(), Ok(UndoOutcome::Applied));
@@ -345,8 +422,8 @@ fn edit_everywhere(formulas: &[String]) -> Checked<(usize, Outcomes)> {
 fn every_edit_at_every_position_of_a_small_formula_is_undone() {
     let formulas = formulas();
     let different: BTreeSet<_> = formulas.iter().collect();
-    assert_eq!(formulas.len(), FORMULAS_WITH_FUNCTIONS);
-    assert_eq!(different.len(), FORMULAS_WITH_FUNCTIONS);
+    assert_eq!((formulas.len(), different.len()), (FORMULAS, FORMULAS));
+    assert_eq!(FORMULAS, 9_182);
     let mut positions = 0;
     let mut outcomes = [0; 3];
     thread::scope(|scope| {
