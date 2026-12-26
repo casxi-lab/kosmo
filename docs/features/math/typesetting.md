@@ -15,8 +15,8 @@ control](../framework/controls.md#the-formula-editing-control), in which you typ
 in the calculator, the [result
 view](../framework/controls.md#the-result-view), which shows its results, and the
 [read-only formula
-control](../framework/controls.md#the-read-only-formula-control), which no
-program uses yet.
+control](../framework/controls.md#the-read-only-formula-control), which shows the
+entries of its history.
 
 ## What it sets
 

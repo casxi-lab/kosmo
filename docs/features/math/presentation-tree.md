@@ -113,10 +113,11 @@ it fits. In 44 columns the sum above, with nothing opened and a note, is
 - The [line-mode
   terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions) draws
   the trees of results, in characters, and the
-  [calculator](../desktop/calculator.md) those of its input line and of results,
-  in the math font. No program uses the [read-only formula
+  [calculator](../desktop/calculator.md) those of its input line, of results and
+  of the entries of its [history](../desktop/calculator.md#the-history-list), in
+  the math font. It shows the entries with the [read-only formula
   control](../framework/controls.md#the-read-only-formula-control), which sets
-  any tree in the math font.
+  any tree in that font.
 
 ## Requirements
 

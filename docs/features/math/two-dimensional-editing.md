@@ -10,9 +10,10 @@ it is stored and read, how it is typed and taken apart, how the cursor and the
 selection move in it, how edits are undone, how it is written as a line of
 characters, and how such a line is read back into templates. In the
 [calculator](../desktop/calculator.md#typing-fractions-and-exponents) you type,
-paste and see a formula in this way, while a screen reader, a copy and the
-history have its [linear text](#linear-text). What you type in the line-mode
-terminal stays characters.
+paste and see a formula in this way, also in the
+[history](../desktop/calculator.md#the-history-list), while a screen reader and a
+copy have its [linear text](#linear-text). What you type in the line-mode terminal
+stays characters.
 
 [One-line editing](one-line-editing.md) describes everything that a line of
 characters has too, and the design rules are in the
@@ -208,8 +209,10 @@ after an undo.
 ## Linear text
 
 `linear_text` writes a formula with its templates as one line of characters. It
-is the only writer for this, so the accessibility tree, the history, the copies,
-the terminal and the text for kalyx never differ in where they put a bracket.
+is the only writer for this, so the value of the input line for assistive
+technology, the [text of an entry](../desktop/calculator.md#the-text-of-an-entry)
+in the history, the copies, the terminal and the text for kalyx never differ in
+where they put a bracket.
 All of them write a line from the start symbol that its
 operation reads it from, so the line of an inequality has the brackets that the
 start of a condition needs, the last case below. `Writing` names what the text
@@ -217,7 +220,7 @@ is for:
 
 | Writing | Holes | Numbers |
 | --- | --- | --- |
-| `Shown`, for screen readers and the calculator's history, and on the input line for a formula that is [too large](../framework/controls.md#the-formula-editing-control) for two dimensions | `□` for each | As typed |
+| `Shown`, for screen readers, also in the text of an entry of the calculator's history, and on the input line for a formula that is [too large](../framework/controls.md#the-formula-editing-control) for two dimensions | `□` for each | As typed |
 | `Copied`, on the clipboard and in the terminal's history | Nothing | As typed |
 | `Converted`, for kalyx | Nothing; only a complete formula is converted | `.5` as `0.5` and `1.` as `1` |
 
