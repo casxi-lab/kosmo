@@ -272,13 +272,15 @@ line and sets it in one [measured leaf](layout.md#measured-leaves) as the
   what is around it](../math/typesetting.md#after-a-change). In a formula whose
   linear text has more than 4,096 characters, the formula is laid out again where
   the cursor passes every 2,048th of them.
-- A formula with more than `MAX_INPUT_NODES`, 8,192 nodes, or `MAX_INPUT_ITEMS`,
-  20,480 items of a display list, and one that nests too deep for a tree or for
-  the layout engine, is drawn as its linear text in Fira Mono, on one line that
-  is never broken. It has the same cursor, selection and marks of holes, and at
-  most 4,096 characters around the cursor are laid out. A formula of 2,048 empty
-  fractions side by side is just within the bounds. They are larger than those
-  of the read-only control, so a window has to add up what else it draws.
+- A formula with more than `MAX_INPUT_NODES`, 8,192 nodes,
+  `MAX_INPUT_COMMANDS`, 8,256 commands of a display list, or
+  `MAX_INPUT_ITEMS`, 20,480 items of one, and one that nests too deep for a
+  tree or for the layout engine, is drawn as its linear text in Fira Mono, on
+  one line that is never broken. It has the same cursor, selection and marks
+  of holes, and at most 4,096 characters around the cursor are laid out. A
+  formula of 2,048 empty fractions side by side is just within the bounds.
+  They are larger than those of the read-only control, so a window has to add
+  up what else it draws.
 
 ### Its keys
 

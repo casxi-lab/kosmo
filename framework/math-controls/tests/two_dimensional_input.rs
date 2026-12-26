@@ -9,7 +9,7 @@
 
 mod support;
 
-use kosmo_math_controls::{Edit, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+use kosmo_math_controls::{Edit, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::{EditBuffer, Start, TemplateKind, Writing, linear_text};
 use kosmo_render::{Command, PathElement};
@@ -369,6 +369,9 @@ fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
         assert!(beyond_drawn.is_a_line_of_text(), "{what}");
         assert!(beyond_drawn.items() <= MAX_INPUT_ITEMS, "{what}");
         beyond_drawn.cursor()?;
+        for drawn in [&last_drawn, &beyond_drawn] {
+            assert!(drawn.commands.len() <= MAX_INPUT_COMMANDS, "{what}");
+        }
         if what == "nodes" {
             assert_eq!(nodes_of(&last)?, MAX_INPUT_NODES);
             assert_eq!(last_drawn.items(), MAX_INPUT_ITEMS);

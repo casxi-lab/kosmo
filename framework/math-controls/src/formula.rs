@@ -20,7 +20,7 @@ use kosmo_ui::{
 
 mod leaf;
 
-pub use leaf::{MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+pub use leaf::{MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 
 use leaf::{Content, Marks, Vertical};
 
@@ -152,9 +152,9 @@ impl Edit {
 /// - In a box that is smaller than the formula everything is moved by whole
 ///   pixels, so that the cursor is in the middle of the box, or closer to an
 ///   end of the formula. The control keeps no state for that.
-/// - A formula with more than [`MAX_INPUT_NODES`] nodes or
-///   [`MAX_INPUT_ITEMS`] items of a display list, or one that nests too deep,
-///   is drawn as its linear text instead, in Fira Mono on one line that is never
+/// - A formula with more than [`MAX_INPUT_NODES`] nodes, [`MAX_INPUT_COMMANDS`]
+///   commands or [`MAX_INPUT_ITEMS`] items of a display list, or one that nests
+///   too deep, is drawn as its linear text instead, in Fira Mono on one line that is never
 ///   broken, with the same cursor, selection and marks. At most 4,096
 ///   characters around the cursor are laid out.
 ///

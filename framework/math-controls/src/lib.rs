@@ -27,14 +27,15 @@
 //! ```
 //! use kosmo_controls::{Label, Stack, State};
 //! use kosmo_math_controls::{Edit, Formula};
-//! use kosmo_math_model::{EditBuffer, Item, Start};
-//! use kosmo_platform::accesskit;
+//! use kosmo_math_model::{EditBuffer, Start, Writing, linear_text};
+//! use kosmo_platform::{PixelSize, accesskit};
+//! use kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 //! use kosmo_types::{
-//!     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+//!     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
 //! };
 //! use kosmo_ui::{
-//!     App, Command, Context, Control, DrawContext, Event, Handling, Input, JobPort, Key, Kind,
-//!     Message, Node, Out, Phase, Runtime, Stamp, SurfaceId, View,
+//!     App, Binding, Command, Context, Control, DrawContext, Event, Handling, Input, JobPort, Key,
+//!     Kind, LayoutInput, Message, Node, Out, Phase, Runtime, Stamp, SurfaceId, TOKENS, View,
 //! };
 //!
 //! // A port that takes no request.
@@ -72,6 +73,10 @@
 //!     type State = State;
 //!     fn kind(&self) -> Kind {
 //!         each!(self, c => Control::<Calc>::kind(c))
+//!     }
+//!     // The formula has keys of its own: `Up` and `Down` move in it.
+//!     fn bindings(&self) -> &'static [Binding] {
+//!         each!(self, c => Control::<Calc>::bindings(c))
 //!     }
 //!     fn handle(&self, phase: Phase, command: &Command, cx: &mut Context<'_, Calc, State>) -> Handling {
 //!         each!(self, c => Control::<Calc>::handle(c, phase, command, cx))
@@ -112,26 +117,43 @@
 //!
 //! let mut app = Calc { line: EditBuffer::new() };
 //! let mut runtime = Runtime::new();
-//! runtime.round(&mut app, Input::new(MonoTime::ZERO)).finish(&app);
-//!
-//! // The surface gains focus, and the key `1` is pressed.
+//! let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
+//! let size = PixelSize::new(200, 100).unwrap();
 //! let surface = SurfaceId::new(1);
-//! let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
-//! let one = KeyEvent {
-//!     usage: HidUsage::new(0x07, 0x1e),
-//!     meaning: KeyMeaning::Char('1'),
-//!     mods: ModSet::EMPTY,
-//!     action: KeyAction::Press,
-//!     time: MonoTime::ZERO,
-//!     synthetic: false,
+//! let mut round = |app: &mut Calc, input| {
+//!     let layout = LayoutInput::new(&mut fonts, 0, TOKENS).surface(surface, size);
+//!     runtime.round(app, input).finish_with(app, layout);
 //! };
-//! let mut input = Input::new(MonoTime::ZERO);
-//! input.events = vec![
-//!     Event::FocusIn { surface, stamp },
-//!     Event::Key { surface, stamp, event: one },
-//! ];
-//! runtime.round(&mut app, input).finish(&app);
-//! assert_eq!(app.line.items(), [Item::Char('1')]);
+//! round(&mut app, Input::new(MonoTime::ZERO));
+//!
+//! // The surface gains focus, and `1/2` is typed, which is a fraction. `Up` goes
+//! // from the denominator to the numerator, where a `3` is typed.
+//! let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+//! let mut events = vec![Event::FocusIn { surface, stamp }];
+//! for meaning in [
+//!     KeyMeaning::Char('1'),
+//!     KeyMeaning::Char('/'),
+//!     KeyMeaning::Char('2'),
+//!     KeyMeaning::Named(NamedKey::UP),
+//!     KeyMeaning::Char('3'),
+//! ] {
+//!     let event = KeyEvent {
+//!         usage: HidUsage::new(0x07, 0x1e),
+//!         meaning,
+//!         mods: ModSet::EMPTY,
+//!         action: KeyAction::Press,
+//!         time: MonoTime::ZERO,
+//!         synthetic: false,
+//!     };
+//!     let mut input = Input::new(MonoTime::ZERO);
+//!     input.events = std::mem::take(&mut events);
+//!     input.events.push(Event::Key { surface, stamp, event });
+//!     round(&mut app, input);
+//! }
+//! assert_eq!(app.line.items().len(), 1);
+//! let line = app.line.snapshot();
+//! let text = linear_text(&line.content(), Start::Input, Writing::Shown);
+//! assert_eq!(text.text(), "13/2");
 //! ```
 //!
 //! Rounds lay the controls out and draw them like any other. The crate
@@ -146,6 +168,6 @@ mod math_view;
 mod metrics;
 mod result;
 
-pub use formula::{Edit, Formula, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+pub use formula::{Edit, Formula, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};
