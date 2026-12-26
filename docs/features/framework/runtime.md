@@ -397,8 +397,10 @@ rectangles that share no pixel. It is empty when the lists are equal, so a
 view that was rebuilt or a handler that took its state without a visible
 effect gives no frame. It is the whole surface when there is no latest
 drawing to compare with: on the surface's first frame, after another size,
-other tokens or another font set, after a drawing pass that failed, and
-after a driver showed a picture of its own through `Shell::present`.
+other tokens or another font set, after a drawing pass that failed,
+after a driver showed a picture of its own through `Shell::present`, and for
+another drawing after the latest was [dropped for its
+bytes](#what-is-kept-between-rounds).
 
 A surface whose update and pending regions are both empty has no frame,
 unless `LayoutInput::present` names it: then the region is the pixel at
@@ -1211,10 +1213,11 @@ bytes, and the most of both.
   declared with an `UndoStack` in it. A cache with none of them has to be entered
   by whoever writes it.
 - When a round leaves more than `MAX_LAYOUT_BYTES`, the runtime drops the latest
-  drawings of all surfaces and keeps a hash of each, and the layouts too when
-  these alone are more than that. The next round makes them again. When that
-  gives the drawing of the same hash, the surface has no new frame, so a window
-  that shows a large result comes to rest.
+  drawings of all surfaces and keeps a hash of each and one of its layout, and
+  the layouts too when these alone are more than that. The next round makes them
+  again. When that gives the drawing of the same hash, the surface has no new
+  frame, so a window that shows a large result comes to rest. Another drawing
+  gives a frame of the whole surface.
 - While keys wait, the layouts stay even beyond the limit, since the first of
   these keys may need them. They are dropped at the end of the first round after
   which no key waits.
@@ -1252,7 +1255,7 @@ are of these kinds:
 | `receipt rejected <rejection>` | A rejection |
 | `cancel answered <answer>` | The answer to a cancellation |
 | `key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t> <outcome>` | A key event and its outcome |
-| `deferred key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t>` | A key event that waits for the next round, without an outcome: one that a control put off, or a later key of the round. It has a line in each round in which it waits, and a `key` line in the round that decides it |
+| `deferred key surface <s> epoch <e> generation <g> <meaning> <action> mods <bits> time <t>` | A key event that waits for the next round, without an outcome: one that a control put off, one that came when the layouts were [dropped for their bytes](#what-is-kept-between-rounds), or a later key of the round. It has a line in each round in which it waits, and a `key` line in the round that decides it |
 | `focus-in surface <s> epoch <e> generation <g>` | A focus in, followed by `no-region` when no region's root received it |
 | `focus-out surface <s> epoch <e> generation <g>` | A focus out, followed by `no-region` when no region's root received it; `focus-out ignored` for one with another stamp |
 | `region-focus surface <s> region-gen <r>` | A region focus advance, or `region-focus saturated surface <s>` when saturated at `u64::MAX` |
@@ -2001,7 +2004,10 @@ wall clock.
     `putting_off_a_focus_change_or_a_timer_does_nothing`,
     `a_key_of_another_surface_waits_behind_and_sees_the_boxes_of_its_own`,
     `the_repeat_and_the_release_of_a_key_that_waits_stay_behind_its_press`,
-    `a_batch_of_random_keys_ends_like_one_key_in_each_round`;
+    `a_batch_of_random_keys_ends_like_one_key_in_each_round`. A key that comes
+    when the layouts were dropped for their bytes waits in the same way:
+    `a_key_waits_for_layouts_that_were_dropped_for_their_bytes`,
+    `the_focus_moves_to_a_side_when_the_layouts_were_dropped`;
     `shell::tests::a_key_that_waits_for_the_next_round_does_not_block_its_wait`.
 36. A waiting key keeps its focus stamp and the region generation of the
     round that took it, and is dropped and counted when the focus left, the
@@ -2014,7 +2020,9 @@ wall clock.
     with its pixels, a new control one box and what it draws, in both the layout
     and the drawing, a step of a text the texts before and after it, and a
     surface that is closed nothing. The steps of a text and the layouts stay
-    within their bytes; dropped layouts are made again with the same drawing.
+    within their bytes; dropped layouts are made again with the same drawing, and
+    a picture that a driver showed stays, and a change that waits for a tick
+    waits, also when the latest drawing was dropped.
     The table of the places that keep something is the same as the one that the
     source gives, and a new place without a line is found. Tests:
     `tests/cache_readings.rs`:
@@ -2025,4 +2033,8 @@ wall clock.
     `the_steps_of_a_text_stay_within_their_bytes`,
     `layouts_beyond_the_limit_are_dropped_and_made_again_with_the_same_drawing`,
     `the_table_of_stores_names_every_place_in_the_source_that_keeps_something`,
-    `a_new_store_in_the_source_is_not_in_the_table`.
+    `a_new_store_in_the_source_is_not_in_the_table`; `round::tests::layout::`
+    `layouts_that_are_discarded_are_gone_until_the_round_lays_out`;
+    `round::tests::draw::`
+    `a_pending_region_is_drawn_together_with_a_change_that_waits_for_a_tick`;
+    `shell::tests::the_first_frame_after_a_direct_presentation_is_whole`.

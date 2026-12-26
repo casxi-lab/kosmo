@@ -776,60 +776,69 @@ fn only_the_surface_that_changed_has_a_frame() {
 /// the round draws nothing until the frame clock ticks, but a region that is
 /// pending meanwhile is drawn together with the caret, since the frame holds
 /// the caret's new state and the tick finds nothing left to draw. The tick
-/// must still have a frame, of one pixel.
+/// must still have a frame, of one pixel. It is the same when the latest frame is
+/// dropped for its bytes, but that the frame of both is whole.
 #[test]
 fn a_pending_region_is_drawn_together_with_a_change_that_waits_for_a_tick() {
     let mut fonts = font_set();
     let whole = size(40, 20);
-    let caret = View::new(Key::new(0), Part::Row)
-        .region()
-        .child(View::new(Key::new(1), Part::Caret).focused());
-    let mut app = Scene::new(caret);
-    let mut runtime = Runtime::new();
-    let focus_in = Event::FocusIn {
-        surface: SURFACE,
-        stamp: stamp(1, 1),
-    };
-    drawn(
-        &mut runtime,
-        &mut app,
-        vec![focus_in],
-        one(&mut fonts, whole),
-    );
-    // The round of the shell in which a control asked for a paced frame.
-    let mut paced = |runtime: &mut Runtime<Scene>, pending: &[(u32, u32, u32, u32)]| {
-        let mut round = Input::new(MonoTime::ZERO);
-        round.events = vec![press(NamedKey::LEFT, stamp(1, 1))];
-        let mut round = runtime.round(&mut app, round);
-        let (surfaces, _) = round.take_frame_requests();
-        assert!(surfaces.contains(&SURFACE));
-        round.clear_paced_changed();
-        let mut input = one(&mut fonts, whole);
-        if !pending.is_empty() {
-            input.pending.insert(SURFACE, damage(whole, pending));
+    let mut most = None;
+    let both = vec![rect(0, 0, 4, 4), rect(30, 10, 2, 2)];
+    for region in [both, vec![rect(0, 0, 40, 20)]] {
+        let caret = View::new(Key::new(0), Part::Row)
+            .region()
+            .child(View::new(Key::new(1), Part::Caret).focused());
+        let mut app = Scene::new(caret);
+        let mut runtime = Runtime::new();
+        if let Some(most) = most {
+            runtime = runtime.with_layout_byte_limit(most);
         }
-        round.finish_with(&app, input)
-    };
-    // Without a pending region the change waits.
-    assert!(paced(&mut runtime, &[]).frames.is_empty());
-    let output = paced(&mut runtime, &[]);
-    assert!(output.frames.is_empty());
-    // With one, the round draws both.
-    let output = paced(&mut runtime, &[(30, 10, 2, 2)]);
-    assert_eq!(
-        regions(&output),
-        [(SURFACE, vec![rect(0, 0, 4, 4), rect(30, 10, 2, 2)])]
-    );
+        let focus_in = Event::FocusIn {
+            surface: SURFACE,
+            stamp: stamp(1, 1),
+        };
+        drawn(
+            &mut runtime,
+            &mut app,
+            vec![focus_in],
+            one(&mut fonts, whole),
+        );
+        let drawing = runtime.drawn_bytes();
+        assert_eq!(drawing == 0, most.is_some());
+        // The next runtime has room for the layout alone.
+        most = Some(runtime.layout_reading().bytes - drawing);
+        // The round of the shell in which a control asked for a paced frame.
+        let mut paced = |runtime: &mut Runtime<Scene>, pending: &[(u32, u32, u32, u32)]| {
+            let mut round = Input::new(MonoTime::ZERO);
+            round.events = vec![press(NamedKey::LEFT, stamp(1, 1))];
+            let mut round = runtime.round(&mut app, round);
+            let (surfaces, _) = round.take_frame_requests();
+            assert!(surfaces.contains(&SURFACE));
+            round.clear_paced_changed();
+            let mut input = one(&mut fonts, whole);
+            if !pending.is_empty() {
+                input.pending.insert(SURFACE, damage(whole, pending));
+            }
+            round.finish_with(&app, input)
+        };
+        // Without a pending region the change waits.
+        assert!(paced(&mut runtime, &[]).frames.is_empty());
+        let output = paced(&mut runtime, &[]);
+        assert!(output.frames.is_empty());
+        // With one, the round draws both.
+        let output = paced(&mut runtime, &[(30, 10, 2, 2)]);
+        assert_eq!(regions(&output), [(SURFACE, region)]);
 
-    // The tick: the view is built again, and the surface must have a frame.
-    let mut tick = || {
-        let mut round = runtime.round(&mut app, Input::new(MonoTime::ZERO));
-        round.mark_view_dirty();
-        let mut input = one(&mut fonts, whole);
-        input.present.insert(SURFACE);
-        round.finish_with(&app, input)
-    };
-    assert_eq!(regions(&tick()), [at(SURFACE, (0, 0, 1, 1))]);
+        // The tick: the view is built again, and the surface must have a frame.
+        let mut tick = || {
+            let mut round = runtime.round(&mut app, Input::new(MonoTime::ZERO));
+            round.mark_view_dirty();
+            let mut input = one(&mut fonts, whole);
+            input.present.insert(SURFACE);
+            round.finish_with(&app, input)
+        };
+        assert_eq!(regions(&tick()), [at(SURFACE, (0, 0, 1, 1))]);
+    }
 }
 
 #[test]

@@ -923,33 +923,42 @@ fn a_surface_larger_than_its_buffer_is_drawn_inside_the_buffer() {
 /// A driver that presents a picture of its own gets no frame over it from
 /// the next round; the first frame that something else asks for is whole,
 /// since the surface does not show the latest frame of a round, and the
-/// frame after that holds only what changed again.
+/// frame after that holds only what changed again. When the latest frame is
+/// dropped for its bytes, that one is whole too, and nothing else is different.
 #[test]
 fn the_first_frame_after_a_direct_presentation_is_whole() {
-    let log = Log::default();
-    let mut fake = Fake::new(&log, 32, 2, PixelFormat::Rgba8Premul);
-    let mut shell = Shell::new(Tiles, TestPort::default());
-    fake.batches.push_back(vec![configure(32, 2), focus_in()]);
-    shell.run_round(&mut fake, None).unwrap();
-    release(&mut shell, &mut fake);
-    let red = fill(0, 0, 32, 2, Color::opaque(200, 0, 0));
-    let whole = damage(&fake, &[(0, 0, 32, 2)]);
-    shell.present(&mut fake, SURFACE, &red, &whole).unwrap();
-    taken(&log);
-    release(&mut shell, &mut fake);
-    assert!(presentations(&log).is_empty());
-    assert_eq!(&fake.bytes[80..84], &[200, 0, 0, 255]);
+    let mut most = None;
+    for last in ["present 1 0,0 8x2", "present 1 0,0 32x2"] {
+        let log = Log::default();
+        let mut fake = Fake::new(&log, 32, 2, PixelFormat::Rgba8Premul);
+        let mut shell = Shell::new(Tiles, TestPort::default());
+        if let Some(most) = most {
+            *shell.runtime_mut() = Runtime::new().with_layout_byte_limit(most);
+        }
+        fake.batches.push_back(vec![configure(32, 2), focus_in()]);
+        shell.run_round(&mut fake, None).unwrap();
+        // The next runtime has no room for all of it, but for the layout alone.
+        most = Some(shell.runtime().layout_reading().bytes - 1);
+        release(&mut shell, &mut fake);
+        let red = fill(0, 0, 32, 2, Color::opaque(200, 0, 0));
+        let whole = damage(&fake, &[(0, 0, 32, 2)]);
+        shell.present(&mut fake, SURFACE, &red, &whole).unwrap();
+        taken(&log);
+        release(&mut shell, &mut fake);
+        assert!(presentations(&log).is_empty());
+        assert_eq!(&fake.bytes[80..84], &[200, 0, 0, 255]);
 
-    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
-    shell.run_round(&mut fake, None).unwrap();
-    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
-    assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
-    assert_eq!(&fake.bytes[80..84], &tile(ColorToken::Accent));
+        fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+        shell.run_round(&mut fake, None).unwrap();
+        assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 32x2"]);
+        assert_eq!(&fake.bytes[0..4], &tile(ColorToken::Error));
+        assert_eq!(&fake.bytes[80..84], &tile(ColorToken::Accent));
 
-    release(&mut shell, &mut fake);
-    fake.batches.push_back(vec![key(NamedKey::LEFT)]);
-    shell.run_round(&mut fake, None).unwrap();
-    assert_eq!(presentations(&log), ["buffer 1", "present 1 0,0 8x2"]);
+        release(&mut shell, &mut fake);
+        fake.batches.push_back(vec![key(NamedKey::LEFT)]);
+        shell.run_round(&mut fake, None).unwrap();
+        assert_eq!(presentations(&log), ["buffer 1", last]);
+    }
 }
 
 /// The `number`th tick of the surface's frame clock, 16 milliseconds after

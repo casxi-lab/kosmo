@@ -37,8 +37,9 @@ pub trait Measure: Debug + Eq + Send + Sync + 'static {
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Self::Boxes>;
 
     /// The place in the content that the user moved to, if there is one. The
-    /// scroll containers around the leaf bring it into view when it is another
-    /// one than before. There is none by default.
+    /// scroll containers around the leaf bring it into view when the number of
+    /// its move is another one than the last that the control gave. There is none
+    /// by default.
     fn reveal(&self, boxes: &Self::Boxes) -> Option<Reveal> {
         let _ = boxes;
         None

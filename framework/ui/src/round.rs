@@ -151,9 +151,10 @@ pub struct Output {
     /// The event handling record of the round.
     pub record: Record,
     /// The time by which the next round should run: the round's own time
-    /// while a key waits that a control put off through
-    /// [`Context::defer`](crate::Context::defer), so that the next round
-    /// runs without waiting; otherwise the earlier of the earliest timer
+    /// while a key waits, which a control put off through
+    /// [`Context::defer`](crate::Context::defer) or which came when the layouts
+    /// were dropped for their bytes, so that the next round runs without
+    /// waiting; otherwise the earlier of the earliest timer
     /// and, while jobs have not ended, the round's time plus
     /// [`JOB_POLL_INTERVAL`]; `None` when there is neither. A driver that
     /// holds receipts of this round's effects runs the next round without
@@ -241,7 +242,8 @@ impl DispatchOutcome {
 
 /// The most bytes that the runtime keeps of layouts and of the display lists
 /// that were drawn last, of all surfaces together: 16 MiB, counted as
-/// [`Runtime::layout_reading`] counts them.
+/// [`Runtime::layout_reading`] counts them. Layouts that are more than that stay
+/// only while a key waits.
 pub const MAX_LAYOUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// What the runtime keeps of a surface's latest drawing, with which the next
@@ -265,10 +267,10 @@ enum Picture {
     /// The layout tree that was drawn, and the display list of the whole
     /// surface.
     Whole { laid: LayoutTree, list: DisplayList },
-    /// The hash of that list, when the rest was dropped for its bytes. It still
-    /// tells whether the next list is the same, so that a surface that shows it
+    /// The hashes of both, when they were dropped for their bytes. They still
+    /// tell whether the next ones are the same, so that a surface that shows them
     /// already gets no frame.
-    Dropped(u64),
+    Dropped { laid: u64, list: u64 },
 }
 
 impl Picture {
@@ -276,35 +278,39 @@ impl Picture {
     fn bytes(&self) -> usize {
         match self {
             Picture::Whole { laid, list } => laid.bytes() + list.bytes(),
-            Picture::Dropped(_) => 0,
+            Picture::Dropped { .. } => 0,
         }
     }
 
     /// Whether the picture is known to be one of `laid`.
     fn is_of(&self, laid: &LayoutTree) -> bool {
-        matches!(self, Picture::Whole { laid: before, .. } if before == laid)
+        match self {
+            Picture::Whole { laid: before, .. } => before == laid,
+            Picture::Dropped { laid: before, .. } => *before == hash_of(laid),
+        }
     }
 
     /// The display list of the picture, if it is there or the same as `next`.
     fn list<'a>(&'a self, next: &'a DisplayList) -> Option<&'a DisplayList> {
         match self {
             Picture::Whole { list, .. } => Some(list),
-            Picture::Dropped(hash) => (*hash == hash_of(next)).then_some(next),
+            Picture::Dropped { list, .. } => (*list == hash_of(next)).then_some(next),
         }
     }
 
-    /// Keeps only the hash of the list.
+    /// Keeps only the hashes.
     fn drop_rest(&mut self) {
-        if let Picture::Whole { list, .. } = self {
-            *self = Picture::Dropped(hash_of(list));
+        if let Picture::Whole { laid, list } = self {
+            let (laid, list) = (hash_of(laid), hash_of(list));
+            *self = Picture::Dropped { laid, list };
         }
     }
 }
 
-/// The hash of `list`.
-fn hash_of(list: &DisplayList) -> u64 {
+/// The hash of `value`.
+fn hash_of(value: &impl Hash) -> u64 {
     let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
-    list.hash(&mut hash);
+    value.hash(&mut hash);
     hash.finish()
 }
 
@@ -382,7 +388,7 @@ pub struct Runtime<A: App> {
     /// surface view).
     dirty_view: bool,
     /// The key events that wait for the next round because a control put one
-    /// of them off, each with the region generation of its surface when the
+    /// of them off or the layouts were dropped for their bytes, each with the region generation of its surface when the
     /// round that first took it started.
     waiting: Vec<(Event, RegionGen)>,
     /// Whether the model or the control tree may be newer than the kept
@@ -535,9 +541,10 @@ impl<A: App> Round<'_, A> {
     /// [`update_region`](kosmo_render::update_region) from the display
     /// list of its latest drawing to the new one: the boxes of the commands
     /// that changed. It is the whole surface on the first drawing, with
-    /// another size, other tokens or another font set than the latest, and
-    /// after a driver has shown a picture of its own through
-    /// [`Shell::present`](crate::Shell::present). The frame of the output
+    /// another size, other tokens or another font set than the latest, after a
+    /// driver has shown a picture of its own through
+    /// [`Shell::present`](crate::Shell::present), and for another display list
+    /// after the latest was dropped for its bytes. The frame of the output
     /// holds the whole list, and as its damage region the update region
     /// joined with the pending region of the surface in `input`. A surface
     /// with neither has no frame, or, when `input` says that it must have
@@ -874,7 +881,7 @@ impl<A: App> Runtime<A> {
         drawn.map(|last| last.picture.bytes()).sum()
     }
 
-    /// Drops the latest drawings but for a hash when the layouts and they count
+    /// Drops the latest drawings but for their hashes when the layouts and they count
     /// more than the byte limit, and the layouts too when these alone do. The
     /// next round makes again what is missing. While a key waits, the layouts
     /// stay for it: the next round comes at once, and may drop them.

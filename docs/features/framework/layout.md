@@ -324,11 +324,12 @@ nothing.
 
 `Measure::reveal(boxes)` names a place in a measured leaf that the user moved to,
 as a `Reveal`: its rectangle in the coordinates of the leaf, and the number
-`turn` of the move. When a round lays out a leaf with another number than in the
-round before, the runtime computes for each scroll container around the leaf the
-offset at which the place is in the viewport, moving it as little as possible, in
-whole pixels, and gives it to the container's control through
-`Control::reveal(offset, state)`. A place that is longer than the viewport is
+`turn` of the move. When a round lays out a leaf with another number than the last
+that its control gave, however long ago, the runtime computes for each scroll
+container around the leaf the offset at which the place is in the viewport, moving
+it as little as possible, in whole pixels, and gives it to the container's control
+through `Control::reveal(offset, state)`. So a control that shows other content
+goes on counting. A place that is longer than the viewport is
 shown from its start. Each move scrolls once, so a user who scrolls away from the
 place afterwards stays there. `Control::reveal` does nothing by default; a
 control that keeps its request in its presentation state writes the offset there.
@@ -917,7 +918,8 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     that move the content as little as possible; a place that is longer than the
     viewport is shown from its start. Tests: `tests/scroll.rs`:
     `content_breaks_its_lines_at_the_width_of_a_container_that_wraps`,
-    `a_place_in_a_leaf_comes_into_view_once_for_each_move`.
+    `a_place_in_a_leaf_comes_into_view_once_for_each_move`,
+    `a_place_in_a_leaf_behind_other_content_comes_into_view`.
 
 ## Running the tests
 
