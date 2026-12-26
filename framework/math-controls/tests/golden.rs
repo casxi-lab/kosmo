@@ -1,9 +1,10 @@
 //! The drawing of the scene of each golden matches its golden byte for
-//! byte, and drawing a scene again gives the same bytes: the holes and the
-//! cursor of the formula editing control, the value, the error and the
-//! stale result of the result view, and formulas in two dimensions in the
-//! read-only formula control, each of which has room on its surface. The line of each scene with holes is
-//! the line that the event script of its incomplete input builds. The
+//! byte, and drawing a scene again gives the same bytes: the holes, the
+//! cursor and the selection of the formula editing control, on one line and in
+//! two dimensions, the value, the error and the stale result of the result
+//! view, and formulas in two dimensions in the read-only formula control, each
+//! of which has room on its surface. The line of each scene with holes on one
+//! line is the line that the event script of its incomplete input builds. The
 //! ignored tests write the goldens; `cargo xtask golden` runs them.
 
 mod support;
@@ -43,6 +44,46 @@ fn the_empty_line_matches_its_golden() -> Checked {
 #[test]
 fn the_cursor_between_two_items_matches_its_golden() -> Checked {
     matches_golden("formula-cursor")
+}
+
+#[test]
+fn an_empty_fraction_with_the_cursor_in_its_numerator_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-empty-fraction")
+}
+
+#[test]
+fn the_cursor_in_a_numerator_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-numerator")
+}
+
+#[test]
+fn the_cursor_in_a_denominator_that_misses_an_operator_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-denominator")
+}
+
+#[test]
+fn the_cursor_in_an_exponent_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-exponent")
+}
+
+#[test]
+fn a_selection_that_left_a_fraction_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-selection")
+}
+
+#[test]
+fn a_selected_formula_in_high_contrast_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-selection-contrast")
+}
+
+#[test]
+fn the_cursor_in_the_third_fraction_in_a_fraction_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-nested")
+}
+
+#[test]
+fn a_formula_that_is_larger_than_its_surface_matches_its_golden() -> Checked {
+    matches_golden("formula-edit-scrolled")
 }
 
 #[test]

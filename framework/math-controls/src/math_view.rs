@@ -116,6 +116,8 @@ pub(crate) struct Drawing {
     /// fonts, three sizes and three inks, so there are few of them.
     runs: Vec<Run>,
     shapes: Vec<Shape>,
+    /// The items of all these commands.
+    items: usize,
 }
 
 /// All glyphs of one font, size and ink.
@@ -147,11 +149,13 @@ enum Shape {
 
 impl Drawing {
     /// Adds the formula `boxes` with its top left corner at `at`. `None` when
-    /// a place does not fit the numeric representation.
+    /// a place does not fit the numeric representation, or as soon as there
+    /// are more than `most` items: a few tall brackets have very many.
     pub(crate) fn add(
         &mut self,
         boxes: &MathBoxes,
         at: Point,
+        most: usize,
         cx: &mut MeasureContext<'_>,
     ) -> Option<()> {
         let moved = |rect: Rect| {
@@ -159,6 +163,9 @@ impl Drawing {
             Some(Rect::new(origin, rect.size()))
         };
         for draw in boxes.draws() {
+            if self.items > most {
+                return None;
+            }
             let shape = match draw {
                 MathDraw::Glyph {
                     glyph,
@@ -171,6 +178,7 @@ impl Drawing {
                         id: GlyphId::new(glyph.id.into()),
                         origin: origin.translated(at.x, at.y)?,
                     });
+                    self.items += 1;
                     continue;
                 }
                 MathDraw::Rule { rect, ink } => Shape::Rule {
@@ -198,9 +206,14 @@ impl Drawing {
                 // The engine draws nothing else.
                 _ => return None,
             };
+            self.items += match &shape {
+                Shape::Rule { .. } => 0,
+                Shape::Sign { path, .. } => path.elements().len(),
+                Shape::Frame { .. } => FRAME_ITEMS,
+            };
             self.shapes.push(shape);
         }
-        Some(())
+        (self.items <= most).then_some(())
     }
 
     /// The glyphs of `font` at the size `size` in the ink `ink`.
@@ -228,14 +241,8 @@ impl Drawing {
     }
 
     /// The items of its commands.
-    pub(crate) fn items(&self) -> usize {
-        let glyphs: usize = self.runs.iter().map(|run| run.glyphs.len()).sum();
-        let elements = self.shapes.iter().map(|shape| match shape {
-            Shape::Rule { .. } => 0,
-            Shape::Sign { path, .. } => path.elements().len(),
-            Shape::Frame { .. } => FRAME_ITEMS,
-        });
-        glyphs + elements.sum::<usize>()
+    pub(crate) const fn items(&self) -> usize {
+        self.items
     }
 
     /// Draws it, the formulas themselves in the color token `text`.
@@ -355,8 +362,13 @@ impl Content {
         let boxes = typeset(&self.tree, size, previous, cx)?;
         let overhang = Overhang::of(&boxes, cx);
         let mut drawing = Drawing::default();
-        drawing.add(&boxes, Point::new(overhang.left, Fx::ZERO), cx)?;
-        if drawing.commands() > MAX_MATH_COMMANDS || drawing.items() > MAX_MATH_ITEMS {
+        drawing.add(
+            &boxes,
+            Point::new(overhang.left, Fx::ZERO),
+            MAX_MATH_ITEMS,
+            cx,
+        )?;
+        if drawing.commands() > MAX_MATH_COMMANDS {
             return None;
         }
         let width = boxes

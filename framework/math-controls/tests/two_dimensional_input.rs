@@ -1,0 +1,383 @@
+//! What the formula editing control draws in two dimensions: the selection
+//! behind the formula and the cursor in front of it, in their colour tokens;
+//! the cursor at every position, as high as the characters there, and always
+//! on the surface, however long the formula is; a line that is as high empty
+//! as with one digit in it; and one line of text for a formula beyond a bound,
+//! with the same marks.
+
+mod support;
+
+use kosmo_math_controls::{MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+use kosmo_math_model::presentation::PresentationTree;
+use kosmo_math_model::{EditBuffer, Start, TemplateKind};
+use kosmo_render::{Command, FontId};
+use kosmo_text::{FontSet, MATH, MONO};
+use kosmo_types::{Fx, Point, Rect};
+use kosmo_ui::{
+    Appearance, ColorToken, ContrastMode, FontSize, FontTier, Output, Space, TOKENS, Tokens,
+};
+use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, keyed};
+
+/// The font sizes of a table of design tokens.
+const TIERS: [FontTier; 4] = [
+    FontTier::Standard,
+    FontTier::Large,
+    FontTier::ExtraLarge,
+    FontTier::Double,
+];
+
+/// A surface that has room for the short formulas.
+const ROOM: (u32, u32) = (200, 80);
+
+/// What a frame draws, without its groups.
+struct Drawn {
+    commands: Vec<Command>,
+    /// How far each command is moved by the groups around it.
+    offsets: Vec<Point>,
+}
+
+impl Drawn {
+    /// What the one frame of `output` draws.
+    fn of(output: &Output) -> Checked<Drawn> {
+        let [(_, list, _)] = output.frames.as_slice() else {
+            return Err(format!("not one frame: {:?}", output.record.lines()));
+        };
+        let mut drawn = Drawn {
+            commands: Vec::new(),
+            offsets: Vec::new(),
+        };
+        let mut groups = vec![Point::default()];
+        for command in list.commands() {
+            let around = *groups.last().ok_or("no group")?;
+            match command {
+                Command::PushClip { offset, .. } => {
+                    let moved = around.translated(offset.x, offset.y);
+                    groups.push(moved.ok_or("a group does not fit")?);
+                }
+                Command::PopClip => {
+                    groups.pop();
+                }
+                _ => {
+                    drawn.commands.push(command.clone());
+                    drawn.offsets.push(around);
+                }
+            }
+        }
+        Ok(drawn)
+    }
+
+    /// Where the rectangles that are filled with `token` are on the surface.
+    fn filled(&self, token: ColorToken) -> Vec<Rect> {
+        let commands = self.commands.iter().zip(&self.offsets);
+        commands
+            .filter_map(|(command, offset)| match command {
+                Command::FillRect { rect, color } if *color == TOKENS.color(token) => {
+                    let corner = rect.origin().translated(offset.x, offset.y)?;
+                    Some(Rect::new(corner, rect.size()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The cursor of a formula without a selection.
+    fn cursor(&self) -> Checked<Rect> {
+        match self.filled(ColorToken::Accent).as_slice() {
+            [cursor] => Ok(*cursor),
+            other => Err(format!("not one cursor: {other:?}")),
+        }
+    }
+
+    /// Whether there are glyphs, and all of them are of Fira Mono.
+    fn is_a_line_of_text(&self) -> bool {
+        let mut fonts = self.commands.iter().filter_map(|command| match command {
+            Command::Glyphs { font, .. } => Some(*font),
+            _ => None,
+        });
+        fonts.next() == Some(MONO) && fonts.all(|font| font == MONO)
+    }
+
+    fn items(&self) -> usize {
+        self.commands.iter().map(Command::items).sum()
+    }
+}
+
+/// What the first frame over `line` draws on a surface of `size` pixels.
+fn drawn_on(line: &EditBuffer, size: (u32, u32), fonts: &mut FontSet) -> Checked<Drawn> {
+    let app = Calc::editing(line.clone());
+    let (_, output) = Ran::first_on(app, size.0, size.1, fonts)?;
+    Drawn::of(&output)
+}
+
+/// `length` in pixels, when it is a whole number of them.
+fn pixels(length: Fx) -> Checked<i32> {
+    match (length.units() / 64, length.units() % 64) {
+        (whole, 0) => Ok(whole),
+        _ => Err(format!("{length:?} is no whole number of pixels")),
+    }
+}
+
+/// Where `rect` begins and ends along both axes, in pixels.
+fn edges(rect: Rect) -> Checked<[i32; 4]> {
+    let (corner, size) = (rect.origin(), rect.size());
+    let (left, top) = (pixels(corner.x)?, pixels(corner.y)?);
+    let (width, height) = (pixels(size.width())?, pixels(size.height())?);
+    Ok([left, top, left + width, top + height])
+}
+
+#[test]
+fn the_selection_is_behind_the_formula_and_the_cursor_in_front_of_it() -> Checked {
+    let mut fonts = font_set()?;
+    let mut drawn = |keys| drawn_on(&keyed(keys)?, ROOM, &mut fonts);
+    let color_of = |command: Option<&Command>| match command {
+        Some(Command::FillRect { color, .. }) => Some(*color),
+        _ => None,
+    };
+    // From the end of the first denominator one place to the right, which
+    // leaves the fraction, so all of it is selected.
+    let selecting = drawn("1/2→+1/3←←←←←←⇒")?;
+    let (first, last) = (selecting.commands.first(), selecting.commands.last());
+    assert_eq!(color_of(first), Some(TOKENS.color(ColorToken::Selection)));
+    assert_eq!(color_of(last), Some(TOKENS.color(ColorToken::Text)));
+    assert!(selecting.filled(ColorToken::Accent).is_empty());
+    let [selection] = selecting.filled(ColorToken::Selection)[..] else {
+        return Err("not one selection".to_string());
+    };
+    // The cursor is at the end of the selection that moves.
+    let [left, top, right, bottom] = edges(selection)?;
+    let cursor = selecting.filled(ColorToken::Text);
+    let cursor = edges(*cursor.last().ok_or("no cursor")?)?;
+    assert_eq!((cursor[0] + cursor[2]) / 2, right);
+    assert!(left >= 0 && top <= cursor[1] && cursor[3] <= bottom);
+
+    let without = drawn("1/2→+1/3←←←←←←")?;
+    assert!(without.filled(ColorToken::Selection).is_empty());
+    let last = without.commands.last();
+    assert_eq!(color_of(last), Some(TOKENS.color(ColorToken::Accent)));
+    // Nothing else moves or changes.
+    let formula = |drawn: &Drawn, cursor: ColorToken| -> Vec<Command> {
+        let marks = [ColorToken::Selection, cursor].map(|token| TOKENS.color(token));
+        let width = TOKENS.space(Space::Xs);
+        let is_mark = |command: &Command| match command {
+            Command::FillRect { rect, color } => {
+                marks.contains(color) && (*color != marks[1] || rect.size().width() == width)
+            }
+            _ => false,
+        };
+        let commands = drawn.commands.iter().filter(|command| !is_mark(command));
+        commands.cloned().collect()
+    };
+    assert_eq!(
+        formula(&selecting, ColorToken::Text),
+        formula(&without, ColorToken::Accent)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_cursor_is_as_high_as_the_characters_where_it_stands() -> Checked {
+    let mut fonts = font_set()?;
+    // (keys, height of the cursor) at the font size of 16 pixels. An exponent
+    // and a fraction in a fraction have 72 % of it, and an exponent in an
+    // exponent has 58 %.
+    for (keys, expected) in [
+        ("", 16),
+        ("x", 16),
+        ("x^2", 12),
+        ("x^2→", 16),
+        ("x^2^3", 9),
+        ("1/2", 16),
+        ("1/1+1/2", 12),
+        ("1/1+1/2→", 16),
+    ] {
+        let [left, top, right, bottom] =
+            edges(drawn_on(&keyed(keys)?, ROOM, &mut fonts)?.cursor()?)?;
+        assert_eq!(right - left, 2, "{keys}");
+        assert!(
+            (bottom - top - expected).abs() <= 1,
+            "{keys}: {top} {bottom}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_first_characters_of_a_line_move_nothing() -> Checked {
+    let mut fonts = font_set()?;
+    for tier in TIERS {
+        let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+        let mut place = |keys: &str| -> Checked<_> {
+            let mut app = Calc::editing(keyed(keys)?);
+            app.shows = Shows::Both;
+            let (ran, _) = Ran::first_with_tokens(app, ROOM.0, ROOM.1, tokens, &mut fonts)?;
+            let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+            let input = laid.boxes().get(1).ok_or("no box of the control")?;
+            let baseline = input.baseline.ok_or("no baseline")?;
+            Ok((input.size.height(), baseline))
+        };
+        let empty = place("")?;
+        assert_eq!(Some(empty.0), tokens.line_height(FontSize::Body));
+        for keys in ["1", "x+1", "2*(x-1)", "x>=1"] {
+            assert_eq!(place(keys)?, empty, "{keys} at {tier:?}");
+        }
+        assert!(place("1/2")?.0 > empty.0, "{tier:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_cursor_is_on_the_surface_at_every_position_of_a_long_formula() -> Checked {
+    // Wider and higher than the surface.
+    const SMALL: (u32, u32) = (96, 40);
+    let mut fonts = font_set()?;
+    let mut line = keyed("a+b+c+d+1/1+1/1+1/2→→→+w+x+y+z^2")?;
+    let [mut positions, mut centred] = [0, 0];
+    let mut first_and_last = Vec::new();
+    loop {
+        let cursor = edges(drawn_on(&line, SMALL, &mut fonts)?.cursor()?)?;
+        let [left, top, right, bottom] = cursor;
+        assert!(left >= 0 && right <= 96, "{cursor:?}");
+        assert!(top >= 0 && bottom <= 40, "{cursor:?}");
+        centred += usize::from((left + right) / 2 == 48);
+        positions += 1;
+        first_and_last.push(cursor);
+        let before = line.cursor();
+        line.move_left();
+        if line.cursor() == before {
+            break;
+        }
+    }
+    // The line has 19 of them, the six slots of the fractions 2, 4, 2, 4, 2
+    // and 2, and the exponent 2. The one behind the exponent is not visited.
+    assert_eq!(positions, 36);
+    // Only near the ends of the formula it is not in the middle.
+    assert!(centred > positions / 2, "{centred}");
+    assert_eq!(first_and_last.last().ok_or("no cursor")?[0], 0);
+    assert!(first_and_last[0][2] > 90, "{:?}", first_and_last[0]);
+    Ok(())
+}
+
+/// A line of `count` fractions without content side by side.
+fn empty_fractions(count: usize) -> Checked<EditBuffer> {
+    let mut one = EditBuffer::new();
+    one.insert_template(TemplateKind::Fraction)
+        .map_err(failed)?;
+    let mut line = EditBuffer::new();
+    // The line doubles for each binary digit of the count.
+    for digit in (0..usize::BITS - count.leading_zeros()).rev() {
+        let half = line.snapshot();
+        line.insert_fragment(&half, half.line()).map_err(failed)?;
+        if count >> digit & 1 == 1 {
+            let one = one.snapshot();
+            line.insert_fragment(&one, one.line()).map_err(failed)?;
+        }
+    }
+    assert_eq!(line.items().len(), count);
+    Ok(line)
+}
+
+/// How many nodes the tree of `line` has.
+fn nodes_of(line: &EditBuffer) -> Checked<usize> {
+    let snapshot = line.snapshot();
+    let tree = PresentationTree::of_structure(&snapshot.content(), Start::Input);
+    Ok(tree.ok_or("no tree")?.root().count())
+}
+
+#[test]
+fn a_formula_beyond_a_bound_is_one_line_of_text() -> Checked {
+    let mut fonts = font_set()?;
+    let signs = |count: usize| -> Checked<EditBuffer> {
+        let mut line = EditBuffer::new();
+        line.insert_text(&"+".repeat(count)).map_err(failed)?;
+        Ok(line)
+    };
+    for (what, last, beyond) in [
+        ("nodes", empty_fractions(2_048)?, empty_fractions(2_049)?),
+        ("items", signs(3_412)?, signs(3_413)?),
+    ] {
+        let last_drawn = drawn_on(&last, ROOM, &mut fonts)?;
+        assert!(!last_drawn.is_a_line_of_text(), "{what}");
+        assert!(last_drawn.items() <= MAX_INPUT_ITEMS, "{what}");
+        let beyond_drawn = drawn_on(&beyond, ROOM, &mut fonts)?;
+        assert!(beyond_drawn.is_a_line_of_text(), "{what}");
+        assert!(beyond_drawn.items() <= MAX_INPUT_ITEMS, "{what}");
+        beyond_drawn.cursor()?;
+        if what == "nodes" {
+            assert_eq!(nodes_of(&last)?, MAX_INPUT_NODES);
+            assert_eq!(last_drawn.items(), MAX_INPUT_ITEMS);
+        } else {
+            assert!(nodes_of(&beyond)? < MAX_INPUT_NODES);
+            assert!(last_drawn.items() + 6 > MAX_INPUT_ITEMS);
+        }
+    }
+    // Nor has one a tree that nests too deep.
+    let deep = keyed(&format!("x{}", "^2→".repeat(256)))?;
+    assert!(nodes_of(&deep).is_err());
+    assert!(drawn_on(&deep, ROOM, &mut fonts)?.is_a_line_of_text());
+    Ok(())
+}
+
+#[test]
+fn a_formula_as_a_line_of_text_keeps_its_cursor_its_selection_and_its_holes() -> Checked {
+    // More than 40 characters of Fira Mono.
+    const WIDE: (u32, u32) = (400, 24);
+    let mut fonts = font_set()?;
+    let mut line = empty_fractions(2_049)?;
+    // From the end to the start, also where the characters that are laid out
+    // change, which is at every 2,048th: a fraction has brackets around it and,
+    // but for the first, a missing sign before it, six characters in all.
+    for target in [2_049, 1_366, 1_365, 1_025, 1_024, 684, 683, 342, 341, 1, 0] {
+        while line.cursor().index > target || line.cursor().block != line.root() {
+            line.move_left();
+        }
+        let drawn = drawn_on(&line, WIDE, &mut fonts)?;
+        assert!(drawn.is_a_line_of_text());
+        let cursor = edges(drawn.cursor()?)?;
+        let [left, top, right, bottom] = cursor;
+        assert!(left >= 0 && right <= 400, "{target}: {cursor:?}");
+        assert!(top >= 0 && bottom <= 24, "{target}: {cursor:?}");
+        assert_eq!((right - left, bottom - top), (2, 16));
+        // A frame for each hole without a sign and a bar for a missing sign.
+        let secondary = TOKENS.color(ColorToken::TextSecondary);
+        let frames = drawn.commands.iter().filter(
+            |command| matches!(command, Command::StrokePath { color, .. } if *color == secondary),
+        );
+        let bars = drawn.filled(ColorToken::TextSecondary);
+        let holes = (frames.count(), bars.len());
+        assert!(holes.0 >= 1_024 && holes.1 >= 512, "{target}: {holes:?}");
+
+        let mut selecting = line.clone();
+        if target == 0 {
+            selecting.extend_right();
+        } else {
+            selecting.extend_left();
+        }
+        let drawn = drawn_on(&selecting, WIDE, &mut fonts)?;
+        let [selection] = drawn.filled(ColorToken::Selection)[..] else {
+            return Err(format!("{target}: not one selection"));
+        };
+        let [left, _, right, _] = edges(selection)?;
+        // Each character is 0.6 em wide. As in two dimensions, the missing
+        // sign at the cursor before a fraction is selected with it.
+        let expected = if target <= 1 { 48 } else { 58 };
+        assert!(
+            (right - left - expected).abs() <= 1,
+            "{target}: {left} {right}"
+        );
+        assert!(left < 400 && right > 0, "{target}: {left} {right}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_formula_is_set_in_the_font_of_formulas() -> Checked {
+    let mut fonts = font_set()?;
+    let drawn = drawn_on(&keyed("x+1/2")?, ROOM, &mut fonts)?;
+    let fonts = drawn.commands.iter().filter_map(|command| match command {
+        Command::Glyphs { font, .. } => Some(*font),
+        _ => None,
+    });
+    let fonts: Vec<FontId> = fonts.collect();
+    assert!(!fonts.is_empty() && fonts.iter().all(|&font| font == MATH));
+    Ok(())
+}

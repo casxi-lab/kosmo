@@ -26,6 +26,29 @@
 //! - `formula-cursor`: `1+2` without a hole and the cursor at 1, after
 //!   `1+2` was typed and the cursor moved left twice.
 //!
+//! The scenes of the same control in two dimensions, each over the line in
+//! which keys were pressed and in an appearance, on a surface with a little
+//! room around the formula, but for the last one:
+//!
+//! - `formula-edit-empty-fraction`: a fraction of two holes with the cursor
+//!   in its numerator;
+//! - `formula-edit-numerator`: `1+(x+1)/2` with the cursor behind the `+` in
+//!   the numerator, at 125 %;
+//! - `formula-edit-denominator`: `1/(2x)`, which misses an operator, with the
+//!   cursor at the end of the denominator, at 150 %;
+//! - `formula-edit-exponent`: `x^2+1` with the cursor behind the exponent,
+//!   still in it, at 200 %;
+//! - `formula-edit-selection`: `1/2+1/3` after the selection was extended to
+//!   the right from the end of the first denominator, which selects the whole
+//!   fraction;
+//! - `formula-edit-selection-contrast`: `((x+1)/2)^2` with everything
+//!   selected, in high contrast; the base gets brackets that are only drawn;
+//! - `formula-edit-nested`: a left bracket without its partner and a fraction
+//!   of three levels, with the cursor in the innermost denominator, in high
+//!   contrast at 200 %;
+//! - `formula-edit-scrolled`: a formula wider and higher than the surface,
+//!   with the cursor in a denominator in its middle, in high contrast.
+//!
 //! The scenes of the result view, each the application whose view is the
 //! result view alone over a slot that holds a result, on a surface of
 //! [`RESULT_WIDTH`] pixels by [`VALUE_HEIGHT`] for a value and
@@ -70,7 +93,7 @@ use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontTier, Output, Tokens};
 
 use super::formulas::{self, FORMULAS};
 use super::results::{after_one_insertion, division_by_zero, one_half};
-use super::{Calc, Checked, HEIGHT, Ran, Shows, WIDTH, failed, font_set};
+use super::{Calc, Checked, HEIGHT, Ran, Shows, WIDTH, failed, font_set, keyed};
 
 /// The directory of the goldens.
 pub const GOLDENS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
@@ -108,7 +131,7 @@ pub struct Case {
 }
 
 /// The scene of each golden, in the order of the names.
-pub const SCENES: [Case; 21] = [
+pub const SCENES: [Case; 29] = [
     Case {
         name: "formula-bracket-hole",
         width: WIDTH,
@@ -122,6 +145,62 @@ pub const SCENES: [Case; 21] = [
         height: HEIGHT,
         appearance: Appearance::STANDARD,
         app: cursor,
+    },
+    Case {
+        name: "formula-edit-denominator",
+        width: 48,
+        height: 64,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::ExtraLarge),
+        app: || edited("1/2x"),
+    },
+    Case {
+        name: "formula-edit-empty-fraction",
+        width: 24,
+        height: 44,
+        appearance: Appearance::STANDARD,
+        app: || edited("/"),
+    },
+    Case {
+        name: "formula-edit-exponent",
+        width: 88,
+        height: 48,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::Double),
+        app: || edited("x^2→+1←←←"),
+    },
+    Case {
+        name: "formula-edit-nested",
+        width: 134,
+        height: 116,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Double),
+        app: || edited("(1/1+1/1+1/x"),
+    },
+    Case {
+        name: "formula-edit-numerator",
+        width: 84,
+        height: 52,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::Large),
+        app: || edited("1+(x+1)/2←←←"),
+    },
+    Case {
+        name: "formula-edit-scrolled",
+        width: 96,
+        height: 40,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Standard),
+        app: || edited("a+b+c+d+1/1+1/1+1/2→→→+w+x+y+z←←←←←←←←←←←"),
+    },
+    Case {
+        name: "formula-edit-selection",
+        width: 48,
+        height: 44,
+        appearance: Appearance::STANDARD,
+        app: || edited("1/2→+1/3←←←←←←⇒"),
+    },
+    Case {
+        name: "formula-edit-selection-contrast",
+        width: 64,
+        height: 48,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Standard),
+        app: || edited("(x+1)/2→^2⇔"),
     },
     Case {
         name: "formula-empty-line",
@@ -304,6 +383,12 @@ fn cursor() -> Checked<Calc> {
     line.move_left();
     line.move_left();
     Ok(Calc::over(line))
+}
+
+/// The application of a scene in two dimensions, over the line in which
+/// `keys` were pressed, as [`keyed`] reads them.
+fn edited(keys: &str) -> Checked<Calc> {
+    Ok(Calc::editing(keyed(keys)?))
 }
 
 /// The application of the scene `result-value`.

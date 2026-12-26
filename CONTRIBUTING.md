@@ -790,7 +790,9 @@ controls](docs/features/framework/controls.md#goldens) lists. Those of
 `kosmo-math-controls` hold the drawings, named `formula-<case>`, of scenes
 of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
-way on a surface of 160 by 24 pixels, and the drawings, named
+way on a surface of 160 by 24 pixels, and, named `formula-edit-<case>`, over
+eight formulas in two dimensions, each on a surface of its own size, and the
+drawings, named
 `result-<case>`, of scenes of the result view over a current value, a
 current error and a stale value, on a surface of 440 by 48 pixels for the
 values and of 440 by 24 for the error, and the
