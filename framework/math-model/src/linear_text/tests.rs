@@ -345,6 +345,38 @@ fn every_position_has_its_place_in_the_text() {
         index: 0,
     };
     assert_eq!(empty.offset(nowhere), None);
+    assert_eq!(empty.characters(Place::Position(nowhere)), None);
+}
+
+#[test]
+fn a_place_is_so_many_characters_of_the_text() {
+    // The hole of the first slot is one character of three bytes.
+    let read = read("{|1+x}+2");
+    let text = linear_text(&read.items(), Start::Input, Writing::Shown);
+    assert_eq!(text.text(), "□/(1+x)+2");
+    let root = read.items().block();
+    let slot = |place: Range<usize>| {
+        let Some(Place::Fragment(fragment)) = text.place(&place) else {
+            panic!("no fragment");
+        };
+        fragment
+    };
+    let denominator = slot(5..8).block();
+    assert_ne!(denominator, root);
+    let items = |block, range| Place::Fragment(Fragment::new(block, range).unwrap());
+    let position = |block, index| Place::Position(Position { block, index });
+    for (place, characters) in [
+        (items(root, 0..1), Some(0..7)),
+        (items(root, 0..3), Some(0..9)),
+        (items(denominator, 0..3), Some(3..6)),
+        (items(denominator, 2..3), Some(5..6)),
+        (position(root, 1), Some(7..7)),
+        (position(denominator, 0), Some(3..3)),
+        (Place::Line, None),
+        (items(root, 2..4), None),
+    ] {
+        assert_eq!(text.characters(place), characters, "{place:?}");
+    }
 }
 
 #[test]

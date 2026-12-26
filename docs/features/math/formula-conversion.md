@@ -251,8 +251,11 @@ last column of each names the test that checks the row, in
 | `error-at` | 12 | an `error` with its location: the operand, and the calculation inside the job, that it is in | `output_lines.rs`: `a_line_of_each_kind_is_read_and_one_with_a_field_more_or_fewer_is_not` |
 
 The text of an error ends with its place. In the line that you typed that is
-` at items a..b`, ` at position i` or ` on the whole line`. In the line of an
-[operand](#operands-of-a-request) ` of operand k` follows, as in
+` at items a..b`, ` at position i` or ` on the whole line`. The numbers count
+the characters of the line as it is written in one line, so `1/0` is
+` at items 0..3` also when it is one fraction, which is a single item of its
+block. In the line of an [operand](#operands-of-a-request) ` of operand k`
+follows, as in
 `DivisionByZero at items 5..9 of operand 2`. When the error is in a text whose
 line is not known, or in a calculation that the request runs inside itself, a
 location follows, as in these two:
@@ -265,9 +268,9 @@ ContradictoryAssumptions at bytes 13..24 (location 1)
 The first number of a location says which text the error is in: `0` is the
 line, `1` the first operand beside it, and so on. ` at bytes a..b` counts in
 the text of an operand whose line is not known. `>ineq#0` adds that the error
-is in the first text of the calculation `ineq` inside the request. The items of
-an error in a slot of a template are counted in that slot, which the text does
-not name.
+is in the first text of the calculation `ineq` inside the request. The place of
+an error in a slot of a template is counted in the whole line too, and the text
+does not name the slot.
 
 ### Display items
 
@@ -356,7 +359,8 @@ line into templates](two-dimensional-editing.md#reading-a-line-into-templates)
 describes. That line has the same operations as the text, but not always the same
 linear text, because the brackets that a slot does not need are gone. The text is
 read as it is written: kalyx writes `1/pi` as `pi^(-1)`, and that gives `pi` with
-the exponent $-1$. The calculator does not use this function yet.
+the exponent $-1$. [Reusing a result](../framework/scratchpad.md#reuse) in the
+Scratchpad goes through this function.
 
 A value whose text the editing structure rejects, or whose line is not
 complete, cannot be reused, and the reason says why: for example a text
@@ -644,8 +648,11 @@ are in `xtask/src/layout/tests.rs`.
     `random_formulas_keep_their_operations_in_the_converted_text`.
 22. The errors of kalyx 0.2.0 in a numerator, a denominator, an exponent and a
     base, and those about a whole template, map to the items that this page
-    states, and a span of the text of a condition is mapped with that start
-    symbol. Tests: `tests/template_lines.rs`:
+    states, the text of the error counts the characters of the line, and a span
+    of the text of a condition is mapped with that start symbol. Tests:
+    `linear_text::tests::a_place_is_so_many_characters_of_the_text`,
+    `display::tests::an_error_names_the_characters_of_a_line_with_templates` in
+    `kosmo-math-model`; `tests/template_lines.rs`:
     `the_errors_of_kalyx_lead_into_the_slots`,
     `a_span_is_one_of_the_text_from_the_same_start_symbol`.
 23. A value is read back with templates into a complete line with the operations

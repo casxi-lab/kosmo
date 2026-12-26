@@ -7,7 +7,7 @@ use kosmo_math_model::display::{
     Location, TextPlace, Unreadable, ValueKind,
 };
 use kosmo_math_model::version::Versions;
-use kosmo_math_model::{Place, Snapshot, Start};
+use kosmo_math_model::{Item, Place, Snapshot, Start, Writing, linear_text};
 
 use crate::span::map_span_from;
 
@@ -148,7 +148,11 @@ fn content_of(
         (LineKind::Error, &[kind, span, limit, scope, allowed, amount, _message]) => {
             let kind = error_kind(kind, [limit, scope, allowed, amount])?;
             let place = place_of(snapshot, start, span_of(span)?)?;
-            Ok(Content::Error { kind, place })
+            Ok(Content::Error {
+                kind,
+                place,
+                characters: characters_of(snapshot, start, place),
+            })
         }
         (
             LineKind::ErrorAt,
@@ -166,8 +170,11 @@ fn content_of(
             let kind = error_kind(kind, [limit, scope, allowed, amount])?;
             let span = span_of(span)?;
             let location = location_of(location)?;
+            let mut characters = None;
             let place = if location.is_input() {
-                TextPlace::Input(place_of(snapshot, start, span)?)
+                let place = place_of(snapshot, start, span)?;
+                characters = characters_of(snapshot, start, place);
+                TextPlace::Input(place)
             } else if span.as_ref().is_some_and(|span| span.start > span.end) {
                 // The text is not here to compare the span with, but a span
                 // that runs backwards is in no text.
@@ -179,6 +186,7 @@ fn content_of(
                 kind,
                 location,
                 place,
+                characters,
             })
         }
         _ => Err(Unreadable::Malformed),
@@ -204,6 +212,20 @@ fn place_of(
         span: outside.span,
         len: outside.len,
     })
+}
+
+/// The characters that `place` is about in the line of `snapshot`, as the line
+/// is shown when it is read from `start`; `None` for a line without templates.
+pub(crate) fn characters_of(
+    snapshot: &Snapshot,
+    start: Start,
+    place: Place,
+) -> Option<Range<usize>> {
+    let mut items = snapshot.items().iter();
+    if !items.any(|item| matches!(item, Item::Template(..))) {
+        return None;
+    }
+    linear_text(&snapshot.content(), start, Writing::Shown).characters(place)
 }
 
 /// A location, `operand>name#operand>...`. An error in the input itself has

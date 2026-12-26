@@ -96,11 +96,13 @@ fn what_is_no_value_has_no_parts() {
         Content::Error {
             kind: ErrorKind::DivisionByZero,
             place: Place::Line,
+            characters: None,
         },
         Content::ErrorAt {
             kind: ErrorKind::Syntax,
             location,
             place: TextPlace::Input(Place::Line),
+            characters: None,
         },
         Content::Unreadable(Unreadable::Malformed),
     ] {

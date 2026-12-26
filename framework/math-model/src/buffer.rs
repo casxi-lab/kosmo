@@ -7,7 +7,7 @@ use std::fmt;
 
 use crate::linear_text::with_templates;
 use crate::parse::{self, parse};
-use crate::structure::{Content, Fragment, Item, NodeId, Position, Selection, Structure};
+use crate::structure::{Content, Fragment, Item, NodeId, Position, Selection, Slot, Structure};
 use crate::tree::{Items, OperationTree, Start};
 use crate::version::SourceVersion;
 use crate::{Completeness, MAX_INSERT_BYTES, MAX_ITEMS, MAX_PARSE_DEPTH, Token};
@@ -119,6 +119,39 @@ impl EditBuffer {
     /// The cursor.
     pub fn cursor(&self) -> Position {
         self.cursor
+    }
+
+    /// What the block `block` is for and where its template stands, or `None`
+    /// for the root block and for a block that the line does not have.
+    pub fn slot(&self, block: NodeId) -> Option<Slot> {
+        self.structure.content().slot(block)
+    }
+
+    /// Where the cursor is, for a record: its index in the root block, or in a
+    /// slot the way to it from the outside, as the index of each template with
+    /// the name of the slot, and then the index in the innermost one.
+    ///
+    /// ```
+    /// use kosmo_math_model::EditBuffer;
+    ///
+    /// let mut line = EditBuffer::new();
+    /// for key in "1+x^2".chars() {
+    ///     line.type_char(key)?;
+    /// }
+    /// // Behind the 2 in the exponent of the item 3.
+    /// assert_eq!(line.cursor_path(), "3.exponent.1");
+    /// line.move_right();
+    /// assert_eq!(line.cursor_path(), "4");
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    pub fn cursor_path(&self) -> String {
+        let mut block = self.cursor.block;
+        let mut path = self.cursor.index.to_string();
+        while let Some(Slot { role, template }) = self.slot(block) {
+            path = format!("{}.{}.{path}", template.index, role.name());
+            block = template.block;
+        }
+        path
     }
 
     /// The selection, if any.

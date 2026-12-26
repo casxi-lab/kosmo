@@ -166,6 +166,31 @@ impl LinearText {
         Some(Place::Fragment(self.around_both(first.items, last.items)))
     }
 
+    /// The characters of the text that `place` is about, from the first up to
+    /// the one after the last, counted from 0. A position gives an empty range
+    /// where it stands. `None` for the whole line, and for a place that the
+    /// formula does not have.
+    ///
+    /// Items are counted within one block, where a template is one. A reader who
+    /// sees the line as characters counts these.
+    pub fn characters(&self, place: Place) -> Option<Range<usize>> {
+        let count = |position| {
+            let before = self.text.get(..self.offset(position)?)?;
+            Some(before.chars().count())
+        };
+        match place {
+            Place::Line => None,
+            Place::Position(position) => count(position).map(|at| at..at),
+            Place::Fragment(fragment) => {
+                let end = |index| Position {
+                    block: fragment.block(),
+                    index,
+                };
+                Some(count(end(fragment.start()))?..count(end(fragment.end()))?)
+            }
+        }
+    }
+
     /// The items of the innermost block around two fragments that cover both.
     fn around_both(&self, one: Fragment, other: Fragment) -> Fragment {
         let mut outer = Some(one);

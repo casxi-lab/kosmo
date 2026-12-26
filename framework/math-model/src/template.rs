@@ -20,8 +20,36 @@ pub enum TemplateKind {
     Superscript,
 }
 
+/// What a slot of a template is for.
+///
+/// Roles are added as variants, never changed.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SlotRole {
+    /// The numerator of a fraction.
+    Numerator,
+    /// The denominator of a fraction.
+    Denominator,
+    /// The exponent of a superscript.
+    Exponent,
+}
+
+impl SlotRole {
+    /// The name of the role in records: `numerator`, `denominator` or
+    /// `exponent`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            SlotRole::Numerator => "numerator",
+            SlotRole::Denominator => "denominator",
+            SlotRole::Exponent => "exponent",
+        }
+    }
+}
+
 /// The row of a kind.
 struct Row {
+    /// What each slot is for, in the order of the arguments.
+    roles: &'static [SlotRole],
     /// What each slot is read from, in the order of the arguments.
     slots: &'static [Start],
     /// The slots in the order in which the cursor visits them.
@@ -45,6 +73,7 @@ pub(crate) enum LinearForm {
 }
 
 const FRACTION: Row = Row {
+    roles: &[SlotRole::Numerator, SlotRole::Denominator],
     slots: &[Start::Input, Start::Input],
     reading_order: &[0, 1],
     key: Some('/'),
@@ -54,6 +83,7 @@ const FRACTION: Row = Row {
 };
 
 const SUPERSCRIPT: Row = Row {
+    roles: &[SlotRole::Exponent],
     slots: &[Start::Input],
     reading_order: &[0],
     key: Some('^'),
@@ -94,6 +124,11 @@ impl TemplateKind {
     /// the order in which the slots are kept.
     pub const fn slots(self) -> &'static [Start] {
         self.row().slots
+    }
+
+    /// What each slot is for, in the order of the arguments.
+    pub const fn roles(self) -> &'static [SlotRole] {
+        self.row().roles
     }
 
     /// The slots, as indices into [`slots`](TemplateKind::slots), in the

@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::Snapshot;
 use crate::buffer::LINE_START;
 use crate::test_notation::{expand, formulas, read, results, rows, write};
 use crate::tree::Start;
 use crate::version::SourceVersion;
+use crate::{SlotRole, Snapshot};
 
 /// A buffer with a formula, its cursor and its selection.
 fn buffer(formula: &str) -> EditBuffer {
@@ -259,6 +259,29 @@ fn the_next_and_the_previous_hole_are_the_nearest_ones() {
     let mut line = buffer("@x[2]");
     assert!(!next(&mut line, Start::Input));
     assert_eq!(written(&line), "@x[2]");
+}
+
+#[test]
+fn a_cursor_in_a_slot_has_a_path_from_the_line() {
+    for (formula, path, role) in [
+        ("1+@2", "2", None),
+        ("1+{2|3}@", "3", None),
+        ("1+{2@|3}", "2.numerator.1", Some(SlotRole::Numerator)),
+        ("1+{2|@}", "2.denominator.0", Some(SlotRole::Denominator)),
+        ("x[23@]", "1.exponent.2", Some(SlotRole::Exponent)),
+        (
+            "1+{2|3+x[45@]}",
+            "2.denominator.3.exponent.2",
+            Some(SlotRole::Exponent),
+        ),
+    ] {
+        let line = buffer(formula);
+        assert_eq!(line.cursor_path(), path, "{formula}");
+        let slot = line.slot(line.cursor().block);
+        assert_eq!(slot.map(|slot| slot.role), role, "{formula}");
+    }
+    let line = buffer("1+{2|3}@");
+    assert_eq!(line.slot(NodeId::new(99)), None);
 }
 
 #[test]

@@ -8,10 +8,11 @@ and the superscript; roots, absolute values and piecewise functions come later.
 This page covers what the library does with a formula that has templates: how
 it is stored and read, how it is typed and taken apart, how the cursor and the
 selection move in it, how edits are undone, how it is written as a line of
-characters, and how such a line is read back into templates. The
-calculator does not type in two dimensions yet: there `/` and `^` insert
-characters, and a line gets a template only as a copy from another formula. It
-shows and copies it as its [linear text](#linear-text).
+characters, and how such a line is read back into templates. In the
+[calculator](../desktop/calculator.md#typing-fractions-and-exponents) you type,
+paste and see a formula in this way, while a screen reader, a copy and the
+history have its [linear text](#linear-text). What you type in the line-mode
+terminal stays characters.
 
 [One-line editing](one-line-editing.md) describes everything that a line of
 characters has too, and the design rules are in the
@@ -31,6 +32,10 @@ with a row for each `TemplateKind`:
   superscript is no slot: it is the operand before it in the same block, and
   without one the base is missing.
 - Each slot is read as a value.
+- Each slot has a role, `SlotRole`, whose name is used in records.
+  `EditBuffer::slot` gives the role of a block and where its template stands, and
+  `EditBuffer::cursor_path` where the cursor is, such as `1.exponent.0` for the
+  start of the exponent of item 1.
 - [Typing](#typing) uses the key, and [deleting](#deleting) the last column.
 
 ## Storing a formula
@@ -80,8 +85,11 @@ completeness, which has to be compared on its own.
 ## Typing
 
 `EditBuffer::type_char` types a character as a formula is edited in two
-dimensions. `insert_char` stays the way to insert `/` and `^` as characters. The
-cursor can stand in the line or in any slot, and all operations work there.
+dimensions, which the [formula editing
+control](../framework/controls.md#the-formula-editing-control) does.
+`insert_char` inserts `/` and `^` as characters, as the line-mode terminal needs
+it. The cursor can stand in the line or in any slot, and all operations work
+there.
 
 | Typed | Result |
 | --- | --- |
@@ -200,16 +208,16 @@ after an undo.
 ## Linear text
 
 `linear_text` writes a formula with its templates as one line of characters. It
-is the only writer for this, so the formula control, the accessibility tree, the
-history, the copies, the terminal and the text for kalyx never differ in where
-they put a bracket, with one exception: the text for kalyx is written from the
-start symbol of its operation and the others from `Start::Input`, so only the
-text for kalyx has the brackets that the start of a condition needs, the last
-case below. `Writing` names what the text is for:
+is the only writer for this, so the accessibility tree, the history, the copies,
+the terminal and the text for kalyx never differ in where they put a bracket.
+All of them write a line from the start symbol that its
+operation reads it from, so the line of an inequality has the brackets that the
+start of a condition needs, the last case below. `Writing` names what the text
+is for:
 
 | Writing | Holes | Numbers |
 | --- | --- | --- |
-| `Shown`, on the screen and for screen readers | `□` for each | As typed |
+| `Shown`, for screen readers and the calculator's history, and on the input line for a formula that is [too large](../framework/controls.md#the-formula-editing-control) for two dimensions | `□` for each | As typed |
 | `Copied`, on the clipboard and in the terminal's history | Nothing | As typed |
 | `Converted`, for kalyx | Nothing; only a complete formula is converted | `.5` as `0.5` and `1.` as `1` |
 
@@ -262,7 +270,9 @@ added brackets, each with the items that it stands for. `offset` gives the byte
 of a position of any block, for the cursor. `place` leads back from bytes to
 items: when they lie in different blocks, to the items of the innermost block
 around both, with whole templates. An empty range leads to the position at its
-byte.
+byte. `characters` counts the characters up to a place, as the [text of an
+error](formula-conversion.md#output-lines) names it: the fraction $\frac{1}{0}$
+is one item and has three characters, `0..3`.
 
 ## Reading a line into templates
 
@@ -279,8 +289,8 @@ in which each division is a fraction and each power a superscript:
   rejected.
 
 [Reading a value back](formula-conversion.md#reading-back) with templates uses
-this function. No command of the calculator does yet: the text of a paste or a
-reused value still goes in as characters.
+this function, and so does a [paste](../desktop/calculator.md#operations) in the
+calculator.
 
 ## Limits
 
@@ -290,9 +300,8 @@ reused value still goes in as characters.
   1, and `(1+` before a fraction with the numerator `-2` the depth 3. Exponents
   that are written as characters add none.
 - The [formula editing
-  control](../framework/controls.md#in-two-dimensions) can draw a line in two
-  dimensions, but no program uses that yet: the calculator draws one with
-  templates as its linear text, on one line.
+  control](../framework/controls.md#the-formula-editing-control) draws a formula
+  beyond its own bounds as its linear text, on one line.
 
 ## Requirements
 
@@ -396,7 +405,11 @@ formula at each place, which its
     `buffer::templates::tests::the_arrow_keys_of_the_table`,
     `buffer::templates::tests::the_cursor_passes_every_position_once`;
     `tests/templates.rs`:
-    `the_arrow_keys_pass_every_position_of_every_small_formula`.
+    `the_arrow_keys_pass_every_position_of_every_small_formula`. The cursor also
+    goes to any position that it is given and to none that the line does not
+    have, and in a slot its path names each slot around it. Tests:
+    `buffer::templates::tests::the_cursor_goes_to_any_position_of_the_line_and_to_no_other`,
+    `buffer::templates::tests::a_cursor_in_a_slot_has_a_path_from_the_line`.
 15. Extending a selection, selecting the line and going from hole to hole do
     what the 29 rows of the table for them say, and none of them changes the
     formula or its version. Inserted into an empty line, each selection that

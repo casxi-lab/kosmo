@@ -73,8 +73,8 @@ pub mod version;
 pub use buffer::{EditBuffer, EditState, Rejected, Snapshot};
 pub use linear_text::{LinearText, PartKind, TextPart, Writing, linear_text};
 pub use parse::parse;
-pub use structure::{Fragment, Item, NodeId, Place, Position, Selection};
-pub use template::TemplateKind;
+pub use structure::{Fragment, Item, NodeId, Place, Position, Selection, Slot};
+pub use template::{SlotRole, TemplateKind};
 pub use tree::{BinaryOp, Brackets, Items, OpId, OpKind, OperationTree, Origin, RelationOp, Start};
 
 /// The most items a line holds, those of its slots included. Every character

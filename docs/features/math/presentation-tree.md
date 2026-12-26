@@ -4,9 +4,8 @@ The presentation tree of `kosmo-math-model` in the `framework/` workspace is
 what a formula looks like in two dimensions, before it is laid out: fractions,
 superscripts, roots, tables and signs, each with the part of the source that it
 shows. It is made from a formula that is being edited, from a line of text or
-from a result. Whatever draws formulas
-reads the tree and nothing else about them. The character grid draws it in rows
-of characters.
+from a result. Whatever draws formulas reads the tree and nothing else about
+them. The character grid draws it in rows of characters.
 
 The rules are in the architecture: [the kinds of nodes and their
 origins](../../architecture.md#presentation-tree), [what a presentation may
@@ -58,13 +57,13 @@ notation. The line `(x + 1)/2 <= pi`, read as a condition, in both:
 - A grid is drawn whole or not at all: when it needs more columns or rows than
   it is given, there is none. It is never broken into lines.
 - A character outside ASCII in a piece of text is drawn as its code point.
-- The programs draw the trees of results only: the [line-mode
-  terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions) in
-  characters and the [calculator](../desktop/calculator.md#results) in the math
-  font. No program uses the [read-only formula
+- The [line-mode
+  terminal](../desktop/line-mode-terminal.md#formulas-in-two-dimensions) draws
+  the trees of results, in characters, and the
+  [calculator](../desktop/calculator.md) those of its input line and of results,
+  in the math font. No program uses the [read-only formula
   control](../framework/controls.md#the-read-only-formula-control), which sets
-  any tree in the math font, or the trees of editing structures, which the
-  [formula editing control](../framework/controls.md#in-two-dimensions) sets.
+  any tree in the math font.
 
 ## Requirements
 

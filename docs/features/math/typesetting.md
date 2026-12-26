@@ -10,11 +10,13 @@ selection covers. It knows no fonts and draws nothing.
 This page says what the library does and how to use it. The rules by which it
 places things, with the reasons, are in the
 [architecture](../../architecture.md#math-typesetting). Three controls set
-formulas with it in the bundled font Fira Math: the [result
-view](../framework/controls.md#the-result-view), which shows the results of the
-calculator, and two that no program uses in this way yet, the [formula editing
-control](../framework/controls.md#in-two-dimensions) and the [read-only formula
-control](../framework/controls.md#the-read-only-formula-control).
+formulas with it in the bundled font Fira Math: the [formula editing
+control](../framework/controls.md#the-formula-editing-control), in which you type
+in the calculator, the [result
+view](../framework/controls.md#the-result-view), which shows its results, and the
+[read-only formula
+control](../framework/controls.md#the-read-only-formula-control), which no
+program uses yet.
 
 ## What it sets
 

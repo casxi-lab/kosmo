@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::template::TemplateKind;
+use crate::template::{SlotRole, TemplateKind};
 
 /// The identity of a block or a template.
 ///
@@ -155,6 +155,15 @@ impl Selection {
     }
 }
 
+/// Where a slot is: what it is for, and the place of its template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Slot {
+    /// What the slot is for.
+    pub role: SlotRole,
+    /// The place before the template, in the block around it.
+    pub template: Position,
+}
+
 /// The blocks and templates of a formula, keyed by identity. The root block is
 /// [`NodeId::ROOT`]; one-line input has only that.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +213,19 @@ impl Content {
             Some(Position { block, index })
         })?;
         Some((place, number))
+    }
+
+    /// What `block` is for and where, or `None` for the root and for a block
+    /// that the formula does not have.
+    pub(crate) fn slot(&self, block: NodeId) -> Option<Slot> {
+        let (template, number) = self.around(block)?;
+        match self.block(template.block)?.get(template.index)? {
+            Item::Template(_, kind) => Some(Slot {
+                role: *kind.roles().get(number)?,
+                template,
+            }),
+            Item::Char(_) => None,
+        }
     }
 
     /// The items of `fragment`, when it lies in this formula.
