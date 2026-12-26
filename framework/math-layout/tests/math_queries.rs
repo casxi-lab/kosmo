@@ -15,7 +15,7 @@ mod formulas;
 #[path = "support/trees.rs"]
 mod trees;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::thread;
 
 use font::Font;
@@ -483,7 +483,7 @@ fn the_positions_of_typed_formulas_are_those_of_their_cursors() {
             line.move_right();
             positions.push(line.cursor());
         }
-        let mut carets = HashSet::new();
+        let mut carets = BTreeSet::new();
         for &position in &positions {
             let caret = boxes.caret(position).map(edges);
             let [x, top, _, bottom] = caret.unwrap_or_else(|| panic!("{keys}: {position:?}"));

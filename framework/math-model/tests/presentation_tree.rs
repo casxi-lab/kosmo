@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 use std::{fs, thread};
@@ -1296,14 +1296,14 @@ fn nodes_of(root: &Node) -> Vec<&Node> {
 /// The blocks of a formula, the line first, with the place of each template.
 struct Blocks<'a> {
     all: Vec<Items<'a>>,
-    templates: HashMap<NodeId, Position>,
+    templates: BTreeMap<NodeId, Position>,
 }
 
 impl<'a> Blocks<'a> {
     fn of(line: Items<'a>) -> Blocks<'a> {
         let mut blocks = Blocks {
             all: vec![line],
-            templates: HashMap::new(),
+            templates: BTreeMap::new(),
         };
         let mut next = 0;
         while let Some(&items) = blocks.all.get(next) {
@@ -1391,19 +1391,27 @@ impl<'a> Blocks<'a> {
     }
 }
 
+/// A source of a node: a block with a range of its items, or a template.
+type Source = (NodeId, Option<(usize, usize)>);
+
+/// The source that `origin` names. `None` for a part that is only drawn.
+fn source_of(origin: Origin) -> Option<Source> {
+    match origin {
+        Origin::Fragment(part) => Some((part.block(), Some((part.start(), part.end())))),
+        Origin::Template(template) => Some((template, None)),
+        Origin::Frame => None,
+    }
+}
+
 /// The sources that have a node of their own in the tree of a formula without
 /// holes, spaces and calls: every block and every template, and by the
 /// operations of the formula their items, those of their signs and those of a
 /// base. The terms of a sum are one row, as the factors of a product are, and
 /// so is what a pair of brackets holds.
-fn own_sources(blocks: &Blocks<'_>, read: &OperationTree) -> HashSet<Origin> {
+fn own_sources(blocks: &Blocks<'_>, read: &OperationTree) -> BTreeSet<Source> {
     let whole = |items: &Items<'_>| Fragment::new(items.block(), 0..items.items().len());
-    let mut own: HashSet<Origin> = blocks
-        .all
-        .iter()
-        .filter_map(whole)
-        .map(Origin::Fragment)
-        .collect();
+    let wholes = blocks.all.iter().filter_map(whole);
+    let mut own: Vec<Origin> = wholes.map(Origin::Fragment).collect();
     let chain = |node| match read.kind(node) {
         OpKind::Binary(BinaryOp::Add | BinaryOp::Subtract) => Some(Binds::Sum),
         OpKind::Binary(_) => Some(Binds::Product),
@@ -1412,13 +1420,13 @@ fn own_sources(blocks: &Blocks<'_>, read: &OperationTree) -> HashSet<Origin> {
     let mut waiting = vec![(read.root(), false)];
     while let Some((node, is_joined)) = waiting.pop() {
         if !is_joined {
-            own.insert(read.origin(node));
+            own.push(read.origin(node));
         }
         let template = matches!(read.kind(node), OpKind::Template(_));
         let sign = read.sign(node).filter(|_| !template);
         own.extend(sign.map(Origin::Fragment));
         if let Some(brackets) = read.brackets(node) {
-            own.insert(Origin::Fragment(brackets.left));
+            own.push(Origin::Fragment(brackets.left));
             own.extend(brackets.right.map(Origin::Fragment));
         }
         let children = read.children(node);
@@ -1437,7 +1445,7 @@ fn own_sources(blocks: &Blocks<'_>, read: &OperationTree) -> HashSet<Origin> {
             own.extend(read.range(children[0]).map(Origin::Fragment));
         }
     }
-    own
+    own.into_iter().filter_map(source_of).collect()
 }
 
 /// `node` without its brackets, holes and spaces, and without a row that shows
@@ -1471,13 +1479,11 @@ fn each_part_of_a_typed_formula_has_one_node_and_the_nodes_of_its_text() {
         let blocks = Blocks::of(content);
         blocks.check(tree.root(), &read, keys);
 
-        let mut counted: HashMap<Origin, usize> = HashMap::new();
-        for node in nodes_of(tree.root()) {
-            *counted.entry(node.origin()).or_default() += 1;
+        let mut own = BTreeSet::new();
+        let nodes = nodes_of(tree.root());
+        for source in nodes.iter().filter_map(|node| source_of(node.origin())) {
+            assert!(own.insert(source), "{keys}: {source:?} has two nodes");
         }
-        counted.remove(&Origin::Frame);
-        assert!(counted.values().all(|&count| count == 1), "{keys}");
-        let own: HashSet<Origin> = counted.into_keys().collect();
         assert_eq!(own, own_sources(&blocks, &read), "{keys}");
 
         let converted = linear_text(&content, Start::Input, Writing::Converted);
@@ -1491,7 +1497,7 @@ fn each_part_of_a_typed_formula_has_one_node_and_the_nodes_of_its_text() {
 /// finishes, read from every start symbol.
 #[test]
 fn the_tree_of_an_unfinished_formula_shows_all_that_was_typed_and_every_hole() {
-    let mut started = HashSet::new();
+    let mut started = BTreeSet::new();
     for Typed { line: keys, .. } in keys_of_formulas(LEVELS) {
         started.extend((0..=keys.len()).map(|end| keys[..end].to_owned()));
     }
