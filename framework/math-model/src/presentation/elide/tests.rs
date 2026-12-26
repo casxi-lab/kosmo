@@ -236,8 +236,21 @@ fn a_sum_ends_at_a_relation_in_the_same_row() {
         let nodes = [sum("a", 12), vec![infix(sign)], sum("b", 22)].concat();
         PresentationTree::new(Node::new(NodeKind::Row(nodes), Origin::Frame).unwrap())
     };
+    let ends = [
+        Symbol::Equal,
+        Symbol::NotEqual,
+        Symbol::Less,
+        Symbol::LessOrEqual,
+        Symbol::Greater,
+        Symbol::GreaterOrEqual,
+        Symbol::Binding,
+        Symbol::AlmostEqual,
+        Symbol::Comma,
+        Symbol::And,
+        Symbol::Or,
+    ];
     for sign in Symbol::ALL {
-        let is_end = ends_a_sum(*sign);
+        let is_end = ends.contains(sign);
         let counts: Vec<usize> = short(&of(*sign))
             .omissions()
             .iter()
@@ -421,6 +434,8 @@ fn as_little_as_four_parts_and_two_levels_are_shown() {
     assert_eq!(shorten("a+b+c+d+e", 9, 64), Some(vec![]));
     assert_eq!(shorten("a+b+c+d+e", 6, 64), Some(vec![3]));
     assert_eq!(shorten("a+b+c+d+e", 3, 64), None);
+    // One step earlier a sum of more than five terms shows two, not three.
+    assert_eq!(shorten("a+b+c+d+e+f+g+h+i+j+k+l", 9, 64), Some(vec![10]));
     let roots = |count| nested(count, "sqrt(", "x", ")");
     assert_eq!(shorten(&roots(5), 12, 5), Some(vec![]));
     assert_eq!(shorten(&roots(5), 12, 4), Some(vec![3]));
