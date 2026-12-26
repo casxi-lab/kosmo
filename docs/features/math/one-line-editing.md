@@ -15,8 +15,9 @@ describes; the display model of exact results is in this library, and that
 crate fills it from kalyx's output lines. The math controls crate
 `kosmo-math-controls` shows the line in its formula editing control and the
 results in its result view, as [controls](../framework/controls.md) describes.
-A line can also hold fractions and superscripts, and [two-dimensional
-editing](two-dimensional-editing.md) describes what they add to this page.
+A line can also hold templates, such as fractions, superscripts and roots, and
+[two-dimensional editing](two-dimensional-editing.md) describes what they add to
+this page.
 The design rules that the library follows are in the [editing
 structure](../../architecture.md#editing-structure) and
 [versions](../../architecture.md#versions) sections of the architecture.
