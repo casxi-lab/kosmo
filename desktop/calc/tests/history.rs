@@ -230,7 +230,9 @@ impl Window {
         seen.laid = laid.unwrap_or(0);
         // A selected entry is whole in the list, or it fills the list.
         if let Some(selected) = seen.selected {
-            let entry = seen.entry(selected).expect("the selected entry is in view");
+            let entry = seen.entry(selected);
+            let entry =
+                entry.unwrap_or_else(|| panic!("the selected entry is not in view: {seen:?}"));
             let is_whole = entry.top >= 0 && entry.bottom() <= viewport;
             // An entry takes whole pixels, and the list moves by them.
             let taken = (entry.height + PIXEL - 1).div_euclid(PIXEL) * PIXEL;
@@ -415,6 +417,8 @@ impl Window {
 
 /// A line, and the kind and the fields of the output line that its job reports.
 type Case = (&'static str, &'static str, &'static str);
+/// The runs of glyphs of an entry: the size of the font and the number of glyphs.
+type Runs<'a> = &'a [(i32, usize)];
 
 /// Entries of different heights: of one line and of more, with fractions in the
 /// formula, in the value and in neither, with conditions, and without a value.
@@ -772,7 +776,7 @@ fn the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text() 
     // font, and the lines of the fractions. What is raised or is in a fraction in
     // a fraction is smaller.
     let [large, small, smaller] = [1024, 737, 594];
-    let expected: [(Case, &[(i32, usize)], usize); 7] = [
+    let expected: [(Case, Runs<'_>, usize); 7] = [
         (("1", "value", "1"), &[(large, 1), (large, 2)], 0),
         (("1/2", "value", "1/2"), &[(large, 2), (large, 3)], 2),
         (
