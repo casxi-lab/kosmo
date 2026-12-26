@@ -710,6 +710,11 @@ fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, A, usize>) ->
 }
 ```
 
+A control without a measured leaf asks `Context::is_outdated` instead, which
+says whether the boxes may be out of date. An entry of the history of the
+calculator does so for every key: what the key does depends on what is in view
+and on where the keys before it have moved the focus.
+
 - The key and the later keys of the round wait, those of other surfaces
   included. Focus changes and surface events do not wait. In the next round the
   waiting keys come first, in their order, before the platform events of that

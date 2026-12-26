@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kosmo_sdk::kosmo_controls::{Grid, Label, ListState, ScrollStep, State};
 use kosmo_sdk::kosmo_jobs::JobBackend;
-use kosmo_sdk::kosmo_math_controls::{DrawBounds, MathView};
+use kosmo_sdk::kosmo_math_controls::{DrawBounds, Edit, MathView};
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::Origin;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
@@ -17,9 +17,9 @@ use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId};
 use kosmo_sdk::kosmo_types::{Fx, Point, Rect};
 use kosmo_sdk::kosmo_ui::{
     Binding, CURSOR_LINE_BINDINGS, ColorToken, Command, Context, Control, DEFAULT_SCROLL_LINE_STEP,
-    DEFAULT_SCROLL_PAGE_STEP, DrawContext, Handling, Key, Kind, ListAnchor, ListPlace, Locale,
-    MOVE_DOWN, MOVE_UP, MessageId, Node, Phase, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
-    SCROLL_UP, ScrollList, SizeToken, Space, View,
+    DEFAULT_SCROLL_PAGE_STEP, DrawContext, Handling, INSERT_TEXT, Key, Kind, ListAnchor, ListPlace,
+    Locale, MOVE_DOWN, MOVE_UP, MessageId, Node, Phase, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, ScrollList, SizeToken, Space, View,
 };
 
 use crate::HISTORY_NAME;
@@ -170,7 +170,10 @@ fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
                 ColorToken::Text,
             )
         },
-        |tree| formula(tree, locale),
+        |tree| {
+            let name = tree.linear_text();
+            formula(tree, name, locale)
+        },
     ));
     let item = entry::shown_item(entry);
     let is_equal = matches!(
@@ -195,9 +198,8 @@ fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
     lines
 }
 
-/// The line of the formula `tree`.
-fn formula(tree: PresentationTree, locale: Locale) -> Line {
-    let name = tree.linear_text();
+/// The line of the formula `tree` with the name `name`.
+fn formula(tree: PresentationTree, name: String, locale: Locale) -> Line {
     Line::Formula(MathView::within(tree, name, locale, MOST_OF_FORMULA))
 }
 
@@ -208,15 +210,23 @@ fn value_lines(item: &DisplayItem, is_equal: bool, locale: Locale) -> Option<Vec
     let parts = item.parts().ok()?;
     let (value, conditions) = parts.split_first()?;
     let tree = value.tree();
+    let sign = if is_equal { "= " } else { "" };
+    let name = |text: &str| format!("{sign}{text}");
     let mut lines = vec![match tree.root().kind() {
         // It is no formula, so nothing in it can be left out.
         NodeKind::Text(text) => {
-            let sign = if is_equal { "= " } else { "" };
-            let text = format!("{sign}{}", entry::escape(text));
+            let text = name(&entry::escape(text));
             Line::Text(within(&text, MOST_OF_FORMULA.items), ColorToken::Text)
         }
-        _ if is_equal => formula(after_equals(tree).ok()?, locale),
-        _ => formula(tree.clone(), locale),
+        _ => {
+            let name = name(&tree.linear_text());
+            let tree = if is_equal {
+                after_equals(tree).ok()?
+            } else {
+                tree.clone()
+            };
+            formula(tree, name, locale)
+        }
     }];
     let text = texts(locale);
     let mut rows = Vec::new();
@@ -308,21 +318,41 @@ impl HistoryList {
         self.selected
     }
 
-    /// The place after `step` from `anchor` in a list `viewport` high.
-    fn after(anchor: ListAnchor, step: ScrollStep, viewport: Fx) -> ListAnchor {
-        let page = if viewport > Fx::ZERO {
-            viewport
-        } else {
-            DEFAULT_SCROLL_PAGE_STEP
-        };
+    /// The place that the list asks for after `steps` from `place`. A step beyond
+    /// an end of the history does not add up when the list shows that end.
+    fn after(place: ListPlace, steps: impl Iterator<Item = ScrollStep>) -> ListAnchor {
+        // The list moves by whole pixels, and a page shows all that comes next.
+        let pixels = place.viewport.units().div_euclid(Fx::UNITS_PER_PIXEL);
+        let page = Fx::from_pixels(pixels).filter(|page| *page > Fx::ZERO);
+        let page = page.unwrap_or(DEFAULT_SCROLL_PAGE_STEP);
         let back = |length: Fx| Fx::ZERO.checked_sub(length).unwrap_or(Fx::ZERO);
-        anchor.moved_up(match step {
-            ScrollStep::Start => return ListAnchor::default(),
-            ScrollStep::LineUp => back(DEFAULT_SCROLL_LINE_STEP),
-            ScrollStep::LineDown => DEFAULT_SCROLL_LINE_STEP,
-            ScrollStep::PageUp => back(page),
-            ScrollStep::PageDown => page,
-        })
+        let (mut place, mut moved) = (place, Fx::ZERO);
+        for step in steps {
+            let length = match step {
+                ScrollStep::Start => {
+                    let anchor = ListAnchor::default();
+                    (place.anchor, place.at_start, place.at_end) = (anchor, true, false);
+                    moved = Fx::ZERO;
+                    continue;
+                }
+                ScrollStep::LineUp => back(DEFAULT_SCROLL_LINE_STEP),
+                ScrollStep::LineDown => DEFAULT_SCROLL_LINE_STEP,
+                ScrollStep::PageUp => back(page),
+                ScrollStep::PageDown => page,
+            };
+            moved = moved.checked_add(length).unwrap_or(moved);
+            if place.at_start {
+                moved = moved.max(Fx::ZERO);
+            }
+            if place.at_end {
+                moved = moved.min(Fx::ZERO);
+            }
+        }
+        if place.at_start && moved == Fx::ZERO {
+            ListAnchor::default()
+        } else {
+            place.anchor.moved_up(moved)
+        }
     }
 }
 
@@ -335,19 +365,12 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryList {
 
     fn layout(&self, state: &State) -> Node<'_> {
         let ListState { place, last_step } = state.list();
-        let anchor = if place.at_start {
-            ListAnchor::default()
-        } else {
-            place.anchor
-        };
         // A new list takes none of the steps from before.
         let steps = self
             .steps
             .iter()
             .filter(|(number, _)| last_step.is_some_and(|last| *number > last));
-        let anchor = steps.fold(anchor, |anchor, &(_, step)| {
-            HistoryList::after(anchor, step, place.viewport)
-        });
+        let anchor = HistoryList::after(place, steps.map(|&(_, step)| step));
         let list = ScrollList::new(anchor).spacing(Space::Xs);
         Node::ScrollList(list.reveal(self.selected.map(entry_key)))
     }
@@ -369,7 +392,8 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryList {
 /// selected when it is the selected one.
 ///
 /// It has the focus while it is selected, and hands the keys that move in the
-/// history to the calculator, with its identity.
+/// history to the calculator, with its identity, and what is typed to the input
+/// line.
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
     id: GroupId,
@@ -403,10 +427,26 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
         command: &Command,
         cx: &mut Context<'_, Calculator<B>, State>,
     ) -> Handling {
-        let Some(to) = history_move(command) else {
+        if cx.is_outdated() {
+            // An earlier key may have moved the selection, and the focus follows
+            // it only after the round.
+            cx.defer();
             return Handling::Unhandled;
-        };
-        cx.message(Action::History(Some(self.id), to));
+        }
+        let place = Some(self.id);
+        if let Command {
+            id: INSERT_TEXT,
+            text: Some(typed),
+        } = *command
+        {
+            // Typing goes on in the input line.
+            cx.message(Action::History(place, HistoryMove::Leave));
+            cx.message(Action::Edit(Edit::TypeChar(typed)));
+        } else if let Some(to) = history_move(command) {
+            cx.message(Action::History(place, to));
+        } else {
+            return Handling::Unhandled;
+        }
         Handling::Handled
     }
 
@@ -541,7 +581,7 @@ impl Selection {
         let (from, other, step) = match to {
             HistoryMove::Newer => (above, below, ScrollStep::LineUp),
             HistoryMove::Older => (below, above, ScrollStep::LineDown),
-            HistoryMove::Scroll(_) => return None,
+            HistoryMove::Scroll(_) | HistoryMove::Leave => return None,
         };
         if *known != id || *from <= Fx::ZERO {
             return None;

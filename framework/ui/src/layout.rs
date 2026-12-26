@@ -295,6 +295,9 @@ pub struct ListPlace {
     pub viewport: Fx,
     /// Whether the list shows its start.
     pub at_start: bool,
+    /// Whether the list shows its end, which it does together with its start when
+    /// all children fit.
+    pub at_end: bool,
     /// How far the top of the child that the list [reveals](ScrollList::reveal)
     /// is from the top of the list, and how high that child is.
     pub revealed: Option<(Fx, Fx)>,
@@ -2560,6 +2563,7 @@ impl<A: App> Pass<'_, '_, A> {
                 anchor: request.anchor,
                 viewport: height,
                 at_start: request.anchor == ListAnchor::default(),
+                at_end: children.is_empty(),
                 revealed: None,
             };
             self.keep_list(id, request, place);
@@ -2580,10 +2584,21 @@ impl<A: App> Pass<'_, '_, A> {
             .key
             .and_then(with_key)
             .unwrap_or(request.anchor.index.min(children.len() - 1));
-        self.settle(&mut items, at, whole_down(request.anchor.offset))?;
         let revealed = request.reveal.and_then(with_key);
+        // Where the top of the child to reveal can be: the child is in the list as
+        // a whole, or the list is in the child.
+        let mut range = (i64::MIN, i64::MAX);
         if let Some(child) = revealed {
             let spare = items.room - self.item(&mut items, child)?;
+            range = (spare.min(0), spare.max(0));
+        }
+        let mut top = whole_down(request.anchor.offset);
+        if revealed == Some(at) {
+            // Otherwise others would be laid out that are not in view then.
+            top = top.clamp(range.0, range.1);
+        }
+        self.settle(&mut items, at, top)?;
+        if let Some(child) = revealed {
             let top = if child < items.first {
                 i64::MIN
             } else if child > items.last {
@@ -2591,8 +2606,7 @@ impl<A: App> Pass<'_, '_, A> {
             } else {
                 items.tops[child]
             };
-            // The child is in the list as a whole, or the list is in the child.
-            let wanted = top.clamp(spare.min(0), spare.max(0));
+            let wanted = top.clamp(range.0, range.1);
             if wanted != top {
                 at = child;
                 self.settle(&mut items, at, wanted)?;
@@ -2612,6 +2626,7 @@ impl<A: App> Pass<'_, '_, A> {
             },
             viewport: height,
             at_start: first == 0 && items.tops[first] == 0,
+            at_end: last + 1 == children.len() && items.end(last) <= items.room,
             revealed: match revealed {
                 Some(child) => Some((
                     length(items.tops[child])?,
@@ -2621,7 +2636,7 @@ impl<A: App> Pass<'_, '_, A> {
             },
         };
         self.keep_list(id, request, place);
-        let whole = place.at_start && last + 1 == children.len() && items.end(last) <= items.room;
+        let whole = place.at_start && place.at_end;
         let natural = match items.laid[last]
             .as_ref()
             .and_then(|(boxes, _)| boxes.first())

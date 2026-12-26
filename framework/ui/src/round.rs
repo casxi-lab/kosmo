@@ -2554,8 +2554,9 @@ impl<A: App> Runtime<A> {
     ) -> Option<ControlOutcome<R>> {
         let can_advance_region =
             active_surface.is_some_and(|surface| self.focus.region_gen(surface).next().is_some());
+        let is_outdated = self.layouts_stale || self.dirty_view;
         let laid = active_surface
-            .filter(|_| !self.layouts_stale && !self.dirty_view)
+            .filter(|_| !is_outdated)
             .and_then(|surface| self.layouts.get(&surface))
             .and_then(|kept| kept.laid(id));
         let node = match active_surface {
@@ -2578,6 +2579,7 @@ impl<A: App> Runtime<A> {
             pending_page_switch: None,
             pending_modal_dismiss: false,
             laid,
+            is_outdated,
             deferred: false,
         };
         let value = f(&node.control, &mut cx);

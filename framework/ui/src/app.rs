@@ -589,6 +589,8 @@ pub struct Context<'a, A: App, S> {
     /// The control's box in the last layout of the surface of this
     /// invocation, unless that layout may be out of date.
     pub(crate) laid: Option<&'a TreeBox>,
+    /// Whether that layout may be out of date.
+    pub(crate) is_outdated: bool,
     /// Whether the handler put its key off through [`Context::defer`].
     pub(crate) deferred: bool,
 }
@@ -637,6 +639,16 @@ impl<A: App, S> Context<'_, A, S> {
     /// which the key was pressed.
     pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)> {
         self.laid?.measured.as_ref()?.get()
+    }
+
+    /// Whether the last layout may be out of date, because an earlier key of the
+    /// round has output a message or the view has been rebuilt since.
+    /// [`Context::measured`] gives nothing then. A control without a measured
+    /// leaf whose keys depend on what is in view, or on where the messages of the
+    /// earlier keys move the focus, asks this and [puts its key
+    /// off](Context::defer).
+    pub const fn is_outdated(&self) -> bool {
+        self.is_outdated
     }
 
     /// Puts the key of this invocation off: it and the later keys of the
