@@ -216,13 +216,13 @@ fn what_would_be_cut_is_not_broken() {
     let fractions = |count: usize| vec![fraction(number("1"), number("2")); count];
     // In one line 11 terms are 16.6 em wide and 8 only 11.8 em, and an em here is
     // a sixteenth of the largest coordinate.
-    assert_eq!(of(numbers(8), 1), Ok(7));
-    assert_eq!(of(numbers(11), 1), Err(TooLarge::Size));
+    assert_eq!(of(numbers(8), 3 << 20), Ok(6));
+    assert_eq!(of(numbers(11), 3 << 20), Err(TooLarge::Size));
     // When nothing has to be broken it is cut as in `layout`.
     assert_eq!(of(numbers(11), 1 << 24), Ok(0));
     // Eight fractions one below the other are higher than that.
     assert_eq!(of(fractions(8), 3 << 22), Ok(1));
-    assert_eq!(of(fractions(8), 1), Err(TooLarge::Size));
+    assert_eq!(of(fractions(8), 3 << 20), Err(TooLarge::Size));
 }
 
 #[test]

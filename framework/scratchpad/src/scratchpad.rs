@@ -8,7 +8,7 @@ use kosmo_jobs::{
 };
 use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
-use kosmo_math_model::{EditBuffer, EditState, Fragment, Rejected, Snapshot, Start};
+use kosmo_math_model::{EditBuffer, EditState, Fragment, Position, Rejected, Snapshot, Start};
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, Reading, UndoOutcome, UndoStack};
 
@@ -528,13 +528,42 @@ impl Scratchpad {
         self.undo.close_group();
     }
 
+    /// Moves the cursor to `place`, as [`EditBuffer::move_to`] does. That
+    /// closes the active undo group, unless the cursor is there already and
+    /// nothing is selected. The answer is `false` when the line has no such
+    /// position.
+    pub fn move_to(&mut self, place: Position) -> bool {
+        self.go(|line| line.move_to(place))
+    }
+
     /// Moves the cursor to the first hole that the line has when it is read
     /// from `start`, as [`EditBuffer::move_to_first_hole`] does. That closes the
     /// active undo group, unless the cursor is there already and nothing is
     /// selected. The answer is `false` when the line has none.
     pub fn move_to_first_hole(&mut self, start: Start) -> bool {
+        self.go(|line| line.move_to_first_hole(start))
+    }
+
+    /// Moves the cursor to the nearest hole after it that the line has when it
+    /// is read from `start`, as [`EditBuffer::move_to_next_hole`] does. That
+    /// closes the active undo group. The answer is `false`, and the group stays
+    /// open, when there is none.
+    pub fn move_to_next_hole(&mut self, start: Start) -> bool {
+        self.go(|line| line.move_to_next_hole(start))
+    }
+
+    /// Moves the cursor to the nearest hole before it, as
+    /// [`move_to_next_hole`](Scratchpad::move_to_next_hole) does to the one
+    /// after it.
+    pub fn move_to_previous_hole(&mut self, start: Start) -> bool {
+        self.go(|line| line.move_to_previous_hole(start))
+    }
+
+    /// Moves the cursor by `step` and closes the active undo group when that
+    /// changed the cursor or the selection.
+    fn go(&mut self, step: impl FnOnce(&mut EditBuffer) -> bool) -> bool {
         let before = (self.line.cursor(), self.line.selection());
-        let found = self.line.move_to_first_hole(start);
+        let found = step(&mut self.line);
         if (self.line.cursor(), self.line.selection()) != before {
             self.undo.close_group();
         }

@@ -385,8 +385,9 @@ does not use this rule.
 
 The cursor leaves a slot by moving. Right at the end of a slot goes to the next
 slot in reading order and, after the last, behind the template; Left is
-symmetric; Up and Down move by geometry; Home and End go to the ends of the
-root block. Typing an operator never leaves a slot:
+symmetric; Up and Down move by geometry; `Ctrl+Left` and `Ctrl+Right` go to the
+ends of the root block, since there is no key meaning for Home and End. Typing
+an operator never leaves a slot:
 
 - `1/2+1/3` typed without Right is $1/(2 + 1/3)$, which is $3/7$.
 - `1/2`, Right, `+1/3` is $1/2 + 1/3$, which is $5/6$.
@@ -1207,9 +1208,9 @@ than one row.
 
 The engine breaks a formula after it is laid out in one line. What is on a later
 line moves to the left and down as a whole, so the parts of the formula have the
-same shapes in every width. Since every length is cut at $2^{18}$ pixels, which
-are 16,384 em at 16 pixels, `fit` refuses a formula that has to be broken and
-reaches that in one line, or down in its lines.
+same shapes in every width at the same sizes. Since every length is cut at
+$2^{18}$ pixels, which are 16,384 em at 16 pixels, `fit` refuses a formula that
+has to be broken and reaches that in one line, or down in its lines.
 
 `fit` sets all formulas of a result in one width. When a line of one of them is
 too wide also when it is broken, all of them are set one step smaller, in the
@@ -3111,7 +3112,12 @@ insertion binding:
   conflict-free bindings: `Ctrl+]`/`Ctrl+[` for `FocusNext`/`FocusPrev` and
   `Alt+Up/Down/Left/Right` for four-way spatial navigation) and
   `OVERLAY_BINDINGS` (`Cancel` for `DismissOverlay` inside active overlay
-  scopes).
+  scopes). `CURSOR_LINE_BINDINGS` is the table of a control whose cursor moves
+  up and down: it shadows the scrolling that `HOST_KEY_MAP` and
+  `DEVICE_KEY_MAP`, the [key maps of the
+  profiles](features/framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands), give `Up` and
+  `Down`, and where the cursor can go no further the command goes on to the
+  application.
 
 ### Platform interface
 
@@ -3153,8 +3159,10 @@ it; their constructors and inherent methods are only for whoever builds them.
   - `PresentationFeedback { surface, commit_seq, outcome: PresentationOutcome }`,
     where `#[non_exhaustive] PresentationOutcome` has
     `Presented { time: MonoTime }` and `Discarded` (omitting device-only
-    hardware fields on hosts); `Discarded` with `commit_seq` 0 is about no one
-    commit and asks for a whole redraw after the backend lost events;
+    hardware fields on hosts). `commit_seq` counts the successful `present`s of
+    that one surface, from 1 and without a gap, whatever numbers the display
+    protocol gives them; `Discarded` with `commit_seq` 0 is about no one commit
+    and asks for a whole redraw after the backend lost events;
   - `SurfaceClosed { surface: SurfaceId }`, notifying closure or dismissal of a
     surface;
   - `SurfaceLost { surface: SurfaceId, new_epoch: Epoch }`, emitted per
@@ -6394,14 +6402,15 @@ in the core libraries.
   result arrives relative to the next input line; the wait fixes that.
 - A result in two dimensions stands above its line, which does not change: the
   [character grid](#character-grid) of each of its parts, when that has more
-  than one row and fits 80 columns and 40 rows. Parts of a
-  long value are [left out](#what-a-long-formula-leaves-out), and what is wider
-  is [broken into lines](#lines-of-a-long-formula). A value from which nothing can
+  than one row and fits 80 columns and 40 rows. Parts of a long value are
+  [left out](#what-a-long-formula-leaves-out), and what is wider is
+  [broken into lines](#lines-of-a-long-formula). A value from which nothing can
   be left out, since the condition has taken the nodes, is drawn whole if it fits
   into that. A grid with one row is drawn only when the text of its part has more
-  than 80 characters. ASCII is the default character set, and only an argument of the program chooses the other one: the width and
-  the character set of the host's terminal are not known, and its environment is
-  not read, so that the same input gives the same output everywhere.
+  than 80 characters. ASCII is the default character set, and only an argument of
+  the program chooses the other one: the width and the character set of the
+  host's terminal are not known, and its environment is not read, so that the same
+  input gives the same output everywhere.
 - It produces no event records and uses neither the shared types crate nor the
   framework runtime. The `kosmo` package has no direct external dependency,
   uses neither `std::os` nor `libc`, and neither reads nor changes terminal

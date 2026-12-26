@@ -224,6 +224,16 @@ impl LineBox {
     }
 }
 
+/// Where a cursor goes that moves one line up or down.
+pub(super) enum Vertical {
+    /// To this position, aiming at a place so far to the right.
+    To(Position, Fx),
+    /// No line of the formula is there.
+    Nowhere,
+    /// The boxes are not those of the formula that has the cursor.
+    Unknown,
+}
+
 /// The boxes of the leaf.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Laid {
@@ -302,6 +312,22 @@ impl Laid {
         }
         if is_moved {
             cx.pop_clip();
+        }
+    }
+
+    /// Where the cursor of `marks` goes when it moves one line up or down and
+    /// aims at `goal`, or else at where it is. A line of text has no other line.
+    pub(super) fn vertical(&self, marks: &Marks, goal: Option<Fx>, up: bool) -> Vertical {
+        let Shown::Formula { boxes, .. } = &self.shown else {
+            return Vertical::Nowhere;
+        };
+        let Some(caret) = boxes.caret(marks.cursor) else {
+            return Vertical::Unknown;
+        };
+        let x = goal.unwrap_or(caret.origin().x);
+        match boxes.vertical(marks.cursor, x, up) {
+            Some(place) => Vertical::To(place, x),
+            None => Vertical::Nowhere,
         }
     }
 

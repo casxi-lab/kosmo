@@ -150,10 +150,10 @@ fn the_arrow_keys_of_the_table() {
         ("extend left", 8, EditBuffer::extend_left),
         ("extend right", 12, EditBuffer::extend_right),
         ("next hole", 4, |line| {
-            line.move_to_next_hole();
+            line.move_to_next_hole(Start::Input);
         }),
         ("previous hole", 4, |line| {
-            line.move_to_previous_hole();
+            line.move_to_previous_hole(Start::Input);
         }),
     ] {
         check_rows(key, count, |line, _| {
@@ -218,7 +218,7 @@ fn extending_a_selection_keeps_superscripts_with_their_bases() {
 
 #[test]
 fn the_next_and_the_previous_hole_are_the_nearest_ones() {
-    type Go = fn(&mut EditBuffer) -> bool;
+    type Go = fn(&mut EditBuffer, Start) -> bool;
     let next: Go = EditBuffer::move_to_next_hole;
     let previous: Go = EditBuffer::move_to_previous_hole;
     for (before, go, expected) in [
@@ -243,8 +243,48 @@ fn the_next_and_the_previous_hole_are_the_nearest_ones() {
         ("@1+", previous, None),
     ] {
         let mut line = buffer(before);
-        assert_eq!(go(&mut line), expected.is_some(), "{before}");
+        assert_eq!(go(&mut line, Start::Input), expected.is_some(), "{before}");
         assert_eq!(written(&line), expected.unwrap_or(before), "{before}");
+    }
+    // `x[2]` is a complete input, but a condition needs a comparison.
+    for (before, go, expected) in [
+        ("@x[2]", next, "x[2]@"),
+        ("x[2]+{|1}@", previous, "x[2]+{@|1}"),
+        ("x[2]@>", next, "x[2]>@"),
+    ] {
+        let mut line = buffer(before);
+        assert!(go(&mut line, Start::Condition), "{before}");
+        assert_eq!(written(&line), expected, "{before}");
+    }
+    let mut line = buffer("@x[2]");
+    assert!(!next(&mut line, Start::Input));
+    assert_eq!(written(&line), "@x[2]");
+}
+
+#[test]
+fn the_cursor_goes_to_any_position_of_the_line_and_to_no_other() {
+    let mut line = buffer("1+#2@+{x|12[3]}");
+    let positions = line.structure.content().positions();
+    assert_eq!(positions.len(), 14);
+    let blocks: BTreeSet<NodeId> = positions.iter().map(|place| place.block).collect();
+    for &place in &positions {
+        line.select_all();
+        assert!(line.move_to(place));
+        assert_eq!((line.cursor(), line.selection()), (place, None));
+    }
+    line.select_all();
+    let before = (line.cursor(), line.selection());
+    let behind = blocks.iter().map(|&block| {
+        let index = positions.iter().filter(|at| at.block == block).count();
+        Position { block, index }
+    });
+    let elsewhere = Position {
+        block: NodeId::new(1_000),
+        index: 0,
+    };
+    for place in behind.chain([elsewhere]) {
+        assert!(!line.move_to(place), "{place:?}");
+        assert_eq!((line.cursor(), line.selection()), before);
     }
 }
 

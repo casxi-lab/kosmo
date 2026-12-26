@@ -225,10 +225,10 @@ const MOVES: [Move; 9] = [
     ("extend to the right", EditBuffer::extend_right),
     ("select all", EditBuffer::select_all),
     ("previous hole", |line| {
-        line.move_to_previous_hole();
+        line.move_to_previous_hole(Start::Input);
     }),
     ("next hole", |line| {
-        line.move_to_next_hole();
+        line.move_to_next_hole(Start::Input);
     }),
 ];
 

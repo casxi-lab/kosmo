@@ -490,11 +490,11 @@ the live `EffectiveGen`, renders a `Menu` (and optional depth-1 `Submenu`) onto
 a `Popup` auxiliary surface via `App::surface_view`, keeps disabled entries
 visible and non-executable, and closes without executing if the server
 `FocusGen` advances. Selecting `Clear Line` opens a modal `Dialog::application`
-(`"Clear Input"`, `Role::Dialog`) trapping focus with wrapping Tab navigation
-between `Clear` and `Cancel` and returning focus to the input line on either
-confirmation or cancellation. The line-mode terminal frontend
-(`desktop/kosmo/src/terminal.rs`) also bridges canonical line inputs through
-`line_to_key_events` / `enter_with_keymap` using the same
+(`"Clear Input"`, `Role::Dialog`) that traps the focus. The [keys](#keys)
+`Ctrl+]` and `Ctrl+[` move it between `Clear` and `Cancel` and wrap around, and
+either confirmation or cancellation returns it to the input line. The line-mode
+terminal frontend (`desktop/kosmo/src/terminal.rs`) also bridges canonical line
+inputs through `line_to_key_events` / `enter_with_keymap` using the same
 `KeyMeaning -> CommandId` keymap resolution while preserving its zero-termios
 line-mode contract.
 
@@ -673,12 +673,6 @@ records do not depend on the host that runs the check.
   are [left out](#long-results).
 - The result and the history [scroll](#scrolling) by keys and commands only,
   not with a pointer.
-- In the [host preview window](../display/host-backend.md) the result and the
-  history cannot be scrolled yet, and the menu, the command palette and the
-  dialog do not open: this window speaks version 1 of the [display
-  protocol](../display/proto.md), which knows neither the keys `Up`, `Down`,
-  `PageUp` and `PageDown` nor popups. It does know `Left`, `Right` and Enter, so
-  the keys of a [long result](#long-results) work there.
 - There is no recall of earlier lines, no reuse of an entry's input or result in
   the line, no command that deletes an entry and no document-level undo,
   although the Scratchpad can reuse and delete entries and undo a deletion; the

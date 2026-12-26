@@ -257,13 +257,20 @@ fn a_bracket_without_a_partner_is_no_level() {
 
 #[test]
 fn each_limit_says_what_it_is() {
-    let messages = [TooLarge::Nodes, TooLarge::Glyphs, TooLarge::Depth].map(|why| why.to_string());
+    let limits = [
+        TooLarge::Nodes,
+        TooLarge::Glyphs,
+        TooLarge::Depth,
+        TooLarge::Size,
+    ];
+    let messages = limits.map(|why| why.to_string());
     assert_eq!(
         messages,
         [
             "the formula has more than 8192 nodes",
             "the formula has more than 65536 glyphs",
             "the formula nests deeper than 64 levels",
+            "the formula reaches 2^18 pixels",
         ]
     );
 }

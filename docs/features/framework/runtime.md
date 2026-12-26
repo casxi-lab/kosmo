@@ -792,10 +792,34 @@ while sharing one exact `CommandId` set — adding `SCROLL_UP`, `SCROLL_DOWN`,
 on `Host`, `Alt+C`/`X`/`V` on `Device`, non-repeating, localized via
 `MessageId::{CmdCopy, CmdCut, CmdPaste}` across `en`, `de`, and `qps-ploc`),
 with `DEVICE_KEY_MAP` also binding `Shift+Up`/`Shift+Down` to page scrolling
-alongside `PageUp`/`PageDown`. `check_table` passes on every standalone and
-combined table and rejects overlapping triggers. `shortcut_for` and
-`shortcut_for_profile` derive displayed menu shortcut strings from the active
-`KeyMapProfile`.
+alongside `PageUp`/`PageDown`.
+
+Both also have the commands that move the cursor of an edited line further than
+one item, and those that select:
+
+| Command | Host | Device | Repeats |
+| --- | --- | --- | --- |
+| `EXTEND_LEFT`, `EXTEND_RIGHT` | `Shift+Left`, `Shift+Right` | The same | Yes |
+| `SELECT_ALL` | `Ctrl+A` | `Alt+A` | No |
+| `MOVE_TO_START`, `MOVE_TO_END` | `Ctrl+Left`, `Ctrl+Right`, or with the GUI key instead of `Ctrl` | `Ctrl+Left`, `Ctrl+Right` | Yes |
+| `PREVIOUS_HOLE`, `NEXT_HOLE` | `Ctrl+,`, `Ctrl+.` | `Alt+,`, `Alt+.` | Yes |
+
+- The host can keep a chord for itself. macOS changes the desktop with
+  `Ctrl+Left` and `Ctrl+Right` by default, so the host map also has the GUI key,
+  which is Command there. Neither has been tried in a window.
+- There is no key meaning for Home, End, Tab or a key that deletes forwards.
+- `MOVE_UP` and `MOVE_DOWN` are in neither map, where `Up` and `Down` scroll. A
+  control whose cursor moves up and down has `CURSOR_LINE_BINDINGS` as its own
+  table, which binds the two keys to them and so shadows the scrolling. Where
+  the cursor can go no further, the control leaves the command to the
+  application. The [formula editing
+  control](controls.md#in-two-dimensions) does this.
+
+`check_table` passes on each table by itself, on each of the two key maps
+together with a binding of an application, and on the tables for editing text
+together with `PALETTE_NAV_BINDINGS`. It rejects overlapping triggers.
+`shortcut_for` and `shortcut_for_profile` derive displayed menu shortcut strings
+from the active `KeyMapProfile`.
 
 ### Clipboard offer tracking and media-type negotiation
 

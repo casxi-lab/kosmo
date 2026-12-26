@@ -91,18 +91,19 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   Scratchpad's content-mutating operations (`insert_char`, `insert_text`,
   `delete_backward`, `delete_forward` and `clear`, plus their `*_at(..., time)`
   variants taking an injected `MonoTime`) and cursor/selection moves
-  (`move_left`, `move_right`, `move_to_start`, `move_to_end`,
-  `move_to_first_hole` with the start symbol that the line is read from, `extend_left`,
-  `extend_right` and `select_all`) pass each edit on to it unchanged, with the
-  results that [one-line
+  (`move_left`, `move_right`, `move_to_start`, `move_to_end`, `move_to` a
+  position, `move_to_first_hole`, `move_to_next_hole` and
+  `move_to_previous_hole` with the start symbol that the line is read from,
+  `extend_left`, `extend_right` and `select_all`) pass each edit on to it
+  unchanged, with the results that [one-line
   editing](../math/one-line-editing.md#editing-operations) describes. A fragment
   of another line, such as a pasted one, comes in through `insert_fragment_at`,
   and a part of an entry through reuse (`reuse`, `reuse_at`, `reuse_whole_at`
   and `reuse_last_result_at`). Cursor and selection moves, `close_undo_group()`,
   selection replacements and atomic edits close the active undo grouping window;
-  `move_to_first_hole` does so only when something moves. So do an edit that
-  adds a template, takes one apart or leaves its slot, and a Backspace or Delete
-  that only moves the cursor into a template.
+  `move_to` and the moves to a hole do so only when something moves. An edit that
+  adds a template, takes one apart or leaves its slot closes it too, and so does
+  a Backspace or Delete that only moves the cursor into a template.
 - `undo()` and `redo()` step the local undo stack, and [the deletions in the
   history](#one-undo-for-the-line-and-the-history) once it is empty, and return
   `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `can_undo`,
@@ -690,7 +691,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `accepted_submission_commits_local_undo_while_rejected_submissions_keep_it`,
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
     `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`;
-    `scratchpad::tests::going_to_the_first_hole_ends_the_undo_group_only_when_the_cursor_moves`.
+    `scratchpad::tests::going_to_a_hole_or_a_position_ends_the_undo_group_only_when_the_cursor_moves`.
 13. Taking a template apart is an undo step of its own among the deletions
     around it, and a Backspace that only moves into a template ends the step
     before it; an edit that changes nothing does not. A full line keeps the 31

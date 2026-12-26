@@ -2,8 +2,9 @@
 //! checks / 20 cases) and stand-in window integration tests.
 
 use kosmo_proto::{
-    Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId, PROTOCOL_MAJOR, Request,
-    SessionRole, decode_with_interface, encode_message,
+    DamageRectList, Direction, Event, InterfaceId, MAX_FRAME, Message, ObjectId, ObjectTable,
+    PROTOCOL_MAJOR, RawDamageRect, ReplyStatus, Request, SessionRole, decode_event,
+    decode_with_interface, encode_message,
 };
 use kosmo_server::{
     CommitId, ConnId, DEFAULT_STOP_KEY, DeviceEpoch, DeviceError, DisplayDevice, DisplayEvent,
@@ -17,8 +18,13 @@ use kosmo_server_headless::{
 use kosmo_server_host::{
     HostEvent, HostWindowError, NestedCommitTiming, NestedDisplayConfig, NestedDisplayDevice,
     NestedInputDevice, NestedOutputConfig, NestedServerHost, StandInWindow, has_preview_disclaimer,
+    keycode_to_hid_usage, server_loop_config,
 };
-use kosmo_types::{BufferDesc, HidUsage, InputRecord, KeyAction, MonoTime, PixelFormat};
+use kosmo_types::{
+    BufferDesc, Epoch, HidUsage, InputRecord, KeyAction, KeyMeaning, MonoTime, NamedKey,
+    PixelFormat,
+};
+use winit::keyboard::KeyCode;
 
 #[allow(
     clippy::expect_used,
@@ -672,8 +678,6 @@ fn enforces_output_bounds_disclaimer_and_propagates_window_errors() {
     reason = "multi-window nested backend integration test"
 )]
 fn multi_window_stand_in_isolation_dynamic_add_remove_and_per_window_events() {
-    use kosmo_proto::{DamageRectList, RawDamageRect};
-
     // 1. Multi-window startup with 2 outputs -> 2 independent StandInWindow handles.
     let mut cfg = NestedDisplayConfig::new(48, 32, 1)
         .with_commit_timing(NestedCommitTiming::Immediate)
@@ -1075,4 +1079,319 @@ fn multi_window_stand_in_isolation_dynamic_add_remove_and_per_window_events() {
             .all(|&px| px == expected_green_xrgb),
         "sole-output 1-for-1 replacement must migrate focused app onto promoted window 5"
     );
+}
+
+const SEAT: u32 = 2;
+const KEYBOARD: u32 = 3;
+const SURFACE: u32 = 4;
+const VIEW: u32 = 5;
+const BUFFER: u32 = 6;
+const CREDIT: u32 = 7;
+/// The feedback object of commit `n` is this number plus `n`.
+const FEEDBACK: u32 = 100;
+
+/// A server on a stand-in window whose timing is that of the program, with one
+/// client that has a focused view.
+struct Preview {
+    host: NestedServerHost<StandInWindow, HeadlessSessionTransport>,
+    server: ServerLoop<FullscreenPolicy, HeadlessMemory>,
+    conn: ConnId,
+    /// The client's objects, with the version of each.
+    table: ObjectTable,
+    /// The version of the session, which the server chose.
+    version: u32,
+    /// How many commits the client has sent.
+    commits: u32,
+}
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test client whose requests are all valid"
+)]
+impl Preview {
+    const WIDTH: u32 = 32;
+    const HEIGHT: u32 = 16;
+
+    /// Starts a server with `config` and a client that knows the versions of the
+    /// protocol up to `known`.
+    fn new(config: ServerLoopConfig, known: u32) -> Self {
+        let mut host = NestedServerHost::with_config(
+            NestedDisplayConfig::new(Self::WIDTH, Self::HEIGHT, 1),
+            StandInWindow::new(),
+            DEFAULT_STOP_KEY,
+            HeadlessSessionTransport::new(),
+        )
+        .unwrap();
+        let policy_table = PolicyTable::new(config.base_config.quotas).with_peer(
+            PeerId(1),
+            SessionRole::APPLICATION,
+            None,
+        );
+        let policy = FullscreenPolicy::new(Self::WIDTH, Self::HEIGHT);
+        let server = ServerLoop::new(config, policy_table, policy, &mut host).unwrap();
+        let conn = host.transport_mut().connect_client(PeerId(1));
+        let mut preview = Self {
+            host,
+            server,
+            conn,
+            table: ObjectTable::with_session(known).unwrap(),
+            version: 0,
+            commits: 0,
+        };
+        let welcome = preview.call(
+            ObjectId::SESSION,
+            Request::Hello {
+                queued_before: 0,
+                major: PROTOCOL_MAJOR,
+                session_version: known,
+            },
+            None,
+        );
+        let Event::Welcome {
+            session_version: version,
+            ..
+        } = welcome
+        else {
+            panic!("no welcome: {welcome:?}");
+        };
+        preview.version = version;
+        preview.table = ObjectTable::with_session(version).unwrap();
+        let bind = Request::Bind {
+            queued_before: 0,
+            interface: InterfaceId::Seat.number(),
+            new_id: oid(SEAT),
+            version,
+        };
+        let seat = (SEAT, InterfaceId::Seat, version);
+        preview.create(seat, ObjectId::SESSION, bind, None);
+        let get_keyboard = Request::SeatGetKeyboard {
+            queued_before: 0,
+            new_id: oid(KEYBOARD),
+            version,
+        };
+        let keyboard = (KEYBOARD, InterfaceId::Keyboard, version);
+        preview.create(keyboard, oid(SEAT), get_keyboard, None);
+        let create_surface = Request::CreateSurface {
+            queued_before: 0,
+            new_id: oid(SURFACE),
+            version,
+        };
+        let surface = (SURFACE, InterfaceId::Surface, version);
+        preview.create(surface, ObjectId::SESSION, create_surface, None);
+        let create_view = Request::CreateAppView {
+            queued_before: 0,
+            new_id: oid(VIEW),
+            version,
+            surface: oid(SURFACE),
+        };
+        let view = (VIEW, InterfaceId::AppView, version);
+        preview.create(view, ObjectId::SESSION, create_view, None);
+        let _ = preview.events();
+        preview
+    }
+
+    /// Sends a call and returns the answer.
+    fn call(&mut self, target: ObjectId, request: Request, memory: Option<&[u8]>) -> Event {
+        let frame = encode_req(target, request);
+        let transport = self.host.transport_mut();
+        transport
+            .client_send_call(self.conn, &frame, memory)
+            .unwrap();
+        self.server.run_until_idle(&mut self.host, 32);
+        let reply = self.host.transport_mut().client_recv_reply(self.conn);
+        decode_event(&reply.expect("reply"), &self.table)
+            .unwrap()
+            .event
+    }
+
+    /// Sends the call that makes `object`, given with its interface and version.
+    fn create(
+        &mut self,
+        object: (u32, InterfaceId, u32),
+        target: ObjectId,
+        request: Request,
+        memory: Option<&[u8]>,
+    ) {
+        let reply = self.call(target, request, memory);
+        let ok = Event::Reply {
+            status: ReplyStatus::Ok,
+            detail: 0,
+        };
+        assert_eq!(reply, ok, "{request:?}");
+        let (id, interface, version) = object;
+        self.table
+            .insert_client(oid(id), interface, version)
+            .unwrap();
+    }
+
+    /// Runs the server and takes the events that wait for the client.
+    fn events(&mut self) -> Vec<Event> {
+        self.server.run_until_idle(&mut self.host, 32);
+        let mut events = Vec::new();
+        while let Some(frame) = self.host.transport_mut().client_recv_event(self.conn) {
+            let decoded = decode_event(&frame, &self.table).unwrap();
+            if decoded.event.interface() == InterfaceId::PresentationFeedback {
+                // The outcome of its commit ends a feedback object.
+                self.table.remove(decoded.object);
+            }
+            events.push(decoded.event);
+        }
+        events
+    }
+
+    /// Makes the buffer of [`Self::commit`] and asks for frame credits.
+    fn pace_frames(&mut self) {
+        let create_buffer = Request::CreateBuffer {
+            queued_before: 0,
+            new_id: oid(BUFFER),
+            version: 1,
+            width: Self::WIDTH,
+            height: Self::HEIGHT,
+            stride: Self::WIDTH * 4,
+            format: PixelFormat::Rgba8Premul,
+        };
+        let pixels = vec![0xFF; (Self::WIDTH * Self::HEIGHT * 4) as usize];
+        let buffer = (BUFFER, InterfaceId::Buffer, 1);
+        self.create(buffer, ObjectId::SESSION, create_buffer, Some(&pixels));
+        let request_frame = Request::SurfaceRequestFrame {
+            queued_before: 0,
+            new_id: oid(CREDIT),
+            version: 1,
+        };
+        let credit = (CREDIT, InterfaceId::FrameCredit, 1);
+        self.create(credit, oid(SURFACE), request_frame, None);
+    }
+
+    /// Commits the buffer, with a feedback object and without an input that
+    /// caused it, so that the commit costs a frame credit.
+    fn commit(&mut self) {
+        let queued_before = u64::from(self.commits);
+        self.commits += 1;
+        let commit_seq = u64::from(self.commits);
+        let id = FEEDBACK + self.commits;
+        let request_feedback = Request::SurfaceRequestFeedback {
+            queued_before,
+            new_id: oid(id),
+            version: 1,
+            commit_seq,
+        };
+        let feedback = (id, InterfaceId::PresentationFeedback, 1);
+        self.create(feedback, oid(SURFACE), request_feedback, None);
+        let whole = RawDamageRect {
+            x: 0,
+            y: 0,
+            width: Self::WIDTH,
+            height: Self::HEIGHT,
+        };
+        let mut damage = DamageRectList::new();
+        damage.push(whole).unwrap();
+        let commit = Request::SurfaceCommitV2 {
+            seq: commit_seq,
+            buffer: oid(BUFFER),
+            damage,
+            trace: 0,
+        };
+        self.host
+            .transport_mut()
+            .client_send_queued(self.conn, &encode_req(oid(SURFACE), commit))
+            .unwrap();
+        self.server.run_until_idle(&mut self.host, 32);
+    }
+}
+
+/// Presses Up, Down, Page Up and Page Down in the window of a server with
+/// `config` and returns what each of them means to a client that knows the
+/// versions of the protocol up to `known`.
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper with keys that have a usage"
+)]
+fn scroll_keys_at_a_client(config: ServerLoopConfig, known: u32) -> Vec<KeyMeaning> {
+    let mut preview = Preview::new(config, known);
+    let keys = [
+        KeyCode::ArrowUp,
+        KeyCode::ArrowDown,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+    ];
+    for key in keys {
+        let usage = keycode_to_hid_usage(key).unwrap();
+        for down in [true, false] {
+            let window = preview.host.displays_mut()[0].window_mut();
+            window.push_event(HostEvent::Key {
+                usage,
+                down,
+                host_repeat: false,
+            });
+        }
+    }
+    let _ = preview.host.poll_host_events();
+    let presses = preview.events().into_iter().filter_map(|event| {
+        let (Event::KeyboardKey { event, .. } | Event::KeyboardKeyV2 { event, .. }) = event else {
+            return None;
+        };
+        (event.action == KeyAction::Press).then_some(event.meaning)
+    });
+    presses.collect()
+}
+
+#[test]
+fn the_program_keeps_the_meaning_of_the_scroll_keys() {
+    let program = || server_loop_config(Epoch::new(1), Preview::WIDTH, Preview::HEIGHT);
+    let scroll_keys = [
+        NamedKey::UP,
+        NamedKey::DOWN,
+        NamedKey::PAGE_UP,
+        NamedKey::PAGE_DOWN,
+    ];
+    assert_eq!(
+        scroll_keys_at_a_client(program(), 2),
+        scroll_keys.map(KeyMeaning::Named)
+    );
+    // Version 1 of the protocol has no names for these keys, whether it is the
+    // server or the client that knows no other version.
+    let nameless = [KeyMeaning::Char('\0'); 4];
+    assert_eq!(
+        scroll_keys_at_a_client(ServerLoopConfig::default(), 2),
+        nameless
+    );
+    assert_eq!(scroll_keys_at_a_client(program(), 1), nameless);
+}
+
+/// The client commits once for each frame credit, as an animation does.
+#[test]
+fn every_refresh_gives_one_frame_credit_and_every_commit_is_presented() {
+    const REFRESHES: u32 = 64;
+    let config = server_loop_config(Epoch::new(1), Preview::WIDTH, Preview::HEIGHT);
+    let mut preview = Preview::new(config, 2);
+    assert_eq!(preview.version, 2);
+    preview.pace_frames();
+    let mode = preview.host.displays()[0].info().outputs[0].mode;
+    let period = mode.frame_period_ns().unwrap();
+
+    let mut presented = Vec::new();
+    for refresh in 1..=REFRESHES + 1 {
+        let now = MonoTime::from_nanos(u64::from(refresh) * period);
+        preview.host.advance_now(now);
+        let mut credits = 0;
+        for event in preview.events() {
+            match event {
+                Event::FrameCredit { .. } => credits += 1,
+                Event::PresentationPresented { commit_seq, .. } => presented.push(commit_seq),
+                Event::PresentationDiscarded { commit_seq, .. } => {
+                    panic!("commit {commit_seq} is discarded in refresh {refresh}")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(credits, 1, "refresh {refresh}");
+        if refresh <= REFRESHES {
+            preview.commit();
+        }
+    }
+    // A commit is presented one refresh after it.
+    let commits: Vec<u64> = (1..=u64::from(REFRESHES)).collect();
+    assert_eq!(presented, commits);
 }
