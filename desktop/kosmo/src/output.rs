@@ -229,13 +229,15 @@ fn grids(item: &DisplayItem, charset: Charset) -> Vec<Option<CharacterGrid>> {
     // a grid says all of it.
     let value = shorten_value(&parts, &Opened::new());
     let value = value.as_ref().map(noted);
-    let tree_of = |part: &ResultPart| match part.role() {
-        ResultRole::Value(_) => value.clone(),
-        _ => Some(part.tree().clone()),
+    // Beside a condition with too many nodes nothing can be left out of the
+    // value, which is then drawn whole if it fits.
+    let tree_of = |part: &ResultPart| match (part.role(), &value) {
+        (ResultRole::Value(_), Some(value)) => value.clone(),
+        _ => part.tree().clone(),
     };
     parts
         .iter()
-        .map(|part| drawn(&tree_of(part)?, part.block().text(), charset))
+        .map(|part| drawn(&tree_of(part), part.block().text(), charset))
         .collect()
 }
 

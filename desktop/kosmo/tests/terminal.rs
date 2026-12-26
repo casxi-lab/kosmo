@@ -704,17 +704,41 @@ fn a_long_expansion_shows_its_ends_in_lines_above_all_of_it() {
 }
 
 #[test]
-fn a_long_product_shows_its_ends() {
-    let factors: Vec<String> = (1..=30).map(|index| format!("x{index}")).collect();
+fn a_long_product_shows_its_ends_in_lines() {
+    let factors: Vec<String> = (1..=30).map(|index| format!("factor{index}")).collect();
     let text = factors.join("*");
     assert_eq!(
         grid_above(&text, Charset::Ascii).unwrap(),
-        ["x1*x2*x3*x4*x5*... [20 factors]*x26*x27*x28*x29*x30"]
+        [
+            "factor1*factor2*factor3*factor4*factor5*... [20 factors]*factor26*factor27",
+            "  *factor28*factor29*factor30",
+        ]
     );
     assert_eq!(
         grid_above(&text, Charset::Unicode).unwrap(),
-        ["x1⋅x2⋅x3⋅x4⋅x5⋅⋯ [20 factors]⋅x26⋅x27⋅x28⋅x29⋅x30"]
+        [
+            "factor1⋅factor2⋅factor3⋅factor4⋅factor5⋅⋯ [20 factors]⋅factor26⋅factor27",
+            "  ⋅factor28⋅factor29⋅factor30",
+        ]
     );
+}
+
+#[test]
+fn a_value_beside_a_condition_with_too_many_nodes_is_still_drawn() {
+    // The condition takes all the nodes that a result may have.
+    let conditions: Vec<String> = (1..=1_100).map(|row| format!("x != {row}")).collect();
+    let condition = format!("and({})", conditions.join(", "));
+    let written = written_for_answer(["x^2/2", &condition, "-"], b"1\n", Charset::Ascii);
+    let written = written.unwrap();
+    let lines = [
+        "  2",
+        " x",
+        "----",
+        " 2",
+        "function-value (source 1, settings 0): x^2/2",
+        &format!("condition (source 1, settings 0): {condition}"),
+    ];
+    assert_eq!(written.lines().collect::<Vec<_>>(), lines);
 }
 
 #[test]

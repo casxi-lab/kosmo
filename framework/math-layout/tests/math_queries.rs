@@ -876,6 +876,16 @@ fn the_lines_of_a_broken_condition_are_next_to_each_other() {
         unreachable!();
     };
     assert_eq!(boxes.selection(all).len(), 5);
+    // Between two lines of a condition there is that condition, and between two
+    // conditions the list.
+    let of_second = boxes.boxes_of(&items(0, 4..9));
+    let of_first = boxes.boxes_of(&items(0, 0..3));
+    let below = |line: &Rect| line.origin().y.units() + line.size().height().units();
+    let after = |line: &Rect| boxes.origin_at(point(1, below(line)));
+    assert_eq!(after(&of_first[0]), Some(items(0, 0..3)));
+    assert_eq!(after(&of_first[1]), Some(items(0, 0..9)));
+    assert_eq!(after(&of_second[0]), Some(items(0, 4..9)));
+    assert_eq!(after(&of_second[1]), Some(items(0, 4..9)));
 }
 
 #[test]

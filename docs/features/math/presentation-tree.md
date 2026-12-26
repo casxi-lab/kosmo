@@ -304,6 +304,7 @@ with kalyx 0.2.0.
     which it fits, and the next starts with that sign two columns to the right.
     Tests in `cells::tests`:
     `a_line_takes_the_last_sign_that_it_has_room_for`,
-    `more_columns_never_need_more_rows`, `tall_lines_are_parted_by_a_blank_row`,
+    `a_broken_line_is_drawn_as_that_part_of_the_whole_line`,
+    `more_columns_never_need_more_lines`, `tall_lines_are_parted_by_a_blank_row`,
     `a_condition_that_is_too_wide_is_broken_by_itself`,
     `lines_that_are_too_many_are_not_drawn`.

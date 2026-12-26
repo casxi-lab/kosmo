@@ -140,6 +140,92 @@ fn all_formulas_of_a_result_are_set_smaller_together() {
 }
 
 #[test]
+fn one_formula_that_is_too_wide_is_enough_for_all_to_be_smaller() {
+    // The number cannot be broken, the sum can, and the digit is short.
+    let number_alone = PresentationTree::new(number("1234567"));
+    let sum = PresentationTree::new(sum_of(&["123", "123", "123"]));
+    let digit = PresentationTree::new(number("1"));
+    for trees in [
+        [&number_alone, &sum, &digit],
+        [&sum, &number_alone, &digit],
+        [&sum, &digit, &number_alone],
+    ] {
+        // By itself the sum fits in its size, in three lines.
+        let of = |width| {
+            let set = fitted(&trees, width);
+            (set.is_smaller, set.is_wider)
+        };
+        assert_eq!(of(7 * 560), (false, false));
+        assert_eq!(of(7 * 560 - 1), (true, false));
+        assert_eq!(of(7 * 392), (true, false));
+        assert_eq!(of(7 * 392 - 1), (true, true));
+    }
+    let by_itself = fitted(&[&sum], 7 * 392 + 1000);
+    assert!(by_itself.formulas[0].breaks() > 0 && !by_itself.is_smaller);
+}
+
+#[test]
+fn a_later_line_can_be_as_wide_as_the_room() {
+    // Three terms fit into the first line, and two into the second one exactly.
+    let sum = || sum_of(&["1", "2", "3", "4", "5"]);
+    let width = 1000 + 600 + 222 + 560 + 1604;
+    let of = |width| {
+        let set = alone(sum(), width);
+        assert!(!set.is_smaller);
+        let lines = lines(&set.formulas[0]);
+        lines.iter().map(|line| line.0).collect::<Vec<_>>()
+    };
+    assert_eq!(of(width), [0, 6]);
+    assert_eq!(of(width - 1), [0, 6, 8]);
+}
+
+#[test]
+fn a_line_has_room_for_the_cursor_behind_a_root() {
+    // It is 1/18 em behind the root. These nodes have no source, so there is no
+    // cursor, but a line is broken in the same way as with one.
+    let start = || vec![number("12"), infix(Symbol::Plus), root(number("3"))];
+    let width = set(row(start())).size().width().units() + 56;
+    let of = |width| {
+        let mut nodes = start();
+        nodes.extend([infix(Symbol::Plus), number("4")]);
+        let set = alone(row(nodes), width);
+        assert!(!set.is_smaller);
+        set.formulas[0].breaks()
+    };
+    assert_eq!(of(width), 1);
+    assert_eq!(of(width - 1), 2);
+}
+
+#[test]
+fn what_would_be_cut_is_not_broken() {
+    let mut font = Font::default();
+    let sizes = MathSizes::scaled(Fx::from_units(1 << 20), &font);
+    let mut of = |parts: Vec<Node>, width: i32| {
+        let mut nodes = Vec::new();
+        for part in parts {
+            if !nodes.is_empty() {
+                nodes.push(infix(Symbol::Plus));
+            }
+            nodes.push(part);
+        }
+        let tree = PresentationTree::new(row(nodes));
+        let set = fit(&[&tree], sizes, Fx::from_units(width), &mut font, &[]);
+        set.map(|set| set.formulas[0].breaks())
+    };
+    let numbers = |count: usize| vec![number("1"); count];
+    let fractions = |count: usize| vec![fraction(number("1"), number("2")); count];
+    // In one line 11 terms are 16.6 em wide and 8 only 11.8 em, and an em here is
+    // a sixteenth of the largest coordinate.
+    assert_eq!(of(numbers(8), 1), Ok(7));
+    assert_eq!(of(numbers(11), 1), Err(TooLarge::Size));
+    // When nothing has to be broken it is cut as in `layout`.
+    assert_eq!(of(numbers(11), 1 << 24), Ok(0));
+    // Eight fractions one below the other are higher than that.
+    assert_eq!(of(fractions(8), 3 << 22), Ok(1));
+    assert_eq!(of(fractions(8), 1), Err(TooLarge::Size));
+}
+
+#[test]
 fn a_line_that_is_too_wide_ends_at_the_first_sign() {
     // No part fits, so every sign starts a line.
     let set = alone(sum_of(&["1234", "5", "6789"]), 100);
