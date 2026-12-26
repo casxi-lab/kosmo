@@ -346,30 +346,26 @@ fn an_error_is_marked_only_for_the_versions_and_the_submission_that_it_is_of() {
 
 #[test]
 fn another_operation_takes_away_what_was_wrong_for_the_one_before() {
-    for by_menu in [false, true] {
+    for (command, chosen) in [
+        (Operation::IneqX.command(), Operation::IneqX),
+        (SWITCH_OPERATION, Operation::DiffX),
+    ] {
         let (mut app, _jobs) = calculator();
         type_keys(&mut app, "x > 0");
         press(&mut app, KeyMeaning::Named(NamedKey::EXECUTE));
         assert_eq!(marked(&app).map(|(part, _)| part).as_deref(), Some(">"));
         let mut runtime = Runtime::new();
-        let mut select = |app: &mut Calc, operation: Operation| {
-            let command = Command {
-                id: operation.command(),
-                text: None,
-            };
+        let mut select = |app: &mut Calc, id| {
+            let command = Command { id, text: None };
             let _ = runtime.dispatch_command(app, &command, MonoTime::from_nanos(1));
         };
         // The current one again changes nothing.
-        select(&mut app, Operation::Eval);
+        select(&mut app, Operation::Eval.command());
         assert!(marked(&app).is_some());
-        if by_menu {
-            select(&mut app, Operation::IneqX);
-        } else {
-            app.switch_to(Operation::IneqX);
-        }
-        assert_eq!(app.operation(), Operation::IneqX);
+        select(&mut app, command);
+        assert_eq!(app.operation(), chosen);
         assert_eq!(marked(&app), None);
-        app.switch_to(Operation::Eval);
+        select(&mut app, Operation::Eval.command());
         assert_eq!(marked(&app), None);
     }
 }

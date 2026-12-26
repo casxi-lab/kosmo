@@ -2319,7 +2319,6 @@ impl<B: JobBackend> App for Calculator<B> {
                 let start = self.operation.start();
                 let line = self.pad.line();
                 let version = line.version();
-                self.wrong = None;
                 match convert_from(&line.snapshot(), start) {
                     Err(NotConverted::Incomplete(_)) => _ = self.pad.move_to_first_hole(start),
                     Err(NotConverted::Invalid(invalid)) => self.wrong = Some((version, invalid)),
