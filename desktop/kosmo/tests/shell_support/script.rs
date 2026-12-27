@@ -21,8 +21,8 @@ use kosmo_sdk::kosmo_ui::{Catalog, Locale, MenuItem};
 use super::{
     CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_ESC, HID_KEY_F,
     HID_KEY_LEFT, HID_KEY_LEFT_ALT, HID_KEY_LEFT_CTRL, HID_KEY_LEFT_SHIFT, HID_KEY_M, HID_KEY_N,
-    HID_KEY_RIGHT, HID_KEY_T, HID_KEY_UP, HID_KEY_Y, HID_KEY_Z, OUTPUT_HEIGHT, OUTPUT_WIDTH,
-    ServerProcess, drive_quiescent, inject_key_with, type_expression,
+    HID_KEY_P, HID_KEY_RIGHT, HID_KEY_T, HID_KEY_UP, HID_KEY_Y, HID_KEY_Z, OUTPUT_HEIGHT,
+    OUTPUT_WIDTH, ServerProcess, drive_quiescent, inject_key_with, type_expression,
 };
 
 /// A clock that always reads 0.
@@ -270,6 +270,7 @@ pub fn execute(script: &str) -> Ran {
                     Some("f") => HID_KEY_F,
                     Some("m") => HID_KEY_M,
                     Some("n") => HID_KEY_N,
+                    Some("p") => HID_KEY_P,
                     Some("t") => HID_KEY_T,
                     Some("y") => HID_KEY_Y,
                     Some("z") => HID_KEY_Z,

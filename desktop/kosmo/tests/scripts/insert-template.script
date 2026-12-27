@@ -1,15 +1,17 @@
 # A fraction and a power from the panel of templates. The panel opens over the
-# formula. Escape closes it without a choice, and then a part of the name of a
-# template finds it. The cursor goes to the numerator. What is selected becomes
-# the base of a power, in brackets, and the formula that is put together in this
-# way is submitted.
+# formula, and Escape closes it without a choice. Then the command palette opens it,
+# and a part of the name of a template finds it. The cursor goes to the numerator.
+# What is selected becomes the base of a power, in brackets, and the formula that is
+# put together in this way is submitted.
 key ctrl+t
 checkpoint opened
 key down 2
 checkpoint moved
 key escape
 checkpoint closed
-key ctrl+t
+key ctrl+p
+type template
+key enter
 type frac
 checkpoint found
 key enter

@@ -1,7 +1,8 @@
 # A function from the panel of functions. A word of its explanation finds it, and
-# its name goes into the line with its brackets, the cursor between them. An
-# operation that only the terminal runs cannot be chosen, and one of the calculator
-# becomes the current one, with which the line is submitted.
+# its name goes into the line with its brackets, the cursor between them. Then the
+# context menu opens the panel. An operation that only the terminal runs cannot be
+# chosen, and one of the calculator becomes the current one, with which the line is
+# submitted.
 key ctrl+f
 checkpoint opened
 type logarithm
@@ -9,7 +10,9 @@ checkpoint found
 key enter
 checkpoint inserted
 type x
-key ctrl+f
+key ctrl+m
+key down 7
+key enter
 type simplify
 key enter
 checkpoint refused
