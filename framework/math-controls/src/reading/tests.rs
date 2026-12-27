@@ -1,5 +1,6 @@
 use kosmo_math_layout::{MathSizes, layout};
-use kosmo_math_model::display::{Content, ValueKind};
+use kosmo_math_model::display::{Answer, Content, ValueKind};
+use kosmo_math_model::number_format::NumberNotation;
 use kosmo_math_model::presentation::{DisplayBlock, Node, NodeKind, Operator, Symbol};
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Fragment, Start};
@@ -323,6 +324,45 @@ fn a_selection_in_another_result_is_another_turn() {
     assert_eq!(reading.selected(), None);
     reading.select(place);
     assert!(reading.turn() > before);
+}
+
+/// A condition with more nodes than are shown makes all of the result a text, in which
+/// a part of the number stays selected until it is not there.
+#[test]
+fn another_notation_of_a_number_that_is_shown_as_text_selects_the_whole_of_it() {
+    let role = ResultRole::Value(ValueKind::FunctionValue);
+    let of = |part| {
+        let (_, range) = read("22/7", part);
+        ResultRange { role, ..range }
+    };
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::FunctionValue,
+            text: "22/7".to_string(),
+            condition: Some(format!("{} != 0", vec!["x"; 5_000].join(" + "))),
+            assumptions: None,
+        }),
+    };
+    let mut reading = ResultReading::new();
+    assert!(
+        reading
+            .omissions
+            .shortened(&item, reading.format())
+            .is_none()
+    );
+    reading.select(ReadingPlace {
+        range: of("22"),
+        omission: None,
+    });
+    for notation in [NumberNotation::Decimal, NumberNotation::Fraction] {
+        let format = NumberFormat {
+            notation,
+            ..NumberFormat::DEFAULT
+        };
+        reading.set_format(Some(&item), format);
+        assert_eq!(reading.selected(), Some(of("22/7")), "{notation:?}");
+    }
 }
 
 #[test]
