@@ -6,19 +6,20 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{
-    Formula, MathView, PanelAction, PanelPart, ResultView, SettingsLine,
+    Edit, Formula, MathView, PanelAction, PanelPart, ReadingStep, ResultView, SettingsLine,
 };
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
     Binding, Command, CommandId, Context, Control, DELETE_BACKWARD, DrawContext, FOCUS_DOWN,
     FOCUS_LEFT, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, Handling, INSERT_TEXT, Kind,
-    ListPlace, Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, Phase, TextRunA11y, TimerLabel,
+    ListPlace, MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, Node, OPEN_COMMAND_PALETTE,
+    OPEN_CONTEXT_MENU, Phase, TextRunA11y, TimerLabel,
 };
 
 use crate::app::{Action, Calculator};
-use crate::history::{HistoryEntry, HistoryList};
-use crate::{CLEAR_HISTORY, WINDOW_NAME};
+use crate::history::{FocusPlace, HistoryEntry, HistoryList, history_move};
+use crate::{CLEAR_HISTORY, RESULT_BINDINGS, REUSE_RESULT, WINDOW_NAME};
 
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls`, the math controls of `kosmo-math-controls` or one of its
@@ -35,11 +36,11 @@ pub enum Part {
     /// accessibility node is a `Role::Window` named [`WINDOW_NAME`], where a
     /// flex container has no name of its own.
     Window(Flex),
-    /// The input line, the focused control unless an entry of the history is
-    /// selected, and whether one is.
+    /// The input line, the focused control unless a part of the result or an entry of
+    /// the history is selected, and whether one is.
     Input(Formula<Action>, bool),
-    /// The result view.
-    Result(ResultView),
+    /// The result view, and whether the user goes through its parts.
+    Result(ResultView, bool),
     /// The indeterminate progress bar driven by `FrameClock` while a job runs.
     Progress(ProgressIndicator),
     /// The vertical scroll viewport bounding the result view.
@@ -111,7 +112,7 @@ macro_rules! each {
         match $part {
             Part::Window($control) => $call,
             Part::Input($control, _) => $call,
-            Part::Result($control) => $call,
+            Part::Result($control, _) => $call,
             Part::Progress($control) => $call,
             Part::ResultScroll($control) => $call,
             Part::ResultSideScroll($control) => $call,
@@ -150,6 +151,17 @@ const FOCUS_MOVES: [CommandId; 6] = [
     FOCUS_RIGHT,
 ];
 
+/// Where the command `id` goes in the result.
+fn reading_step(id: CommandId) -> Option<ReadingStep> {
+    Some(match id {
+        MOVE_DOWN => ReadingStep::Inner,
+        MOVE_UP => ReadingStep::Outer,
+        MOVE_RIGHT => ReadingStep::Next,
+        MOVE_LEFT => ReadingStep::Previous,
+        _ => return None,
+    })
+}
+
 impl<B: JobBackend> Control<Calculator<B>> for Part {
     type State = State;
 
@@ -158,6 +170,9 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
     }
 
     fn bindings(&self) -> &'static [Binding] {
+        if let Part::Result(..) = self {
+            return RESULT_BINDINGS;
+        }
         each!(self, c => Control::<Calculator<B>>::bindings(c))
     }
 
@@ -188,12 +203,38 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
             cx.message(Action::Panel(action));
             return Handling::Handled;
         }
+        if let Part::Result(result, is_selected) = self {
+            if phase != Phase::Target {
+                return Handling::Unhandled;
+            }
+            if cx.is_outdated() || !is_selected {
+                // As in an entry of the history, an earlier key may have led away, or
+                // the focus came only now.
+                cx.defer();
+                return Handling::Unhandled;
+            }
+            let action = match reading_step(command.id) {
+                Some(step) => Action::ReadResult(result.step(step, cx)),
+                None => match (command.id, command.text) {
+                    // Typing goes on in the input line.
+                    (INSERT_TEXT, Some(typed)) => Action::Edit(Edit::TypeChar(typed)),
+                    (REUSE_RESULT, _) => Action::ReusePart,
+                    _ => match history_move(command) {
+                        Some(to) => Action::History(FocusPlace::Result, to),
+                        None => return Handling::Unhandled,
+                    },
+                },
+            };
+            cx.message(action);
+            return Handling::Handled;
+        }
         if let Part::Input(_, is_selected) = self {
             // A key goes on from where the earlier keys of the round lead. They can
             // lead to an entry of the history, where the focus is only after the
             // round, and where the key that deletes does another thing and does not
             // repeat. Or the focus came here in this round from the entry that is
-            // still selected: then only a character does the same already now. And a
+            // still selected, or from the result, which the user has not left yet:
+            // then only a character does the same already now. And a
             // submission has its entry only in the next round, for the key that
             // clears the history and those that show what can be done with it.
             let waits = match command.id {
@@ -221,7 +262,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
             cx.message(Action::FocusLost);
         }
         if matches!(self, Part::Input(_, true)) && holds {
-            cx.message(Action::SelectHistoryEntry(None));
+            cx.message(Action::FocusCame(FocusPlace::Line));
+        }
+        if matches!(self, Part::Result(..)) && holds {
+            cx.message(Action::FocusCame(FocusPlace::Result));
         }
         each!(self, c => Control::<Calculator<B>>::focus(c, holds, cx));
     }

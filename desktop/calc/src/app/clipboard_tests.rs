@@ -330,6 +330,23 @@ impl CalcHarness {
         self.settle();
     }
 
+    /// Goes from the input line to the newest entry of the history with the key that
+    /// switches, which stops at the result on the way.
+    fn switch_to_history(&mut self) {
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Line);
+        self.press_char(self.main, ']', 0x01);
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Result);
+        self.press_char(self.main, ']', 0x01);
+    }
+
+    /// Goes back from the newest entry of the history to the input line.
+    fn switch_to_line(&mut self) {
+        self.press_char(self.main, '[', 0x01);
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Result);
+        self.press_char(self.main, '[', 0x01);
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Line);
+    }
+
     fn submit_and_deliver_value(&mut self, expr: &str, value_text: &str) -> GroupId {
         self.submit_and_deliver(expr, "value", value_text)
     }
@@ -545,6 +562,17 @@ fn a_copy_of_a_value_takes_its_condition_along() {
     // The text with its condition is no expression, so it is not offered as
     // mathematics.
     assert_eq!(copied(&mut h), (None, Some(whole.to_string())));
+    // So it is while the whole value is selected, and a part of it goes alone.
+    h.press_char(h.main, ']', 0x01);
+    for (key, copy) in [
+        (NamedKey::UP, (None, Some(whole.to_string()))),
+        (NamedKey::DOWN, (None, Some("log".to_string()))),
+    ] {
+        h.press_named(h.main, key, 0);
+        h.press_char(h.main, 'c', 0x01);
+        assert_eq!(copied(&mut h), copy);
+    }
+    h.press_char(h.main, '[', 0x01);
 
     // The value of a kind that is no input is copied as text alone, also
     // when its text is an expression.
@@ -565,8 +593,11 @@ fn a_copy_of_a_value_takes_its_condition_along() {
 
     // The entries of the history give the same copies, the newest first.
     h.shell.app_mut().pad.clear().unwrap();
-    for expected in ["sin(x)", factors, whole] {
-        h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
+    for (at, expected) in ["sin(x)", factors, whole].into_iter().enumerate() {
+        if at > 0 {
+            h.press_char(h.main, ']', 0x01);
+        }
         assert!(h.shell.app().focused_history_entry().is_some());
         h.press_char(h.main, 'c', 0x01);
         assert_eq!(copied(&mut h).1.as_deref(), Some(expected));
@@ -600,14 +631,14 @@ fn pair_05_history_entry_to_formula() {
     h.shell.app_mut().pad.clear().unwrap();
     h.type_text(h.main, "9+");
 
-    // Focusing a Scratchpad history row via real focus navigation (Ctrl+] = FOCUS_NEXT)
-    // disables Cut and preserves history_entry_menu_model.
+    // Focusing a Scratchpad history row via real focus navigation (Ctrl+] = FOCUS_NEXT,
+    // which stops at the result on the way) disables Cut and preserves history_entry_menu_model.
     let menu_before = h
         .shell
         .app()
         .history_entry_menu_model(job_id, KeyMapProfile::Host)
         .snapshot_text(KeyMapProfile::Host);
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     assert!(h.shell.app().can_copy());
     assert!(!h.shell.app().can_cut());
@@ -618,7 +649,7 @@ fn pair_05_history_entry_to_formula() {
     let history_before = h.shell.app().scratchpad().history().to_vec();
 
     // Return focus to the formula input via Ctrl+[ (FOCUS_PREV) -> clears focused_history_entry.
-    h.press_char(h.main, '[', 0x01);
+    h.switch_to_line();
     assert_eq!(h.shell.app().focused_history_entry(), None);
     h.press_char(h.main, 'v', 0x01);
     assert_eq!(h.shell.app().input().value(), "9+5");
@@ -641,13 +672,13 @@ fn pair_05_history_entry_to_formula() {
     assert_eq!(h.shell.app().input().value(), "9+\u{25a1}");
 
     // Undo while focused on a history row clears focused_history_entry and returns focus to input.
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.press_char(h.main, 'z', 0x01);
     assert_eq!(h.shell.app().focused_history_entry(), None);
 
     // So does pasting there, and what is typed next follows what was pasted.
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     let before = h.shell.app().input().value().to_owned();
     h.press_char(h.main, 'c', 0x01);
@@ -664,7 +695,7 @@ fn pair_05_history_entry_to_formula() {
 fn pair_06_history_entry_to_text_input() {
     let mut h = CalcHarness::new();
     let job_id = h.submit_and_deliver_value("4*5", "20");
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.press_char(h.main, 'c', 0x01);
     let history_before = h.shell.app().scratchpad().history().to_vec();
@@ -1630,7 +1661,7 @@ fn a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() 
         assert_eq!(h.shell.app().last_copy_error(), error);
         let color = h.shell.app().notice().map(|(_, color)| color);
         assert_eq!(color, Some(ColorToken::Error));
-        h.press_char(h.main, ']', 0x01);
+        h.switch_to_history();
         assert!(h.shell.app().focused_history_entry().is_some());
         assert_eq!(explained(&h), None);
         assert_eq!(pressed(&mut h, 'c'), refused, "an entry");
@@ -1642,8 +1673,7 @@ fn a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() 
         assert_eq!(pressed(&mut h, 'c').0, most);
         assert_eq!(h.shell.app().last_copy_error(), None);
         h.press_char(h.main, '[', 0x01);
-        h.press_char(h.main, '[', 0x01);
-        assert!(h.shell.app().focused_history_entry().is_none());
+        h.switch_to_line();
 
         // The whole line, then a selection.
         for selects in [false, true] {
@@ -1766,6 +1796,20 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
             assert_eq!(h.shell.app().pad.line().snapshot(), line);
         }
     }
+    // The comparison that a condition misses is in the piecewise value, wherever that is.
+    let mut h = CalcHarness::new();
+    h.type_text(h.main, "y+");
+    insert_templates(&mut h, "piecewise(x+1>0, 2, 3)");
+    select_condition(&mut h, 2);
+    h.press_named(h.main, NamedKey::DELETE, 0);
+    assert_eq!(
+        h.shell.app().input().value(),
+        "y+piecewise(x+1\u{25a1}, 2, 3)"
+    );
+    h.shell.app_mut().pad.move_to_end();
+    h.shell.app_mut().pad.extend_left();
+    assert_eq!(pressed(&mut h, 'c').0, "keep");
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
     // What stands beside a hole has none.
     let mut h = typed(Locale::En);
     let pad = &mut h.shell.app_mut().pad;
@@ -1872,7 +1916,7 @@ fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
         let mut h = CalcHarness::new();
         h.submit_and_deliver("1+1", head, fields);
         assert_eq!(pressed(&mut h, 'c'), (value.clone(), None), "the result");
-        h.press_char(h.main, ']', 0x01);
+        h.switch_to_history();
         assert_eq!(pressed(&mut h, 'c'), (value.clone(), note.clone()));
     }
     // Without a value the entry gives its formula.
@@ -1892,7 +1936,7 @@ fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
     // What is not copied is not spoken of: the formula of an entry with a value.
     let mut h = CalcHarness::new();
     h.submit_and_deliver_value(&numbers, "2");
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
     // Nor is it below the name of an operation, and nor is another entry. A condition
     // that is too long is spoken of, also when the value is not.
@@ -1907,6 +1951,8 @@ fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
         &format!("function-value\t3\t{condition}\t-"),
     );
     let with_condition = format!("3\ncondition: {condition}");
+    // The key stops at the result on the way.
+    h.press_char(h.main, ']', 0x01);
     for copy in [(with_condition, note.clone()), ("2".to_string(), None)] {
         h.press_char(h.main, ']', 0x01);
         assert_eq!(pressed(&mut h, 'c'), copy);
@@ -1954,7 +2000,7 @@ fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
         }
         assert_eq!(pressed(&mut h, 'c'), (sum.clone(), None));
         // The entry of the history still leaves it out.
-        h.press_char(h.main, ']', 0x01);
+        h.switch_to_history();
         assert_eq!(pressed(&mut h, 'c'), whole);
         // Nothing is said about a copy that the platform refuses.
         h.press_char(h.main, 'c', 0x01);
@@ -1963,8 +2009,7 @@ fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
         h.press_char(h.main, 'c', 0x01);
         assert_eq!(explained(&h), None);
         // A short result says nothing.
-        h.press_char(h.main, '[', 0x01);
-        assert!(h.shell.app().focused_history_entry().is_none());
+        h.switch_to_line();
         h.submit_and_deliver_value("1+1", "2");
         assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
     }
@@ -1991,9 +2036,14 @@ fn a_copy_of_a_number_is_exact_and_whole_in_every_notation() {
             let own = is_shortened.then(|| note.to_string());
             let copy = (value.to_string(), own);
             assert_eq!(pressed(&mut h, 'c'), copy, "{settings:?}");
+            // The whole result when it is selected, and the entry.
+            h.press_char(h.main, ']', 0x01);
+            assert_eq!(h.shell.app().focused_place(), FocusPlace::Result);
+            assert_eq!(pressed(&mut h, 'c'), copy, "the part, {settings:?}");
             h.press_char(h.main, ']', 0x01);
             assert_eq!(h.shell.app().focused_history_entry(), Some(id));
             assert_eq!(pressed(&mut h, 'c'), copy, "the entry, {settings:?}");
+            h.press_char(h.main, '[', 0x01);
             h.press_char(h.main, '[', 0x01);
             // The entry when it is not in view.
             let app = h.shell.app_mut();
@@ -2075,7 +2125,7 @@ fn enter_in_a_palette_that_has_just_opened_removes_nothing() {
             h.submit_and_deliver_value("1+2", "3");
             h.submit_and_deliver_value("4*5", "20");
             if selects {
-                h.press_char(h.main, ']', 0x01);
+                h.switch_to_history();
             }
             let selected = h.shell.app().focused_history_entry();
             assert_eq!(selected.is_some(), selects);

@@ -538,7 +538,7 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
             cx.defer();
             return Handling::Unhandled;
         }
-        let place = Some(self.id);
+        let place = FocusPlace::Entry(self.id);
         if let Command {
             id: INSERT_TEXT,
             text: Some(typed),
@@ -559,7 +559,7 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
     fn focus(&self, holds: bool, cx: &mut Context<'_, Calculator<B>, State>) {
         // What loses the focus changes nothing, because what gets it does.
         if holds {
-            cx.message(Action::SelectHistoryEntry(Some(self.id)));
+            cx.message(Action::FocusCame(FocusPlace::Entry(self.id)));
         }
     }
 
@@ -584,20 +584,40 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
     }
 }
 
-/// Which entry of the history is selected, and what a key means that was
-/// pressed before the focus followed the selection.
+/// A place in the window that the keys go to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FocusPlace {
+    /// The input line.
+    #[default]
+    Line,
+    /// The result, of which a part is selected.
+    Result,
+    /// An entry of the history, which is selected.
+    Entry(GroupId),
+}
+
+impl FocusPlace {
+    /// The entry of the history, if it is one.
+    pub const fn entry(self) -> Option<GroupId> {
+        match self {
+            FocusPlace::Entry(id) => Some(id),
+            FocusPlace::Line | FocusPlace::Result => None,
+        }
+    }
+}
+
+/// Where the user is in the window, and what a key means that was pressed before
+/// the focus followed.
 ///
-/// The selected entry has the focus, and without one the input line has it. The
-/// keys of one round are all dispatched with the focus from before the round,
+/// The keys of one round are all dispatched with the focus from before the round,
 /// but each has to do what it would do in a round of its own. So a key comes
-/// with the place where it was pressed, an entry or `None` for the input line,
-/// and counts there, unless the selection has left that place since: then it
-/// counts where the selection is now.
+/// with the place where it was pressed and counts there, unless the selection has
+/// left that place since: then it counts where the selection is now.
 #[derive(Debug, Default)]
 pub(crate) struct Selection {
-    entry: Option<GroupId>,
+    place: FocusPlace,
     /// The places that the selection left since the focus followed it.
-    left: Vec<Option<GroupId>>,
+    left: Vec<FocusPlace>,
     /// The first entry in view, unless the list shows its start.
     first: Option<GroupId>,
     /// How far the selected entry reaches above the list and below it.
@@ -605,38 +625,43 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
-    /// The selected entry.
+    /// Where the user is.
+    pub(crate) const fn place(&self) -> FocusPlace {
+        self.place
+    }
+
+    /// The selected entry of the history.
     pub(crate) const fn entry(&self) -> Option<GroupId> {
-        self.entry
+        self.place.entry()
     }
 
     /// The place where a key counts that was pressed at `place`.
-    pub(crate) fn at(&self, place: Option<GroupId>) -> Option<GroupId> {
+    pub(crate) fn at(&self, place: FocusPlace) -> FocusPlace {
         if self.left.contains(&place) {
-            self.entry
+            self.place
         } else {
             place
         }
     }
 
-    /// Selects the entry `to`, or nothing, after a key that counted at `from`.
-    pub(crate) fn go(&mut self, from: Option<GroupId>, to: Option<GroupId>) {
+    /// Goes to `to` after a key that counted at `from`.
+    pub(crate) fn go(&mut self, from: FocusPlace, to: FocusPlace) {
         if from != to && !self.left.contains(&from) {
             self.left.push(from);
         }
-        self.entry = to;
+        self.place = to;
     }
 
-    /// Selects nothing, from wherever the selection is.
+    /// Goes to the input line, from wherever the selection is.
     pub(crate) fn clear(&mut self) {
-        self.go(self.entry, None);
+        self.go(self.place, FocusPlace::Line);
     }
 
     /// The focus came to `place`, which is told after all keys of the round. No
     /// earlier key of the round has led away from there: a key that moves the focus
     /// waits for the next round when one before it did something.
-    pub(crate) const fn focus_came(&mut self, place: Option<GroupId>) {
-        self.entry = place;
+    pub(crate) const fn focus_came(&mut self, place: FocusPlace) {
+        self.place = place;
     }
 
     /// The focus is where the selection is.

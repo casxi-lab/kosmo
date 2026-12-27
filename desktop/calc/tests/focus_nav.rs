@@ -10,9 +10,9 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CalcAuxSurfaces, Calculator, Jobs, LARGEST_FRAME, LARGEST_PARTS, SCROLL_RESULT_DOWN,
-    SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT,
-    SWITCH_OPERATION, headless_backend, main_surface, resources, run_to_idle,
+    BINDINGS, CalcAuxSurfaces, Calculator, FocusPlace, Jobs, LARGEST_FRAME, LARGEST_PARTS,
+    SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP,
+    SURFACE_FORMAT, SWITCH_OPERATION, headless_backend, main_surface, resources, run_to_idle,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;
@@ -610,13 +610,19 @@ const RESULT_KEYS: [(NamedKey, u16); 4] = [
 fn the_keys_of_the_result_leave_the_focus_where_it_is() {
     let mut window = Window::new(FontTier::Standard);
     window.submit(TWELVE);
+    let place = |window: &Window| window.shell.app().focused_place();
     let in_the_line = window.focus();
-    assert_eq!(in_the_line.1, None);
-    // They are near Alt+Down, which moves the focus into the history.
+    assert_eq!(place(&window), FocusPlace::Line);
+    // They are near Alt+Down, which moves the focus to the result and then into the
+    // history.
+    window.scroll(NamedKey::DOWN, ALT);
+    let in_the_result = window.focus();
+    assert_eq!(place(&window), FocusPlace::Result);
     window.scroll(NamedKey::DOWN, ALT);
     let on_an_entry = window.focus();
-    assert!(on_an_entry.0 != in_the_line.0 && on_an_entry.1.is_some());
-    for expected in [on_an_entry, in_the_line] {
+    assert!(on_an_entry.1.is_some());
+    assert!(in_the_line.0 != in_the_result.0 && in_the_result.0 != on_an_entry.0);
+    for expected in [on_an_entry, in_the_result, in_the_line] {
         for (key, mods) in RESULT_KEYS {
             let offset = window.offset(RESULT);
             window.scroll(key, mods);

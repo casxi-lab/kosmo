@@ -1,9 +1,14 @@
-//! Call relations of the history: the two scripts that use its entries again,
-//! delete them and bring them back reach the public entries that submit a group of
-//! jobs and deliver its result, those that reuse a part of an entry, bring back its
-//! input, delete, clear and undo, the question whether an entry can be reused, the
-//! list that lays out only what is in view and the drawing of a formula that is only
-//! read. A script that only types reaches none of those that use an entry.
+//! Call relations of the history and of the parts of a result. The two scripts that
+//! use the entries of the history again, delete them and bring them back reach the
+//! public entries that submit a group of jobs and deliver its result, those that reuse
+//! a part of an entry, bring back its input, delete, clear and undo, the question
+//! whether an entry can be reused, the list that lays out only what is in view and the
+//! drawing of a formula that is only read. A script that only types reaches none of
+//! those that use an entry.
+//!
+//! The script that puts parts of results into a new line reaches both questions to the
+//! layout of a formula: which boxes a part has, and which part is at a point. The
+//! scripts before it ask neither.
 //!
 //! No script asks for a second column of an entry, such as an approximation,
 //! because the calculator has no command for it yet.
@@ -50,8 +55,14 @@ const USED: [&str; 6] = [
     "kosmo-scratchpad::undo",
 ];
 
+/// The public entries that find the parts of a result, by their probes.
+const READ: [&str; 2] = [
+    "kosmo-math-layout::boxes_of",
+    "kosmo-math-layout::origin_at",
+];
+
 #[test]
-fn the_scripts_of_the_history_reach_its_public_entries() {
+fn the_scripts_of_the_history_and_of_the_result_reach_their_public_entries() {
     execute("type 1\n");
     let recorded = probes::recorded();
     assert!(
@@ -63,4 +74,12 @@ fn the_scripts_of_the_history_reach_its_public_entries() {
         execute(&fs::read_to_string(file("scripts", stem, "script")).unwrap());
     }
     probes::check(&[&SHOWN[..], &USED[..]].concat()).unwrap();
+    let recorded = probes::recorded();
+    assert!(
+        READ.iter().all(|entry| !recorded.contains(entry)),
+        "{recorded:?}"
+    );
+
+    execute(&fs::read_to_string(file("scripts", "result-reuse", "script")).unwrap());
+    probes::check(&READ).unwrap();
 }

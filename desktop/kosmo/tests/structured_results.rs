@@ -3,8 +3,8 @@
 //! values that are drawn in two dimensions, also long ones, of which parts are
 //! left out, the solutions of an inequality, a formula that is typed and edited in
 //! two dimensions, the entries of the history, which are used again, deleted
-//! and brought back, the panels that insert templates and functions, and a number in
-//! the notations that the user chooses.
+//! and brought back, the parts of a result that go into a new line, the panels that
+//! insert templates and functions, and a number in the notations that the user chooses.
 //!
 //! Each script gives its keys to a calculator that is a client of a
 //! `kosmo-server-headless` process, where the context menu chooses the
@@ -31,7 +31,7 @@ use std::fs;
 use shell_support::script::{Ran, execute, file};
 
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 17] = [
+const SCRIPTS: [&str; 18] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
@@ -46,6 +46,7 @@ const SCRIPTS: [&str; 17] = [
     "two-dimensional-input",
     "history-reuse",
     "history-undo",
+    "result-reuse",
     "insert-template",
     "insert-function",
     "display-settings",
@@ -407,6 +408,64 @@ fn a_cleared_history_and_a_deleted_entry_come_back() {
     for label in ["cleared", "menu", "deleted"] {
         assert_eq!(shown_at(&ran, label)[..3], two[..3], "{label}");
     }
+}
+
+#[test]
+fn a_part_of_a_result_goes_into_a_new_line_that_is_evaluated() {
+    let ran = check("result-reuse");
+    let input = |label| {
+        let shown = shown_at(&ran, label).into_iter();
+        let mut lines = shown.filter_map(|line| line.strip_prefix("input "));
+        lines.next().unwrap()
+    };
+    let selected = |label| {
+        let last = shown_at(&ran, label).last().copied().unwrap();
+        last.strip_prefix("selected value ")
+    };
+    for (label, part) in [
+        ("value", None),
+        ("whole", Some("5/6")),
+        ("denominator", Some("6")),
+        // The menu is for the selected part.
+        ("menu", Some("6")),
+        ("left", None),
+        ("reused", None),
+        ("stale", Some("(1 + x)")),
+        ("in-brackets", None),
+    ] {
+        assert_eq!(selected(label), part, "{label}");
+    }
+    for (label, line) in [
+        ("left", "1/2+1/3 cursor 2.denominator.1"),
+        ("reused", "1/6 cursor 0.denominator.1"),
+        ("stale", "2*\u{25a1} cursor 2"),
+        ("in-brackets", "2*(1 + x) cursor 9"),
+        ("undone", "2*\u{25a1} cursor 2"),
+        ("expanded", "2*(1 + x) cursor 9"),
+    ] {
+        assert_eq!(input(label), line, "{label}");
+    }
+    for (label, value) in [
+        ("denominator", "5/6"),
+        ("submitted", "1/6"),
+        ("power", "(1 + x)^(-1)"),
+        ("expanded", "2 + 2*x"),
+    ] {
+        let result = result_at(&ran, label)[0];
+        assert!(!result.contains("stale") && result.ends_with(&format!(": {value}")));
+    }
+    for label in ["reused", "stale", "in-brackets"] {
+        assert!(result_at(&ran, label)[0].contains(", stale)"), "{label}");
+    }
+    // The entries stay as they were.
+    let entries = |label| {
+        let shown = shown_at(&ran, label).into_iter();
+        shown
+            .filter(|line| line.starts_with("entry "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(entries("value"), entries("reused"));
+    assert_eq!(entries("power"), entries("in-brackets"));
 }
 
 #[test]

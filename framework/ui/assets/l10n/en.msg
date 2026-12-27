@@ -140,6 +140,7 @@ reason.no_result = There is no result
 reason.result_error = The result is an error
 reason.result_state = The result is not a value
 reason.result_kind = The line cannot take this result
+reason.part_kind = The line cannot take this part
 reason.history_empty = The history is empty
 refused.character = This character cannot be typed here
 refused.line_too_long = The line would be too long

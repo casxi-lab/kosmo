@@ -25,6 +25,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use crate::app::{Calculator, ClipboardTarget, MenuHeights};
+use crate::history::FocusPlace;
 use crate::part::Part;
 use crate::port::Jobs;
 
@@ -349,13 +350,13 @@ impl CalcAuxSurfaces {
 /// - opening and destroying the popup of a panel of templates or functions;
 /// - opening, modal focus-tree attaching, button focus-ring syncing, and
 ///   destroying modal `"Clear Input"` `Dialog` surfaces (`CLEAR_LINE`);
-/// - moving the focus of the main surface to the selected entry of the history
-///   or back to the input line;
+/// - moving the focus of the main surface to the result, to the selected entry of
+///   the history or back to the input line;
 /// - scrolling an open menu or palette, once for each selection, when the
 ///   layout does not show the whole selected row.
 ///
-/// Returns `true` when any auxiliary surface state changed and another round
-/// should be driven to render or settle it.
+/// Returns `true` when any auxiliary surface state changed or the focus of the main
+/// surface moved, and another round should be driven to render or settle it.
 pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
     aux: &mut CalcAuxSurfaces,
     shell: &mut Shell<Calculator<B>>,
@@ -538,9 +539,9 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         }
     }
 
-    // 3c. Let the focus follow the selected entry of the history, or go back to
-    //     the input line without one.
-    follow_selection(aux, shell, main_surface);
+    // 3c. Let the focus follow the user to the result, to an entry of the history or
+    //     back to the input line.
+    progress |= follow_selection(aux, shell, main_surface);
 
     // 4. Open a Popup surface when `OPEN_CONTEXT_MENU` was triggered.
     if shell.app_mut().take_menu_open_request()
@@ -880,18 +881,20 @@ fn panel_list<B: JobBackend>(
     })
 }
 
-/// The controls of the main surface that can have the focus: the input line and
-/// the entries of the history.
+/// The controls of the main surface that can have the focus: the input line, the
+/// result while it has parts to select, and the entries of the history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FocusPlaces {
     root: WidgetId,
     input: WidgetId,
+    result: Option<WidgetId>,
     list: WidgetId,
     entries: Vec<(WidgetId, GroupId)>,
 }
 
 impl FocusPlaces {
-    fn of<B: JobBackend>(tree: &Tree<Calculator<B>>) -> Option<FocusPlaces> {
+    /// The places in `tree`, with the result when it `has_parts`.
+    fn of<B: JobBackend>(tree: &Tree<Calculator<B>>, has_parts: bool) -> Option<FocusPlaces> {
         let root = tree.root()?;
         let children = tree.children(root);
         let is_list = |id: &WidgetId| matches!(tree.control(*id), Some(Part::History(_)));
@@ -901,9 +904,16 @@ impl FocusPlaces {
             Some(Part::Entry(entry)) => Some((id, entry.id())),
             _ => None,
         });
+        // The result is in its two scroll views.
+        let result = children.iter().find_map(|&id| {
+            let side = *tree.children(id).first()?;
+            let result = *tree.children(side).first()?;
+            matches!(tree.control(result), Some(Part::Result(..))).then_some(result)
+        });
         Some(FocusPlaces {
             root,
             input: *children.first()?,
+            result: result.filter(|_| has_parts),
             list,
             entries: entries.collect(),
         })
@@ -911,14 +921,23 @@ impl FocusPlaces {
 
     /// Whether the focus can be at the control `widget`.
     fn has(&self, widget: WidgetId) -> bool {
-        widget == self.input || self.entries.iter().any(|(entry, _)| *entry == widget)
+        widget == self.input
+            || Some(widget) == self.result
+            || self.entries.iter().any(|(entry, _)| *entry == widget)
     }
 
-    /// The control of the entry `selected`, or the input line.
-    fn of_selection(&self, selected: Option<GroupId>) -> WidgetId {
-        let mut entries = self.entries.iter();
-        let entry = entries.find(|(_, id)| Some(*id) == selected);
-        entry.map_or(self.input, |(widget, _)| *widget)
+    /// The control at `place`, or the input line when it is not there.
+    fn of_selection(&self, place: FocusPlace) -> WidgetId {
+        let control = match place {
+            FocusPlace::Line => None,
+            FocusPlace::Result => self.result,
+            FocusPlace::Entry(selected) => {
+                let mut entries = self.entries.iter();
+                let entry = entries.find(|(_, id)| *id == selected);
+                entry.map(|(widget, _)| *widget)
+            }
+        };
+        control.unwrap_or(self.input)
     }
 
     /// The focus tree with these places, all in `page`, `region` and `scope`.
@@ -930,6 +949,9 @@ impl FocusPlaces {
         let around = |node: FocusNode| node.with_focusable(false);
         tree.push(around(node(self.root, 0, None))).ok()?;
         tree.push(node(self.input, 0, Some(self.root))).ok()?;
+        if let Some(result) = self.result {
+            tree.push(node(result, 1, Some(self.root))).ok()?;
+        }
         tree.push(around(node(self.list, 2, Some(self.root))))
             .ok()?;
         for &(widget, id) in &self.entries {
@@ -940,17 +962,19 @@ impl FocusPlaces {
     }
 }
 
-/// Keeps the focus tree of the main surface as the entries of the history come
-/// and go, moves the focus to the selected entry, or to the input line without
-/// one, and tells the calculator where the history was laid out.
+/// Keeps the focus tree of the main surface as the entries of the history and the
+/// parts of the result come and go, moves the focus to where the user is, and tells
+/// the calculator where the history was laid out. Returns whether the focus moved,
+/// which the next round draws.
 fn follow_selection<B: JobBackend>(
     aux: &mut CalcAuxSurfaces,
     shell: &mut Shell<Calculator<B>>,
     main_surface: SurfaceId,
-) {
+) -> bool {
     let runtime = shell.runtime();
-    let Some(places) = FocusPlaces::of(runtime.tree()) else {
-        return;
+    let has_parts = shell.app().result_has_parts();
+    let Some(places) = FocusPlaces::of(runtime.tree(), has_parts) else {
+        return false;
     };
     if let Some(Part::History(list)) = runtime.tree().control(places.list)
         && let Some(state) = runtime.tree().state(places.list)
@@ -959,15 +983,13 @@ fn follow_selection<B: JobBackend>(
         shell.app_mut().history_laid_out(&place, selected);
     }
     let Some((stamp, _)) = shell.runtime().focus(main_surface) else {
-        return;
+        return false;
     };
     let manager = shell.runtime().focus_manager(main_surface);
     let is_attached = manager.is_some();
-    let wanted = places.of_selection(shell.app().focused_history_entry());
-    if manager
-        .and_then(FocusManager::focused)
-        .is_some_and(|focused| !places.has(focused))
-    {
+    let before = manager.and_then(FocusManager::focused);
+    let wanted = places.of_selection(shell.app().focused_place());
+    if before.is_some_and(|focused| !places.has(focused)) {
         // The focus leaves an entry that is gone before the tree loses it, so that
         // the keys that wait for the next round are not lost. A key that is held
         // there does not go on in the input line.
@@ -978,13 +1000,13 @@ fn follow_selection<B: JobBackend>(
         }
     }
     if aux.focus_places.as_ref() != Some(&places) || !is_attached {
-        // Without an entry the input line has the focus as it is.
-        if places.entries.is_empty() && !is_attached {
-            return;
+        // Without another place the input line has the focus as it is.
+        if places.entries.is_empty() && places.result.is_none() && !is_attached {
+            return false;
         }
         let (page, scope, region) = (PageId::new(1), ScopeId::new(1), RegionId::new(1));
         let Some(tree) = places.tree(page, region, scope) else {
-            return;
+            return false;
         };
         if let Some(attached) = shell.runtime_mut().focus_tree_mut(main_surface) {
             *attached = tree;
@@ -1003,6 +1025,7 @@ fn follow_selection<B: JobBackend>(
         let _ = runtime.request_focus(main_surface, places.root, wanted);
     }
     shell.app_mut().focus_followed();
+    before.is_some_and(|before| before != wanted)
 }
 
 /// For each line of the entry `id` of the history whether `surface` shows the formula
@@ -1013,8 +1036,8 @@ fn shortened_lines<B: JobBackend>(
     id: GroupId,
 ) -> Vec<Option<bool>> {
     let runtime = shell.runtime();
-    let places = FocusPlaces::of(runtime.tree());
-    let entry = places.map(|places| places.of_selection(Some(id)));
+    let places = FocusPlaces::of(runtime.tree(), false);
+    let entry = places.map(|places| places.of_selection(FocusPlace::Entry(id)));
     let lines = entry.map_or(&[][..], |entry| runtime.tree().children(entry));
     let boxes = runtime.layout(surface).map_or(&[][..], LayoutTree::boxes);
     let laid = |line: &WidgetId| boxes.iter().find(|laid| laid.widget == *line);

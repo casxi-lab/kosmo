@@ -32,10 +32,10 @@ const ALT: u16 = 0x04;
 
 /// The calculator on the headless backend, whose surfaces get the focus from the
 /// test, as the display server gives it to them.
-struct Window {
-    shell: Shell<Calculator<ControllableBackend>>,
-    backend: HeadlessBackend,
-    main: SurfaceId,
+pub(in crate::app) struct Window {
+    pub(in crate::app) shell: Shell<Calculator<ControllableBackend>>,
+    pub(in crate::app) backend: HeadlessBackend,
+    pub(in crate::app) main: SurfaceId,
     aux: CalcAuxSurfaces,
     /// The surface that has the focus, and its stamp.
     focused: (SurfaceId, Stamp),
@@ -47,7 +47,10 @@ impl Window {
         Window::over(app, jobs)
     }
 
-    fn over(app: Calculator<ControllableBackend>, jobs: Jobs<ControllableBackend>) -> Window {
+    pub(in crate::app) fn over(
+        app: Calculator<ControllableBackend>,
+        jobs: Jobs<ControllableBackend>,
+    ) -> Window {
         let output = headless_backend().unwrap().caps().output();
         // The popups are translucent.
         let caps = PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output);
@@ -65,12 +68,12 @@ impl Window {
         window
     }
 
-    fn settle(&mut self) {
+    pub(in crate::app) fn settle(&mut self) {
         let (shell, backend) = (&mut self.shell, &mut self.backend);
         run_to_idle(shell, backend, self.main, &mut self.aux).unwrap();
     }
 
-    fn app(&self) -> &Calculator<ControllableBackend> {
+    pub(in crate::app) fn app(&self) -> &Calculator<ControllableBackend> {
         self.shell.app()
     }
 
@@ -86,7 +89,7 @@ impl Window {
     }
 
     /// Presses a key where the focus is. Then the surface that is on top has it.
-    fn key(&mut self, meaning: KeyMeaning, mods: u16) {
+    pub(in crate::app) fn key(&mut self, meaning: KeyMeaning, mods: u16) {
         self.press(meaning, mods);
         self.settle();
         let aux = &self.aux;
@@ -117,11 +120,11 @@ impl Window {
             .unwrap();
     }
 
-    fn named(&mut self, key: NamedKey) {
+    pub(in crate::app) fn named(&mut self, key: NamedKey) {
         self.key(KeyMeaning::Named(key), 0);
     }
 
-    fn typed(&mut self, text: &str) {
+    pub(in crate::app) fn typed(&mut self, text: &str) {
         text.chars().for_each(|c| self.key(KeyMeaning::Char(c), 0));
     }
 
@@ -132,7 +135,7 @@ impl Window {
     }
 
     /// The line and its cursor, as the record shows them.
-    fn line(&self) -> String {
+    pub(in crate::app) fn line(&self) -> String {
         let record = self.app().record();
         let line = record.iter().find_map(|line| line.strip_prefix("input "));
         line.unwrap().to_owned()
@@ -144,7 +147,7 @@ impl Window {
         panel.matches().map(|entry| entry.title()).collect()
     }
 
-    fn below(&self) -> Option<String> {
+    pub(in crate::app) fn below(&self) -> Option<String> {
         let label = self.app().below_input();
         label.map(|label| label.text().to_owned())
     }

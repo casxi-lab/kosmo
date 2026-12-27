@@ -110,7 +110,9 @@ impl<B: JobBackend> Calculator<B> {
         target: MenuTarget,
         panel: InsertPanel,
     ) {
+        let before = self.selection.place();
         self.selection.clear();
+        self.follow_place(before);
         self.panels.active = Some(ActivePanel {
             surface,
             target,
@@ -193,4 +195,4 @@ impl<B: JobBackend> Calculator<B> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

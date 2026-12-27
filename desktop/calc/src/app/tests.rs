@@ -1386,7 +1386,7 @@ fn an_entry_draws_no_more_than_its_share() {
         app.pad.insert_text("x").unwrap();
         deliver(&mut app, &mut jobs);
         app.pad.clear().unwrap();
-        app.move_in_history(None, HistoryMove::Older);
+        app.move_in_history(FocusPlace::Line, HistoryMove::Older);
         assert!(app.focused_history_entry().is_some());
         let (items, commands) = frame_of(&mut app, 4_096);
         let drawn = (items - no_items, commands - no_commands);

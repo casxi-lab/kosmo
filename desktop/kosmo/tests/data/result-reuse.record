@@ -1,0 +1,88 @@
+checkpoint value
+calculator operation eval
+calculator input 1/2+1/3 cursor 2.denominator.1
+calculator result value (source 7, settings 0): 5/6
+calculator history 1
+calculator entry 1 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint whole
+calculator operation eval
+calculator input 1/2+1/3 cursor 2.denominator.1
+calculator result value (source 7, settings 0): 5/6
+calculator history 1
+calculator entry 1 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+calculator selected value 5/6
+checkpoint denominator
+calculator operation eval
+calculator input 1/2+1/3 cursor 2.denominator.1
+calculator result value (source 7, settings 0): 5/6
+calculator history 1
+calculator entry 1 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+calculator selected value 6
+checkpoint menu
+calculator operation eval
+calculator input 1/2+1/3 cursor 2.denominator.1
+calculator result value (source 7, settings 0): 5/6
+calculator history 1
+calculator entry 1 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+calculator selected value 6
+checkpoint left
+calculator operation eval
+calculator input 1/2+1/3 cursor 2.denominator.1
+calculator result value (source 7, settings 0): 5/6
+calculator history 1
+calculator entry 1 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint reused
+calculator operation eval
+calculator input 1/6 cursor 0.denominator.1
+calculator result value (source 7, settings 0, stale): 5/6
+calculator history 1
+calculator entry 1 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint submitted
+calculator operation eval
+calculator input 1/6 cursor 0.denominator.1
+calculator result value (source 17, settings 0): 1/6
+calculator history 2
+calculator entry 1 job 2: eval 1/6 => value (source 17, settings 0): 1/6
+calculator entry 2 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint power
+calculator operation fexpr
+calculator input 1/(x+1) cursor 0.denominator.3
+calculator result function-value (source 25, settings 0): (1 + x)^(-1)
+calculator history 3
+calculator entry 1 job 3: fexpr 1/(x+1) => function-value (source 25, settings 0): (1 + x)^(-1)
+calculator entry 2 job 2: eval 1/6 => value (source 17, settings 0): 1/6
+calculator entry 3 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint stale
+calculator operation fexpr
+calculator input 2*□ cursor 2
+calculator result function-value (source 25, settings 0, stale): (1 + x)^(-1)
+calculator history 3
+calculator entry 1 job 3: fexpr 1/(x+1) => function-value (source 25, settings 0): (1 + x)^(-1)
+calculator entry 2 job 2: eval 1/6 => value (source 17, settings 0): 1/6
+calculator entry 3 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+calculator selected value (1 + x)
+checkpoint in-brackets
+calculator operation fexpr
+calculator input 2*(1 + x) cursor 9
+calculator result function-value (source 25, settings 0, stale): (1 + x)^(-1)
+calculator history 3
+calculator entry 1 job 3: fexpr 1/(x+1) => function-value (source 25, settings 0): (1 + x)^(-1)
+calculator entry 2 job 2: eval 1/6 => value (source 17, settings 0): 1/6
+calculator entry 3 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint undone
+calculator operation fexpr
+calculator input 2*□ cursor 2
+calculator result function-value (source 25, settings 0, stale): (1 + x)^(-1)
+calculator history 3
+calculator entry 1 job 3: fexpr 1/(x+1) => function-value (source 25, settings 0): (1 + x)^(-1)
+calculator entry 2 job 2: eval 1/6 => value (source 17, settings 0): 1/6
+calculator entry 3 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6
+checkpoint expanded
+calculator operation fexpr
+calculator input 2*(1 + x) cursor 9
+calculator result function-value (source 35, settings 0): 2 + 2*x
+calculator history 4
+calculator entry 1 job 4: fexpr 2*(1 + x) => function-value (source 35, settings 0): 2 + 2*x
+calculator entry 2 job 3: fexpr 1/(x+1) => function-value (source 25, settings 0): (1 + x)^(-1)
+calculator entry 3 job 2: eval 1/6 => value (source 17, settings 0): 1/6
+calculator entry 4 job 1: eval 1/2+1/3 => value (source 7, settings 0): 5/6

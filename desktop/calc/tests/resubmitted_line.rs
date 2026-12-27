@@ -99,7 +99,7 @@ const LATE_VIEWS: [&[&str]; 3] = [
     &[
         "operation diff x",
         "input x^2 cursor 1.exponent.1",
-        "result -",
+        "result pending (source 3, settings 0)",
         "history 1",
         "entry 1 job 1: diff x x^2 => pending",
     ],
