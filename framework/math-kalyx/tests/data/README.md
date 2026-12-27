@@ -116,8 +116,8 @@ rm expected
 | `errors/`, 50 | Requests that end in an error: in the input, in an operand or in a step inside the request, with a range or without |
 | `states/`, 2 | A polynomial whose factors kalyx does not find, with a `max_work` that is large enough for it to say so, and with that of kosmo |
 | `functions/`, 75 | The functions and constants, their special values, exact arithmetic and the canonical form |
-| `conditions/`, 32 | Answers of the operations on functions with their conditions and assumptions |
-| `cancelled/`, 62 | Parts of an expression that are multiplied by 0, raised to the power 0 or subtracted from themselves, among them a `piecewise`, a `substitute` and a `derivative` with a negative power inside, whose results a later version may correct |
+| `conditions/`, 32 | Answers of the operations on functions with their conditions and assumptions, some of which a later version may correct |
+| `cancelled/`, 62 | Parts of an expression that are multiplied by 0, raised to the power 0 or subtracted from themselves, among them a `piecewise`, a `substitute` and a `derivative` with a negative power inside, and values put in for a symbol inside a `defined`; a later version may correct their results |
 | `names/`, 16 | Symbols without a value as operands, and names that a later version may read in another way |
 | `limits/`, 80 | Requests on both sides of a limit: of `max_work` as kosmo and as kalyx set it, of the work that a value and that its line need, and of each other limit |
 | `typed/`, 31 | Lines as a user types them, with numbers that conversion rewrites |
@@ -128,13 +128,13 @@ the 65 operations and every role of an operand of kalyx 0.2.0, and the 11
 kinds of errors that a request can give. kosmo submits 12 of the operations,
 which run as its jobs; the others go to kalyx itself.
 
-Each row names the `max_work` of its request, 1,000,000 in most of them: the
-default of kosmo when the corpus was frozen, under which a user gets these
-lines. In the rows `limits/` it is also a smaller number, or `-` in the column
-for the defaults of kalyx 0.2.0, which are those of kalyx 0.1.0. A limit that
-`limits` does not name has that default in both corpora. The test writes the
-defaults out, so both versions answer the same request whatever the defaults
-of kosmo and of kalyx become.
+The column `limits` names the `max_work` of a request, 1,000,000 in most rows:
+the default of kosmo when the corpus was frozen, under which a user gets these
+lines. In the rows `limits/` it also names a smaller number, or is `-` for the
+defaults of kalyx 0.2.0, which are those of kalyx 0.1.0. A limit that `limits`
+does not name has that default in both corpora. The test writes the defaults
+out, so both versions answer the same request whatever the defaults of kosmo
+and of kalyx become.
 
 The program of kalyx 0.2.0 reads no operands. Where `kalyx` is the program that
 `cargo install --locked kalyx@0.2.0` installs, these commands, run in this
@@ -155,17 +155,20 @@ byte, one row each: the `id`, both output lines with each backslash written
 states the change. An output of `-` says that the value does not fit the
 limits of its request, so that kalyx writes no line. The test fails for a
 change that is not listed and for a row that lists none. It accepts no row for
-a text that reads as another term or as none, for an old value that no longer
-reads back as itself, or for a value that became another value or an error
-other than a resource limit. The condition and the assumptions of an answer
-are not part of its value, so a change of them is listed. With kalyx 0.2.0 the
-first table has 109 rows: 103 inputs that kalyx 0.1.0 answered with an error,
-and 6 values that no longer fit the limits of their requests. The second has
-none, since kalyx 0.2.0 wrote its corpus.
+a text that reads as another term, condition or set or as none, for an old
+value that no longer reads back as itself, or for a value that became another
+value, a state or an error other than a resource limit. The condition and the
+assumptions of an answer are not part of its value, so a change of them is
+listed. Rows of two corpora can share an `id`, so the test names the kalyx
+version of the corpus before it. With kalyx 0.2.0 the first table has 109
+rows: 103 inputs that kalyx 0.1.0 answered with an error, and 6 values that no
+longer fit the limits of their requests. The second has none, since kalyx
+0.2.0 wrote its corpus.
 
 kosmo's own default limits allow more work than those of the first corpus.
-Another test runs, under those limits, the inputs that had a value: all
-give the old value again except `limits/07`, whose integers are too long.
+Another test runs, under those limits, the inputs of that corpus that had a
+value: all give the old value again except its `limits/07`, whose integers are
+too long.
 
 A change that moves kosmo to another kalyx version is made in two steps.
 First, with the old version still locked, it freezes a corpus of the inputs

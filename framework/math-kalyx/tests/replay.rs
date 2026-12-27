@@ -6,10 +6,10 @@
 //! line that is not the frozen one, byte for byte, must be listed in the table
 //! of differences beside the corpus, with both lines and the place in the
 //! contract of the locked kalyx that states the change. No entry of that
-//! table excuses a text that reads as another value, a value that became
-//! another value or an error, or an old value that no longer reads back. A
-//! value that the locked kalyx no longer gives within the limits of its
-//! request is listed like every other change.
+//! table excuses a text that reads as another term, condition or set, an old
+//! value that no longer reads back, or a value that became another value, a
+//! state or an error. A value that the locked kalyx no longer gives within the
+//! limits of its request is listed like every other change.
 //!
 //! `data/README.md` describes the files. A corpus is never written again
 //! once it is frozen, since no build holds two versions of kalyx.
@@ -40,6 +40,8 @@ use support::{Checked, context, line, wide};
 
 /// A frozen corpus and the table of its differences.
 struct Corpus {
+    /// The kalyx version that wrote it. Rows of two corpora can share a name.
+    kalyx: &'static str,
     /// The file with its rows, and the SHA-256 of that file.
     text: &'static str,
     sha256: &'static str,
@@ -55,6 +57,7 @@ struct Corpus {
 /// constants and of the signs that kosmo did not type when the corpus was
 /// frozen.
 const FIRST: Corpus = Corpus {
+    kalyx: "0.1.0",
     text: include_str!("data/replay-0.1.0.tsv"),
     sha256: "117d0f9b7fe16e60d49d2e5c62c85c975e3315039c100ad240d000ae7fbc7d82",
     sources: &[
@@ -72,6 +75,7 @@ const FIRST: Corpus = Corpus {
 /// The corpus frozen with kalyx 0.2.0. `data/README.md` says what the rows of
 /// each source are.
 const SECOND: Corpus = Corpus {
+    kalyx: "0.2.0",
     text: include_str!("data/replay-0.2.0.tsv"),
     sha256: "0012fbcc09bbe2fdae7c4eca37c12612444dd5c97e43243385f23f0ee590d99c",
     sources: &[
@@ -483,7 +487,13 @@ fn value_again(kind: ValueKind, text: &str) -> Checked<Option<String>> {
     };
     let output = support::values::output_of(&request)?;
     let output = std::str::from_utf8(&output)?.trim_end_matches('\n');
-    let again = value(output).map(|(_, text)| text);
+    // A field is read as the field of an element.
+    let given = match kind {
+        ValueKind::NumberField => ValueKind::FieldElement,
+        kind => kind,
+    };
+    let again = value(output).filter(|(name, _)| *name == given.name());
+    let again = again.map(|(_, text)| text);
     Ok(match kind {
         ValueKind::NumberField => again
             .and_then(|text| text.strip_prefix("field_element(")?.strip_suffix(", a)"))
@@ -769,6 +779,33 @@ fn the_first_corpus_holds_values_errors_and_the_reserved_names() -> Checked {
     Ok(())
 }
 
+/// The kinds of values of kalyx 0.2.0. A later version can have more.
+const VALUES: [&str; 23] = [
+    "complex-algebraic",
+    "complex-roots",
+    "divrem",
+    "factorization",
+    "field-element",
+    "function-value",
+    "gcdex",
+    "multivariate-division",
+    "multivariate-factorization",
+    "multivariate-polynomial",
+    "multivariate-ring",
+    "number-field",
+    "partial-fractions",
+    "query",
+    "rational-function",
+    "real-algebraic",
+    "real-set",
+    "relation",
+    "root-count",
+    "roots",
+    "series",
+    "squarefree",
+    "term",
+];
+
 /// The kinds of errors that a request can give to kalyx 0.2.0. Its other two
 /// faults, `Internal` and `VariableMismatch`, come from no request;
 /// `displayed_errors.rs` and `output_lines.rs` read lines of them that are
@@ -824,8 +861,7 @@ fn the_second_corpus_holds_every_kind_of_line_value_and_error() -> Checked {
     // A value that does not fit the limits of its request has no line.
     let kinds = [NONE, "answer", "error", "error-at", "state", "value"];
     assert_eq!(lines, BTreeSet::from(kinds));
-    let kinds: BTreeSet<&str> = ValueKind::ALL.iter().map(|kind| kind.name()).collect();
-    assert_eq!(values, kinds);
+    assert_eq!(values, BTreeSet::from(VALUES));
     assert_eq!(errors, BTreeSet::from(REQUESTED_ERRORS));
     // Each of the 65 operations of kalyx 0.2.0 answered, and each of its 19
     // roles of an operand came up.
@@ -846,7 +882,7 @@ fn each_typed_line_converts_to_the_text_of_its_row() -> Checked {
         for row in &rows(corpus.text)? {
             match check_line(row) {
                 Ok(gave) => requests += usize::from(gave),
-                Err(error) => found.push(format!("{}: {error}", row.id)),
+                Err(error) => found.push(format!("{} {}: {error}", corpus.kalyx, row.id)),
             }
         }
         given.push(requests);
@@ -855,7 +891,7 @@ fn each_typed_line_converts_to_the_text_of_its_row() -> Checked {
     // The lines of this many rows of each corpus gave the request. Of the rows
     // of the second one whose lines can be typed, only `errors/09` and
     // `errors/39` gave none: their operands are `x = (1` and `1 = 2`.
-    assert_eq!(given, [467, 358]);
+    assert_eq!(given, [467, 356]);
     Ok(())
 }
 
@@ -878,15 +914,17 @@ fn typing_each_text_gives_the_same_line_as_before_or_a_listed_one() -> Checked {
         let expected = listed(&RETYPED, row.id).unwrap_or(before);
         let now = typed(row.text, start(row.operation));
         if now != expected {
-            found.push(format!("{}: {now}, not {expected}", row.id));
+            found.push(format!("{} {}: {now}, not {expected}", FIRST.kalyx, row.id));
         }
     }
-    // A later corpus says itself what typing its texts gave.
-    for row in &self::rows(SECOND.text)? {
-        let before = row.typed.ok_or("what typing the text gave")?;
-        let now = typed(row.text, start(row.operation));
-        if now != before {
-            found.push(format!("{}: {now}, not {before}", row.id));
+    // Every later corpus says itself what typing its texts gave.
+    for corpus in &CORPORA[1..] {
+        for row in &self::rows(corpus.text)? {
+            let before = row.typed.ok_or("what typing the text gave")?;
+            let now = typed(row.text, start(row.operation));
+            if now != before {
+                found.push(format!("{} {}: {now}, not {before}", corpus.kalyx, row.id));
+            }
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -898,25 +936,26 @@ fn each_input_gives_the_frozen_output_or_a_listed_difference() -> Checked {
     let mut replay = Replay::new()?;
     let mut found = Vec::new();
     for corpus in CORPORA {
+        let kalyx = corpus.kalyx;
         let rows = rows(corpus.text)?;
         let entries = differences(corpus.differences)?;
         for row in &rows {
             let now = match replay.reading(row) {
                 Ok(now) => now,
                 Err(error) => {
-                    found.push(format!("{}: {error}", row.id));
+                    found.push(format!("{kalyx} {}: {error}", row.id));
                     continue;
                 }
             };
             let entries: Vec<&Difference> =
                 entries.iter().filter(|entry| entry.id == row.id).collect();
             for problem in problems(row, &now, &entries) {
-                found.push(format!("{}: {problem}: {now:?}", row.id));
+                found.push(format!("{kalyx} {}: {problem}: {now:?}", row.id));
             }
         }
         for entry in &entries {
             if !rows.iter().any(|row| row.id == entry.id) {
-                found.push(format!("{}: an entry for no row", entry.id));
+                found.push(format!("{kalyx} {}: an entry for no row", entry.id));
             }
         }
     }
@@ -1030,6 +1069,7 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
         "value\t0\t0\t0\t3",
         "value\t0\t0\t0\tResourceLimit",
         "error\t0\t0\t0\tSyntax\t0..1",
+        "state\t0\t0\t0\tNotApplicable",
     ] {
         let became = now(&value, &|now| now.output = locked.to_string());
         let locked = &escaped(locked);
@@ -1039,6 +1079,19 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
             ["the value became something else"]
         );
     }
+
+    let lost = now(&value, &|now| {
+        now.reuse = ANOTHER.to_string();
+        now.output = NONE.to_string();
+    });
+    let excuse = Difference {
+        locked: NONE,
+        ..was
+    };
+    assert_eq!(
+        problems(&value, &lost, &[&excuse]),
+        ["the old value no longer reads back in the same way"]
+    );
 
     // The value of an answer is judged like that of a value line. Its
     // condition can change, which is a listed change.
@@ -1052,6 +1105,10 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
         ),
         (
             "answer\t0\t0\t0\tterm\ttrue\ttrue\t-",
+            Some("the value became something else"),
+        ),
+        (
+            "state\t0\t0\t0\tNotApplicable",
             Some("the value became something else"),
         ),
         (

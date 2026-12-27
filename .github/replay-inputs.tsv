@@ -1,0 +1,603 @@
+id	line	operation	variable	text	limits	operands	typed	term	reuse	output
+kinds/01	2/6 - 1	simplify		2/6 - 1	max_work=1000000		-	-	-	-
+kinds/02	(x + 1)^3	expand	x	(x + 1)^3	max_work=1000000		-	-	-	-
+kinds/03	(x + y)*z/(x - 1)	simplify		(x + y)*z/(x - 1)	max_work=1000000		-	-	-	-
+kinds/04	5 + 0*x^(-1)	simplify		5 + 0*x^(-1)	max_work=1000000		-	-	-	-
+kinds/05	piecewise(x > 0, x + y, 1)	simplify		piecewise(x > 0, x + y, 1)	max_work=1000000		-	-	-	-
+kinds/06	derivative(sin(x) + y, x, 2)	simplify		derivative(sin(x) + y, x, 2)	max_work=1000000		-	-	-	-
+kinds/07	substitute(x + y, y = 2, x = 1)	simplify		substitute(x + y, y = 2, x = 1)	max_work=1000000		-	-	-	-
+kinds/08	2*croot(x^3 - 2, 1) + 1	simplify		2*croot(x^3 - 2, 1) + 1	max_work=1000000		-	-	-	-
+kinds/09	sin(x)	fexpr		sin(x)	max_work=1000000		-	-	-	-
+kinds/10	log(x) + tan(y)	fexpr		log(x) + tan(y)	max_work=1000000		-	-	-	-
+kinds/11	piecewise(x > 0, log(x), 1/(x - 1))	fexpr		piecewise(x > 0, log(x), 1/(x - 1))	max_work=1000000		-	-	-	-
+kinds/12	log(x)	f-diff	x	log(x)	max_work=1000000		-	-	-	-
+kinds/13	tan(x)	f-diff	x	tan(x)	max_work=1000000		-	-	-	-
+kinds/14	log(x)	fexpr		log(x)	max_work=1000000	scope=x: positive	-	-	-	-
+kinds/15	-3/7	alg		-3/7	max_work=1000000		-	-	-	-
+kinds/16	-root(x^2 - 2, 1)	alg		-root(x^2 - 2, 1)	max_work=1000000		-	-	-	-
+kinds/17	root(x^2 - 2, 1) + root(x^2 - 3, 1)	alg		root(x^2 - 2, 1) + root(x^2 - 3, 1)	max_work=1000000		-	-	-	-
+kinds/18	croot(-2 + x^3, 1)	norm2		croot(-2 + x^3, 1)	max_work=1000000		-	-	-	-
+kinds/19	3/7	complex		3/7	max_work=1000000		-	-	-	-
+kinds/20	root(x^2 - 2, 1)	complex		root(x^2 - 2, 1)	max_work=1000000		-	-	-	-
+kinds/21	1 + 2*i	complex		1 + 2*i	max_work=1000000		-	-	-	-
+kinds/22	croot(-2 + x^3, 1)	conjugate		croot(-2 + x^3, 1)	max_work=1000000		-	-	-	-
+kinds/23	reals()	set		reals()	max_work=1000000		-	-	-	-
+kinds/24	reals()	set-complement		reals()	max_work=1000000		-	-	-	-
+kinds/25	Ico(-1/2, root(x^2 - 2, 1))	interval		Ico(-1/2, root(x^2 - 2, 1))	max_work=1000000		-	-	-	-
+kinds/26	Ioi(3)	interval		Ioi(3)	max_work=1000000		-	-	-	-
+kinds/27	union(Icc(0, 1), Ioi(root(x^2 - 5, 1)))	set-complement		union(Icc(0, 1), Ioi(root(x^2 - 5, 1)))	max_work=1000000		-	-	-	-
+kinds/28	x^2 + 1	number-field	x	x^2 + 1	max_work=1000000	embedding=i	-	-	-	-
+kinds/29	x^3 - 2	number-field	x	x^3 - 2	max_work=1000000	embedding=root(x^3 - 2, 0)	-	-	-	-
+kinds/30	x^2 - 2	number-field	x	x^2 - 2	max_work=1000000	embedding=root(x^2 - 2, 1)	-	-	-	-
+kinds/31	x^4 + x + 1	number-field	x	x^4 + x + 1	max_work=1000000	embedding=croot(x^4 + x + 1, 2)	-	-	-	-
+kinds/32	a^-1	field-element		a^-1	max_work=1000000	field=field(x^2 + 1, 1)	-	-	-	-
+kinds/33	(a^2 + a + 1)^-1	field-element		(a^2 + a + 1)^-1	max_work=1000000	field=field(x^3 - 2, 2)	-	-	-	-
+kinds/34	(1 + a)^(-1)	field-element		(1 + a)^(-1)	max_work=1000000	field=field(x^2 - 2, 1)	-	-	-	-
+kinds/35	a^4 + 2*a - 1/2	field-element		a^4 + 2*a - 1/2	max_work=1000000	field=field(x^4 + x + 1, 2)	-	-	-	-
+kinds/36	(2*x + 1)^2*(3*x - 2)^3	squarefree	x	(2*x + 1)^2*(3*x - 2)^3	max_work=1000000		-	-	-	-
+kinds/37	x^3 - 2*x	roots	x	x^3 - 2*x	max_work=1000000		-	-	-	-
+kinds/38	x^3 - x^2	count-roots	x	x^3 - x^2	max_work=1000000		-	-	-	-
+kinds/39	t^4 - 1	factor	t	t^4 - 1	max_work=1000000		-	-	-	-
+kinds/40	(x + 1)/(x - 1)	apart	x	(x + 1)/(x - 1)	max_work=1000000		-	-	-	-
+kinds/41	1/(x - 1)	rat-diff	x	1/(x - 1)	max_work=1000000		-	-	-	-
+kinds/42	(x^2 + 1)^2	complex-roots	x	(x^2 + 1)^2	max_work=1000000		-	-	-	-
+kinds/43	and(x > 0, sin(x) > 0)	ineq	x	and(x > 0, sin(x) > 0)	max_work=1000000		-	-	-	-
+kinds/44	t^2	divrem	t	t^2	max_work=1000000	divisor=t + 1	-	-	-	-
+kinds/45	x^2 - 1	gcdex	x	x^2 - 1	max_work=1000000	right=x - 1	-	-	-	-
+kinds/46	-1 - x^2	ask		-1 - x^2	max_work=1000000	property=positive;scope=x: real	-	-	-	-
+kinds/47		poly-ring			max_work=1000000	variables=x,y;monomial_order=grevlex	-	-	-	-
+kinds/48	(x + y)^2	mpoly		(x + y)^2	max_work=1000000	variables=x, y;monomial_order=lex	-	-	-	-
+kinds/49	x*y^2 + y^3 + 1	mdiv		x*y^2 + y^3 + 1	max_work=1000000	variables=x, y;monomial_order=lex;divisor=x*y - 1;divisor=y^2 - 1	-	-	-	-
+kinds/50	6*(x + y)^2*(x - y)	mfactor		6*(x + y)^2*(x - y)	max_work=1000000	variables=x, y;monomial_order=lex	-	-	-	-
+kinds/51	1/sin(x)	f-series	x	1/sin(x)	max_work=1000000	center=0;order=0	-	-	-	-
+kinds/52	6/4 - 1/3	eval		6/4 - 1/3	max_work=1000000		-	-	-	-
+kinds/53	x^2 + 1	roots	x	x^2 + 1	max_work=1000000		-	-	-	-
+kinds/54	x^3 - 2	complex-roots	x	x^3 - 2	max_work=1000000		-	-	-	-
+kinds/55	x^3 - 2*x	count-roots	x	x^3 - 2*x	max_work=1000000	lower=0;upper=2	-	-	-	-
+kinds/56	x^2 > 2	ineq	x	x^2 > 2	max_work=1000000		-	-	-	-
+kinds/57	sin(x) > 0	ineq	x	sin(x) > 0	max_work=1000000		-	-	-	-
+kinds/58	x^2 + 1	ask		x^2 + 1	max_work=1000000	property=positive	-	-	-	-
+kinds/59	exp(x)	f-series	x	exp(x)	max_work=1000000	center=0;order=4	-	-	-	-
+operations/01	x^3 - x	gcd	x	x^3 - x	max_work=1000000	right=x^2 - 1	-	-	-	-
+operations/02	x^2 - 2	resultant	x	x^2 - 2	max_work=1000000	right=x^2 - 3	-	-	-	-
+operations/03	x^3 - 3*x + 1	discriminant	x	x^3 - 3*x + 1	max_work=1000000		-	-	-	-
+operations/04	x^2 + 1	compose	x	x^2 + 1	max_work=1000000	inner=x - 1/2	-	-	-	-
+operations/05	x^2 - 2	refine	x	x^2 - 2	max_work=1000000	width=1/1000	-	-	-	-
+operations/06	9*x^2 - 9*x + 2	refine	x	9*x^2 - 9*x + 2	max_work=1000000	width=1/4	-	-	-	-
+operations/07	sqrt(x^2) + abs(y)	f-refine		sqrt(x^2) + abs(y)	max_work=1000000	scope=x: positive, y: negative	-	-	-	-
+operations/08	piecewise(x > 0, log(x), 0)	f-refine		piecewise(x > 0, log(x), 0)	max_work=1000000	scope=x: positive	-	-	-	-
+operations/09	log(x)	f-ask		log(x)	max_work=1000000	property=real;scope=x: positive	-	-	-	-
+operations/10	x*y	ask		x*y	max_work=1000000	property=nonzero;scope=x: nonzero, y: nonzero	-	-	-	-
+operations/11	(x - y)^3	mpoly		(x - y)^3	max_work=1000000	variables=y, x;monomial_order=grlex	-	-	-	-
+operations/12	x^2 - y^2	mgcd		x^2 - y^2	max_work=1000000	variables=x, y;monomial_order=lex;right=x^2 + 2*x*y + y^2	-	-	-	-
+operations/13	x^2*y + y	mp-at		x^2*y + y	max_work=1000000	variables=x, y;monomial_order=lex;value=2;value=1/3	-	-	-	-
+operations/14	x^2 + y	msubs		x^2 + y	max_work=1000000	variables=x, y;monomial_order=grevlex;binding=x = y + 1	-	-	-	-
+operations/15	x^2*y^3 - y	mdiff	y	x^2*y^3 - y	max_work=1000000	variables=x, y;monomial_order=lex	-	-	-	-
+operations/16	abs(x)*sqrt(x)	f-diff	x	abs(x)*sqrt(x)	max_work=1000000	scope=x: positive;order=2	-	-	-	-
+operations/17	log(x) + y	f-subs		log(x) + y	max_work=1000000	binding=x = y^2;binding=y = 3	-	-	-	-
+operations/18	1/(x - y)	f-subs		1/(x - y)	max_work=1000000	scope=y: positive;binding=x = 2*y	-	-	-	-
+operations/19	x^2 + y	subs		x^2 + y	max_work=1000000	binding=x = 3;binding=y = 1/2	-	-	-	-
+operations/20	x - y	subs		x - y	max_work=1000000	binding=x = y;binding=y = x	-	-	-	-
+operations/21	x^2 + 1	at	x	x^2 + 1	max_work=1000000	point=1/2	-	-	-	-
+operations/22	(x^2 - 1)/(x + 2)	at	x	(x^2 - 1)/(x + 2)	max_work=1000000	point=-1	-	-	-	-
+operations/23	(x^2 + 1)/(x^3 - x)	rat-diff	x	(x^2 + 1)/(x^3 - x)	max_work=1000000		-	-	-	-
+operations/24	x^3 - 3*x + 1	alg-root	x	x^3 - 3*x + 1	max_work=1000000	index=2	-	-	-	-
+operations/25	5/4	radical		5/4	max_work=1000000	degree=3	-	-	-	-
+operations/26	root(x^2 - 2, 1)	radical		root(x^2 - 2, 1)	max_work=1000000	degree=2	-	-	-	-
+operations/27	root(x^2 - 2, 1)	alg-compare		root(x^2 - 2, 1)	max_work=1000000	right=7/5	-	-	-	-
+operations/28	root(x^2 - 2, 1)	alg-compare		root(x^2 - 2, 1)	max_work=1000000	right=root(x^4 - 4, 1)	-	-	-	-
+operations/29	root(x^2 - 2, 1) + 1	minpoly	t	root(x^2 - 2, 1) + 1	max_work=1000000		-	-	-	-
+operations/30	x^3 - x + 1	alg-at	x	x^3 - x + 1	max_work=1000000	point=root(x^2 - 2, 1)	-	-	-	-
+operations/31	sqrt(-3)	complex		sqrt(-3)	max_work=1000000		-	-	-	-
+operations/32	x^4 + 1	complex-root	x	x^4 + 1	max_work=1000000	index=3	-	-	-	-
+operations/33	-8	principal-root		-8	max_work=1000000	degree=3	-	-	-	-
+operations/34	1 + 2*i	complex-minpoly	t	1 + 2*i	max_work=1000000		-	-	-	-
+operations/35	x^2 + x + 1	complex-at	x	x^2 + x + 1	max_work=1000000	point=croot(x^2 + x + 1, 0)	-	-	-	-
+operations/36	(1 + i)^2	complex-equal		(1 + i)^2	max_work=1000000	right=2*i	-	-	-	-
+operations/37	i	complex-equal		i	max_work=1000000	right=-i	-	-	-	-
+operations/38	croot(x^3 - 2, 1)	complex-real		croot(x^3 - 2, 1)	max_work=1000000		-	-	-	-
+operations/39	(3 + 4*i)/5	complex-imag		(3 + 4*i)/5	max_work=1000000		-	-	-	-
+operations/40	union(Icc(0, 2), Ioo(1, 3))	set		union(Icc(0, 2), Ioo(1, 3))	max_work=1000000		-	-	-	-
+operations/41	Icc(0, 1)	set-union		Icc(0, 1)	max_work=1000000	right=Ioc(1, root(x^2 - 5, 1))	-	-	-	-
+operations/42	Ici(0)	set-intersect		Ici(0)	max_work=1000000	right=Iio(1/2)	-	-	-	-
+operations/43	Icc(0, 1)	set-intersect		Icc(0, 1)	max_work=1000000	right=Icc(2, 3)	-	-	-	-
+operations/44	reals()	set-difference		reals()	max_work=1000000	right=Icc(-1, 1)	-	-	-	-
+operations/45	Ico(0, 1)	contains		Ico(0, 1)	max_work=1000000	point=1	-	-	-	-
+operations/46	Ioo(1, 2)	contains		Ioo(1, 2)	max_work=1000000	point=root(x^2 - 2, 1)	-	-	-	-
+operations/47	x > 0	rel-and	x	x > 0	max_work=1000000	right=x^2 < 2	-	-	-	-
+operations/48	x < 0	rel-or	x	x < 0	max_work=1000000	right=(x - 1)*(x - 2) >= 0	-	-	-	-
+operations/49	1/x > 1	rel-not	x	1/x > 1	max_work=1000000		-	-	-	-
+operations/50	a^2 + a	field-value		a^2 + a	max_work=1000000	field=field(x^3 - 2, 2)	-	-	-	-
+operations/51	2*a	field-value		2*a	max_work=1000000	field=field(x^2 + 1, 1)	-	-	-	-
+operations/52	2^100/6^20	eval		2^100/6^20	max_work=1000000		-	-	-	-
+operations/53	(x^3 - 1)^2	diff	x	(x^3 - 1)^2	max_work=1000000		-	-	-	-
+operations/54	4*x^4 + 4*x^3 - 3*x^2 - 2*x + 1	factor	x	4*x^4 + 4*x^3 - 3*x^2 - 2*x + 1	max_work=1000000		-	-	-	-
+operations/55	x^4 + 4	factor	x	x^4 + 4	max_work=1000000		-	-	-	-
+operations/56	x^4 + 1	factor	x	x^4 + 1	max_work=1000000		-	-	-	-
+operations/57	6	factor	x	6	max_work=1000000		-	-	-	-
+operations/58	x^5 - x^3	squarefree	x	x^5 - x^3	max_work=1000000		-	-	-	-
+operations/59	(3*x + 5)/((x - 1)^2*(x + 1))	apart	x	(3*x + 5)/((x - 1)^2*(x + 1))	max_work=1000000		-	-	-	-
+operations/60	x^3/(x^2 + 1)	apart	x	x^3/(x^2 + 1)	max_work=1000000		-	-	-	-
+operations/61	x^2 + 1	gcdex	x	x^2 + 1	max_work=1000000	right=x^3 - 1	-	-	-	-
+operations/62	x^3 - 2*x + 1	divrem	x	x^3 - 2*x + 1	max_work=1000000	divisor=2*x - 1	-	-	-	-
+operations/63	x^2 + y^2	mdiv		x^2 + y^2	max_work=1000000	variables=x, y;monomial_order=grlex;divisor=x + y	-	-	-	-
+operations/64	x^2 - y^2	mfactor		x^2 - y^2	max_work=1000000	variables=x, y;monomial_order=grlex	-	-	-	-
+operations/65		poly-ring			max_work=1000000	variables=a, b, c;monomial_order=lex	-	-	-	-
+errors/01	1+	eval		1+	max_work=1000000		-	-	-	-
+errors/02	sin(x, y)	eval		sin(x, y)	max_work=1000000		-	-	-	-
+errors/03	f(x)	eval		f(x)	max_work=1000000		-	-	-	-
+errors/04	1 < 2	simplify		1 < 2	max_work=1000000		-	-	-	-
+errors/05	x^2 - 2	ineq	x	x^2 - 2	max_work=1000000		-	-	-	-
+errors/06	Icc(0)	interval		Icc(0)	max_work=1000000		-	-	-	-
+errors/07	x	subs		x	max_work=1000000		-	-	-	-
+errors/08	x	at	x	x	max_work=1000000	point=1;point=2	-	-	-	-
+errors/09	x	subs		x	max_work=1000000	binding=x = (1	-	-	-	-
+errors/10	x + 1	eval		x + 1	max_work=1000000		-	-	-	-
+errors/11	x^2 - y^2 + 1	resultant	x	x^2 - y^2 + 1	max_work=1000000	right=x - 3	-	-	-	-
+errors/12	(x + y)*(x - y)	expand	y	(x + y)*(x - y)	max_work=1000000		-	-	-	-
+errors/13	x	subs		x	max_work=1000000	binding=y = 1/0	-	-	-	-
+errors/14	2 - 3/(4 - 4)	eval		2 - 3/(4 - 4)	max_work=1000000		-	-	-	-
+errors/15	1/x	at	x	1/x	max_work=1000000	point=0	-	-	-	-
+errors/16	x > 0	rel-and	x	x > 0	max_work=1000000	right=1/(x - x) > 0	-	-	-	-
+errors/17	x^y	simplify		x^y	max_work=1000000		-	-	-	-
+errors/18	x^x	f-diff	x	x^x	max_work=1000000		-	-	-	-
+errors/19	x^2	f-diff	x	x^2	max_work=1000000	order=1/2	-	-	-	-
+errors/20	sin(x)	roots	x	sin(x)	max_work=1000000		-	-	-	-
+errors/21	1/x	factor	x	1/x	max_work=1000000		-	-	-	-
+errors/22	log(x)	apart	x	log(x)	max_work=1000000		-	-	-	-
+errors/23	1	eval		1	max_work=1000000	scope=x: real	-	-	-	-
+errors/24	x^2	diff	i	x^2	max_work=1000000		-	-	-	-
+errors/25	x	ask		x	max_work=1000000	property=even	-	-	-	-
+errors/26	x + y	mpoly		x + y	max_work=1000000	variables=x, y;monomial_order=revlex	-	-	-	-
+errors/27	log(0)	eval		log(0)	max_work=1000000		-	-	-	-
+errors/28	log(x)	f-subs		log(x)	max_work=1000000	binding=x = 0	-	-	-	-
+errors/29	x	subs		x	max_work=1000000	binding=x = undefined	-	-	-	-
+errors/30	-2	radical		-2	max_work=1000000	degree=2	-	-	-	-
+errors/31	Icc(0, 1)	contains		Icc(0, 1)	max_work=1000000	point=i	-	-	-	-
+errors/32	Icc(2, 1)	interval		Icc(2, 1)	max_work=1000000		-	-	-	-
+errors/33	x^2 - 2	refine	x	x^2 - 2	max_work=1000000	width=0	-	-	-	-
+errors/34	x^2 - 2	alg-root	x	x^2 - 2	max_work=1000000	index=2	-	-	-	-
+errors/35	x^2 - 2	count-roots	x	x^2 - 2	max_work=1000000	lower=1;upper=0	-	-	-	-
+errors/36	x^2 + 1	complex-root	x	x^2 + 1	max_work=1000000	index=5	-	-	-	-
+errors/37	x	fexpr		x	max_work=1000000	scope=x: positive, x: negative	-	-	-	-
+errors/38	x	f-ask		x	max_work=1000000	property=positive;scope=x: zero, x: nonzero	-	-	-	-
+errors/39	x	subs		x	max_work=1000000	binding=1 = 2	-	-	-	-
+errors/40	x	subs		x	max_work=1000000	binding=x = 1;binding=x = 2	-	-	-	-
+errors/41	x + y	msubs		x + y	max_work=1000000	variables=x, y;monomial_order=lex;binding=pi = 2	-	-	-	-
+errors/42	substitute(x, i = 2)	simplify		substitute(x, i = 2)	max_work=1000000		-	-	-	-
+errors/43	x	gcdex	x	x	max_work=1000000	right=y	-	-	-	-
+errors/44	b + 1	field-element		b + 1	max_work=1000000	field=field(x^2 + 1, 1)	-	-	-	-
+errors/45	x^2 - 1	number-field	x	x^2 - 1	max_work=1000000	embedding=1	-	-	-	-
+errors/46	x^2 - 2	number-field	x	x^2 - 2	max_work=1000000	embedding=root(x^2 - 3, 1)	-	-	-	-
+errors/47	x	mdiv		x	max_work=1000000	variables=x, y;monomial_order=lex;divisor=0	-	-	-	-
+errors/48	x*y	mdiff	z	x*y	max_work=1000000	variables=x, y;monomial_order=lex	-	-	-	-
+errors/49	2^5000	eval		2^5000	max_work=1000000		-	-	-	-
+errors/50	3^3000	eval		3^3000	max_work=1000000		-	-	-	-
+states/01	68110756118670822013600316762326734400728854246826550329047447484850799943453323328527248341381433831000251796734346774955793184058939311832989177278524394598549858721045476501475499001922818501*x^5-27566768188424177805896462392733691264540981982263980534347107281891884815172531866538778431039747393872754827904346521626793416700978054753946195360357249816920386286469847825434559335937012551	factor	x	68110756118670822013600316762326734400728854246826550329047447484850799943453323328527248341381433831000251796734346774955793184058939311832989177278524394598549858721045476501475499001922818501*x^5-27566768188424177805896462392733691264540981982263980534347107281891884815172531866538778431039747393872754827904346521626793416700978054753946195360357249816920386286469847825434559335937012551	max_work=10000000		-	-	-	-
+states/02	68110756118670822013600316762326734400728854246826550329047447484850799943453323328527248341381433831000251796734346774955793184058939311832989177278524394598549858721045476501475499001922818501*x^5-27566768188424177805896462392733691264540981982263980534347107281891884815172531866538778431039747393872754827904346521626793416700978054753946195360357249816920386286469847825434559335937012551	factor	x	68110756118670822013600316762326734400728854246826550329047447484850799943453323328527248341381433831000251796734346774955793184058939311832989177278524394598549858721045476501475499001922818501*x^5-27566768188424177805896462392733691264540981982263980534347107281891884815172531866538778431039747393872754827904346521626793416700978054753946195360357249816920386286469847825434559335937012551	max_work=1000000		-	-	-	-
+functions/01	sqrt(8)	eval		sqrt(8)	max_work=1000000		-	-	-	-
+functions/02	sqrt(1/2)	eval		sqrt(1/2)	max_work=1000000		-	-	-	-
+functions/03	sin(pi/6)	eval		sin(pi/6)	max_work=1000000		-	-	-	-
+functions/04	cos(pi/4)	eval		cos(pi/4)	max_work=1000000		-	-	-	-
+functions/05	tan(pi/2)	eval		tan(pi/2)	max_work=1000000		-	-	-	-
+functions/06	tan(pi/3)	eval		tan(pi/3)	max_work=1000000		-	-	-	-
+functions/07	asin(1/2)	eval		asin(1/2)	max_work=1000000		-	-	-	-
+functions/08	acos(-1)	eval		acos(-1)	max_work=1000000		-	-	-	-
+functions/09	atan(1)	eval		atan(1)	max_work=1000000		-	-	-	-
+functions/10	atan(sqrt(3))	eval		atan(sqrt(3))	max_work=1000000		-	-	-	-
+functions/11	exp(0)	eval		exp(0)	max_work=1000000		-	-	-	-
+functions/12	exp(i*pi)	eval		exp(i*pi)	max_work=1000000		-	-	-	-
+functions/13	log(1)	eval		log(1)	max_work=1000000		-	-	-	-
+functions/14	log(-1)	eval		log(-1)	max_work=1000000		-	-	-	-
+functions/15	log(exp(1))	eval		log(exp(1))	max_work=1000000		-	-	-	-
+functions/16	abs(-3/4)	eval		abs(-3/4)	max_work=1000000		-	-	-	-
+functions/17	abs(3 + 4*i)	eval		abs(3 + 4*i)	max_work=1000000		-	-	-	-
+functions/18	rootn(27, 3)	eval		rootn(27, 3)	max_work=1000000		-	-	-	-
+functions/19	rootn(-8, 3)	eval		rootn(-8, 3)	max_work=1000000		-	-	-	-
+functions/20	rootn(16, 4)	eval		rootn(16, 4)	max_work=1000000		-	-	-	-
+functions/21	i^2	eval		i^2	max_work=1000000		-	-	-	-
+functions/22	i^-3	eval		i^-3	max_work=1000000		-	-	-	-
+functions/23	(1 + i)*(1 - i)	eval		(1 + i)*(1 - i)	max_work=1000000		-	-	-	-
+functions/24	pi	eval		pi	max_work=1000000		-	-	-	-
+functions/25	2*pi - pi	eval		2*pi - pi	max_work=1000000		-	-	-	-
+functions/26	undefined	eval		undefined	max_work=1000000		-	-	-	-
+functions/27	0^0	eval		0^0	max_work=1000000		-	-	-	-
+functions/28	0^-1	eval		0^-1	max_work=1000000		-	-	-	-
+functions/29	2^-3	eval		2^-3	max_work=1000000		-	-	-	-
+functions/30	-2^3^2	eval		-2^3^2	max_work=1000000		-	-	-	-
+functions/31	1.5 + 0.25	eval		1.5 + 0.25	max_work=1000000		-	-	-	-
+functions/32	0.1 + 0.2	eval		0.1 + 0.2	max_work=1000000		-	-	-	-
+functions/33	6/4/3	eval		6/4/3	max_work=1000000		-	-	-	-
+functions/34	7 - 3 - 2	eval		7 - 3 - 2	max_work=1000000		-	-	-	-
+functions/35	(2/3)^-3	eval		(2/3)^-3	max_work=1000000		-	-	-	-
+functions/36	piecewise(1 < 2, 3, 1/2)	eval		piecewise(1 < 2, 3, 1/2)	max_work=1000000		-	-	-	-
+functions/37	piecewise(1 > 2, 3, 5)	eval		piecewise(1 > 2, 3, 5)	max_work=1000000		-	-	-	-
+functions/38	derivative(x^2, x, 1)	eval		derivative(x^2, x, 1)	max_work=1000000		-	-	-	-
+functions/39	substitute(x^2, x = 3)	eval		substitute(x^2, x = 3)	max_work=1000000		-	-	-	-
+functions/40	root(x^2 - 2, 1)^2	eval		root(x^2 - 2, 1)^2	max_work=1000000		-	-	-	-
+functions/41	croot(x^2 + 1, 1)	eval		croot(x^2 + 1, 1)	max_work=1000000		-	-	-	-
+functions/42	sin(1)	eval		sin(1)	max_work=1000000		-	-	-	-
+functions/43	exp(1)	eval		exp(1)	max_work=1000000		-	-	-	-
+functions/44	log(2) + log(3)	eval		log(2) + log(3)	max_work=1000000		-	-	-	-
+functions/45	sqrt(2)*sqrt(3)	eval		sqrt(2)*sqrt(3)	max_work=1000000		-	-	-	-
+functions/46	sqrt(2)*sqrt(2)	eval		sqrt(2)*sqrt(2)	max_work=1000000		-	-	-	-
+functions/47	1/sqrt(2)	eval		1/sqrt(2)	max_work=1000000		-	-	-	-
+functions/48	sqrt(-1)	eval		sqrt(-1)	max_work=1000000		-	-	-	-
+functions/49	sin(-x)	simplify		sin(-x)	max_work=1000000		-	-	-	-
+functions/50	cos(-x)	simplify		cos(-x)	max_work=1000000		-	-	-	-
+functions/51	sqrt(x^2)	simplify		sqrt(x^2)	max_work=1000000		-	-	-	-
+functions/52	sqrt(x)^2	simplify		sqrt(x)^2	max_work=1000000		-	-	-	-
+functions/53	exp(log(x))	simplify		exp(log(x))	max_work=1000000		-	-	-	-
+functions/54	log(exp(x))	simplify		log(exp(x))	max_work=1000000		-	-	-	-
+functions/55	sin(x)^2 + cos(x)^2	simplify		sin(x)^2 + cos(x)^2	max_work=1000000		-	-	-	-
+functions/56	abs(-x)	simplify		abs(-x)	max_work=1000000		-	-	-	-
+functions/57	x*x^-1	simplify		x*x^-1	max_work=1000000		-	-	-	-
+functions/58	x - x	simplify		x - x	max_work=1000000		-	-	-	-
+functions/59	x + x + y*2	simplify		x + x + y*2	max_work=1000000		-	-	-	-
+functions/60	(x + 1)*(x - 1)	simplify		(x + 1)*(x - 1)	max_work=1000000		-	-	-	-
+functions/61	(x*y)^3	simplify		(x*y)^3	max_work=1000000		-	-	-	-
+functions/62	(2*x)^-2	simplify		(2*x)^-2	max_work=1000000		-	-	-	-
+functions/63	x^0	simplify		x^0	max_work=1000000		-	-	-	-
+functions/64	0*x	simplify		0*x	max_work=1000000		-	-	-	-
+functions/65	x/2 + x/3	simplify		x/2 + x/3	max_work=1000000		-	-	-	-
+functions/66	-(x - y)	simplify		-(x - y)	max_work=1000000		-	-	-	-
+functions/67	(-x)^2	simplify		(-x)^2	max_work=1000000		-	-	-	-
+functions/68	1/(1/x)	simplify		1/(1/x)	max_work=1000000		-	-	-	-
+functions/69	i*x*i	simplify		i*x*i	max_work=1000000		-	-	-	-
+functions/70	sin(pi)*x	simplify		sin(pi)*x	max_work=1000000		-	-	-	-
+functions/71	derivative(x^2, x, 0)	simplify		derivative(x^2, x, 0)	max_work=1000000		-	-	-	-
+functions/72	piecewise(true, x, y)	simplify		piecewise(true, x, y)	max_work=1000000		-	-	-	-
+functions/73	piecewise(x > 0, y, y)	simplify		piecewise(x > 0, y, y)	max_work=1000000		-	-	-	-
+functions/74	rootn(x^3, 3)	simplify		rootn(x^3, 3)	max_work=1000000		-	-	-	-
+functions/75	sqrt(8)*x	simplify		sqrt(8)*x	max_work=1000000		-	-	-	-
+conditions/01	1/x	fexpr		1/x	max_work=1000000		-	-	-	-
+conditions/02	substitute(piecewise(x > 0, 1, 2), x = y)	f-subs		substitute(piecewise(x > 0, 1, 2), x = y)	max_work=1000000	scope=x: positive;binding=y = -1	-	-	-	-
+conditions/03	sqrt(1/x)	fexpr		sqrt(1/x)	max_work=1000000		-	-	-	-
+conditions/04	1/log(x)	fexpr		1/log(x)	max_work=1000000		-	-	-	-
+conditions/05	tan(x)/y	fexpr		tan(x)/y	max_work=1000000	scope=y: nonzero	-	-	-	-
+conditions/06	piecewise(x > 0, 1/x, 2)	fexpr		piecewise(x > 0, 1/x, 2)	max_work=1000000		-	-	-	-
+conditions/07	0/x + 1	fexpr		0/x + 1	max_work=1000000		-	-	-	-
+conditions/08	x	fexpr		x	max_work=1000000	scope=x: integer, x: positive	-	-	-	-
+conditions/09	log(x)	fexpr		log(x)	max_work=1000000	scope=x: zero	-	-	-	-
+conditions/10	1/x	f-ask		1/x	max_work=1000000	property=real;scope=x: real	-	-	-	-
+conditions/11	1/log(x)	f-ask		1/log(x)	max_work=1000000	property=complex	-	-	-	-
+conditions/12	sqrt(1/x)	f-ask		sqrt(1/x)	max_work=1000000	property=nonnegative;scope=x: positive	-	-	-	-
+conditions/13	1/(1 + 1/x)	f-ask		1/(1 + 1/x)	max_work=1000000	property=complex	-	-	-	-
+conditions/14	x/y	f-ask		x/y	max_work=1000000	property=real;scope=x: real, y: real	-	-	-	-
+conditions/15	1/pi	f-ask		1/pi	max_work=1000000	property=positive	-	-	-	-
+conditions/16	derivative(piecewise(x == 0, x, 0), x, 1)	f-subs		derivative(piecewise(x == 0, x, 0), x, 1)	max_work=1000000	scope=x: zero;binding=y = 0	-	-	-	-
+conditions/17	exp(x)	f-ask		exp(x)	max_work=1000000	property=nonzero	-	-	-	-
+conditions/18	abs(y)/x	f-series	y	abs(y)/x	max_work=1000000	center=0;order=2	-	-	-	-
+conditions/19	abs(y)/y	f-series	y	abs(y)/y	max_work=1000000	center=0;order=2	-	-	-	-
+conditions/20	abs(y)/x	f-series	y	abs(y)/x	max_work=1000000	center=0;order=2;scope=x: zero	-	-	-	-
+conditions/21	y/x	f-series	x	y/x	max_work=1000000	center=0;order=2	-	-	-	-
+conditions/22	abs(y)/pi	f-series	y	abs(y)/pi	max_work=1000000	center=0;order=2	-	-	-	-
+conditions/23	log(x)	f-series	x	log(x)	max_work=1000000	center=1;order=4	-	-	-	-
+conditions/24	sin(x)	f-series	x	sin(x)	max_work=1000000	center=a;order=3	-	-	-	-
+conditions/25	1/x	f-diff	x	1/x	max_work=1000000		-	-	-	-
+conditions/26	x^2/y	f-series	x	x^2/y	max_work=1000000	center=0;order=1	-	-	-	-
+conditions/27	x*abs(x)	f-diff	x	x*abs(x)	max_work=1000000		-	-	-	-
+conditions/28	atan(x*y)	f-diff	x	atan(x*y)	max_work=1000000		-	-	-	-
+conditions/29	piecewise(x > 0, x^2, -x)	f-diff	x	piecewise(x > 0, x^2, -x)	max_work=1000000		-	-	-	-
+conditions/30	0*x	f-subs		0*x	max_work=1000000	binding=x = 1/t	-	-	-	-
+conditions/31	sqrt(x^2*y^2)	f-refine		sqrt(x^2*y^2)	max_work=1000000	scope=x: real, y: nonnegative	-	-	-	-
+conditions/32	y	f-subs		y	max_work=1000000	binding=x = 1/t	-	-	-	-
+cancelled/01	0*piecewise(x == 0, 1, 1/x)	simplify		0*piecewise(x == 0, 1, 1/x)	max_work=1000000		-	-	-	-
+cancelled/02	piecewise(x == 0, 1, 1/x)^0	simplify		piecewise(x == 0, 1, 1/x)^0	max_work=1000000		-	-	-	-
+cancelled/03	piecewise(x == 0, 1, 1/x) - piecewise(x == 0, 1, 1/x)	simplify		piecewise(x == 0, 1, 1/x) - piecewise(x == 0, 1, 1/x)	max_work=1000000		-	-	-	-
+cancelled/04	0*piecewise(x > 1, 1/x, 1) + 1/x	simplify		0*piecewise(x > 1, 1/x, 1) + 1/x	max_work=1000000		-	-	-	-
+cancelled/05	x + 0/(x - 1) + piecewise(x > 0, 1, 1/(x - 1))	simplify		x + 0/(x - 1) + piecewise(x > 0, 1, 1/(x - 1))	max_work=1000000		-	-	-	-
+cancelled/06	0*substitute(1/t, t = x)	simplify		0*substitute(1/t, t = x)	max_work=1000000		-	-	-	-
+cancelled/07	0*derivative(piecewise(x == 0, 1, 1/x), x, 1)	simplify		0*derivative(piecewise(x == 0, 1, 1/x), x, 1)	max_work=1000000		-	-	-	-
+cancelled/08	0*log(piecewise(x > 1, 1/x, x))	simplify		0*log(piecewise(x > 1, 1/x, x))	max_work=1000000		-	-	-	-
+cancelled/09	0*derivative(1/x, x, 1)	simplify		0*derivative(1/x, x, 1)	max_work=1000000		-	-	-	-
+cancelled/10	0*piecewise(x > 0, 1, 2)	simplify		0*piecewise(x > 0, 1, 2)	max_work=1000000		-	-	-	-
+cancelled/11	0*log(x)	simplify		0*log(x)	max_work=1000000		-	-	-	-
+cancelled/12	0/x + 0/y	simplify		0/x + 0/y	max_work=1000000		-	-	-	-
+cancelled/13	3 + 0*substitute(1/t, t = 2)	eval		3 + 0*substitute(1/t, t = 2)	max_work=1000000		-	-	-	-
+cancelled/14	3 + 0*piecewise(z > 1, 1, 1/sqrt(2))	eval		3 + 0*piecewise(z > 1, 1, 1/sqrt(2))	max_work=1000000		-	-	-	-
+cancelled/15	3 + 0*piecewise(1 > 2, 1/(log(4) - 2*log(2)), 5)	eval		3 + 0*piecewise(1 > 2, 1/(log(4) - 2*log(2)), 5)	max_work=1000000		-	-	-	-
+cancelled/16	3 + 0*substitute(1/t, t = 2)	expand	x	3 + 0*substitute(1/t, t = 2)	max_work=1000000		-	-	-	-
+cancelled/17	0*substitute(1/t, t = x) + 1	subs		0*substitute(1/t, t = x) + 1	max_work=1000000	binding=t = 0	-	-	-	-
+cancelled/18	0*substitute(1/t, t = x) + 1	subs		0*substitute(1/t, t = x) + 1	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/19	1 + 0*piecewise(x == 0, 1, 1/x)	subs		1 + 0*piecewise(x == 0, 1, 1/x)	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/20	0*piecewise(x > 1, 1/x, t^4000)	subs		0*piecewise(x > 1, 1/x, t^4000)	max_work=1000000	binding=t = x^2	-	-	-	-
+cancelled/21	0*x^(-1) + 1	subs		0*x^(-1) + 1	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/22	x^2 + 0*piecewise(y > 1, 1/y, 2)	diff	x	x^2 + 0*piecewise(y > 1, 1/y, 2)	max_work=1000000		-	-	-	-
+cancelled/23	x^2 + 0*substitute(1/t, t = 2)	diff	x	x^2 + 0*substitute(1/t, t = 2)	max_work=1000000		-	-	-	-
+cancelled/24	x + 0*piecewise(x > 1, 1, 1/x)	at	x	x + 0*piecewise(x > 1, 1, 1/x)	max_work=1000000	point=3	-	-	-	-
+cancelled/25	0*substitute(1/t, t = 0) + t	at	t	0*substitute(1/t, t = 0) + t	max_work=1000000	point=3	-	-	-	-
+cancelled/26	1/x + 0*piecewise(x > 1, 1, 1/x)	apart	x	1/x + 0*piecewise(x > 1, 1, 1/x)	max_work=1000000		-	-	-	-
+cancelled/27	x + 0*piecewise(x > 1, 1, 1/x)	rat-diff	x	x + 0*piecewise(x > 1, 1, 1/x)	max_work=1000000		-	-	-	-
+cancelled/28	2 + 0*piecewise(2 > 1, 1, 1/sqrt(2))	alg		2 + 0*piecewise(2 > 1, 1, 1/sqrt(2))	max_work=1000000		-	-	-	-
+cancelled/29	2 + 0*piecewise(2 > 1, 1, 1/sqrt(2))	complex		2 + 0*piecewise(2 > 1, 1, 1/sqrt(2))	max_work=1000000		-	-	-	-
+cancelled/30	x + 0/(x - 1) + piecewise(x > 0, 1, 1/(x - 1))	fexpr		x + 0/(x - 1) + piecewise(x > 0, 1, 1/(x - 1))	max_work=1000000		-	-	-	-
+cancelled/31	0*substitute(1/t, t = x) + x	fexpr		0*substitute(1/t, t = x) + x	max_work=1000000		-	-	-	-
+cancelled/32	piecewise(defined(substitute(1/t, t = x) - substitute(1/t, t = x)), 3, 4)	fexpr		piecewise(defined(substitute(1/t, t = x) - substitute(1/t, t = x)), 3, 4)	max_work=1000000		-	-	-	-
+cancelled/33	0*piecewise(x == 0, 1, 1/x)	f-subs		0*piecewise(x == 0, 1, 1/x)	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/34	x + 0/(x - 1) + piecewise(x > 0, 1, 1/(x - 1))	f-subs		x + 0/(x - 1) + piecewise(x > 0, 1, 1/(x - 1))	max_work=1000000	binding=x = 1	-	-	-	-
+cancelled/35	(1/(x - 1))^0*piecewise(x > 2, 1/(x - 1), 1)	f-subs		(1/(x - 1))^0*piecewise(x > 2, 1/(x - 1), 1)	max_work=1000000	binding=x = 1	-	-	-	-
+cancelled/36	piecewise(defined(0*piecewise(x == 0, 1, 1/x)), 3, 4)	f-subs		piecewise(defined(0*piecewise(x == 0, 1, 1/x)), 3, 4)	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/37	piecewise(or(0*piecewise(t > 0, 1, 1/t) > 0, y > 0), 3, 4)	f-subs		piecewise(or(0*piecewise(t > 0, 1, 1/t) > 0, y > 0), 3, 4)	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/38	0*piecewise(x > 1, 1/x, 1/(x - 3))	f-refine		0*piecewise(x > 1, 1/x, 1/(x - 3))	max_work=1000000	scope=x: real	-	-	-	-
+cancelled/39	y + 0*piecewise(y > 1, 1/x, 1)	f-refine		y + 0*piecewise(y > 1, 1/x, 1)	max_work=1000000	scope=x: zero	-	-	-	-
+cancelled/40	y + 0/x + piecewise(y > 1, 1/x, 1)	f-refine		y + 0/x + piecewise(y > 1, 1/x, 1)	max_work=1000000	scope=x: zero	-	-	-	-
+cancelled/41	(sqrt(x^2) - x)*piecewise(y > 1, 1/y, 2)	f-refine		(sqrt(x^2) - x)*piecewise(y > 1, 1/y, 2)	max_work=1000000	scope=x: positive	-	-	-	-
+cancelled/42	0*piecewise(x == 0, 1, 1/x)	f-diff	x	0*piecewise(x == 0, 1, 1/x)	max_work=1000000		-	-	-	-
+cancelled/43	x*abs(x) + 0*piecewise(z > 0, 1, 1/sqrt(x + 1))	f-diff	x	x*abs(x) + 0*piecewise(z > 0, 1, 1/sqrt(x + 1))	max_work=1000000		-	-	-	-
+cancelled/44	piecewise(x > 0, 1/x, x) - piecewise(x > 0, 1/x, x) + x^2	f-diff	x	piecewise(x > 0, 1/x, x) - piecewise(x > 0, 1/x, x) + x^2	max_work=1000000		-	-	-	-
+cancelled/45	exp(x)	f-series	x	exp(x)	max_work=1000000	center=0*piecewise(2 > pi, 1/(pi + 2), 1);order=2	-	-	-	-
+cancelled/46	x + 0*piecewise(x > 1, 1/x, 1)	f-series	x	x + 0*piecewise(x > 1, 1/x, 1)	max_work=1000000	center=0;order=2	-	-	-	-
+cancelled/47	1/x + 0*piecewise(x > 1, 1/x, 1)	ask		1/x + 0*piecewise(x > 1, 1/x, 1)	max_work=1000000	property=nonzero;scope=x: real	-	-	-	-
+cancelled/48	0*piecewise(x > 1, 1/x, 1)	f-ask		0*piecewise(x > 1, 1/x, 1)	max_work=1000000	property=zero;scope=x: real	-	-	-	-
+cancelled/49	x + 0*piecewise(x > 1, 1, 1/x) > 0	ineq	x	x + 0*piecewise(x > 1, 1, 1/x) > 0	max_work=1000000		-	-	-	-
+cancelled/50	0*substitute(1/t, t = 2) + t > -1	ineq	t	0*substitute(1/t, t = 2) + t > -1	max_work=1000000		-	-	-	-
+cancelled/51	or(x - 0*piecewise(x > 1, 1/x, 1) >= 1, sin(x) > 0)	ineq	x	or(x - 0*piecewise(x > 1, 1/x, 1) >= 1, sin(x) > 0)	max_work=1000000		-	-	-	-
+cancelled/52	0*piecewise(y > 0, 1/x, 1) + x > 0	ineq	x	0*piecewise(y > 0, 1/x, 1) + x > 0	max_work=1000000		-	-	-	-
+cancelled/53	x + 0/x > 0	ineq	x	x + 0/x > 0	max_work=1000000		-	-	-	-
+cancelled/54	x > -1	rel-and	x	x > -1	max_work=1000000	right=x + 0*piecewise(x > 1, 1, 1/x) > 0	-	-	-	-
+cancelled/55	x + 0*piecewise(x > 1, 1, 1/x) > 0	rel-not	x	x + 0*piecewise(x > 1, 1, 1/x) > 0	max_work=1000000		-	-	-	-
+cancelled/56	0*piecewise(piecewise(piecewise(1/x > 0, 1/(x - 1), 1/y) > 1, 1/(x - 2), 1/(y - 1)) > 2, 1/(x - 3), 1/(y - 2))	f-refine		0*piecewise(piecewise(piecewise(1/x > 0, 1/(x - 1), 1/y) > 1, 1/(x - 2), 1/(y - 1)) > 2, 1/(x - 3), 1/(y - 2))	max_work=1000000	scope=x: positive	-	-	-	-
+cancelled/57	1/x + y	f-subs		1/x + y	max_work=1000000	binding=x = 1/t	-	-	-	-
+cancelled/58	piecewise(defined(piecewise(t != 2, log(x), 5)), 3, 4)	subs		piecewise(defined(piecewise(t != 2, log(x), 5)), 3, 4)	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/59	piecewise(defined(piecewise(y != 2, 1/x, 5)), 3, 4)	f-subs		piecewise(defined(piecewise(y != 2, 1/x, 5)), 3, 4)	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/60	piecewise(defined(x), 1, 2)	f-subs		piecewise(defined(x), 1, 2)	max_work=1000000	binding=x = 1/t	-	-	-	-
+cancelled/61	piecewise(defined(1/x), 1, 2)	f-subs		piecewise(defined(1/x), 1, 2)	max_work=1000000	binding=x = 0	-	-	-	-
+cancelled/62	piecewise(defined(1/x), 1, 2)	subs		piecewise(defined(1/x), 1, 2)	max_work=1000000	binding=x = y	-	-	-	-
+names/01	f + 1	subs		f + 1	max_work=1000000	binding=f = f^2	-	-	-	-
+names/02	x + 1	at	x	x + 1	max_work=1000000	point=a	-	-	-	-
+names/03	x^2 - 1	gcd	x	x^2 - 1	max_work=1000000	right=g	-	-	-	-
+names/04	Icc(0, 1)	contains		Icc(0, 1)	max_work=1000000	point=p	-	-	-	-
+names/05	Icc(0, 1)	set-union		Icc(0, 1)	max_work=1000000	right=s	-	-	-	-
+names/06	a	field-value		a	max_work=1000000	field=k	-	-	-	-
+names/07	x	f-subs		x	max_work=1000000	binding=x = f	-	-	-	-
+names/08	derivative(f, x, 1)	simplify		derivative(f, x, 1)	max_work=1000000		-	-	-	-
+names/09	substitute(f, x = 1)	simplify		substitute(f, x = 1)	max_work=1000000		-	-	-	-
+names/10	derivative(f, x, 1)	fexpr		derivative(f, x, 1)	max_work=1000000		-	-	-	-
+names/11	fn + list + set + true	simplify		fn + list + set + true	max_work=1000000		-	-	-	-
+names/12	x_1 + _a + Pi + e	simplify		x_1 + _a + Pi + e	max_work=1000000		-	-	-	-
+names/13	x	fexpr		x	max_work=1000000	scope=x: positive\; y: real	-	-	-	-
+names/14	x	fexpr		x	max_work=1000000	scope=	-	-	-	-
+names/15	x	fexpr		x	max_work=1000000	scope=x: real, x: real	-	-	-	-
+names/16	x	ask		x	max_work=1000000	property=positive;scope=x: positive, y: negative	-	-	-	-
+limits/01	(x+1)^493	at	x	(x+1)^493	max_work=1000000	point=1/3	-	-	-	-
+limits/02	(x+1)^494	at	x	(x+1)^494	max_work=1000000	point=1/3	-	-	-	-
+limits/03	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25) > 0	ineq	x	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25) > 0	max_work=1000000		-	-	-	-
+limits/04	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25)*(x-26) > 0	ineq	x	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25)*(x-26) > 0	max_work=1000000		-	-	-	-
+limits/05	1/((x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25))	apart	x	1/((x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25))	max_work=1000000		-	-	-	-
+limits/06	1/((x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25)*(x-26))	apart	x	1/((x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)*(x-15)*(x-16)*(x-17)*(x-18)*(x-19)*(x-20)*(x-21)*(x-22)*(x-23)*(x-24)*(x-25)*(x-26))	max_work=1000000		-	-	-	-
+limits/07	x^2-2	refine	x	x^2-2	max_work=1000000	width=1/2^1249	-	-	-	-
+limits/08	x^2-2	refine	x	x^2-2	max_work=1000000	width=1/2^1250	-	-	-	-
+limits/09	root(x^2-2,1)+root(x^2-3,1)+root(x^2-5,1)+root(x^2-7,1)	alg		root(x^2-2,1)+root(x^2-3,1)+root(x^2-5,1)+root(x^2-7,1)	max_work=1000000		-	-	-	-
+limits/10	root(x^2-2,1)+root(x^2-3,1)+root(x^2-5,1)+root(x^2-7,1)+root(x^2-11,1)	alg		root(x^2-2,1)+root(x^2-3,1)+root(x^2-5,1)+root(x^2-7,1)+root(x^2-11,1)	max_work=1000000		-	-	-	-
+limits/11	x^52-1	factor	x	x^52-1	max_work=1000000		-	-	-	-
+limits/12	x^53-1	factor	x	x^53-1	max_work=1000000		-	-	-	-
+limits/13	(x+1)^98*(x-1)^98	expand	x	(x+1)^98*(x-1)^98	-		-	-	-	-
+limits/14	(x+1)^99*(x-1)^99	expand	x	(x+1)^99*(x-1)^99	-		-	-	-	-
+limits/15	(x+1)^196	diff	x	(x+1)^196	-		-	-	-	-
+limits/16	(x+1)^197	diff	x	(x+1)^197	-		-	-	-	-
+limits/17	(x+1)^214	at	x	(x+1)^214	-	point=1/3	-	-	-	-
+limits/18	(x+1)^215	at	x	(x+1)^215	-	point=1/3	-	-	-	-
+limits/19	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)	factor	x	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)	-		-	-	-	-
+limits/20	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)	factor	x	(x-1)*(x-2)*(x-3)*(x-4)*(x-5)*(x-6)*(x-7)*(x-8)*(x-9)*(x-10)*(x-11)*(x-12)*(x-13)*(x-14)	-		-	-	-	-
+limits/21	(x+1)^39	gcd	x	(x+1)^39	-	right=(x^2-1)^39	-	-	-	-
+limits/22	(x+1)^40	gcd	x	(x+1)^40	-	right=(x^2-1)^40	-	-	-	-
+limits/23	x^6-y^6	mfactor		x^6-y^6	-	variables=x, y;monomial_order=lex	-	-	-	-
+limits/24	x^7-y^7	mfactor		x^7-y^7	-	variables=x, y;monomial_order=lex	-	-	-	-
+limits/25	sin(1*x)*sin(2*x)*sin(3*x)*sin(4*x)*sin(5*x)*sin(6*x)*sin(7*x)*sin(8*x)*sin(9*x)*sin(10*x)*sin(11*x)*sin(12*x)*sin(13*x)*sin(14*x)*sin(15*x)*sin(16*x)*sin(17*x)*sin(18*x)*sin(19*x)	f-diff	x	sin(1*x)*sin(2*x)*sin(3*x)*sin(4*x)*sin(5*x)*sin(6*x)*sin(7*x)*sin(8*x)*sin(9*x)*sin(10*x)*sin(11*x)*sin(12*x)*sin(13*x)*sin(14*x)*sin(15*x)*sin(16*x)*sin(17*x)*sin(18*x)*sin(19*x)	-		-	-	-	-
+limits/26	sin(1*x)*sin(2*x)*sin(3*x)*sin(4*x)*sin(5*x)*sin(6*x)*sin(7*x)*sin(8*x)*sin(9*x)*sin(10*x)*sin(11*x)*sin(12*x)*sin(13*x)*sin(14*x)*sin(15*x)*sin(16*x)*sin(17*x)*sin(18*x)*sin(19*x)*sin(20*x)	f-diff	x	sin(1*x)*sin(2*x)*sin(3*x)*sin(4*x)*sin(5*x)*sin(6*x)*sin(7*x)*sin(8*x)*sin(9*x)*sin(10*x)*sin(11*x)*sin(12*x)*sin(13*x)*sin(14*x)*sin(15*x)*sin(16*x)*sin(17*x)*sin(18*x)*sin(19*x)*sin(20*x)	-		-	-	-	-
+limits/27	x^5-x-1	complex-roots	x	x^5-x-1	-		-	-	-	-
+limits/28	x^6-x-1	complex-roots	x	x^6-x-1	-		-	-	-	-
+limits/29	x^4 + 4	factor	x	x^4 + 4	max_work=9547		-	-	-	-
+limits/30	x^4 + 4	factor	x	x^4 + 4	max_work=9548		-	-	-	-
+limits/31	x^4 + 4	factor	x	x^4 + 4	max_work=9710		-	-	-	-
+limits/32	x^4 + 4	factor	x	x^4 + 4	max_work=9711		-	-	-	-
+limits/33	x^2 > 2	ineq	x	x^2 > 2	max_work=5623		-	-	-	-
+limits/34	x^2 > 2	ineq	x	x^2 > 2	max_work=5624		-	-	-	-
+limits/35	x^2 > 2	ineq	x	x^2 > 2	max_work=5828		-	-	-	-
+limits/36	x^2 > 2	ineq	x	x^2 > 2	max_work=5829		-	-	-	-
+limits/37	x^2 + y	subs		x^2 + y	max_work=114	binding=x = 3;binding=y = 1/2	-	-	-	-
+limits/38	x^2 + y	subs		x^2 + y	max_work=115	binding=x = 3;binding=y = 1/2	-	-	-	-
+limits/39	x^2 + y	subs		x^2 + y	max_work=132	binding=x = 3;binding=y = 1/2	-	-	-	-
+limits/40	x^2 + y	subs		x^2 + y	max_work=133	binding=x = 3;binding=y = 1/2	-	-	-	-
+limits/41	(x + y)^2*(x - y)	simplify		(x + y)^2*(x - y)	max_work=125		-	-	-	-
+limits/42	(x + y)^2*(x - y)	simplify		(x + y)^2*(x - y)	max_work=126		-	-	-	-
+limits/43	(x + y)^2*(x - y)	simplify		(x + y)^2*(x - y)	max_work=171		-	-	-	-
+limits/44	(x + y)^2*(x - y)	simplify		(x + y)^2*(x - y)	max_work=172		-	-	-	-
+limits/45	(x + 1)^20	expand	x	(x + 1)^20	max_work=1000000;max_output_bytes=247		-	-	-	-
+limits/46	(x + 1)^20	expand	x	(x + 1)^20	max_work=1000000;max_output_bytes=248		-	-	-	-
+limits/47	(x + 1)^20	expand	x	(x + 1)^20	max_work=1000000;max_storage_bytes=746		-	-	-	-
+limits/48	(x + 1)^20	expand	x	(x + 1)^20	max_work=1000000;max_storage_bytes=747		-	-	-	-
+limits/49	(x + 1)^20	expand	x	(x + 1)^20	max_work=1000000;max_nodes=118		-	-	-	-
+limits/50	(x + 1)^20	expand	x	(x + 1)^20	max_work=1000000;max_nodes=119		-	-	-	-
+limits/51	sin(sin(sin(x)))	simplify		sin(sin(sin(x)))	max_work=1000000;max_depth=3		-	-	-	-
+limits/52	sin(sin(sin(x)))	simplify		sin(sin(sin(x)))	max_work=1000000;max_depth=4		-	-	-	-
+limits/53	2^100	eval		2^100	max_work=1000000;max_exponent=99		-	-	-	-
+limits/54	2^100	eval		2^100	max_work=1000000;max_exponent=100		-	-	-	-
+limits/55	(2/3)^50	eval		(2/3)^50	max_work=1000000;max_integer_bits=79		-	-	-	-
+limits/56	(2/3)^50	eval		(2/3)^50	max_work=1000000;max_integer_bits=80		-	-	-	-
+limits/57	x + 1	subs		x + 1	max_work=1000000;max_input_bytes=10	binding=x = 22	-	-	-	-
+limits/58	x + 1	subs		x + 1	max_work=1000000;max_input_bytes=11	binding=x = 22	-	-	-	-
+limits/59	x > 0	rel-and	x	x > 0	max_work=1000000;max_frames=0	right=x^2 < 2	-	-	-	-
+limits/60	x > 0	rel-and	x	x > 0	max_work=1000000;max_frames=1	right=x^2 < 2	-	-	-	-
+limits/61	x^3/(x^2 - 1)	apart	x	x^3/(x^2 - 1)	max_work=1000000;max_output_bytes=102		-	-	-	-
+limits/62	x^3/(x^2 - 1)	apart	x	x^3/(x^2 - 1)	max_work=1000000;max_output_bytes=103		-	-	-	-
+limits/63	(x + 1)^20	compose	x	(x + 1)^20	max_work=1000000;max_storage_bytes=956	inner=x + 1	-	-	-	-
+limits/64	(x + 1)^20	compose	x	(x + 1)^20	max_work=1000000;max_storage_bytes=957	inner=x + 1	-	-	-	-
+limits/65	(x + y)^12	mpoly		(x + y)^12	max_work=1000000;max_nodes=116	variables=x, y;monomial_order=lex	-	-	-	-
+limits/66	(x + y)^12	mpoly		(x + y)^12	max_work=1000000;max_nodes=117	variables=x, y;monomial_order=lex	-	-	-	-
+limits/67	sin(sin(sin(x)))	f-diff	x	sin(sin(sin(x)))	max_work=1000000;max_depth=4		-	-	-	-
+limits/68	sin(sin(sin(x)))	f-diff	x	sin(sin(sin(x)))	max_work=1000000;max_depth=5		-	-	-	-
+limits/69	x^12	compose	x	x^12	max_work=1000000;max_exponent=23	inner=x^2	-	-	-	-
+limits/70	x^12	compose	x	x^12	max_work=1000000;max_exponent=24	inner=x^2	-	-	-	-
+limits/71	x^2 - 3^20	resultant	x	x^2 - 3^20	max_work=1000000;max_integer_bits=64	right=x - 3^20	-	-	-	-
+limits/72	x^2 - 3^20	resultant	x	x^2 - 3^20	max_work=1000000;max_integer_bits=65	right=x - 3^20	-	-	-	-
+limits/73	x^2 - 1	gcd	x	x^2 - 1	max_work=1000000;max_input_bytes=11	right=x - 1	-	-	-	-
+limits/74	x^2 - 1	gcd	x	x^2 - 1	max_work=1000000;max_input_bytes=12	right=x - 1	-	-	-	-
+limits/75	(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))	eval		(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))	max_work=1000000		-	-	-	-
+limits/76	((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))	eval		((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))	max_work=1000000		-	-	-	-
+limits/77	2^4095	eval		2^4095	max_work=1000000		-	-	-	-
+limits/78	2^4096	eval		2^4096	max_work=1000000		-	-	-	-
+limits/79	x^4096	simplify		x^4096	max_work=1000000		-	-	-	-
+limits/80	x^4097	simplify		x^4097	max_work=1000000		-	-	-	-
+typed/01	.75+2.	eval		0.75+2	max_work=1000000		-	-	-	-
+typed/02	  1.5 +  12 	eval		  1.5 +  12 	max_work=1000000		-	-	-	-
+typed/03	x^2. + .25*y	simplify		x^2 + 0.25*y	max_work=1000000		-	-	-	-
+typed/04	x^2 + .5	at	x	x^2 + 0.5	max_work=1000000	point=0.5	-	-	-	-
+typed/05	x + .5*y	subs		x + 0.5*y	max_work=1000000	binding=x = 0.5;binding=y=2	-	-	-	-
+typed/06	x^2 <= .25	ineq	x	x^2 <= 0.25	max_work=1000000		-	-	-	-
+typed/07	and(x > .5, x < 2.)	ineq	x	and(x > 0.5, x < 2)	max_work=1000000		-	-	-	-
+typed/08	or(x <= -1, not(x < 1))	ineq	x	or(x <= -1, not(x < 1))	max_work=1000000		-	-	-	-
+typed/09	abs(x) > 1	ineq	x	abs(x) > 1	max_work=1000000		-	-	-	-
+typed/10	(x^2 - 1)/(x - 2) >= 0	ineq	x	(x^2 - 1)/(x - 2) >= 0	max_work=1000000		-	-	-	-
+typed/11	x^3 - x == 0	ineq	x	x^3 - x == 0	max_work=1000000		-	-	-	-
+typed/12	x != 1	ineq	x	x != 1	max_work=1000000		-	-	-	-
+typed/13	1 > 2	ineq	x	1 > 2	max_work=1000000		-	-	-	-
+typed/14	is_real(x)	ineq	x	is_real(x)	max_work=1000000		-	-	-	-
+typed/15	piecewise(x >= .5, sqrt(x), 1.)	fexpr		piecewise(x >= 0.5, sqrt(x), 1)	max_work=1000000		-	-	-	-
+typed/16	rootn(x, 3) + abs(y)	fexpr		rootn(x, 3) + abs(y)	max_work=1000000		-	-	-	-
+typed/17	x^2 + 1	ask		x^2 + 1	max_work=1000000	property=nonzero	-	-	-	-
+typed/18	sqrt(2)	ask		sqrt(2)	max_work=1000000	property=real	-	-	-	-
+typed/19	exp(i)	ask		exp(i)	max_work=1000000	property=nonzero	-	-	-	-
+typed/20	x^2 - 2	refine	x	x^2 - 2	max_work=1000000	width=0.25	-	-	-	-
+typed/21	x^3 - x	refine	x	x^3 - x	max_work=1000000	width=1	-	-	-	-
+typed/22	(x - 1)^2*(x + 1)	roots	x	(x - 1)^2*(x + 1)	max_work=1000000		-	-	-	-
+typed/23	x^5 - x - 1	roots	x	x^5 - x - 1	max_work=1000000		-	-	-	-
+typed/24	x^2 - 1/4	factor	x	x^2 - 1/4	max_work=1000000		-	-	-	-
+typed/25	y^3 + 1	factor	y	y^3 + 1	max_work=1000000		-	-	-	-
+typed/26	derivative(x^2, x, 1)	simplify		derivative(x^2, x, 1)	max_work=1000000		-	-	-	-
+typed/27	substitute(x + y, x = 2)	simplify		substitute(x + y, x = 2)	max_work=1000000		-	-	-	-
+typed/28	croot(x^2 + 1, 0)*x	simplify		croot(x^2 + 1, 0)*x	max_work=1000000		-	-	-	-
+typed/29	piecewise(and(x > 0, y > 0), x, piecewise(x < 0, -x, 0))	simplify		piecewise(and(x > 0, y > 0), x, piecewise(x < 0, -x, 0))	max_work=1000000		-	-	-	-
+typed/30	(x + .5)^3	expand	x	(x + 0.5)^3	max_work=1000000		-	-	-	-
+typed/31	t^3/3 - 2.*t	diff	t	t^3/3 - 2*t	max_work=1000000		-	-	-	-
+random/001	 croot((  (-0--pi))-  y,substitute((50.5), b1=e,a2=08)  )  	simplify		 croot((  (-0--pi))-  y,substitute((50.5), b1=e,a2=08)  )  	max_work=1000000		-	-	-	-
+random/002	6^3 /-19.09-8.9--y-Pi+e-sin/_a 	fexpr		6^3 /-19.09-8.9--y-Pi+e-sin/_a 	max_work=1000000		-	-	-	-
+random/003	(substitute((x)  ^1  ,b1=rootn(63,x)) )	f-diff	x	(substitute((x)  ^1  ,b1=rootn(63,x)) )	max_work=1000000		-	-	-	-
+random/004	atan( (1))	simplify		atan( (1))	max_work=1000000		-	-	-	-
+random/005	and- -_a^2	fexpr		and- -_a^2	max_work=1000000		-	-	-	-
+random/006	i^(_a  ) *--(log (acos(54.) ) )	f-diff	_a	i^(_a  ) *--(log (acos(54) ) )	max_work=1000000		-	-	-	-
+random/007	Pi*pi-  abs(substitute( .16,x1=piecewise  (not  (asin((undefined* sin)*-and )<= 30.),undefined , x_1),x2=1.))	simplify		Pi*pi-  abs(substitute( 0.16,x1=piecewise  (not  (asin((undefined* sin)*-and )<= 30),undefined , x_1),x2=1))	max_work=1000000		-	-	-	-
+random/008	root( substitute( .53/(cos(x_1)),  y1=root (croot(23.,x), x_1 ),z2=Pi ) ,pi)	fexpr		root( substitute( 0.53/(cos(x_1)),  y1=root (croot(23,x), x_1 ),z2=Pi ) ,pi)	max_work=1000000		-	-	-	-
+random/009	 (sin(croot(81+5.23-x_1,root*  rootn(.0,pi) ) ))	f-diff	x_1	 (sin(croot(81+5.23-x_1,root*  rootn(0.0,pi) ) ))	max_work=1000000		-	-	-	-
+random/010	(-(7) )	simplify		(-(7) )	max_work=1000000		-	-	-	-
+random/011	sin(33-  _a- asin((exp (  sin ))))	fexpr		sin(33-  _a- asin((exp (  sin ))))	max_work=1000000		-	-	-	-
+random/012	x_1- (.0)	f-diff	x_1	x_1- (0.0)	max_work=1000000		-	-	-	-
+random/013	_a/sqrt(-  sin)	simplify		_a/sqrt(-  sin)	max_work=1000000		-	-	-	-
+random/014	 sqrt(-.61)	fexpr		 sqrt(-0.61)	max_work=1000000		-	-	-	-
+random/015	-  (acos(sin)^0) 	f-diff	sin	-  (acos(sin)^0) 	max_work=1000000		-	-	-	-
+random/016	e+pi^ 1+(_a^03.39 )	simplify		e+pi^ 1+(_a^03.39 )	max_work=1000000		-	-	-	-
+random/017	 84/piecewise( is_real( 75) ,derivative((x_1)+70. +croot( x_1,Pi), root  ,Pi ),e)	fexpr		 84/piecewise( is_real( 75) ,derivative((x_1)+70 +croot( x_1,Pi), root  ,Pi ),e)	max_work=1000000		-	-	-	-
+random/018	(-undefined)+5  *Pi *pi+rootn(-  -y/Pi  ,x)	f-diff	Pi	(-undefined)+5  *Pi *pi+rootn(-  -y/Pi  ,x)	max_work=1000000		-	-	-	-
+random/019	pi*9/sin-(( 12)) -y	simplify		pi*9/sin-(( 12)) -y	max_work=1000000		-	-	-	-
+random/020	e*98	fexpr		e*98	max_work=1000000		-	-	-	-
+random/021	(.0^3)	f-diff	x	(0.0^3)	max_work=1000000		-	-	-	-
+random/022	09.+-asin( x)	simplify		09+-asin( x)	max_work=1000000		-	-	-	-
+random/023	-.32-- x_1/.0	fexpr		-0.32-- x_1/0.0	max_work=1000000		-	-	-	-
+random/024	( (2.15/e)* cos(x  ))*rootn(-( .0),5)^0^60.	f-diff	e	( (2.15/e)* cos(x  ))*rootn(-( 0.0),5)^0^60	max_work=1000000		-	-	-	-
+random/025	rootn( .92,undefined*9.78-e---and)	simplify		rootn( 0.92,undefined*9.78-e---and)	max_work=1000000		-	-	-	-
+random/026	croot(7,.47)	fexpr		croot(7,0.47)	max_work=1000000		-	-	-	-
+random/027	rootn(sin,i*croot (abs (-y-root(x_1,root)),and))	f-diff	sin	rootn(sin,i*croot (abs (-y-root(x_1,root)),and))	max_work=1000000		-	-	-	-
+random/028	  acos(((  4.2)))	simplify		  acos(((  4.2)))	max_work=1000000		-	-	-	-
+random/029	acos(root(((atan(derivative(Pi-pi, and,.76*root/ x))) ),x))	fexpr		acos(root(((atan(derivative(Pi-pi, and,0.76*root/ x))) ),x))	max_work=1000000		-	-	-	-
+random/030	9/substitute(substitute(-(- ( 58.)),_1=and),x1=.69)	f-diff	_1	9/substitute(substitute(-(- ( 58)),_1=and),x1=0.69)	max_work=1000000		-	-	-	-
+random/031	x +(11/i)^0	simplify		x +(11/i)^0	max_work=1000000		-	-	-	-
+random/032	(86.)  / -Pi  +substitute(  07,a1=  y*croot((sin)  ,3))	fexpr		(86)  / -Pi  +substitute(  07,a1=  y*croot((sin)  ,3))	max_work=1000000		-	-	-	-
+random/033	root+x  	f-diff	root	root+x  	max_work=1000000		-	-	-	-
+random/034	root*x/derivative( --4,x_1,.79*croot((- .35 ),exp(and/tan  (0.+ sin))))	simplify		root*x/derivative( --4,x_1,0.79*croot((- 0.35 ),exp(and/tan  (0+ sin))))	max_work=1000000		-	-	-	-
+random/035	log(  tan(substitute(y,x1=-.99)^2)-_a-88.04) *y	fexpr		log(  tan(substitute(y,x1=-0.99)^2)-_a-88.04) *y	max_work=1000000		-	-	-	-
+random/036	(64.68- 80.)	f-diff	x	(64.68- 80)	max_work=1000000		-	-	-	-
+random/037	piecewise(and (cos(x)== sin,e <16.08),44 ,7)	simplify		piecewise(and (cos(x)== sin,e <16.08),44 ,7)	max_work=1000000		-	-	-	-
+random/038	rootn(52.*.3^ 3 /tan(-62.),(derivative(asin(1.92^e+  .1-(.30)/y) ,y ,.4)))	fexpr		rootn(52*0.3^ 3 /tan(-62),(derivative(asin(1.92^e+  0.1-(0.30)/y) ,y ,0.4)))	max_work=1000000		-	-	-	-
+random/039	sqrt(((44.6 - piecewise(and ((8^.8+4)==2.  +-x^2/tan(.95)  ,Pi >pi),x,5))))	f-diff	x	sqrt(((44.6 - piecewise(and ((8^0.8+4)==2  +-x^2/tan(0.95)  ,Pi >pi),x,5))))	max_work=1000000		-	-	-	-
+random/040	_a *03^3 	simplify		_a *03^3 	max_work=1000000		-	-	-	-
+random/041	(84.2-- 3  )  /((2^0-9.) /01 )/ i	fexpr		(84.2-- 3  )  /((2^0-9) /01 )/ i	max_work=1000000		-	-	-	-
+random/042	  tan(and^3^1)^1	f-diff	and	  tan(and^3^1)^1	max_work=1000000		-	-	-	-
+random/043	x_1/piecewise(is_complex(52) ,e/3,--(i))	simplify		x_1/piecewise(is_complex(52) ,e/3,--(i))	max_work=1000000		-	-	-	-
+random/044	-(piecewise (is_real(  ((x))),4, root ))	fexpr		-(piecewise (is_real(  ((x))),4, root ))	max_work=1000000		-	-	-	-
+random/045	1.4*-atan  (79.*sin/Pi ) 	f-diff	sin	1.4*-atan  (79*sin/Pi ) 	max_work=1000000		-	-	-	-
+random/046	atan(57.)	simplify		atan(57)	max_work=1000000		-	-	-	-
+random/047	(2.)^0- -(_a)+- .43+-root	fexpr		(2)^0- -(_a)+- 0.43+-root	max_work=1000000		-	-	-	-
+random/048	i^ 2*pi*- e	f-diff	e	i^ 2*pi*- e	max_work=1000000		-	-	-	-
+random/049	 undefined/and	simplify		 undefined/and	max_work=1000000		-	-	-	-
+random/050	2.+  y	fexpr		2+  y	max_work=1000000		-	-	-	-
+random/051	4+ - asin(and-(atan( substitute(atan(9 ),b1=e, _2=.4))))	f-diff	and	4+ - asin(and-(atan( substitute(atan(9 ),b1=e, _2=0.4))))	max_work=1000000		-	-	-	-
+random/052	sqrt (.5^3)*(-atan (sqrt ( x_1)))*(-((  abs (3-46  +x_1))+ e)  )	simplify		sqrt (0.5^3)*(-atan (sqrt ( x_1)))*(-((  abs (3-46  +x_1))+ e)  )	max_work=1000000		-	-	-	-
+random/053	x_1/.93	fexpr		x_1/0.93	max_work=1000000		-	-	-	-
+random/054	substitute(9.,_1=66,a2 =80) 	f-diff	_1	substitute(9,_1=66,a2 =80) 	max_work=1000000		-	-	-	-
+random/055	  substitute(sqrt((x+undefined)),  b1 =sin)	simplify		  substitute(sqrt((x+undefined)),  b1 =sin)	max_work=1000000		-	-	-	-
+random/056	root( - atan (.43-and^3), abs((i)))	fexpr		root( - atan (0.43-and^3), abs((i)))	max_work=1000000		-	-	-	-
+random/057	root-.1/1.	f-diff	root	root-0.1/1	max_work=1000000		-	-	-	-
+random/058	tan ( log(2  -6^2*-undefined+and)^2)	simplify		tan ( log(2  -6^2*-undefined+and)^2)	max_work=1000000		-	-	-	-
+random/059	5.1*sin+exp(59 )	fexpr		5.1*sin+exp(59 )	max_work=1000000		-	-	-	-
+random/060	-abs(59^3^3^2/-cos((pi) +.42*((sin  ))) )	f-diff	sin	-abs(59^3^3^2/-cos((pi) +0.42*((sin  ))) )	max_work=1000000		-	-	-	-
+random/061	sin(e *  sin(x))+96^3	simplify		sin(e *  sin(x))+96^3	max_work=1000000		-	-	-	-
+random/062	exp(x_1* (log(- x) /undefined))	fexpr		exp(x_1* (log(- x) /undefined))	max_work=1000000		-	-	-	-
+random/063	(8^2./  64^ (5.8+and ))	f-diff	and	(8^2/  64^ (5.8+and ))	max_work=1000000		-	-	-	-
+random/064	and*  y	simplify		and*  y	max_work=1000000		-	-	-	-
+random/065	(8-croot((sin *piecewise(sin+.87>=i,.5,root )), pi))	fexpr		(8-croot((sin *piecewise(sin+0.87>=i,0.5,root )), pi))	max_work=1000000		-	-	-	-
+random/066	sin+  1^y	f-diff	sin	sin+  1^y	max_work=1000000		-	-	-	-
+random/067	sin(sin-i /substitute(pi*-(.3),  a1=_a))	simplify		sin(sin-i /substitute(pi*-(0.3),  a1=_a))	max_work=1000000		-	-	-	-
+random/068	 6+0	fexpr		 6+0	max_work=1000000		-	-	-	-
+random/069	(.02*6^1^2)	f-diff	x	(0.02*6^1^2)	max_work=1000000		-	-	-	-
+random/070	(-40.6)-  acos(log (-_a /x)-and)^3*- -7 	simplify		(-40.6)-  acos(log (-_a /x)-and)^3*- -7 	max_work=1000000		-	-	-	-
+random/071	45.82-croot(abs(root),e) 	fexpr		45.82-croot(abs(root),e) 	max_work=1000000		-	-	-	-
+random/072	 ( sin(1*x_1))	f-diff	x_1	 ( sin(1*x_1))	max_work=1000000		-	-	-	-
+random/073	acos(- 56^3)	simplify		acos(- 56^3)	max_work=1000000		-	-	-	-
+random/074	log((sqrt(  50.77) +sin))	fexpr		log((sqrt(  50.77) +sin))	max_work=1000000		-	-	-	-
+random/075	 exp (.93 )/abs(asin(croot(-croot(.3*Pi , e),pi)  ))	f-diff	Pi	 exp (0.93 )/abs(asin(croot(-croot(0.3*Pi , e),pi)  ))	max_work=1000000		-	-	-	-
+random/076	substitute(undefined,y1  =(3))	simplify		substitute(undefined,y1  =(3))	max_work=1000000		-	-	-	-
+random/077	asin(y)	fexpr		asin(y)	max_work=1000000		-	-	-	-
+random/078	x_1+(( (and))--Pi)-i	f-diff	x_1	x_1+(( (and))--Pi)-i	max_work=1000000		-	-	-	-
+random/079	83^2^0/0	simplify		83^2^0/0	max_work=1000000		-	-	-	-
+random/080	asin (1)-(.6 ^2 - 08)-(-7.^2 )*_a^0	fexpr		asin (1)-(0.6 ^2 - 08)-(-7^2 )*_a^0	max_work=1000000		-	-	-	-
+random/081	3.06^1 -(asin(root))	f-diff	root	3.06^1 -(asin(root))	max_work=1000000		-	-	-	-
+random/082	-derivative(2, root,6.11  )	simplify		-derivative(2, root,6.11  )	max_work=1000000		-	-	-	-
+random/083	--pi /acos  (-6)	fexpr		--pi /acos  (-6)	max_work=1000000		-	-	-	-
+random/084	-1^2/cos(-9. )	f-diff	x	-1^2/cos(-9 )	max_work=1000000		-	-	-	-
+random/085	4 +- 8. 	simplify		4 +- 8 	max_work=1000000		-	-	-	-
+random/086	  (sqrt((- --sin))/root)	fexpr		  (sqrt((- --sin))/root)	max_work=1000000		-	-	-	-
+random/087	-atan (sin ) * undefined^3 * -abs(undefined^ 1)	f-diff	sin	-atan (sin ) * undefined^3 * -abs(undefined^ 1)	max_work=1000000		-	-	-	-
+random/088	rootn(  sin,and ^2/-43) 	simplify		rootn(  sin,and ^2/-43) 	max_work=1000000		-	-	-	-
+random/089	sin (.74*cos(51.*sin( x*y))- (((atan ((  6/2))))) )	fexpr		sin (0.74*cos(51*sin( x*y))- (((atan ((  6/2))))) )	max_work=1000000		-	-	-	-
+random/090	root( atan(cos(and^x) /x/substitute( -49.4 ,z1 =44.8,_2=5)),x)	f-diff	and	root( atan(cos(and^x) /x/substitute( -49.4 ,z1 =44.8,_2=5)),x)	max_work=1000000		-	-	-	-
+random/091	 and (is_real ((-0--pi)) ,y!=sqrt(-50.5), is_nonnegative(3.9 +  - Pi))	ineq	y	 and (is_real ((-0--pi)) ,y!=sqrt(-50.5), is_nonnegative(3.9 +  - Pi))	max_work=1000000		-	-	-	-
+random/092	is_complex(9.9 /-19.09-8.9--y-Pi+e-sin/_a )	ineq	y	is_complex(9.9 /-19.09-8.9--y-Pi+e-sin/_a )	max_work=1000000		-	-	-	-
+random/093	is_real( sqrt(atan(Pi^ Pi)- 16) *- ((root)* ( asin ( 9.)-root(83.,85.) )))	ineq	Pi	is_real( sqrt(atan(Pi^ Pi)- 16) *- ((root)* ( asin ( 9)-root(83,85) )))	max_work=1000000		-	-	-	-
+random/094	is_positive((i/((  -y  ))))	ineq	y	is_positive((i/((  -y  ))))	max_work=1000000		-	-	-	-
+random/095	and  (((.2))==e  ,x<=1 ,y!= .0)	ineq	e	and  (((0.2))==e  ,x<=1 ,y!= 0.0)	max_work=1000000		-	-	-	-
+random/096	or(or(is_complex(  _a^2),and(is_zero(5),and(is_zero(72.^ 3^sin(.8)) ,is_complex(  9/85.))),is_negative( .6 )),is_complex(93),and(not(is_integer( root)),and!=3))	ineq	_a	or(or(is_complex(  _a^2),and(is_zero(5),and(is_zero(72^ 3^sin(0.8)) ,is_complex(  9/85))),is_negative( 0.6 )),is_complex(93),and(not(is_integer( root)),and!=3))	max_work=1000000		-	-	-	-
+random/097	(8/8+-(log (acos((4  )))) )>=i	ineq	x	(8/8+-(log (acos((4  )))) )>=i	max_work=1000000		-	-	-	-
+random/098	or(atan(4)<e,undefined==e,pi>=e )	ineq	e	or(atan(4)<e,undefined==e,pi>=e )	max_work=1000000		-	-	-	-
+random/099	is_real(e/  pi^0^2)	ineq	e	is_real(e/  pi^0^2)	max_work=1000000		-	-	-	-
+random/100	is_real (-substitute( .53/(cos(x_1)),  y1=root (croot(23.,x), x_1 ),z2=Pi ) )	ineq	x_1	is_real (-substitute( 0.53/(cos(x_1)),  y1=root (croot(23,x), x_1 ),z2=Pi ) )	max_work=1000000		-	-	-	-
+random/101	is_nonzero(82 )  	ineq	x	is_nonzero(82 )  	max_work=1000000		-	-	-	-
+random/102	 not(is_positive(y))	ineq	y	 not(is_positive(y))	max_work=1000000		-	-	-	-
+random/103	3!=atan((log( root-sqrt(sin--  undefined)-14/(i--acos( 73)))*x_1) )	ineq	root	3!=atan((log( root-sqrt(sin--  undefined)-14/(i--acos( 73)))*x_1) )	max_work=1000000		-	-	-	-
+random/104	is_nonpositive( (y-(root)  ) )	ineq	y	is_nonpositive( (y-(root)  ) )	max_work=1000000		-	-	-	-
+random/105	  root!=sin  (Pi* 45)*derivative((7.)- -6./exp( substitute(83 /e,z1=7.33,_2 =x_1) ), e,y )	ineq	root	  root!=sin  (Pi* 45)*derivative((7)- -6/exp( substitute(83 /e,z1=7.33,_2 =x_1) ), e,y )	max_work=1000000		-	-	-	-
+random/106	is_positive(e)	ineq	e	is_positive(e)	max_work=1000000		-	-	-	-
+random/107	is_nonnegative(sqrt(tan( -  _a- asin((_a) )  )))	ineq	_a	is_nonnegative(sqrt(tan( -  _a- asin((_a) )  )))	max_work=1000000		-	-	-	-
+random/108	not(croot(- -y,_a-atan(1.-x_1*-5+  x)--substitute(6. ,z1=exp( y),y2= 55.1))>and)	ineq	y	not(croot(- -y,_a-atan(1-x_1*-5+  x)--substitute(6 ,z1=exp( y),y2= 55.1))>and)	max_work=1000000		-	-	-	-
+random/109	and( or( -x_1 *9<=y,true ),90.5>=x,false)	ineq	x_1	and( or( -x_1 *9<=y,true ),90.5>=x,false)	max_work=1000000		-	-	-	-
+random/110	is_positive(and*substitute(e-- .5,z1=  -( .1)+root( croot(abs( (.50- sin)  ^1-root),51),_a))) 	ineq	and	is_positive(and*substitute(e-- 0.5,z1=  -( 0.1)+root( croot(abs( (0.50- sin)  ^1-root),51),_a))) 	max_work=1000000		-	-	-	-
+random/111	 is_zero (((Pi)))	ineq	Pi	 is_zero (((Pi)))	max_work=1000000		-	-	-	-
+random/112	(e)>=7	ineq	e	(e)>=7	max_work=1000000		-	-	-	-
+random/113	root(.6 ,-i/y)>=e	ineq	y	root(0.6 ,-i/y)>=e	max_work=1000000		-	-	-	-
+random/114	is_zero(7 *(sin (-13.3)))	ineq	x	is_zero(7 *(sin (-13.3)))	max_work=1000000		-	-	-	-
+random/115	 is_positive(i/piecewise( is_real( 75) ,derivative((x_1)+70. +croot( x_1,Pi), root  ,Pi ),e))	ineq	x_1	 is_positive(i/piecewise( is_real( 75) ,derivative((x_1)+70 +croot( x_1,Pi), root  ,Pi ),e))	max_work=1000000		-	-	-	-
+random/116	is_positive( undefined)	ineq	x	is_positive( undefined)	max_work=1000000		-	-	-	-
+random/117	( (9/sin-(( 12)) -y))/acos  (root^3+37  )-71 >  (pi)	ineq	sin	( (9/sin-(( 12)) -y))/acos  (root^3+37  )-71 >  (pi)	max_work=1000000		-	-	-	-
+random/118	defined( (and^ 0))	ineq	and	defined( (and^ 0))	max_work=1000000		-	-	-	-
+random/119	is_nonpositive(acos((_a))^2 *9.9 )	ineq	_a	is_nonpositive(acos((_a))^2 *9.9 )	max_work=1000000		-	-	-	-
+random/120	is_integer(64.70/x_1)	ineq	x_1	is_integer(64.70/x_1)	max_work=1000000		-	-	-	-
+random/121	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding= x0= pi--0--pi	-	-	-	-
+random/122	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=_0=0^undefined	-	-	-	-
+random/123	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=z0=-sqrt(atan(Pi^ Pi)- 16) *- ((root)* ( asin ( 9)-sin))	-	-	-	-
+random/124	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=x0  =(i/((  -y  )))	-	-	-	-
+random/125	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=x0=  ((1))	-	-	-	-
+random/126	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=_0=and/_a^2	-	-	-	-
+random/127	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=y0=-8/8+-(log (acos((4  )))) 	-	-	-	-
+random/128	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=z0=x+0.1	-	-	-	-
+random/129	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=_0=0.84  -(  (50))-0.3 / substitute(root, a1=atan(-abs( 75.5)) +-pi )	-	-	-	-
+random/130	x0 + y0*z0 + _0^2	subs		x0 + y0*z0 + _0^2	max_work=1000000	binding=x0= (substitute( 0.53/(cos(x_1)),  y1=root (croot(23,x), x_1 ),z2=Pi ) )	-	-	-	-

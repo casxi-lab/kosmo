@@ -1,0 +1,55 @@
+# Writes the frozen corpus of the locked kalyx from its inputs and runs the replay on it, once, on this branch.
+name: write the corpus
+
+on:
+  push:
+    branches: [ci/second-replay-corpus]
+
+permissions: {}
+
+jobs:
+  corpus:
+    name: write the corpus
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Write the corpus from its inputs
+        working-directory: framework
+        run: |
+          mkdir -p target/tmp
+          cp ../.github/replay-inputs.tsv target/tmp/replay-inputs.tsv
+          cargo test --locked -p kosmo-math-kalyx --test replay -- --ignored --exact write_corpus
+          sha256sum target/tmp/replay.tsv
+          wc target/tmp/replay.tsv
+
+      - name: Upload the corpus
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: corpus
+          path: framework/target/tmp/replay.tsv
+          if-no-files-found: error
+
+      - name: Run the replay on the corpus
+        working-directory: framework
+        run: |
+          python3 -I ../.github/install.py target/tmp/replay.tsv
+          cargo fmt -p kosmo-math-kalyx -- --check || true
+          cargo clippy --locked -p kosmo-math-kalyx --test replay -- -D warnings || true
+          RUSTC_BOOTSTRAP=1 cargo test --locked -p kosmo-math-kalyx --test replay -- -Z unstable-options --report-time
+
+      - name: Compare the random rows with the generator of the tests
+        working-directory: framework
+        run: |
+          python3 -I ../.github/random_check.py target/tmp/replay.tsv math-kalyx/tests/typed_lines.rs
+          cargo test --locked -p kosmo-math-kalyx --test typed_lines -- --exact dump_the_first_lines --nocapture > "$RUNNER_TEMP/dump"
+          python3 -I ../.github/random_check.py target/tmp/replay.tsv math-kalyx/tests/typed_lines.rs --check "$RUNNER_TEMP/dump"
