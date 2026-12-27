@@ -31,7 +31,7 @@ use crate::catalog::FUNCTIONS;
 /// line.insert_text("rootn(8, ").expect("the line takes it");
 /// assert_eq!(
 ///     argument_hint(&line, &messages, &functions)?.as_deref(),
-///     Some("rootn, argument 2 (n): The principal root of degree n"),
+///     Some("rootn, argument 2 (n): The principal nth root"),
 /// );
 /// # Ok::<(), kosmo_ui::L10nError>(())
 /// ```

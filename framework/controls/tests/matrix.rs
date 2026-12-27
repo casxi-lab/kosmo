@@ -340,7 +340,7 @@ fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Ch
                         ("function", "rootn"),
                         ("number", "2"),
                         ("name", "n"),
-                        ("explanation", "The principal root of degree n"),
+                        ("explanation", "The principal nth root"),
                     ],
                 )
                 .map_err(|e| e.to_string())?,

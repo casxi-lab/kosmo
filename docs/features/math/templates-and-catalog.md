@@ -81,7 +81,7 @@ the terminal can.
 
 While the cursor is in the brackets of a call, the line of text below the input names
 the function and the argument, and says what the function does: with the cursor at the
-end of `rootn(8, ` it is `rootn, argument 2 (n): The principal root of degree n`.
+end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
 
 - The call does not have to be complete, and the line can have errors elsewhere.
 - In calls inside each other, the innermost one counts. A name that is no function of

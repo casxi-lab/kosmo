@@ -715,8 +715,8 @@ fn choose_the_second() -> Result<(), L10nError> {
   `kosmo-math-controls::insert_panel`.
 
 `argument_hint(line, messages, functions)` gives the text about the argument at the
-cursor of `line`, from the same tables: `rootn, argument 2 (n): The principal root of
-degree n`, or `None` outside a call. [What it
+cursor of `line`, from the same tables: `rootn, argument 2 (n): The principal nth
+root`, or `None` outside a call. [What it
 says](../math/templates-and-catalog.md#the-argument-at-the-cursor) begins with the
 name and the number, so that a label with `Label::first_line`, which shows only the
 first line of its text, still has them in a narrow window. An application keeps the two
