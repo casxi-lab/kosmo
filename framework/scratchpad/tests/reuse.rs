@@ -361,6 +361,10 @@ fn a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor() -> Check
     assert_eq!(pad.versions().source.get(), version + 1);
     assert_eq!(pad.next_undo_step(), Some(step));
     assert_eq!(pad.undo_len(), steps + 1);
+    // What is typed next, however soon, is a step of its own.
+    pad.insert_char_at('1', MonoTime::ZERO)?;
+    assert_eq!(pad.undo_len(), steps + 2);
+    pad.undo()?;
 
     pad.undo()?;
     assert_eq!(pad.line().state(), state);
@@ -369,10 +373,6 @@ fn a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor() -> Check
     pad.redo()?;
     assert_eq!(linear(&pad)?, submitted);
     assert_eq!(pad.next_undo_step(), Some(step));
-
-    // What is typed next, however soon, is a step of its own.
-    pad.insert_char_at('1', MonoTime::ZERO)?;
-    assert_eq!(pad.undo_len(), steps + 2);
 
     // An entry that is gone changes nothing.
     assert!(pad.delete_entry(id));
