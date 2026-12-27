@@ -103,8 +103,9 @@ order and stops at the first one that fails:
    `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
    `tests/logical_outputs_call_relations.rs`,
    `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`,
-   `tests/two_dimensional_input_call_relations.rs`, and
-   `tests/history_call_relations.rs` of `kosmo`, alongside VM suites including
+   `tests/two_dimensional_input_call_relations.rs`,
+   `tests/history_call_relations.rs`, and `tests/insert_call_relations.rs` of
+   `kosmo`, alongside VM suites including
    `tests/clipboard_vm.rs`), as [call probes](#call-probes) describes, and those
    of the counts of layout visits (`tests/layout_visits.rs` of `kosmo-ui`), of
    shaping and line breaking (`tests/layout_counts.rs` of `kosmo-text`) and of
@@ -1766,8 +1767,9 @@ build turns them on. kosmo uses no coverage tools, neither
   `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
   `tests/palette_call_relations.rs`, `tests/logical_outputs_call_relations.rs`,
   `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`,
-  `tests/two_dimensional_input_call_relations.rs`, and
-  `tests/history_call_relations.rs` of `kosmo` do with
+  `tests/two_dimensional_input_call_relations.rs`,
+  `tests/history_call_relations.rs`, and `tests/insert_call_relations.rs` of
+  `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - The count of layout visits: the feature of `kosmo-ui` also compiles the

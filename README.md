@@ -190,7 +190,8 @@ The `framework/` workspace has the libraries `kosmo-math-model`, which holds
 [one-line formula input](docs/features/math/one-line-editing.md) with atomic
 snapshot capture and restore for local undo/redo, the [editing of
 formulas in two dimensions](docs/features/math/two-dimensional-editing.md),
-which the calculator offers, and the [presentation
+which the calculator offers, also from [panels of templates and
+functions](docs/features/math/templates-and-catalog.md), and the [presentation
 tree](docs/features/math/presentation-tree.md) from which formulas are drawn in
 characters and typeset, `kosmo-math-layout`, which places the glyphs and
 lines of [formulas](docs/features/math/typesetting.md) with fractions, roots,
@@ -242,8 +243,8 @@ application and system dialogs, single-line `TextInput`, and `CommandPalette`
 with `PaletteList` and `PaletteOption`, verified with 40 goldens and 8 call
 probes), `kosmo-math-controls`, the math controls (the formula editing control
 and the result view, which set formulas in two dimensions, a read-only
-control for one formula, and panels from which templates and functions are
-inserted), the headless backend
+control for one formula, panels from which templates and functions are
+inserted, and a text about the argument at the cursor), the headless backend
 `kosmo-backend-headless`, which
 implements all ten traits of the platform interface without threads or a
 display, the

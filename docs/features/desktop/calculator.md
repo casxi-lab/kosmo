@@ -142,9 +142,10 @@ clean exit on server termination and unreachable sockets. Two more files of
 submenus and its modal dialog for clearing the input over
 `kosmo-server-headless`, with the call probes of the framework, the controls
 and the shell. `structured_results.rs` runs whole calculations from scripts, and
-`two_dimensional_input_call_relations.rs` and `history_call_relations.rs` some of
-them with the call probes of the formulas and of the history. These five need
-both features of `kosmo`, so they run only in the probe pass below.
+`two_dimensional_input_call_relations.rs`, `history_call_relations.rs` and
+`insert_call_relations.rs` some of them with the call probes of the formulas, of the
+history and of the panels. These six need both features of `kosmo`, so they run only in
+the probe pass below.
 `cargo xtask check` runs all of them: the tests of `desktop/` without
 features, and then its probe pass,
 
@@ -170,7 +171,7 @@ text below the input, which are named by their text:
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#its-accessibility-node), after the [error](#errors-in-the-line) that is marked if there is one |
-| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again), or what is [wrong with the line](#errors-in-the-line) | `Role::Label` | Its text | None |
+| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again), what is [wrong with the line](#errors-in-the-line), or else the [argument at the cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor) | `Role::Label` | Its text | None |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
@@ -221,7 +222,9 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula in two dimensions](#operations), or into the `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
-| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, `Scroll Down` and `Clear History`, or while an entry of the history is selected the [menu of the entry](#using-an-entry-again) |
+| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Insert Template`, `Insert Function`, `Scroll Up`, `Scroll Down` and `Clear History`, or while an entry of the history is selected the [menu of the entry](#using-an-entry-again) |
+| `Ctrl+T` (`Alt+T` on `Device`) | `OPEN_TEMPLATES` | Opens the [panel of templates](../math/templates-and-catalog.md#opening-a-panel), which has [keys of its own](../math/templates-and-catalog.md#opening-a-panel) |
+| `Ctrl+F` (`Alt+F` on `Device`) | `OPEN_FUNCTIONS` | Opens the panel of functions and operations |
 | `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
 | `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
@@ -311,6 +314,8 @@ line, and their commas and their `)` move the cursor on:
 - The line is not simplified and not put in another order.
 - If you want the characters of a function, undo once after its `(`: `sqrt(` is
   there then, and stays characters.
+- You can also choose a template or a function from [a
+  panel](../math/templates-and-catalog.md) instead of typing its name.
 - `Right` goes through the degree of a root before what is under it, and through a
   value of a function by cases before its condition. `Left` goes the other way. A
   `,` goes to the next argument, as in the line.
@@ -327,7 +332,8 @@ An edit that the line cannot take changes nothing, and a line of text below the
 input says why, in `ColorToken::Error` and in the language of the interface. It
 is a label, so a screen reader finds it too. The next key that does something in
 the calculator removes it. This holds for typing and deleting, and for `Cut`, `Paste`, `Undo`,
-`Redo` and what [comes from the history](#using-an-entry-again):
+`Redo`, what [comes from the history](#using-an-entry-again) and what is chosen in
+[a panel](../math/templates-and-catalog.md#inserting):
 
 | What is refused | Text in English |
 | --- | --- |
@@ -335,7 +341,7 @@ the calculator removes it. This holds for typing and deleting, and for `Cut`, `P
 | An edit after which the line would have more than 4,096 items | `The line would be too long` |
 | A text of more than 4,096 bytes, which is more than the clipboard holds | `The text is too long to insert` |
 | An edit after which templates, brackets and minus signs would nest more than 64 deep | `The formula is nested too deep` |
-| Taking apart a template in which a bracket has no partner | `Bracket without a partner: add one or delete it first` |
+| Taking apart a template in which a bracket has no partner, or a function around a selection that has such a bracket | `Bracket without a partner: add one or delete it first` |
 
 A paste of a text that is no complete formula inserts nothing either, but shows
 no text.
@@ -383,7 +389,9 @@ of an error of kalyx. The entries of the history have no marks.
 
 The calculator submits the line with one of seven operations. The `Operation`
 submenu of the [context menu](#context-menu-submenu-and-modal-dialog) and the
-command palette choose any of them and mark the chosen one. `Ctrl+D` switches
+command palette choose any of them and mark the chosen one, and so does the [panel
+of functions](../math/templates-and-catalog.md#the-operations), without a mark.
+`Ctrl+D` switches
 from the first to the second, and from any other back to the first:
 
 | Name in English | In the record and the history | What it does | Example, and its result |
@@ -728,14 +736,17 @@ view do not add up.
 active-keymap shortcut state from the model as a single source of truth. The
 interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
 `Cancel`, `Undo`, `Redo`, `Clear Line` (enabled with non-empty input), the
-1-level `Operation` submenu with the seven [operations](#operations), `Scroll Up`,
-`Scroll Down` and `Clear History`, the same while a job runs;
+1-level `Operation` submenu with the seven [operations](#operations), `Insert
+Template` and `Insert Function`, which open [the
+panels](../math/templates-and-catalog.md), `Scroll Up`, `Scroll Down` and `Clear
+History`, the same while a job runs;
 `Calculator::context_menu_model(profile)` gives it, or the [menu of the selected
 entry](#using-an-entry-again). The production auxiliary surface driver
 (`CalcAuxSurfaces`, `preferred_popup_size`, and `step_aux_surfaces` in
 `desktop/calc/src/run.rs`, wired into `step_animated_round`, `run_animated`,
 and `run_to_idle` with a caller-owned `CalcAuxSurfaces` and main surface ID)
-handles opening and closing `Popup` and modal `Dialog` surfaces, structured
+handles opening and closing `Popup` surfaces, also those of the panels, and modal
+`Dialog` surfaces, structured
 `RoundEnd::closed_surfaces` (`SurfaceClosed`) and `SurfaceLost` recovery,
 `sync_focus` freshness invalidation, and modal focus tree
 attachment/synchronization. Popup sizing defaults to `preferred_popup_size`,
@@ -817,7 +828,8 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
   for it. So do the reason of a [refused edit](#refused-edits), what is [wrong
   with the line](#errors-in-the-line) and the description of where the cursor is
-  in the formula. The `Clear Input` dialog and
+  in the formula, and everything in the panels of templates and functions but what
+  is typed. The `Clear Input` dialog and
   the [constant names](#the-window-and-its-controls) of the window's controls
   and of the palette's query, list and scroll view are in English in every
   locale.
@@ -1537,3 +1549,5 @@ subprocess startup and shutdown timeouts.
     `a_cleared_history_and_a_deleted_entry_come_back`;
     `tests/history_call_relations.rs`:
     `the_scripts_of_the_history_reach_its_public_entries`.
+47. The panels of templates and functions and the text about the argument at the cursor
+    do what [their page](../math/templates-and-catalog.md#requirements) says.
