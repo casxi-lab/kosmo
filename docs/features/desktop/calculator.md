@@ -1757,6 +1757,7 @@ subprocess startup and shutdown timeouts.
     `a_part_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so`,
     `the_conditions_that_do_not_go_into_the_line_are_named`,
     `a_part_that_the_line_does_not_take_says_why_in_the_menu_and_to_the_key`,
+    `a_result_without_parts_is_passed_by`,
     `a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line`,
     `a_result_that_comes_too_late_changes_neither_the_part_nor_what_is_reused`.
 55. `tests/scripts/result-reuse.script` puts the denominator of a fraction, and the base

@@ -1720,9 +1720,6 @@ impl<B: JobBackend> Calculator<B> {
         {
             return self.history_entry_copy(id).is_some();
         }
-        if self.selection.place() == FocusPlace::Result {
-            return self.result_copy().is_some();
-        }
         if self
             .pad
             .line()
@@ -3039,8 +3036,9 @@ impl<B: JobBackend> App for Calculator<B> {
             }
             kosmo_ui::Message::Own(Action::Execute) => match self.selection.at(FocusPlace::Line) {
                 FocusPlace::Entry(entry) => self.run_at_entry(REUSE_RESULT, entry, time),
-                FocusPlace::Result => self.reuse_part(time),
-                FocusPlace::Line => self.execute(time, out),
+                // No key of the line leads to the result: the focus goes there, and
+                // the later keys go with it.
+                FocusPlace::Line | FocusPlace::Result => self.execute(time, out),
             },
             kosmo_ui::Message::Own(Action::ReusePart) => self.reuse_part(time),
             kosmo_ui::Message::Own(Action::ReadResult(Some(place))) => {

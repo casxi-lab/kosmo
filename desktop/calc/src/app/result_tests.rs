@@ -120,6 +120,7 @@ fn a_part_takes_the_place_of_what_is_selected_in_the_line() {
     window.key(KeyMeaning::Char('x'), CTRL);
     let error = window.app().last_copy_error();
     assert_eq!(error, Some(CopyError::ReadOnly));
+    assert!(window.app().can_copy() && !window.app().can_cut());
     window.named(NamedKey::EXECUTE);
     assert_eq!(window.line(), "x+1 cursor 3");
 }
@@ -217,16 +218,44 @@ fn a_part_that_the_line_does_not_take_says_why_in_the_menu_and_to_the_key() {
 
 #[test]
 fn the_conditions_that_do_not_go_into_the_line_are_named() {
-    let conditional = answer("function-value\t1/(x+1)\tx != -1\tx: real");
-    let mut window = window("1/(x+1)", conditional, Some(""));
-    window.go(&[DOWN, RIGHT]);
-    assert_eq!(window.part().unwrap(), "value (x+1)");
-    window.named(NamedKey::EXECUTE);
-    assert_eq!(window.line(), "x+1 cursor 3");
-    let note = "Not in the line: if x != -1 assuming x: real";
-    assert_eq!(window.below().as_deref(), Some(note));
-    window.typed("2");
-    assert_eq!(window.below(), None);
+    // Also when the whole value goes there.
+    for (steps, part, line) in [
+        (&[DOWN, RIGHT][..], "(x+1)", "x+1 cursor 3"),
+        (&[], "1/(x+1)", "1/(x+1) cursor 1"),
+    ] {
+        let conditional = answer("function-value\t1/(x+1)\tx != -1\tx: real");
+        let mut window = window("1/(x+1)", conditional, Some(""));
+        window.go(steps);
+        assert_eq!(window.part().unwrap(), format!("value {part}"));
+        assert!(window.reuse().enabled);
+        window.named(NamedKey::EXECUTE);
+        assert_eq!(window.line(), line);
+        let note = "Not in the line: if x != -1 assuming x: real";
+        assert_eq!(window.below().as_deref(), Some(note));
+        window.typed("2");
+        assert_eq!(window.below(), None);
+    }
+}
+
+#[test]
+fn a_result_without_parts_is_passed_by() {
+    let failed = (
+        OutcomeKind::Fault,
+        ErrorClass::Outcome,
+        "error",
+        "DivisionByZero\t0..3\t-\t-\t-\t-\tdivision by zero",
+    );
+    let mut window = window("1/0", failed, None);
+    let entry = FocusPlace::Entry(window.app().pad.latest().unwrap());
+    for (key, place) in [
+        (']', entry),
+        (']', FocusPlace::Line),
+        ('[', entry),
+        ('[', FocusPlace::Line),
+    ] {
+        window.key(KeyMeaning::Char(key), CTRL);
+        assert_eq!(window.app().focused_place(), place);
+    }
 }
 
 #[test]
@@ -342,6 +371,11 @@ fn a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line() {
     // The first term has nothing left out in it.
     window.named(DOWN);
     assert_eq!((window.copied(), window.below()), ("x".to_owned(), None));
+    // It stays selected while a place opens and closes.
+    for mods in [ALT, ALT | 0x02] {
+        window.key(KeyMeaning::Named(NamedKey::EXECUTE), mods);
+        assert_eq!(window.part().as_deref(), Some("value x"));
+    }
     window.key(KeyMeaning::Char('n'), ALT);
     let hidden = window.part().unwrap();
     let hidden = hidden.strip_prefix("value ").unwrap();
