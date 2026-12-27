@@ -153,7 +153,10 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
    disabled as those of the terminal and 53 as those that cannot run. What an entry says
    is typed in the terminal is the command of that operation, and no other operation has
    a command. Tests: `app::panel::tests::an_operation_that_the_calculator_has_becomes_the_current_one`;
-   in `desktop/kosmo`, `command::tests::the_panel_of_functions_shows_the_commands_of_the_terminal`.
+   in `desktop/kosmo`,
+   `command::tests::the_panel_of_functions_shows_the_commands_of_the_terminal` and
+   `tests/terminal.rs`:
+   `the_documentation_has_each_command_that_the_panel_of_functions_shows`.
 5. The line below the input explains the argument at the cursor, of the innermost call,
    also of an incomplete one and in the slots of a template, and there is no such text
    outside a call or while the line has something else to show. It is one line high at

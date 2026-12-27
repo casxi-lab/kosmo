@@ -339,24 +339,17 @@ mod tests {
         }
     }
 
-    /// The panel of functions says how each operation is typed here, as the table of
-    /// the documentation does. The names of the operations that it calls typed, and no
-    /// others, are command words, but for `eval`, whose line is the expression itself.
+    /// The panel of functions says how each operation is typed here. The names of
+    /// the operations that it calls typed, and no others, are command words, but
+    /// for `eval`, whose line is the expression itself.
     #[test]
     fn the_panel_of_functions_shows_the_commands_of_the_terminal() {
-        let page = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/features/desktop/line-mode-terminal.md"
-        );
-        let page = std::fs::read_to_string(page).unwrap();
         for row in OPERATIONS {
             let is_word = Fields::of(row.name.as_bytes()).is_some();
             let is_typed = row.terminal.is_some_and(|form| form.starts_with(':'));
             assert_eq!(is_word, is_typed, "{}", row.name);
 
             let Some(form) = row.terminal else { continue };
-            let is_listed = page.contains(&format!("\n| `{form}` |"));
-            assert!(!is_typed || is_listed, "{form}");
             let line = [
                 ("<variable>", "x"),
                 ("<expression>", "x^2"),
