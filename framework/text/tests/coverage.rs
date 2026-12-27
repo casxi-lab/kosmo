@@ -237,8 +237,10 @@ fn no_glyph_reaches_half_an_em_beyond_its_advance() {
         for glyph in (0..metrics.glyph_count()).map(GlyphId::new) {
             let advance = metrics.advance_width(glyph).unwrap();
             // A mark without an advance stands over the glyph before it.
-            if let Some(bounds) = metrics.bounds(glyph).filter(|_| advance > 0.0) {
-                farthest = farthest.max(bounds.x_max - advance);
+            let bounds = metrics.bounds(glyph).filter(|_| advance > 0.0);
+            let beyond = bounds.map_or(0.0, |bounds| bounds.x_max - advance);
+            if beyond > farthest {
+                farthest = beyond;
             }
         }
         assert!(0.0 < farthest && farthest < em / 2.0, "{file}: {farthest}");
