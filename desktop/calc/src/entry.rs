@@ -28,10 +28,11 @@ pub const MAX_ENTRY_COMMANDS: usize = 100;
 /// The most bytes of the text of an entry, which names it and stands in the
 /// record, before it is escaped. The texts
 /// of the condition and the assumptions of its result take at most half of
-/// them, and its first line takes the rest. A longer text keeps its longest
-/// beginning that ends on a UTF-8 character boundary within its part,
-/// followed by ` ... (L bytes)` with its length `L`, as the result view
-/// bounds the texts of its result.
+/// them, and its first line takes the rest. In that line what was asked and its
+/// outcome each have half of it, and more when the other needs less, so neither
+/// hides the other. A longer text keeps its longest beginning that ends on a UTF-8
+/// character boundary within its part, followed by ` ... (L bytes)` with its length
+/// `L`, as the result view bounds the texts of its result.
 pub const MAX_ENTRY_BYTES: usize = 896;
 
 /// The most glyphs of `bytes` bytes of an escaped text: a character of two
@@ -98,17 +99,12 @@ pub(crate) fn text(entry: &Entry) -> String {
     } else {
         operation.name().to_string()
     };
-    let first = format!(
-        "{}: {operation} {} => {}",
-        entry.id(),
-        input.text(),
-        outcome(entry)
-    );
+    let asked = format!("{}: {operation} {}", entry.id(), input.text());
     let details = shown_item(entry).map_or_else(Vec::new, |item| {
         item.details_within(Freshness::Current, MAX_ENTRY_BYTES / 2)
     });
     let left = MAX_ENTRY_BYTES.saturating_sub(details.iter().map(String::len).sum());
-    let mut text = escape(&cut(&first, left));
+    let mut text = escape(&line_within(&asked, &outcome(entry), left));
     for line in &details {
         text.push('\n');
         text.push_str(&escape(line));
@@ -165,6 +161,21 @@ pub(crate) fn shown_item(entry: &Entry) -> Option<DisplayItem> {
     })
 }
 
+/// The line `asked => outcome` within `bound` bytes: each of the two is
+/// [`cut`] to half of what `=>` leaves, or to what the other does not need when
+/// that is more.
+fn line_within(asked: &str, outcome: &str, bound: usize) -> String {
+    const ARROW: &str = " => ";
+    let bound = bound.saturating_sub(ARROW.len());
+    let of_asked = (bound / 2).max(bound.saturating_sub(outcome.len()));
+    let of_outcome = bound - asked.len().min(of_asked);
+    format!(
+        "{}{ARROW}{}",
+        cut(asked, of_asked),
+        cut(outcome, of_outcome)
+    )
+}
+
 /// `text` within `bound` bytes: as it is when it fits, or else its longest
 /// beginning that ends on a character boundary within `bound` bytes and
 /// ` ... (L bytes)` with its length `L`.
@@ -203,6 +214,31 @@ mod tests {
         assert_eq!(cut("12345", 4), "1234 ... (5 bytes)");
         // U+00E9 takes two bytes, so the cut falls before it.
         assert_eq!(cut("123\u{e9}", 4), "123 ... (5 bytes)");
+    }
+
+    #[test]
+    fn what_was_asked_and_its_outcome_each_have_a_share_of_the_line() {
+        let shown = |asked: usize, outcome: usize| {
+            let line = line_within(&"a".repeat(asked), &"b".repeat(outcome), 24);
+            let count = |c: char| line.chars().take_while(|found| *found == c).count();
+            let (_, after) = line.split_once(" => ").unwrap();
+            let after = after.chars().take_while(|found| *found == 'b').count();
+            (count('a'), after, line.contains("bytes"))
+        };
+        // Twenty bytes are left for both.
+        assert_eq!(shown(10, 10), (10, 10, false));
+        assert_eq!(shown(17, 3), (17, 3, false));
+        assert_eq!(shown(3, 17), (3, 17, false));
+        // The one that is too long gets what the other does not need.
+        assert_eq!(shown(30, 3), (17, 3, true));
+        assert_eq!(shown(3, 30), (3, 17, true));
+        // Neither gets less than half.
+        assert_eq!(shown(30, 30), (10, 10, true));
+        assert_eq!(shown(11, 10), (10, 10, true));
+        assert_eq!(
+            line_within("abc", "d", 0),
+            " ... (3 bytes) =>  ... (1 bytes)"
+        );
     }
 
     #[test]

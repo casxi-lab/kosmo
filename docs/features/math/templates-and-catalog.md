@@ -124,6 +124,7 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
    `desktop/calc`, `app::panel::tests`:
    `a_key_of_each_profile_opens_each_panel_and_escape_leaves_the_line_alone`,
    `a_panel_that_opens_over_a_selected_entry_goes_back_to_the_line`,
+   `a_panel_that_the_command_palette_opens_over_a_selected_entry_goes_back_to_the_line`,
    `the_context_menu_and_the_command_palette_open_the_panels`,
    `a_panel_closes_without_a_choice_when_the_focus_or_its_surface_goes`,
    `a_panel_goes_with_its_surface_and_with_the_window`,

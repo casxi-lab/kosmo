@@ -673,8 +673,8 @@ fn pair_06_history_entry_to_text_input() {
     let pal = h.open_palette();
     assert_eq!(
         h.shell.app().focused_history_entry(),
-        None,
-        "opening command palette must clear focused history entry"
+        Some(job_id),
+        "the commands of the palette are for the entry that is still selected"
     );
     h.press_char(pal, 'v', 0x01);
     assert_eq!(h.shell.app().active_palette().unwrap().query().text(), "20");
@@ -688,9 +688,11 @@ fn pair_06_history_entry_to_text_input() {
     );
     h.close_palette();
 
-    // Closing the palette returns main-surface focus cleanly to the input line.
-    assert_eq!(h.shell.app().focused_history_entry(), None);
+    // What was pasted went into the query alone, and the entry is still selected.
+    // What is typed then goes into the input line.
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.type_text(h.main, "+1");
+    assert_eq!(h.shell.app().focused_history_entry(), None);
     assert_eq!(h.shell.app().input().value(), "4*5+1");
 }
 
@@ -843,7 +845,7 @@ fn clipboard_command_states_track_clipboard_content() {
         Some("Alt+V")
     );
 
-    // Palette intentionally excludes COPY/CUT/PASTE (stays K=27 calc commands).
+    // The palette leaves out COPY, CUT and PASTE.
     let palette_ids: Vec<CommandId> = h
         .shell
         .app()
@@ -851,7 +853,7 @@ fn clipboard_command_states_track_clipboard_content() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(palette_ids.len(), 27);
+    assert_eq!(palette_ids.len(), 31);
     assert!(!palette_ids.contains(&COPY));
     assert!(!palette_ids.contains(&CUT));
     assert!(!palette_ids.contains(&PASTE));
@@ -1598,5 +1600,47 @@ fn a_selection_is_copied_as_the_current_operation_reads_it() {
         h.shell.app_mut().pad.insert_text(" > 0").unwrap();
         h.shell.app_mut().pad.select_all();
         assert_eq!(copied(&mut h), text, "{operation:?}");
+    }
+}
+
+/// `Enter` right behind the key that opens the command palette, or behind the first
+/// letter of a query, removes nothing, though each command that would is there.
+#[test]
+fn enter_in_a_palette_that_has_just_opened_removes_nothing() {
+    let removing = [CLEAR_HISTORY, CLEAR_LINE, DELETE_ENTRY];
+    for selects in [false, true] {
+        for query in ["", "c", "d", "l"] {
+            let mut h = CalcHarness::new();
+            h.submit_and_deliver_value("1+2", "3");
+            h.submit_and_deliver_value("4*5", "20");
+            if selects {
+                h.press_char(h.main, ']', 0x01);
+            }
+            let selected = h.shell.app().focused_history_entry();
+            assert_eq!(selected.is_some(), selects);
+            let history = h.shell.app().scratchpad().history().to_vec();
+            assert_eq!(history.len(), 2);
+
+            let palette = h.open_palette();
+            for id in removing {
+                let state = h.command_state(id, KeyMapProfile::Host);
+                assert_eq!(state.enabled, selects || id != DELETE_ENTRY, "{id}");
+            }
+            h.type_text(palette, query);
+            let matches = h.shell.app().active_palette().unwrap().open().matches();
+            let removes = matches.iter().any(|it| removing.contains(&it.state.id));
+            assert!(removes, "{query:?}");
+            h.press_named(palette, NamedKey::EXECUTE, 0);
+
+            let app = h.shell.app();
+            let run = app.last_palette_command();
+            if query.is_empty() {
+                assert_eq!(run, Some(NEXT_OMISSION));
+            }
+            assert!(!run.is_some_and(|id| removing.contains(&id)), "{query:?}");
+            assert_eq!(app.input().value(), "4*5", "{query:?}");
+            assert_eq!(app.scratchpad().history(), history, "{query:?}");
+            assert_eq!(h.aux.dialog_surface(), None, "{query:?}");
+        }
     }
 }

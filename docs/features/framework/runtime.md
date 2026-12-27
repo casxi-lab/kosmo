@@ -975,8 +975,9 @@ leaf](layout.md#measured-leaves), and with `DrawContext::color` the colour
 of a `ColorToken` in the table of design tokens of the drawing pass, and
 appends commands of `kosmo-render`'s display lists with `DrawContext::draw`.
 The commands are relative to the control's box, whose top-left corner is
-(0, 0), and are clipped to the box; those of a measured leaf are [moved onto
-whole pixels](layout.md#measured-leaves). A control ends every group that it starts
+(0, 0), and are clipped to the box; those of a text leaf can reach [half an em
+beyond it](#the-drawing-pass), and those of a measured leaf are [moved onto whole
+pixels](layout.md#measured-leaves). A control ends every group that it starts
 with `PushClip` and ends no other; a command that the display list refuses,
 a group left open, or a command whose colour or glyph size is not the value
 of a token makes the drawing pass return an error, and the control's later
@@ -992,6 +993,18 @@ one of the ports of the platform interface rather than a trait of
 that fails to compile, so the examples state none.
 
 ## The drawing pass
+
+The box of a text leaf ends where the last glyph of its longest line ends by its
+advance, and that glyph can reach farther, like an `f`. So that it is whole, a
+round draws a text that fits in its box up to half an em behind that line, and
+from there to the next whole pixel, because an edge inside a pixel dims what is
+drawn in it. The boxes around the text that end before that let it through, such
+as a scroll view that is as wide as the text. The boxes stay as they are, so
+nothing is laid out, hit or read out differently, and what stands beside the
+text keeps its place. A text that does not fit is cut at its box, and a box that
+ends before one of its children does, such as a scroll view that is not at its
+end or a row that is too narrow, cuts all that is in it. No glyph of the
+interface fonts that has an advance reaches half an em beyond it.
 
 `paint(tree, layout, damage, tokens)` returns the display list of a
 surface's controls for the damage region `damage` of the surface, with the
@@ -1987,7 +2000,8 @@ wall clock.
     `UndoStack`), `CommandPaletteModel` / `OpenPalette` / `PaletteMatch` /
     `PaletteNavOutcome` / `score_command` (case-folded subsequence filtering,
     `(query, label)`-only scoring, which ignores the reason of a disabled
-    command, with `CommandId` tie-breaking, and
+    command, with `CommandId` tie-breaking, the commands of
+    `CommandPaletteModel::with_last` behind all other matches, and
     `MenuTarget`-checked execution with `kosmo-ui::palette_execute`),
     `OPEN_COMMAND_PALETTE` (`Ctrl+P` Host / `Alt+P` Device),
     `PALETTE_NAV_BINDINGS`, `TOGGLE_HIGH_CONTRAST` / `CYCLE_FONT_TIER` with
@@ -2075,3 +2089,22 @@ wall clock.
     `a_pending_region_is_drawn_together_with_a_change_that_waits_for_a_tick`,
     `a_leaf_with_other_content_in_the_same_box_is_drawn_again`;
     `shell::tests::the_first_frame_after_a_direct_presentation_is_whole`.
+38. The last glyph of a text that fits in its box is drawn whole, although it
+    reaches beyond the box: five errors and ten states, as a child of a flex
+    container and in a scroll view that is one, have at the four font sizes the
+    same pixels as in a box as wide as the window. With the clip at the box five of
+    them differ. A text that does not fit is cut at its box, and when only the
+    pixels behind the box are drawn again, they are what they were. Tests:
+    `kosmo-math-controls` `tests/text_edges.rs`:
+    `a_line_of_text_is_whole_in_a_box_of_its_width_at_every_font_size`,
+    `a_clip_at_the_box_would_dim_the_last_glyph`,
+    `a_text_that_does_not_fit_is_cut_at_its_box`,
+    `the_pixels_behind_the_box_are_drawn_again_alone`; `layout::tests::`
+    `a_text_reaches_half_an_em_out_of_the_boxes_that_end_where_it_ends`,
+    `a_text_that_does_not_fit_or_is_not_in_view_is_cut`,
+    `a_box_that_is_wider_than_its_text_reaches_out_by_less`,
+    `a_box_that_ends_before_a_box_in_it_does_lets_no_text_out`; `paint::tests::`
+    `the_end_of_a_text_is_drawn_when_only_what_is_behind_its_box_is_damaged`,
+    `a_text_that_starts_inside_a_pixel_is_drawn_up_to_a_whole_pixel`,
+    `a_text_that_is_scrolled_by_a_part_of_a_pixel_is_drawn_up_to_a_whole_pixel`,
+    `a_text_does_not_widen_what_the_box_around_it_draws_itself`.

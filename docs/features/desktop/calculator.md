@@ -176,7 +176,7 @@ text below the input, which are named by their text:
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
 | The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
-| The history | `Role::List` | `History`, `HISTORY_NAME` | None |
+| The history, with the number of its entries | `Role::List` | `History`, `HISTORY_NAME` | None |
 | An entry of the history, in view or not, with its place and whether it is selected | `Role::ListItem` | Its [text](#the-text-of-an-entry) | None |
 | A formula of an entry: what was submitted, its value, and the conditions of the value | `Role::Math` | Its linear text, the whole of it when parts are left out | None |
 | A line of text of an entry, such as the name of its operation | `Role::Label` | Its text | None |
@@ -224,6 +224,7 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Insert Template`, `Insert Function`, `Scroll Up`, `Scroll Down` and `Clear History`, or while an entry of the history is selected the [menu of the entry](#using-an-entry-again) |
+| `Ctrl+P` (`Alt+P` on `Device`) | `OPEN_COMMAND_PALETTE` | Opens the command palette, which finds commands by their names: those of the menus except the ones that scroll the history, `Switch Operation`, and those of the result and the appearance. The commands that remove something [are the last ones](#using-an-entry-again) |
 | `Ctrl+T` (`Alt+T` on `Device`) | `OPEN_TEMPLATES` | Opens the [panel of templates](../math/templates-and-catalog.md#opening-a-panel), which has [keys of its own](../math/templates-and-catalog.md#opening-a-panel) |
 | `Ctrl+F` (`Alt+F` on `Device`) | `OPEN_FUNCTIONS` | Opens the panel of functions and operations |
 | `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected |
@@ -234,7 +235,7 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Alt+Enter`, `Alt+Shift+Enter` | `calc.ShowMore`, `calc.ShowLess`; `SHOW_MORE`, `SHOW_LESS` | Shows more at the selected place, or takes the last step back |
 | Execute | `EVALUATE_SELECTION`; at an entry `calc.ReuseResult`, `REUSE_RESULT` | Submits the line with the operation. While an entry of the history is selected it [puts its result into the line](#using-an-entry-again) |
 | `Shift+Execute` | `calc.ReuseInput`, `REUSE_INPUT` | [Goes back to the calculation](#using-an-entry-again) of the selected entry |
-| Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else the newest of the older ones that still run (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
+| Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else what [comes after it](#disabled-commands) (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
 Execute and Cancel are the named keys `NamedKey::EXECUTE` and
 `NamedKey::CANCEL`; the scripts of the tests give them as the keys with the
@@ -274,11 +275,12 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   entries immutable; Execute does not wait for a running job, so several jobs
   can run at once, up to the 8 places of the job layer. While no place is free,
   the line is not submitted and stays as it is.
-- Cancel cancels the latest accepted submission, every job of its group, while
-  any of them has not ended, and otherwise the newest of the older submissions
-  that still run. A submission that is being cancelled already does not count, so
-  pressing Cancel again goes to the next older one. A job that is cancelled shows
-  no result. Which submission it is and whether there is one [comes from the
+- Cancel cancels the latest accepted submission, every job of its group, while any
+  of them has not ended, otherwise the back-computation that runs with those that
+  wait, and otherwise the newest of the older submissions that still run. What is
+  being cancelled already does not count, so pressing Cancel again goes one step
+  on. A job that is cancelled shows no result. Which submission it is and whether
+  there is one [comes from the
   Scratchpad](../framework/scratchpad.md#cancelling-and-free-places).
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
@@ -572,10 +574,9 @@ copies its value.
   entry the first one in view stays where it is, but a list that shows its
   beginning goes on showing it, so that a new entry appears there.
 - What is typed or pasted while an entry is selected goes into the input line, at
-  its cursor, and the focus goes back there. So it does with undo and redo, when
-  the command palette opens and when the history scrolls by a page or from the
-  context menu. The [menu of the entry](#using-an-entry-again) leaves the entry
-  selected.
+  its cursor, and the focus goes back there. So it does with undo and redo, and
+  when the history scrolls by a page or from the context menu. The [menu of the
+  entry](#using-an-entry-again) and the command palette leave the entry selected.
 - Keys that are pressed so quickly that they come together act one after the
   other, each where the one before it has led. The window does some things only
   after all of these keys, so these can differ from keys that come one at a time:
@@ -599,7 +600,8 @@ copies its value.
   - What comes behind the key that opens a menu or the command palette. It does not
     go into what opens: it acts in the window, or it is lost, because what opens
     takes the focus. `Up`, `Down`, `Ctrl+]` and `Ctrl+[` are lost with all keys
-    behind them, and so is every key behind `Ctrl+M` at a selected entry.
+    behind them, and so is every key behind `Ctrl+M` or `Ctrl+P` at a selected
+    entry.
   - When the window loses the focus at that very moment, the keys that have not
     acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.
@@ -630,7 +632,10 @@ that one stays.
 `Ctrl+M` opens the menu of the selected entry, with `Reuse Result`, `Reuse
 Input`, `Delete Entry`, `Clear History`, `Undo`, `Redo` and the submenu `Scroll`.
 Which of them are [disabled](#disabled-commands), and why, is asked for this
-entry.
+entry. The command palette has the first four too, for the same entry. It lists
+the commands that remove something, `Clear History`, `Clear Line` and `Delete
+Entry`, behind all others, whatever the query is. So one of them is the first
+option, which Enter runs, only when no other command matches.
 
 There is one line of text below the input. It is a label in the language of the
 interface, a new one takes the place of the one before, and leaving the window
@@ -674,12 +679,14 @@ of its result, such as `value (source 3, settings 0): 2*x`, with the lines
 of a condition and of assumptions below it, or how it ended without one. The text
 is bounded and escaped as the result view bounds and escapes its result:
 
-- A text longer than `MAX_ENTRY_BYTES`, 896 bytes, keeps its longest
-  beginning that ends on a UTF-8 character boundary within 896 bytes,
-  followed by ` ... (L bytes)` with its length `L`. The condition and the
-  assumptions together take at most half of the bytes, cut in the same way,
-  and the first line takes the rest, so a long value never pushes its
-  condition out of the entry.
+- The parts of the text have at most `MAX_ENTRY_BYTES`, 896, bytes together,
+  without the notes on what was cut. The condition and the assumptions together
+  take at most half of them, and the first line takes the rest. In that line what
+  stands before `=>` and what stands behind it have half each, and one of them
+  more when the other needs less. So a long input never pushes its outcome out of
+  the text, and a long value never its condition. A part that is longer keeps its
+  longest beginning that ends on a UTF-8 character boundary, followed by
+  ` ... (L bytes)` with the length `L` of the part.
 - Then every character outside 0x20 to 0x7E is written as `\u{h}`, its code
   point in lowercase hexadecimal digits, so a name with a control character
   or a character that changes the direction of text never reaches the list
@@ -844,6 +851,13 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 - Right after a submission there is no edit to undo, since a submission commits
   the edits of the line. When an entry was deleted before, undo [brings it
   back](#deleting-entries) then. There is nothing to redo.
+- What a job that has not ended leaves possible is in the table below. A
+  back-computation computes the approximation of an earlier result again; nothing
+  in the calculator starts one yet. Undo and redo are those of the edits of the
+  line and those of the history.
+- `Cancel` asks every job of the latest submission to end. When none of them runs,
+  it ends the back-computation that runs and drops those that wait, and when there
+  is none either, it ends the newest of the older submissions that still run.
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
@@ -854,6 +868,16 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
   the [constant names](#the-window-and-its-controls) of the window's controls
   and of the palette's query, list and scroll view are in English in every
   locale.
+
+| Command | While a submission runs | While only a back-computation runs |
+| --- | --- | --- |
+| `Undo` | Works | Works |
+| `Redo` | Works | Works |
+| `Cut` | Works | Works |
+| `Paste` | Works | Works |
+| `Clear Line` | Works | Works |
+| `Context Menu` | Works | Works |
+| `Evaluate` | Works | Works |
 
 ### The selected row
 
@@ -1581,5 +1605,41 @@ subprocess startup and shutdown timeouts.
     `a_cleared_history_and_a_deleted_entry_come_back`;
     `tests/history_call_relations.rs`:
     `the_scripts_of_the_history_reach_its_public_entries`.
-47. The panels of templates and functions and the text about the argument at the cursor
+47. While the job of a submission runs, and while only a back-computation runs, the
+    seven commands of the [table](#disabled-commands) do what it says, undo and
+    redo for the line and for the history. Tests:
+    `app::tests::what_works_while_a_job_runs_is_what_the_table_says`, which reads
+    `tests/data/while-a-job-runs.txt`; `tests/focus_nav.rs`:
+    `the_documentation_has_the_table_of_what_works_while_a_job_runs`.
+48. `Cancel` asks every job of the latest submission to end, then the
+    back-computation that runs with those that wait, and then the newest of the
+    older submissions. Tests: `app::tests::`
+    `cancel_asks_every_job_of_the_latest_submission_to_end`,
+    `cancel_ends_a_back_computation_and_those_that_wait_when_the_latest_submission_has_ended`,
+    `cancel_ends_the_newest_of_the_older_submissions_last`.
+49. The command palette has the commands of a history entry with the states of the
+    menu, and runs them for the entry that stays selected while it is open. A
+    command of the line that is chosen there takes the selection away, and closing
+    the palette without a command does not. The commands that remove something are
+    the last ones for every query, so Enter right after the palette opened removes
+    nothing. Tests: `tests/history.rs`:
+    `the_command_palette_acts_on_the_entry_that_stays_selected_below_it`,
+    `the_command_palette_leaves_an_entry_only_with_a_command_of_the_line`;
+    `tests/palette.rs`:
+    `calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearance_commands`;
+    `app::clipboard_tests::enter_in_a_palette_that_has_just_opened_removes_nothing`.
+50. The history is a list that has the number of its entries. Each entry has the
+    role of a list item, its place, counted from 0, whether it is selected, and a
+    name in which both the input and the outcome have a share of the bytes; an
+    entry that is not in view has no place on the surface. Their formulas, values
+    and conditions are named by their whole text. After every key exactly the
+    selected entry counts as selected and has the focus. In the trees of the
+    scripts of the history every node has a role and a name, as under
+    criterion 31. Tests: `tests/history.rs`:
+    `assistive_technology_learns_what_every_entry_is_and_where`; in the library:
+    `entry::tests::what_was_asked_and_its_outcome_each_have_a_share_of_the_line`;
+    in `desktop/kosmo`, `tests/structured_results.rs`:
+    `a_result_and_a_calculation_of_the_history_are_used_again`,
+    `a_cleared_history_and_a_deleted_entry_come_back`.
+51. The panels of templates and functions and the text about the argument at the cursor
     do what [their page](../math/templates-and-catalog.md#requirements) says.

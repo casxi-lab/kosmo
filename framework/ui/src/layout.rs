@@ -869,6 +869,16 @@ pub struct LaidText {
     /// Optional horizontal `(anchor_x, focus_x)` positions in paragraph
     /// coordinates when requested via [`Text::single_line_selection`].
     pub selection_x: Option<(Fx, Fx)>,
+    /// How far beyond the right edge of the box the text is drawn.
+    ///
+    /// The width of a paragraph is that of its longest line by the advances of its
+    /// glyphs, and the last glyph can reach farther, like an `f` in most fonts. So
+    /// a text leaf in which the text fits lets half an em behind that line through.
+    /// The layout reads no outline; no glyph of the interface fonts that has an
+    /// advance reaches farther. It is zero for a text that does not fit, which is
+    /// cut at the box, and for the title of a frame, which has the padding beside
+    /// it.
+    pub(crate) overhang: Fx,
 }
 
 /// One box of a [`LayoutTree`]: a control as the layout placed it.
@@ -944,6 +954,38 @@ impl LayoutTree {
         let texts = self.boxes.iter().filter_map(|laid| laid.text.as_ref());
         let texts = texts.map(|text| text.paragraph.bytes());
         BOX_BYTES * self.boxes.len() + texts.sum::<usize>()
+    }
+
+    /// For each box, how far beyond its right edge what is in it is drawn: the
+    /// [overhang](LaidText::overhang) of a text, and what of it reaches out of the
+    /// boxes around the text that end where it ends, such as a scroll view of its
+    /// width. A box that ends before one of its children does cuts all that is
+    /// in it.
+    pub(crate) fn overhangs(&self) -> Result<Vec<Fx>, LayoutError> {
+        let own = |laid: &TreeBox| laid.text.as_ref().map_or(Fx::ZERO, |text| text.overhang);
+        // None for a box that ends before one of its children does.
+        let mut overhangs: Vec<Option<Fx>> =
+            self.boxes.iter().map(|laid| Some(own(laid))).collect();
+        // The boxes in a box come after it.
+        for (index, laid) in self.boxes.iter().enumerate().rev() {
+            let Some(parent) = laid.parent else {
+                continue;
+            };
+            let overhang = overhangs.get(index).copied().flatten();
+            let around = self.boxes.get(parent).ok_or(LayoutError::Order)?;
+            let width = around.size.width();
+            let end = add(sub(laid.position.x, around.scroll.x)?, laid.size.width())?;
+            let beyond = less(add(end, overhang.unwrap_or(Fx::ZERO))?, width);
+            if let Some(outer) = overhangs.get_mut(parent) {
+                *outer = outer
+                    .filter(|_| end <= width)
+                    .map(|outer| outer.max(beyond));
+            }
+        }
+        let overhangs = overhangs.into_iter();
+        Ok(overhangs
+            .map(|overhang| overhang.unwrap_or(Fx::ZERO))
+            .collect())
     }
 
     /// The layout result that hit testing and the drawing pass read: for
@@ -2160,10 +2202,18 @@ impl<A: App> Pass<'_, '_, A> {
         check_size(natural)?;
         let mut laid = Laid::leaf(natural, constraint, true)?;
         laid.baseline = paragraph.lines().first().map(|line| line.baseline());
+        let width = laid.size.width();
+        let overhang = if paragraph.width() <= width {
+            let half_em = Fx::from_units(style.size().units() / 2);
+            less(add(paragraph.width(), half_em)?, width)
+        } else {
+            Fx::ZERO
+        };
         laid.text = Some(LaidText {
             paragraph,
             color: text.color,
             selection_x,
+            overhang,
         });
         Ok(laid)
     }
@@ -3014,6 +3064,7 @@ impl<A: App> Pass<'_, '_, A> {
                 paragraph,
                 color: text.color,
                 selection_x,
+                overhang: Fx::ZERO,
             });
             if !placed.is_empty() {
                 y = add(y, spacing)?;

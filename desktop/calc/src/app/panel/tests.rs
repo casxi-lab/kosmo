@@ -273,6 +273,33 @@ fn a_panel_that_opens_over_a_selected_entry_goes_back_to_the_line() {
     }
 }
 
+/// The command palette leaves the entry selected, and the panel that it opens goes
+/// back to the line.
+#[test]
+fn a_panel_that_the_command_palette_opens_over_a_selected_entry_goes_back_to_the_line() {
+    let (mut app, mut jobs) = calculator();
+    submit(&mut app, &mut jobs, "1", value("1"), None);
+    deliver(&mut app, &mut jobs);
+    let mut window = Window::over(app, jobs);
+    window.named(NamedKey::DOWN);
+    window.key(KeyMeaning::Char('p'), CTRL);
+    assert!(window.app().selection.entry().is_some());
+    let palette = window.app().active_palette().unwrap().open();
+    let row = palette
+        .matches()
+        .iter()
+        .position(|matched| matched.state.id == OPEN_TEMPLATES);
+    for _ in 0..row.unwrap() {
+        window.named(NamedKey::DOWN);
+    }
+    window.named(NamedKey::EXECUTE);
+    assert!(window.app().active_panel().is_some());
+    assert_eq!(window.app().selection.entry(), None);
+    window.named(NamedKey::EXECUTE);
+    window.typed("2");
+    assert_eq!(window.line(), "1□(2/□) cursor 1.numerator.1");
+}
+
 #[test]
 fn the_context_menu_and_the_command_palette_open_the_panels() {
     for (opener, key) in [(OPEN_CONTEXT_MENU, 'm'), (OPEN_COMMAND_PALETTE, 'p')] {

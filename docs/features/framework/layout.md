@@ -259,8 +259,9 @@ the top of the box, and the `boxes`, a value of the type `Measure::Boxes`.
 - The box takes the size brought into its constraint. An axis along which the
   size that the content returned exceeds the largest size is marked as
   overflow, so a side that was cut to the bound is marked too.
-- What the control draws outside its box is clipped, as for every control, so
-  the size includes everything that has to be seen.
+- What the control draws outside its box is clipped, as for every control but [a
+  text leaf](runtime.md#the-drawing-pass), so the size includes everything that has
+  to be seen.
 - A round moves the drawing of the leaf by at most half a pixel along each axis,
   so that its baseline and its left edge are on whole pixels, from the middle
   between two pixels to the right and down. The baselines of glyphs are always
@@ -307,8 +308,9 @@ and up to its own largest size across it, and takes the content's size
 within its own constraint, without marking overflow; content wider than a
 vertical container marks its own overflow. Its offset is the request
 brought into the range from 0 to the content's length less its own, or 0
-when the content is not longer. Its children are moved by the offset and
-clipped to its box when hit testing and the drawing pass place them.
+when the content is not longer. Hit testing and the drawing pass move its
+children by the offset. Hit testing clips them to its box, and so does the drawing
+pass, which only lets [the end of a text](runtime.md#the-drawing-pass) out of it.
 
 The request is the control's to keep, usually in its presentation state.
 After the layout pass of a round, `Control::scrolled(offset, state)` tells

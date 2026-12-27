@@ -224,7 +224,7 @@ pub enum Action {
     /// Execute: submit the line with the operation.
     Execute,
     /// Cancel: cancel the latest submission while its job runs, or else the
-    /// newest of the older ones that still run.
+    /// back-computations, or else the newest of the older submissions that still run.
     Cancel,
     /// Undo: take back the last edit of the input line, with the operation when an
     /// input came back with one, or the last deletion of entries.
@@ -736,7 +736,8 @@ impl ScrollSteps {
 ///   refusal, to the Scratchpad, which adds an entry for an accepted one;
 /// - Cancel cancels what the Scratchpad gives as the target of a
 ///   cancellation, which is the latest accepted submission while a job of it
-///   runs, or else the newest of the older ones that still run. It does nothing
+///   runs, or else the back-computation that runs with those that wait, or else
+///   the newest of the older submissions that still run. It does nothing
 ///   when there is none, or when all of them are being cancelled;
 /// - the terminal state of a job goes to the Scratchpad, which writes the
 ///   outcome into the entry of its submission. The result that the entry then
@@ -1241,7 +1242,6 @@ impl<B: JobBackend> Calculator<B> {
         target: MenuTarget,
         profile: KeyMapProfile,
     ) {
-        self.selection.clear();
         self.observed_focus = Some((target.surface, target.effective_gen));
         self.last_palette_error = None;
         let open = OpenPalette::open(self.palette_model(profile), target);
@@ -2130,11 +2130,11 @@ impl<B: JobBackend> Calculator<B> {
     /// sourced directly from [`Self::command_states`] so palette and menu
     /// states stay identical.
     ///
-    /// Includes the calculator's user-invocable semantic commands, the commands
-    /// that move in the result, those that open the panels of templates and
-    /// functions and the appearance commands, excluding the openers of menus and
-    /// of the palette, the scroll commands of the history, row-bound history
-    /// actions, and shell commands.
+    /// Includes the calculator's user-invocable semantic commands, with those of
+    /// the selected entry of the history, the commands that move in the result, those
+    /// that open the panels of templates and functions and the appearance commands,
+    /// excluding the openers of menus and of the palette, the scroll commands of the
+    /// history, and shell commands.
     pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
         self.command_states(profile)
             .into_iter()
@@ -2151,6 +2151,10 @@ impl<B: JobBackend> Calculator<B> {
                             | CLEAR_LINE
                             | OPEN_TEMPLATES
                             | OPEN_FUNCTIONS
+                            | REUSE_RESULT
+                            | REUSE_INPUT
+                            | DELETE_ENTRY
+                            | CLEAR_HISTORY
                             | TOGGLE_HIGH_CONTRAST
                             | CYCLE_FONT_TIER
                     )
@@ -2159,10 +2163,17 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Builds the calculator's [`CommandPaletteModel`] for `profile` with the
-    /// localized palette title from the active [`Locale`].
+    /// localized palette title from the active [`Locale`]. The commands that
+    /// remove something are the last ones, so that `Enter` right after the palette
+    /// opened does not run one.
     pub fn palette_model(&self, profile: KeyMapProfile) -> CommandPaletteModel {
         let title = self.text(MessageId::PaletteTitle, "Command Palette");
-        CommandPaletteModel::new(title, self.palette_commands(profile))
+        let commands = self.palette_commands(profile);
+        CommandPaletteModel::new(title, commands).with_last(&[
+            DELETE_ENTRY,
+            CLEAR_LINE,
+            CLEAR_HISTORY,
+        ])
     }
 
     /// Builds the primary context [`MenuModel`] directly from
@@ -2803,7 +2814,6 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(OPEN_CONTEXT_MENU, time, out);
             }
             kosmo_ui::Message::Own(Action::OpenCommandPalette) => {
-                self.selection.clear();
                 if !self.has_overlay() {
                     self.palette_open_requested = true;
                 }
@@ -2987,11 +2997,12 @@ impl<B: JobBackend> App for Calculator<B> {
 
     fn view(&self) -> View<Part> {
         let selected = self.selection.entry();
-        let list = HistoryList::new(selected, self.history_scroll.steps.iter().copied());
+        let steps = self.history_scroll.steps.iter().copied();
+        let list = HistoryList::new(self.entries.len(), selected, steps);
         let mut history = View::new(Key::new(2), Part::History(list));
-        for (position, entry) in (1..).zip(&self.entries) {
+        for (position, entry) in self.entries.iter().enumerate() {
             let is_selected = selected == Some(entry.id());
-            history.push(entry.view(position, self.entries.len(), is_selected));
+            history.push(entry.view(position, is_selected));
         }
         // The input is as high as its formula, and beyond that follows its cursor,
         // so that three lines are left for what is below it. The result is as high
