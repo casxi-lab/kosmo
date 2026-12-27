@@ -203,6 +203,12 @@ pub enum MessageId {
     ErrorContradictoryAssumptions,
     /// Explanation of the error `InvalidBinding` (`error.invalid_binding`).
     ErrorInvalidBinding,
+    /// Which argument of a function is being written, how the function is
+    /// written and what it does (`hint.argument`).
+    HintArgument,
+    /// The same without the argument, which the function does not take
+    /// (`hint.call`).
+    HintCall,
     /// How many digits of a formula are left out because no more of them fit,
     /// with cardinal pluralization (`math.full_digits`).
     MathFullDigits,
@@ -340,7 +346,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 115] = [
+    pub const ALL: [MessageId; 117] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -404,6 +410,8 @@ impl MessageId {
         MessageId::ErrorInvalidInterval,
         MessageId::ErrorContradictoryAssumptions,
         MessageId::ErrorInvalidBinding,
+        MessageId::HintArgument,
+        MessageId::HintCall,
         MessageId::MathFullDigits,
         MessageId::MathFullFactors,
         MessageId::MathFullLevels,
@@ -524,6 +532,8 @@ impl MessageId {
             MessageId::ErrorInvalidInterval => "error.invalid_interval",
             MessageId::ErrorContradictoryAssumptions => "error.contradictory_assumptions",
             MessageId::ErrorInvalidBinding => "error.invalid_binding",
+            MessageId::HintArgument => "hint.argument",
+            MessageId::HintCall => "hint.call",
             MessageId::MathFullDigits => "math.full_digits",
             MessageId::MathFullFactors => "math.full_factors",
             MessageId::MathFullLevels => "math.full_levels",
@@ -596,6 +606,8 @@ impl MessageId {
             | MessageId::MathOmittedFactors
             | MessageId::MathOmittedLevels
             | MessageId::MathOmittedTerms => &["count"],
+            MessageId::HintArgument => &["explanation", "name", "number", "signature"],
+            MessageId::HintCall => &["explanation", "signature"],
             MessageId::PanelInTerminal => &["command"],
             MessageId::ProgressPercent => &["percent"],
             MessageId::ProgressStep => &["current", "total"],
@@ -1677,7 +1689,7 @@ mod tests {
         ];
         // Nine counts, two messages about progress and one about the terminal
         // have placeholders.
-        assert_eq!(simple_expected.len() + 9 + 2 + 1, MessageId::ALL.len());
+        assert_eq!(simple_expected.len() + 9 + 2 + 2 + 1, MessageId::ALL.len());
         for (id, want_en, want_de) in simple_expected {
             assert_eq!(id.expected_placeholders(), &[] as &[&str]);
             assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));
@@ -2014,6 +2026,22 @@ mod tests {
                             qps.format_count(id, ("count", count), &[]).unwrap(),
                         ));
                     }
+                }
+                MessageId::HintArgument | MessageId::HintCall => {
+                    let all = [
+                        ("signature", "rootn(x, n)"),
+                        ("number", "2"),
+                        ("name", "n"),
+                        ("explanation", "The principal root of degree n"),
+                    ];
+                    let is_expected =
+                        |(name, _): &&(&str, &str)| id.expected_placeholders().contains(name);
+                    let given: Vec<_> = all.iter().filter(is_expected).copied().collect();
+                    pairs.push((
+                        id.key(),
+                        en.format(id, &given).unwrap(),
+                        qps.format(id, &given).unwrap(),
+                    ));
                 }
                 MessageId::PanelInTerminal => pairs.push((
                     id.key(),

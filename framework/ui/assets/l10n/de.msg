@@ -62,6 +62,8 @@ error.variable_mismatch = Die Operanden passen nicht zusammen, etwa Elemente zwe
 error.invalid_interval = Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind
 error.contradictory_assumptions = Die Annahmen widersprechen einander
 error.invalid_binding = Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert
+hint.argument = {signature}, Argument {number} ({name}): {explanation}
+hint.call = {signature}: {explanation}
 math.full_digits = {count|one:1 weitere Ziffer passt nicht|other:{count} weitere Ziffern passen nicht}
 math.full_factors = {count|one:1 weiterer Faktor passt nicht|other:{count} weitere Faktoren passen nicht}
 math.full_levels = {count|one:1 weitere Ebene passt nicht|other:{count} weitere Ebenen passen nicht}

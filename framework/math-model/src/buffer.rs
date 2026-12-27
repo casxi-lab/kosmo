@@ -8,6 +8,7 @@ pub use insertion::Insertion;
 
 use std::fmt;
 
+use crate::call::CallAtCursor;
 use crate::linear_text::with_templates;
 use crate::parse::{self, parse};
 use crate::structure::{Content, Fragment, Item, NodeId, Position, Selection, Slot, Structure};
@@ -149,6 +150,27 @@ impl EditBuffer {
     pub fn start_at_cursor(&self, line: Start) -> Start {
         let content = self.structure.content();
         content.start(self.cursor.block).unwrap_or(line)
+    }
+
+    /// The innermost call of a known function that has the cursor between its
+    /// brackets, or in a slot of a template that is written as a function.
+    ///
+    /// Only the brackets and the commas in front of the cursor count, so a call
+    /// that is not complete or that cannot be read has an answer too. A name in
+    /// a condition, such as `and`, is not a function of a value and is passed
+    /// over, as is an unknown name.
+    ///
+    /// ```
+    /// use kosmo_math_model::{CallAtCursor, EditBuffer};
+    ///
+    /// let mut line = EditBuffer::new();
+    /// line.insert_text("root(sin(1)+x^2, ")?;
+    /// let call = CallAtCursor { function: "root", argument: 1 };
+    /// assert_eq!(line.call_at_cursor(), Some(call));
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    pub fn call_at_cursor(&self) -> Option<CallAtCursor> {
+        self.structure.content().call_at(self.cursor)
     }
 
     /// Where the cursor is, for a record: its index in the root block, or in a

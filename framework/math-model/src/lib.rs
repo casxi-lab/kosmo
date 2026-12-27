@@ -59,6 +59,7 @@
 extern crate alloc;
 
 mod buffer;
+mod call;
 pub mod display;
 mod linear_text;
 mod navigation;
@@ -72,6 +73,7 @@ mod tree;
 pub mod version;
 
 pub use buffer::{EditBuffer, EditState, Insertion, Rejected, Snapshot};
+pub use call::CallAtCursor;
 pub use linear_text::{LinearText, PartKind, TextPart, Writing, linear_text};
 pub use parse::parse;
 pub use structure::{Fragment, Item, NodeId, Place, Position, Selection, Slot};

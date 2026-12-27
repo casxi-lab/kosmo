@@ -13,6 +13,13 @@ impl Function {
         let more = if self.repeats { ", ..." } else { "" };
         format!("{}({}{more})", self.name, self.parameters.join(", "))
     }
+
+    /// The name of the parameter `number`, counted from 0; `None` when the
+    /// function takes fewer.
+    pub fn parameter(&self, number: usize) -> Option<&'static str> {
+        let last = self.parameters.last().filter(|_| self.repeats);
+        self.parameters.get(number).or(last).copied()
+    }
 }
 
 impl Operation {

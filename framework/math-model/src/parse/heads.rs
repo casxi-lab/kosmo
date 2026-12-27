@@ -156,6 +156,12 @@ const FIELDS: [(&str, Head); 1] = [("field", TWO)];
 
 const ELEMENTS: [(&str, Head); 1] = [("field_element", Head::fixed(&[Place::Field, Place::Value]))];
 
+/// The function of a value that `name` spells, if the table has it.
+pub(crate) fn function(name: &[char]) -> Option<&'static str> {
+    let mut names = VALUES.iter().map(|&(known, _)| known);
+    names.find(|known| known.chars().eq(name.iter().copied()))
+}
+
 /// The head that `name` spells at a place read as `place`, if the table has
 /// it.
 pub(super) fn head(place: Place, name: &[char]) -> Option<Head> {
