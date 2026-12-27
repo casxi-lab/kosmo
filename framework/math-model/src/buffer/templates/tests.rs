@@ -567,6 +567,7 @@ fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
         ("{true|@2} > x", "(true/@2) > x"),
         ("{true|@} > x", "(true@) > x"),
         ("{abs:@true}+1", "(@true)+1"),
+        ("{sqrt:@false} == x", "(@false) == x"),
         // Nothing is added where both read as before.
         ("{sqrt:@x} > 0", "@x > 0"),
         ("1+{sqrt:@true} > x", "1+@true > x"),
@@ -591,7 +592,7 @@ fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
         }
     }
 
-    // Without `true` it makes no difference that the line can be a condition.
+    // Without `true` or `false` it makes no difference that the line can be a condition.
     let mut count = 0;
     for formula in formulas().chain(results()) {
         if formula.contains("deep(") || formula.contains("mixed(") {

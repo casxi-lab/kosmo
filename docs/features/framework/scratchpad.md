@@ -707,6 +707,7 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     steps that fit in 4 MiB, also with another limit of the number of steps.
     Tests:
     `scratchpad::tests::typing_a_template_and_leaving_its_slot_are_steps_of_their_own`,
+    `scratchpad::tests::a_function_is_typed_in_two_steps`,
     `scratchpad::tests::taking_a_template_apart_is_a_step_of_its_own`,
     `scratchpad::tests::an_edit_that_changes_nothing_does_not_end_the_undo_group`,
     `scratchpad::tests::a_full_line_keeps_the_steps_that_the_byte_limit_leaves`.
