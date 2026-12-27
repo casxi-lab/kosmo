@@ -6,7 +6,7 @@ use kosmo_controls::{Goal, State};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::SourceVersion;
 use kosmo_math_model::{
-    EditBuffer, Fragment, InvalidKind, LinearText, PartKind, Place, Position, Rejected, Selection,
+    EditBuffer, Fragment, Insertion, InvalidKind, LinearText, PartKind, Place, Position, Rejected, Selection,
     SlotRole, Start, Writing, linear_text,
 };
 use kosmo_platform::accesskit::{self, Invalid, Role};
@@ -82,6 +82,10 @@ pub enum Edit {
     /// [`MoveToPreviousHole`](Edit::MoveToPreviousHole) does to the one before
     /// it: `EditBuffer::move_to_next_hole`.
     MoveToNextHole(Start),
+    /// Puts a template, a call of a function or a name in at the cursor:
+    /// `EditBuffer::insert`. No command gives it: the
+    /// [panel](crate::InsertPanel) does.
+    Insert(Insertion),
 }
 
 impl Edit {
@@ -130,6 +134,7 @@ impl Edit {
             Edit::SelectAll => line.select_all(),
             Edit::MoveToPreviousHole(start) => _ = line.move_to_previous_hole(start),
             Edit::MoveToNextHole(start) => _ = line.move_to_next_hole(start),
+            Edit::Insert(insertion) => return line.insert(insertion),
         }
         Ok(())
     }

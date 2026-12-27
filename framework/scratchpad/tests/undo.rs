@@ -9,15 +9,15 @@ mod support;
 
 use kosmo_jobs::controllable::{Gate, Plan, Release};
 use kosmo_jobs::{Limits, Operation, Rejected as JobRefusal};
-use kosmo_math_model::Rejected;
 use kosmo_math_model::version::{Judgement, Versions};
+use kosmo_math_model::{Insertion, Rejected, TemplateKind};
 use kosmo_scratchpad::{
     BackColumn, Change, Destination, Entry, GroupId, NotAccepted, NotPrepared, Part, Scratchpad,
     UndoOutcome,
 };
 use kosmo_types::MonoTime;
 use kosmo_ui::{Reading, ResultSlot, Shown, Tagged};
-use support::{Checked, Jobs, answer, fill, listed, ones, report, text, value_of};
+use support::{Checked, Jobs, answer, fill, linear, listed, ones, report, text, value_of};
 
 fn ms(n: u64) -> MonoTime {
     MonoTime::from_nanos(n * 1_000_000)
@@ -25,6 +25,53 @@ fn ms(n: u64) -> MonoTime {
 
 fn value_line(source_version: u64, value: &str) -> String {
     format!("value\t{source_version}\t0\t0\t{value}")
+}
+
+/// What a panel puts in is one step, also right behind characters that were
+/// typed at the same time, and undoing it gives back the cursor and the
+/// selection from before.
+#[test]
+fn an_insertion_is_one_step_that_keeps_the_selection() -> Checked {
+    for (insertion, expected) in [
+        (Insertion::Template(TemplateKind::Fraction), "x+1/2"),
+        (Insertion::Template(TemplateKind::NthRoot), "x+rootn(1, 2)"),
+        (Insertion::Function("root"), "x+root(1, 2)"),
+        (Insertion::Function("sin"), "x+sin(12)"),
+        (Insertion::Name("pi"), "x+pi2"),
+    ] {
+        let mut pad = Scratchpad::new();
+        for c in "x+1".chars() {
+            pad.type_char_at(c, ms(10))?;
+        }
+        pad.extend_left();
+        let before = pad.line().state();
+        let steps = pad.undo_len();
+        pad.insert_at(insertion, ms(10))?;
+        let after = pad.line().state();
+        assert_eq!(pad.undo_len(), steps + 1, "{insertion:?}");
+        assert_eq!(pad.undo()?, UndoOutcome::Applied);
+        assert_eq!(pad.line().state(), before, "{insertion:?}");
+        assert_eq!(pad.redo()?, UndoOutcome::Applied);
+        assert_eq!(pad.line().state(), after, "{insertion:?}");
+        // What is typed next is a step of its own.
+        pad.type_char_at('2', ms(10))?;
+        assert_eq!(pad.undo_len(), steps + 2, "{insertion:?}");
+        assert_eq!(linear(&pad)?, expected, "{insertion:?}");
+    }
+    Ok(())
+}
+
+/// An insertion that is rejected leaves the line and the steps as they were.
+#[test]
+fn a_rejected_insertion_records_no_step() -> Checked {
+    let mut pad = Scratchpad::new();
+    pad.insert_text_at("(x)", ms(10))?;
+    pad.extend_left();
+    let before = pad.line().state();
+    let result = pad.insert_at(Insertion::Function("sin"), ms(20));
+    assert_eq!(result, Err(Rejected::UnpairedBracket));
+    assert_eq!((pad.line().state(), pad.undo_len()), (before, 1));
+    Ok(())
 }
 
 #[test]

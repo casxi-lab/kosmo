@@ -1,7 +1,10 @@
 //! The editing buffer of one line, its operations and its snapshots.
 
+mod insertion;
 mod selection;
 mod templates;
+
+pub use insertion::Insertion;
 
 use std::fmt;
 

@@ -334,6 +334,7 @@ enum Part {
         spacing: Option<Space>,
         padding: Option<Space>,
         align: Align,
+        painted: bool,
     },
     FixedHeight(FixedHeight),
     List(ScrollList),
@@ -373,11 +374,15 @@ impl Control<Layouts> for Part {
                 spacing,
                 padding,
                 align,
+                painted,
             } => {
                 let mut node = Flex::new(*axis)
                     .weights(weights)
                     .limits(limits)
                     .align(*align);
+                if *painted {
+                    node = node.painted();
+                }
                 if let Some(spacing) = spacing {
                     node = node.spacing(*spacing);
                 }
@@ -523,6 +528,7 @@ fn flex(
             spacing,
             padding,
             align,
+            painted: false,
         },
         children,
     }
@@ -1670,6 +1676,7 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
             spacing: Some(Space::S),
             padding: Some(Space::S),
             align: Align::Start,
+            painted: false,
         };
         let children = vec![
             fixed(80, 20),
@@ -1725,6 +1732,7 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
         spacing: None,
         padding: None,
         align: Align::Start,
+        painted: false,
     };
     let children = vec![fixed(10, 10), fixed(10, 10)];
     let tree = build(&Spec { part, children });
@@ -1749,6 +1757,7 @@ fn limited_children_get_their_lengths_in_the_order_of_the_limits() {
             spacing: None,
             padding: None,
             align: Align::Start,
+            painted: false,
         };
         let [first, second] = contents.map(|content| scroll(Axis::Y, 0, fixed(80, content)));
         let last = scroll(Axis::Y, 0, fixed(80, 300));
@@ -2148,5 +2157,26 @@ fn a_grid_draws_only_when_it_is_painted() {
         let up_to = constraint(0, 0, 100, 100);
         let (kept, _) = relayout(&tree, up_to, &TOKENS, &mut fonts(), 0, None).unwrap();
         assert_eq!(kept.tree.boxes()[0].draws, draws);
+    }
+}
+
+#[test]
+fn a_flex_container_draws_only_when_it_is_painted() {
+    for painted in [false, true] {
+        let mut spec = flex(
+            Axis::Y,
+            vec![0, 1],
+            None,
+            Some(Space::S),
+            Align::Start,
+            vec![fixed(50, 30); 2],
+        );
+        if let Part::Flex { painted: asked, .. } = &mut spec.part {
+            *asked = painted;
+        }
+        let tree = build(&spec);
+        let up_to = constraint(0, 0, 100, 100);
+        let (kept, _) = relayout(&tree, up_to, &TOKENS, &mut fonts(), 0, None).unwrap();
+        assert_eq!(kept.tree.boxes()[0].draws, painted);
     }
 }

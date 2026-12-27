@@ -562,6 +562,7 @@ pub struct Flex<'a> {
     spacing: Option<Space>,
     padding: Option<Space>,
     align: Align,
+    painted: bool,
 }
 
 impl<'a> Flex<'a> {
@@ -574,6 +575,7 @@ impl<'a> Flex<'a> {
             spacing: None,
             padding: None,
             align: Align::Start,
+            painted: false,
         }
     }
 
@@ -633,6 +635,17 @@ impl<'a> Flex<'a> {
     /// `align`.
     pub const fn align(self, align: Align) -> Flex<'a> {
         Flex { align, ..self }
+    }
+
+    /// The flex container whose control draws, below the children, such as the
+    /// ground and the border of a panel, whose list takes the height that its
+    /// other children leave. The control of any other flex container draws
+    /// nothing.
+    pub const fn painted(self) -> Flex<'a> {
+        Flex {
+            painted: true,
+            ..self
+        }
     }
 
     /// The main axis of this flex container.
@@ -874,7 +887,8 @@ pub struct TreeBox {
     /// Which axes overflow.
     pub overflow: Overflow,
     /// Whether the control draws: true for text, measured, fixed-size, band
-    /// and frame nodes and for [painted](Grid::painted) grids.
+    /// and frame nodes, for [painted](Grid::painted) grids and for
+    /// [painted](Flex::painted) flex containers.
     pub draws: bool,
     /// The laid-out text of a text leaf or titled frame.
     pub text: Option<LaidText>,
@@ -1144,6 +1158,7 @@ enum Shape {
         spacing: Option<Space>,
         padding: Option<Space>,
         align: Align,
+        painted: bool,
     },
     FixedHeight(FixedHeight),
     Band(Band),
@@ -1206,6 +1221,7 @@ impl Shape {
                     spacing: flex.spacing,
                     padding: flex.padding,
                     align: flex.align,
+                    painted: flex.painted,
                 },
                 Request::default(),
             ),
@@ -2000,6 +2016,7 @@ impl<A: App> Pass<'_, '_, A> {
                 spacing,
                 padding,
                 align,
+                painted,
                 ..
             } => {
                 let row_align = match align {
@@ -2007,16 +2024,16 @@ impl<A: App> Pass<'_, '_, A> {
                     Align::Center => RowAlign::Center,
                     Align::End => RowAlign::End,
                 };
-                self.lane(
-                    placed,
-                    constraint,
-                    &Lane {
-                        axis: *axis,
-                        spacing: *spacing,
-                        padding: *padding,
-                        align: row_align,
-                    },
-                )
+                let lane = Lane {
+                    axis: *axis,
+                    spacing: *spacing,
+                    padding: *padding,
+                    align: row_align,
+                };
+                Ok(Laid {
+                    draws: *painted,
+                    ..self.lane(placed, constraint, &lane)?
+                })
             }
             Shape::FixedHeight(fixed) => self.fixed_height(placed, constraint, *fixed),
             Shape::Band(band) => self.band(constraint, *band),
