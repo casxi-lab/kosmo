@@ -3043,11 +3043,11 @@ impl<B: JobBackend> App for Calculator<B> {
                 FocusPlace::Line => self.execute(time, out),
             },
             kosmo_ui::Message::Own(Action::ReusePart) => self.reuse_part(time),
-            kosmo_ui::Message::Own(Action::ReadResult(place)) => {
-                if let Some(place) = place {
-                    self.result_reading.select(place);
-                }
+            kosmo_ui::Message::Own(Action::ReadResult(Some(place))) => {
+                self.result_reading.select(place);
             }
+            // Nothing is that way, and what is selected stays so.
+            kosmo_ui::Message::Own(Action::ReadResult(None)) => {}
             kosmo_ui::Message::Own(Action::Cancel) => {
                 self.dispatch_menu_command(CANCEL_JOB, time, out);
             }

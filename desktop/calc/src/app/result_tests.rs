@@ -239,19 +239,19 @@ fn the_keys_of_each_profile_go_to_the_result_and_away_from_it() {
         let (down, up) = (KeyMeaning::Named(DOWN), KeyMeaning::Named(NamedKey::UP));
         let line = window.line();
         for (key, mods, place) in [
-            (next.clone(), mods, FocusPlace::Result),
-            (next.clone(), mods, entry),
+            (next, mods, FocusPlace::Result),
+            (next, mods, entry),
             (next, mods, FocusPlace::Line),
-            (previous.clone(), mods, entry),
-            (previous.clone(), mods, FocusPlace::Result),
+            (previous, mods, entry),
+            (previous, mods, FocusPlace::Result),
             (previous, mods, FocusPlace::Line),
-            (down.clone(), ALT, FocusPlace::Result),
-            (down.clone(), ALT, entry),
-            (up.clone(), ALT, FocusPlace::Result),
-            (up.clone(), ALT, FocusPlace::Line),
+            (down, ALT, FocusPlace::Result),
+            (down, ALT, entry),
+            (up, ALT, FocusPlace::Result),
+            (up, ALT, FocusPlace::Line),
             // The arrow key alone goes past the result, both ways.
-            (down.clone(), 0, entry),
-            (up.clone(), 0, FocusPlace::Line),
+            (down, 0, entry),
+            (up, 0, FocusPlace::Line),
         ] {
             window.key(key, mods);
             assert_eq!(window.app().focused_place(), place);
@@ -261,8 +261,8 @@ fn the_keys_of_each_profile_go_to_the_result_and_away_from_it() {
         }
         // There the arrow keys stay in the result, also where nothing is that way.
         for (key, part) in [
-            (up.clone(), "1/(x+1)"),
-            (down.clone(), "1"),
+            (up, "1/(x+1)"),
+            (down, "1"),
             (down, "1"),
             (KeyMeaning::Named(NamedKey::LEFT), "1"),
             (KeyMeaning::Named(RIGHT), "(x+1)"),
@@ -298,7 +298,7 @@ fn what_edits_the_line_leaves_the_result_and_a_list_of_commands_does_not() {
             window.key(KeyMeaning::Char('c'), mods);
             assert_eq!(window.part().as_deref(), selected);
             let is_typed = key == KeyMeaning::Char('2');
-            window.key(key.clone(), if is_typed { 0 } else { mods });
+            window.key(key, if is_typed { 0 } else { mods });
             assert_eq!(window.app().focused_place(), FocusPlace::Line, "{key:?}");
             assert_eq!(window.app().result_reading().selected(), None);
             assert_eq!(window.line(), line, "{key:?}");
@@ -369,7 +369,7 @@ fn a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line() {
     // leaves it.
     window.key(KeyMeaning::Char('['), CTRL);
     let (key, mods) = (KeyMeaning::Named(NamedKey::EXECUTE), ALT | 0x02);
-    window.key(key.clone(), mods);
+    window.key(key, mods);
     window.key(key, mods);
     assert_eq!(window.app().focused_place(), FocusPlace::Line);
     let mark = window.app().result_reading().omission();
