@@ -228,7 +228,7 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
                 undo.checked,
                 undo.shortcut.as_deref()
             ),
-            ("Undo", true, None, Some(want_undo_sc))
+            ("Undo Edit", true, None, Some(want_undo_sc))
         );
         // Host second binding Ctrl+Shift+Z is never shown for Redo.
         assert_eq!(
