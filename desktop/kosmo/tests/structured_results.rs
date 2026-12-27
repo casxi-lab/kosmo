@@ -3,7 +3,8 @@
 //! values that are drawn in two dimensions, also long ones, of which parts are
 //! left out, the solutions of an inequality, a formula that is typed and edited in
 //! two dimensions, the entries of the history, which are used again, deleted
-//! and brought back, and the panels that insert templates and functions.
+//! and brought back, the panels that insert templates and functions, and a number in
+//! the notations that the user chooses.
 //!
 //! Each script gives its keys to a calculator that is a client of a
 //! `kosmo-server-headless` process, where the context menu chooses the
@@ -30,7 +31,7 @@ use std::fs;
 use shell_support::script::{Ran, execute, file};
 
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 16] = [
+const SCRIPTS: [&str; 17] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
@@ -47,6 +48,7 @@ const SCRIPTS: [&str; 16] = [
     "history-undo",
     "insert-template",
     "insert-function",
+    "display-settings",
 ];
 
 /// Runs the script `stem` twice and compares what it gave with the expected
@@ -454,4 +456,33 @@ fn a_function_and_an_operation_are_chosen_from_their_panel() {
     let result = result_at(&ran, "submitted");
     assert!(result[0].ends_with(": log(x)"), "{result:?}");
     assert!(result[1].ends_with(": x != 0"), "{result:?}");
+}
+
+/// The menu chooses six digits and the fraction again, and a key the next notation.
+/// A rounded number says that it is one, in the result and in the history.
+#[test]
+fn a_third_is_shown_with_six_digits_in_scientific_notation_and_as_a_fraction() {
+    let ran = check("display-settings");
+    for (label, display, value) in [
+        ("exact", None, "1/3"),
+        (
+            "digits",
+            Some("display decimal 6"),
+            "approximately 0.333333",
+        ),
+        (
+            "scientific",
+            Some("display scientific 6"),
+            "approximately 3.33333*10^(-1)",
+        ),
+        ("fraction", Some("display fraction 6"), "1/3"),
+    ] {
+        let value = format!("value (source 3, settings 0): {value}");
+        let entry = format!("entry 1 job 1: eval 1/3 => {value}");
+        let shown = shown_at(&ran, label);
+        assert_eq!(result_at(&ran, label), [value.as_str()], "{label}");
+        assert!(shown.contains(&entry.as_str()), "{label}: {shown:?}");
+        let settings = shown.iter().find(|line| line.starts_with("display "));
+        assert_eq!(settings.copied(), display, "{label}");
+    }
 }

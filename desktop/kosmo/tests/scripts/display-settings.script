@@ -1,0 +1,23 @@
+# A third in four ways: exact, with six digits, in scientific notation, and as a
+# fraction again. Only the first one is submitted, and the terminal gets no line,
+# because it shows numbers as they are.
+submits eval 1/3
+type 1/3
+key enter
+submitted 1
+checkpoint exact
+key ctrl+m
+key down 6
+key right
+key down 5
+checkpoint choose
+key enter
+checkpoint digits
+key ctrl+e
+checkpoint scientific
+key ctrl+m
+key down 6
+key right
+key enter
+submitted 1
+checkpoint fraction
