@@ -262,6 +262,33 @@ fn a_part_on_very_many_lines_has_one_ground_behind_those_in_the_middle() -> Chec
 }
 
 #[test]
+fn the_ground_of_very_many_lines_is_not_behind_what_stands_beside_the_part() -> Checked {
+    // The product begins behind `z +` and ends before `+ y`, in the same lines.
+    let factors = vec!["abcdefgh"; 40].join("*");
+    let product = format!("a*{factors}*b");
+    let item = value(format!("z + {product} + y"));
+    let mut window = Window::new(item.clone(), [100, 400])?;
+    while window.ran.app.reading.step(&item, OmissionStep::More) {}
+    window.ran.app.reading.select_value(&item);
+    window.press(INNER)?;
+    window.press(NEXT)?;
+    window.press(NEXT)?;
+    assert_eq!(window.text()?, product);
+    let grounds = window.grounds()?;
+    assert_eq!(grounds.len(), 32);
+    let glyphs = window.glyphs(MATH)?;
+    let (first, last) = (glyphs[0], glyphs[glyphs.len() - 1]);
+    for (beside, line) in [(first, grounds[0]), (last, grounds[31])] {
+        let top = line.origin().y;
+        let bottom = top.checked_add(line.size().height()).ok_or("an edge")?;
+        assert!(top < beside.y && beside.y <= bottom, "{beside:?} {line:?}");
+    }
+    // The letters `z` and `y` and the two signs are on no ground, all others are.
+    assert_eq!(window.on_ground(MATH)?, glyphs.len() - 4);
+    Ok(())
+}
+
+#[test]
 fn a_mark_is_a_part_that_opens_where_it_is_selected() -> Checked {
     let sum: Vec<String> = (0..41).map(|k| format!("x{k}")).collect();
     let item = value(sum.join(" + "));
