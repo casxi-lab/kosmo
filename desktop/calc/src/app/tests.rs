@@ -4,6 +4,7 @@ use kosmo_sdk::kosmo_jobs::{
     RequestReport, SerializeFailure, StopReason,
 };
 use kosmo_sdk::kosmo_math_controls::MAX_MATH_ITEMS;
+use kosmo_sdk::kosmo_math_model::display::{Answer, ValueKind};
 use kosmo_sdk::kosmo_math_model::{EditBuffer, MAX_PARSE_DEPTH, TemplateKind};
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{Command as Drawn, MAX_COMMANDS, MAX_ITEMS};
@@ -352,16 +353,23 @@ fn what_was_opened_is_forgotten_when_the_slot_shows_another_value() {
     submit(&mut app, &mut jobs, "1/3", value(&number), None);
     deliver(&mut app, &mut jobs);
     let shown = app.shown_result().unwrap().clone();
-    assert_eq!(app.omissions.of(&shown).len(), 1);
-    assert!(app.omissions.step(&shown, OmissionStep::More));
+    assert_eq!(app.result_reading.omissions(&shown).len(), 1);
+    assert!(app.result_reading.step(&shown, OmissionStep::More));
     // It shows the value that it showed before.
-    app.keep_omissions_of(Some(&number));
-    assert!(app.omissions.of(&shown).is_empty());
-    // It showed another one before, or none.
-    for before in [Some("3"), None] {
-        app.omissions.step(&shown, OmissionStep::More);
-        app.keep_omissions_of(before);
-        assert_eq!(app.omissions.of(&shown).len(), 1);
+    app.keep_reading_of(Some(&Content::Value(number.clone())));
+    assert!(app.result_reading.omissions(&shown).is_empty());
+    // It showed another one before, or the same one under a condition, or none.
+    let other = Content::Value("3".to_string());
+    let conditioned = Content::Answer(Answer {
+        kind: ValueKind::Term,
+        text: number.clone(),
+        condition: Some("x != 0".to_string()),
+        assumptions: None,
+    });
+    for before in [Some(other), Some(conditioned), None] {
+        app.result_reading.step(&shown, OmissionStep::More);
+        app.keep_reading_of(before.as_ref());
+        assert_eq!(app.result_reading.omissions(&shown).len(), 1);
     }
 }
 
@@ -1236,7 +1244,7 @@ fn the_largest_frame_fits_one_display_list() {
                 },
                 MonoTime::ZERO,
             );
-            assert!(app.omissions().selected().is_some());
+            assert!(app.result_reading().omission().is_some());
         }
         app.notice = Some(Notice::Refused(Rejected::TooDeep));
         let fractions = empty_fractions(11).snapshot();

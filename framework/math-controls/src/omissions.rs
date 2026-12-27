@@ -3,9 +3,11 @@
 
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::{
-    Elided, Omission, OmissionId, Opened, Shortened, shorten_value,
+    Elided, Omission, OmissionId, Opened, ResultRole, Shortened, shorten_value,
 };
 use kosmo_ui::{Catalog, MessageId};
+
+use crate::reading::is_value;
 
 /// What a reader does with the places where parts of a result are left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,81 +28,43 @@ pub enum OmissionStep {
     Less,
 }
 
-/// How a reader sees one result: which places in its long formulas they opened,
-/// and which one is selected.
-///
-/// It is presentation state, which the application keeps beside the result and
-/// gives to [`ResultView::reading`]. It is about one value: when another one is
-/// shown, the application calls [`Omissions::clear`]. Nothing here changes the
-/// text of the result or computes it again.
-///
-/// ```
-/// use kosmo_math_controls::{OmissionStep, Omissions};
-/// use kosmo_math_model::display::{Content, DisplayItem};
-/// use kosmo_math_model::version::Versions;
-///
-/// // A sum of 41 terms shows 10 of them, then 20, then all.
-/// let item = DisplayItem {
-///     versions: Versions::default(),
-///     content: Content::Value(["x"; 41].join(" + ")),
-/// };
-/// let mut omissions = Omissions::new();
-/// assert_eq!(omissions.of(&item)[0].count(), 31);
-/// assert!(omissions.step(&item, OmissionStep::More));
-/// assert_eq!(omissions.of(&item)[0].count(), 21);
-/// assert!(omissions.step(&item, OmissionStep::More));
-/// assert!(omissions.of(&item).is_empty());
-/// // Nothing is left to open, and one step takes the last one back.
-/// assert!(!omissions.step(&item, OmissionStep::More));
-/// assert!(omissions.step(&item, OmissionStep::Less));
-/// assert_eq!(omissions.of(&item)[0].count(), 21);
-/// ```
-///
-/// [`ResultView::reading`]: crate::ResultView::reading
+/// Which places in the long formulas of a result a reader opened, and which one is
+/// selected. A [`ResultReading`](crate::ResultReading) holds it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Omissions {
+pub(crate) struct Omissions {
     opened: Opened,
     selected: Option<OmissionId>,
-    /// The number of steps so far. The views around the result scroll to the
-    /// selected place once for each.
-    turn: u64,
 }
 
 impl Omissions {
     /// Nothing is opened, and no place is selected.
-    pub const fn new() -> Omissions {
+    pub(crate) const fn new() -> Omissions {
         Omissions {
             opened: Opened::new(),
             selected: None,
-            turn: 0,
         }
-    }
-
-    /// Closes every place and selects none, for another value.
-    pub fn clear(&mut self) {
-        // The number of steps stays, so the next one is another one than the
-        // views have seen.
-        *self = Omissions {
-            turn: self.turn,
-            ..Omissions::new()
-        };
     }
 
     /// The places where parts of the value of `item` are left out, in reading
     /// order. There are none when its lines are shown as text.
-    pub fn of(&self, item: &DisplayItem) -> Vec<Omission> {
+    pub(crate) fn of(&self, item: &DisplayItem) -> Vec<Omission> {
         let value = self.shortened(item);
-        value.map_or_else(Vec::new, |value| value.omissions().to_vec())
+        value.map_or_else(Vec::new, |(_, value)| value.omissions().to_vec())
     }
 
     /// The selected place, if there is one.
-    pub const fn selected(&self) -> Option<OmissionId> {
+    pub(crate) const fn selected(&self) -> Option<OmissionId> {
         self.selected
+    }
+
+    /// Selects `place`, or none.
+    pub(crate) const fn select(&mut self, place: Option<OmissionId>) {
+        self.selected = place;
     }
 
     /// Does `step` in the result `item`, and tells whether there was a place for
     /// it.
-    pub fn step(&mut self, item: &DisplayItem, step: OmissionStep) -> bool {
+    pub(crate) fn step(&mut self, item: &DisplayItem, step: OmissionStep) -> bool {
         let places = self.of(item);
         let ids: Vec<OmissionId> = places.iter().map(Omission::id).collect();
         let at = |id| ids.iter().position(|other| *other == id);
@@ -142,7 +106,6 @@ impl Omissions {
                 Some(place)
             }
         };
-        self.turn = self.turn.saturating_add(1);
         true
     }
 
@@ -151,15 +114,12 @@ impl Omissions {
         &self.opened
     }
 
-    /// The number of steps so far.
-    pub(crate) const fn turn(&self) -> u64 {
-        self.turn
-    }
-
-    /// The value of `item` with parts of what is long left out, or `None` when
-    /// it has no formula within the bounds.
-    fn shortened(&self, item: &DisplayItem) -> Option<Shortened> {
-        shorten_value(&item.parts().ok()?, &self.opened)
+    /// The role of the value of `item`, and the value with parts of what is long
+    /// left out, or `None` when it has no formula within the bounds.
+    pub(crate) fn shortened(&self, item: &DisplayItem) -> Option<(ResultRole, Shortened)> {
+        let parts = item.parts().ok()?;
+        let role = parts.iter().find(|part| is_value(part))?.role();
+        Some((role, shorten_value(&parts, &self.opened)?))
     }
 }
 

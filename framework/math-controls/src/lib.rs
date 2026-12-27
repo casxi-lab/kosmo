@@ -179,6 +179,7 @@ mod math_view;
 mod metrics;
 mod omissions;
 mod panel;
+mod reading;
 mod result;
 
 pub use catalog::{CONSTANTS, Constant, FUNCTIONS, Function, OPERATIONS, Operation, Presence};
@@ -187,9 +188,10 @@ pub use formula::{
 };
 pub use hint::argument_hint;
 pub use math_view::{DrawBounds, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
-pub use omissions::{OmissionStep, Omissions, note_of};
+pub use omissions::{OmissionStep, note_of};
 pub use panel::{
     InsertPanel, PanelAction, PanelChoice, PanelEntry, PanelOutcome, PanelPart,
     message_of_rejection,
 };
-pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};
+pub use reading::{ReadingPlace, ReadingStep, ResultReading};
+pub use result::{Exact, MAX_VIEW_BYTES, ResultView, explanation_of};
