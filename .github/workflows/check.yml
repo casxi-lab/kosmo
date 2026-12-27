@@ -3,6 +3,12 @@
 # commits after CHECK_BASE: the base of the pull request, or the commit before
 # the push. Actions are pinned to full commit SHAs; the comment names the
 # release.
+#
+# The check runs in the jobs that JOBS in xtask/src/jobs.rs lists, one of the
+# matrix for each. The branch rules of main require only the job named
+# `cargo xtask check`, which gathers their results. It always runs, since a
+# required job that is skipped counts as passed. `cargo xtask check` holds
+# this file to that form.
 name: check
 
 on:
@@ -12,10 +18,14 @@ on:
     branches: [main]
 
 jobs:
-  check:
-    name: cargo xtask check
+  part:
+    name: cargo xtask check --job ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [repository, display, framework, desktop]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -29,12 +39,13 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
-      - name: Run cargo xtask check
+      - name: Run the part of the check
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: cargo xtask check --receipt artifacts/check-receipt.json
+        run: cargo xtask check --job ${{ matrix.job }} --receipt artifacts/check-receipt.json
 
       - name: Run Linux Xvfb host backend smoke test
+        if: ${{ matrix.job == 'display' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -73,9 +84,26 @@ jobs:
             -p kosmo-server-host --test d3_xvfb_smoke -- --ignored --nocapture
 
       - name: Upload the receipt
-        if: always()
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: check-receipt-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          name: check-receipt-${{ matrix.job }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: artifacts/check-receipt.json
           if-no-files-found: error
+
+  check:
+    name: cargo xtask check
+    needs: [part]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results of the jobs: $RESULTS"
+          for result in ${RESULTS:-none}; do
+            if [ "$result" != success ]; then exit 1; fi
+          done

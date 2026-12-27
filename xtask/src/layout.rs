@@ -1984,7 +1984,7 @@ fn check_crate<'a>(
 /// behind `required-features`, as `(crate_name, test_name, required_features)`.
 /// Only the offline trusted-asset generator in `kosmo-text` is permitted so
 /// ordinary workspace tests never silently skip integration tests.
-const ALLOWED_TEST_REQUIRED_FEATURES: [(&str, &str, &[&str]); 1] =
+pub const ALLOWED_TEST_REQUIRED_FEATURES: [(&str, &str, &[&str]); 1] =
     [("kosmo-text", "trusted_assets", &["trusted-asset-gen"])];
 
 /// The targets of a manifest. Each `[[test]]` is the file under `tests/`
@@ -3120,7 +3120,7 @@ fn check_coverage(index: &Index, covered: &[&str], problems: &mut Problems) {
 
 /// Extracts the Cargo integration-test target name for a file below
 /// `<crate_path>/tests/` (`tests/<name>.rs` or `tests/<name>/main.rs`).
-fn integration_test_target<'a>(path: &'a str, tests_prefix: &str) -> Option<&'a str> {
+pub fn integration_test_target<'a>(path: &'a str, tests_prefix: &str) -> Option<&'a str> {
     let rel = path.strip_prefix(tests_prefix)?;
     if let Some(stem) = rel.strip_suffix(".rs")
         && !stem.contains('/')

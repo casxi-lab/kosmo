@@ -55,6 +55,30 @@
 //!    checked as one that runs on `pull_request`. An `on` is empty when it
 //!    is a YAML null, such as no value or `~`, an empty list or an empty
 //!    mapping, or when one of its events is a YAML null.
+//!
+//! # A check that is split into jobs
+//!
+//! [`check_split`] is for a repository whose branch rules require one job
+//! that gathers the results of the jobs that run the parts of its check.
+//! GitHub lets a pull request merge when the required job is skipped, as a
+//! job is by default when one that it needs has failed, and it gives
+//! `success` as the result of a job with `continue-on-error` that failed. So
+//! the workflow that a [`Split`] describes is held to one form, and anything
+//! else in it is a problem:
+//!
+//! 1. The workflow has the keys `name`, `on` and `jobs` only, and two jobs:
+//!    the one that runs the parts, and the required one. No job of another
+//!    workflow has the name of the required one.
+//! 2. The required job needs every other job of the workflow, has
+//!    `if: ${{ always() }}`, and has one step, which runs [`GATHER`] on
+//!    [`RESULTS`].
+//! 3. The job that runs the parts starts once for each part, by a matrix of
+//!    the one variable `job` that lists exactly the parts. It has none of the
+//!    keys that skip a job or hide its failure, and neither has a step with a
+//!    script, but for a script that one part alone runs, whose `if` names that
+//!    part. One step runs the script of the parts, and every other script
+//!    installs the toolchain or belongs to one part. The receipts have a name
+//!    for each part.
 
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::Marker;
@@ -211,6 +235,330 @@ fn check_file(path: &str, text: &str) -> Vec<String> {
         }
     }
     problems
+}
+
+/// The form of a workflow that runs a check in several jobs; see
+/// [`check_split`]. `${{ matrix.job }}` stands for the part in its texts.
+#[derive(Debug, Clone)]
+pub struct Split {
+    /// The path of the workflow.
+    pub path: &'static str,
+    /// The name of the job that the branch rules require.
+    pub required: &'static str,
+    /// The name of the job that runs a part.
+    pub name: &'static str,
+    /// The script that runs a part.
+    pub script: &'static str,
+    /// What the name of the artifact with the receipt of a part starts with.
+    pub receipt: &'static str,
+    /// The parts.
+    pub parts: Vec<&'static str>,
+    /// The scripts that one part alone runs: the part, and a text that the
+    /// script contains.
+    pub others: Vec<(&'static str, &'static str)>,
+}
+
+/// The variable of the required job that holds the results of the jobs that
+/// it needs, and its value.
+pub const RESULTS: (&str, &str) = ("RESULTS", "${{ join(needs.*.result, ' ') }}");
+
+/// The script of the required job: it fails unless every result is `success`,
+/// and when there is none.
+pub const GATHER: &str = "\
+echo \"results of the jobs: $RESULTS\"
+for result in ${RESULTS:-none}; do
+  if [ \"$result\" != success ]; then exit 1; fi
+done
+";
+
+/// The script that installs the toolchain, which any part may run.
+const TOOLCHAIN: &str = "rustup toolchain install";
+
+/// Every way in which the workflows among the tracked entries differ from the
+/// form that `split` describes, as the module documentation lists it.
+pub fn check_split<'a, I>(tracked: I, split: &Split) -> Vec<String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a [u8]>)>,
+{
+    let mut problems = Vec::new();
+    let mut seen = false;
+    for (path, content) in tracked {
+        if !is_workflow(path) {
+            continue;
+        }
+        // What cannot be read is a problem of [`check`]; here it only matters
+        // that the workflow of the split is there.
+        let Some(root) = content
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| parse(text.strip_prefix(BOM).unwrap_or(text)).ok())
+        else {
+            continue;
+        };
+        let Some(jobs) = map(&root)
+            .and_then(|top| get(top, "jobs"))
+            .map(|e| &e.value)
+        else {
+            continue;
+        };
+        let jobs = map(jobs).unwrap_or_default();
+        if path == split.path {
+            seen = true;
+            let top = map(&root).unwrap_or_default();
+            let mut found = only(top, "the workflow", &["name", "on", "jobs"]);
+            found.extend(split_problems(jobs, split));
+            problems.extend(found.into_iter().map(|problem| format!("{path}:{problem}")));
+        } else {
+            problems.extend(
+                jobs.iter()
+                    .filter(|job| job_name(job) == Some(split.required))
+                    .map(|job| {
+                        format!(
+                            "{path}:{}: job `{}` has the name of the required job of {}",
+                            job.line, job.key, split.path
+                        )
+                    }),
+            );
+        }
+    }
+    if !seen {
+        problems.push(format!(
+            "{}: is not a readable workflow with `jobs`, so nothing runs the required job `{}`",
+            split.path, split.required
+        ));
+    }
+    problems
+}
+
+/// The problems of the jobs of the workflow of `split`, each starting with
+/// its line.
+fn split_problems(jobs: &[Entry], split: &Split) -> Vec<String> {
+    let mut problems = Vec::new();
+    let (required, others): (Vec<&Entry>, Vec<&Entry>) = jobs
+        .iter()
+        .partition(|job| job_name(job) == Some(split.required));
+    let ids: Vec<&str> = others.iter().map(|job| job.key.as_str()).collect();
+    match required[..] {
+        [job] => problems.extend(gather_problems(job, &ids)),
+        _ => problems.push(format!(
+            " {} jobs have the name `{}` that the branch rules require, not one",
+            required.len(),
+            split.required
+        )),
+    }
+    let (parts, unknown): (Vec<&Entry>, Vec<&Entry>) = others
+        .iter()
+        .partition(|job| job_name(job) == Some(split.name));
+    match parts[..] {
+        [job] => problems.extend(part_problems(job, split)),
+        _ => problems.push(format!(
+            " {} jobs have the name `{}` and run the parts of the check, not one",
+            parts.len(),
+            split.name
+        )),
+    }
+    problems.extend(unknown.iter().map(|job| {
+        format!(
+            "{}: job `{}` neither runs the parts of the check nor gathers their results",
+            job.line, job.key
+        )
+    }));
+    problems
+}
+
+/// The problems of the required job `job`, which has to need `ids`.
+fn gather_problems(job: &Entry, ids: &[&str]) -> Vec<String> {
+    let keys = map(&job.value).unwrap_or_default();
+    let what = format!("job `{}`", job.key);
+    let mut problems = only(
+        keys,
+        &what,
+        &[
+            "name",
+            "needs",
+            "if",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "steps",
+        ],
+    );
+    let line = job.line;
+    if scalar(keys, "if") != Some("${{ always() }}") {
+        problems.push(format!(
+            "{line}: {what} has no `if: ${{{{ always() }}}}`, so that it is skipped, which counts as passed, when a job that it needs fails"
+        ));
+    }
+    let needs: Vec<&str> = match get(keys, "needs").map(|needs| &needs.value.value) {
+        Some(Value::Sequence(items)) => items.iter().filter_map(text).collect(),
+        _ => Vec::new(),
+    };
+    for id in ids {
+        if !needs.contains(id) {
+            problems.push(format!("{line}: {what} does not need the job `{id}`"));
+        }
+    }
+    let steps = steps(keys);
+    let gathers = |step: &&[Entry]| {
+        let env = inner(step, "env");
+        env.len() == 1
+            && scalar(env, RESULTS.0) == Some(RESULTS.1)
+            && scalar(step, "run") == Some(GATHER)
+    };
+    match steps[..] {
+        [step] if gathers(&step) => problems.extend(only(step, &what, &["name", "env", "run"])),
+        _ => problems.push(format!(
+            "{line}: {what} has to have one step, which runs `GATHER` of xtask/src/workflows.rs on `{}`",
+            RESULTS.0
+        )),
+    }
+    problems
+}
+
+/// The problems of `job`, which runs the parts of `split`.
+fn part_problems(job: &Entry, split: &Split) -> Vec<String> {
+    let keys = map(&job.value).unwrap_or_default();
+    let what = format!("job `{}`", job.key);
+    let line = job.line;
+    let mut problems = only(
+        keys,
+        &what,
+        &[
+            "name",
+            "strategy",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "steps",
+        ],
+    );
+    let strategy = inner(keys, "strategy");
+    let matrix = inner(strategy, "matrix");
+    problems.extend(only(strategy, &what, &["fail-fast", "matrix"]));
+    problems.extend(only(matrix, &what, &["job"]));
+    let started: Vec<&str> = match get(matrix, "job").map(|list| &list.value.value) {
+        Some(Value::Sequence(items)) => items.iter().filter_map(text).collect(),
+        _ => Vec::new(),
+    };
+    for part in &split.parts {
+        let times = started.iter().filter(|name| *name == part).count();
+        if times != 1 {
+            problems.push(format!(
+                "{line}: {what} starts `{part}` {times} times, not once"
+            ));
+        }
+    }
+    for name in started.iter().filter(|name| !split.parts.contains(*name)) {
+        problems.push(format!(
+            "{line}: {what} starts `{name}`, which is no part of the check"
+        ));
+    }
+    let (mut own, mut receipts) = (0, 0);
+    let mut others = vec![0; split.others.len()];
+    for step in steps(keys) {
+        let at = step.first().map_or(line, |entry| entry.line);
+        let condition = get(step, "if").map(|_| scalar(step, "if").unwrap_or_default());
+        let Some(script) = scalar(step, "run").map(str::trim_end) else {
+            problems.extend(only(step, &what, &["name", "if", "uses", "with"]));
+            let name = scalar(inner(step, "with"), "name");
+            receipts += usize::from(name.is_some_and(|name| name.starts_with(split.receipt)));
+            continue;
+        };
+        problems.extend(only(step, &what, &["name", "if", "env", "shell", "run"]));
+        if get(step, "shell").is_some() && scalar(step, "shell") != Some("bash") {
+            problems.push(format!(
+                "{at}: {what} runs a script with another shell than bash"
+            ));
+        }
+        let other = split
+            .others
+            .iter()
+            .position(|(_, text)| script.contains(text));
+        let expected = match other {
+            Some(at) => {
+                others[at] += 1;
+                Some(format!("${{{{ matrix.job == '{}' }}}}", split.others[at].0))
+            }
+            None => None,
+        };
+        if condition != expected.as_deref() {
+            problems.push(format!(
+                "{at}: {what} has a script whose `if` is {}, not {}",
+                condition.map_or("missing".to_string(), |text| format!("`{text}`")),
+                expected.map_or("missing".to_string(), |text| format!("`{text}`")),
+            ));
+        }
+        if script == split.script {
+            own += 1;
+        } else if other.is_none() && script != TOOLCHAIN {
+            problems.push(format!(
+                "{at}: {what} runs a script that belongs to no part: `{}`",
+                script.lines().next().unwrap_or_default()
+            ));
+        }
+    }
+    let mut once = |found: usize, wanted: String| {
+        if found != 1 {
+            problems.push(format!(
+                "{line}: {what} has {found} steps that {wanted}, not one"
+            ));
+        }
+    };
+    once(own, format!("run `{}`", split.script));
+    once(receipts, format!("upload `{}...`", split.receipt));
+    for ((_, text), found) in split.others.iter().zip(others) {
+        once(found, format!("run `{text}`"));
+    }
+    problems
+}
+
+/// The keys of `entries` that are not among `allowed`, as problems of `what`.
+fn only(entries: &[Entry], what: &str, allowed: &[&str]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| !allowed.contains(&entry.key.as_str()))
+        .map(|entry| format!("{}: {what} has the key `{}`", entry.line, entry.key))
+        .collect()
+}
+
+/// The entries of `node` if it is a mapping.
+fn map(node: &Node) -> Option<&[Entry]> {
+    match &node.value {
+        Value::Map(entries) => Some(entries),
+        _ => None,
+    }
+}
+
+/// The text of `node` if it is a scalar.
+fn text(node: &Node) -> Option<&str> {
+    match &node.value {
+        Value::Scalar(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The entries of the mapping at `key`; none if there is no mapping.
+fn inner<'a>(entries: &'a [Entry], key: &str) -> &'a [Entry] {
+    get(entries, key)
+        .and_then(|entry| map(&entry.value))
+        .unwrap_or_default()
+}
+
+/// The scalar at `key`.
+fn scalar<'a>(entries: &'a [Entry], key: &str) -> Option<&'a str> {
+    get(entries, key).and_then(|entry| text(&entry.value))
+}
+
+/// The name of a job.
+fn job_name(job: &Entry) -> Option<&str> {
+    scalar(map(&job.value)?, "name")
+}
+
+/// The steps of a job, each as its entries.
+fn steps(job: &[Entry]) -> Vec<&[Entry]> {
+    match get(job, "steps").map(|steps| &steps.value.value) {
+        Some(Value::Sequence(steps)) => steps.iter().map(|s| map(s).unwrap_or_default()).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Whether `text` contains `pull_request_target` in any letter case.
@@ -1034,5 +1382,345 @@ jobs:
         assert_one("", "holds no YAML document");
         assert_one("- on\n", ":1: the document is not a mapping");
         assert_one("on: [push\n", "not valid YAML");
+    }
+
+    // The check that is split into jobs.
+
+    /// A workflow in the form that [`check_split`] accepts.
+    const SPLIT: &str = "\
+name: check
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  part:
+    name: cargo xtask check --job ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [one, two]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install the toolchain
+        run: rustup toolchain install
+      - name: Run the part
+        run: cargo xtask check --job ${{ matrix.job }}
+      - name: Run the smoke test
+        if: ${{ matrix.job == 'two' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke --ignored
+      - name: Upload the receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: check-receipt-${{ matrix.job }}-${{ github.sha }}
+
+  check:
+    name: cargo xtask check
+    needs: [part]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo \"results of the jobs: $RESULTS\"
+          for result in ${RESULTS:-none}; do
+            if [ \"$result\" != success ]; then exit 1; fi
+          done
+";
+
+    fn sample() -> Split {
+        Split {
+            path: PATH,
+            required: "cargo xtask check",
+            name: "cargo xtask check --job ${{ matrix.job }}",
+            script: "cargo xtask check --job ${{ matrix.job }}",
+            receipt: "check-receipt-${{ matrix.job }}-",
+            parts: vec!["one", "two"],
+            others: vec![("two", "smoke --ignored")],
+        }
+    }
+
+    /// The problems of the split once `SPLIT` has `old`, which occurs once,
+    /// replaced with `new`.
+    fn split_with(old: &str, new: &str) -> Vec<String> {
+        assert_eq!(SPLIT.matches(old).count(), 1, "`{old}`");
+        let text = SPLIT.replace(old, new);
+        check_split([(PATH, Some(text.as_bytes()))], &sample())
+    }
+
+    fn assert_split(old: &str, new: &str, expected: &[&str]) {
+        let found = split_with(old, new);
+        assert_eq!(found.len(), expected.len(), "`{new}`: {found:?}");
+        for (found, expected) in found.iter().zip(expected) {
+            assert!(found.starts_with(&format!("{PATH}:")), "{found}");
+            assert!(found.contains(expected), "{found}");
+        }
+    }
+
+    #[test]
+    fn the_sample_of_a_split_check_passes_both_checks() {
+        assert_eq!(problems(SPLIT), Vec::<String>::new());
+        let found = check_split([(PATH, Some(SPLIT.as_bytes()))], &sample());
+        assert_eq!(found, Vec::<String>::new());
+    }
+
+    /// Runs the script of the required job of the workflow `text` as GitHub
+    /// does, with `results` as the results of the jobs that it needs.
+    fn gathered(text: &str, results: &str) -> bool {
+        let root = parse(text).unwrap();
+        let jobs = inner(map(&root).unwrap(), "jobs");
+        let required = jobs
+            .iter()
+            .find(|job| job_name(job) == Some("cargo xtask check"))
+            .unwrap();
+        let script = scalar(steps(map(&required.value).unwrap())[0], "run").unwrap();
+        let output = std::process::Command::new("bash")
+            .args(["-e", "-c", script])
+            .env(RESULTS.0, results)
+            .output()
+            .unwrap();
+        output.status.success()
+    }
+
+    #[test]
+    fn the_required_job_passes_only_when_every_job_succeeded() {
+        let root = crate::repo::root();
+        let tracked = std::fs::read_to_string(root.join(PATH)).unwrap();
+        for text in [SPLIT, &tracked] {
+            assert!(gathered(text, "success"));
+            assert!(gathered(text, "success success"));
+            for result in ["failure", "cancelled", "skipped"] {
+                assert!(!gathered(text, result), "{result}");
+                assert!(!gathered(text, &format!("{result} success")), "{result}");
+                assert!(!gathered(text, &format!("success {result}")), "{result}");
+            }
+            assert!(!gathered(text, ""));
+        }
+    }
+
+    #[test]
+    fn the_required_job_always_runs() {
+        let always = "    needs: [part]\n    if: ${{ always() }}\n";
+        for (without, line) in [
+            ("    needs: [part]\n", "has no `if: ${{ always() }}`"),
+            (
+                "    needs: [part]\n    if: ${{ !cancelled() }}\n",
+                "has no `if",
+            ),
+            (
+                "    needs: [part]\n    if: ${{ success() }}\n",
+                "has no `if",
+            ),
+        ] {
+            assert_split(always, without, &[line]);
+        }
+    }
+
+    #[test]
+    fn the_required_job_needs_every_other_job() {
+        assert_split(
+            "needs: [part]",
+            "needs: []",
+            &["does not need the job `part`"],
+        );
+        assert_split("    needs: [part]\n", "", &["does not need the job `part`"]);
+        // A job that the required one does not need, and that runs no part.
+        let job = "  extra:\n    permissions: {}\n    steps: []\n";
+        assert_split(
+            "jobs:\n",
+            &format!("jobs:\n{job}"),
+            &["does not need the job `extra`", "job `extra` neither runs"],
+        );
+    }
+
+    #[test]
+    fn one_job_has_the_required_name() {
+        let named = "  check:\n    name: cargo xtask check\n";
+        assert_split(
+            named,
+            "  check:\n    name: cargo xtask chekc\n",
+            &[
+                "0 jobs have the name `cargo xtask check`",
+                "job `check` neither runs",
+            ],
+        );
+        // The same name in another workflow would report a result of its own
+        // for the required check.
+        let other = "on: push\njobs:\n  a:\n    name: cargo xtask check\n    permissions: {}\n";
+        let found = check_split(
+            [
+                (PATH, Some(SPLIT.as_bytes())),
+                (".github/workflows/other.yml", Some(other.as_bytes())),
+            ],
+            &sample(),
+        );
+        assert_eq!(
+            found,
+            [
+                ".github/workflows/other.yml:3: job `a` has the name of the required job of .github/workflows/check.yml"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_required_job_runs_the_script_that_the_tests_run() {
+        let message = "has to have one step, which runs `GATHER`";
+        for (old, new) in [
+            ("join(needs.*.result, ' ')", "needs.part.outputs.result"),
+            ("then exit 1", "then exit 0"),
+            (
+                "          for result in",
+                "          exit 0\n          for result in",
+            ),
+            (
+                "          RESULTS: $",
+                "          OTHER: a\n          RESULTS: $",
+            ),
+        ] {
+            assert_split(old, new, &[message]);
+        }
+        assert_split(
+            "          done\n",
+            "          done\n      - run: echo done\n",
+            &[message],
+        );
+        let step = "      - name: Require every job to have succeeded\n";
+        assert_split(
+            step,
+            &format!("{step}        continue-on-error: true\n"),
+            &["has the key `continue-on-error`"],
+        );
+    }
+
+    #[test]
+    fn no_job_may_hide_its_failure_or_be_skipped() {
+        let part = "    strategy:\n";
+        for key in [
+            "continue-on-error: true",
+            "if: ${{ false }}",
+            "needs: [other]",
+            "defaults: {run: {shell: 'true {0}'}}",
+        ] {
+            let name = key.split(':').next().unwrap();
+            assert_split(
+                part,
+                &format!("    {key}\n{part}"),
+                &[&format!("job `part` has the key `{name}`")],
+            );
+        }
+        let required = "    timeout-minutes: 5\n";
+        assert_split(
+            required,
+            &format!("{required}    continue-on-error: true\n"),
+            &["job `check` has the key `continue-on-error`"],
+        );
+        assert_split(
+            "jobs:\n",
+            "defaults: {run: {shell: 'true {0}'}}\njobs:\n",
+            &["the workflow has the key `defaults`"],
+        );
+    }
+
+    #[test]
+    fn no_script_may_hide_its_failure_or_be_skipped() {
+        let step = "      - name: Run the part\n";
+        assert_split(
+            step,
+            &format!("{step}        continue-on-error: true\n"),
+            &["has the key `continue-on-error`"],
+        );
+        assert_split(
+            step,
+            &format!("{step}        if: ${{{{ false }}}}\n"),
+            &["has a script whose `if` is `${{ false }}`, not missing"],
+        );
+        assert_split(
+            step,
+            &format!("{step}        shell: 'true {{0}}'\n"),
+            &["with another shell than bash"],
+        );
+        let upload = "      - name: Upload the receipt\n";
+        assert_split(
+            upload,
+            &format!("{upload}        continue-on-error: true\n"),
+            &["has the key `continue-on-error`"],
+        );
+    }
+
+    #[test]
+    fn the_matrix_starts_every_part_once_and_no_other() {
+        assert_split("[one, two]", "[one]", &["starts `two` 0 times"]);
+        assert_split("[one, two]", "[one, two, two]", &["starts `two` 2 times"]);
+        assert_split(
+            "[one, two]",
+            "[one, two, three]",
+            &["starts `three`, which is no part"],
+        );
+        assert_split(
+            "[one, two]",
+            "[one, two]\n        exclude: [{job: two}]",
+            &["has the key `exclude`"],
+        );
+    }
+
+    #[test]
+    fn a_part_runs_its_script_and_the_listed_ones_once() {
+        let run = "        run: cargo xtask check --job ${{ matrix.job }}\n";
+        assert_split(
+            run,
+            "        run: cargo xtask check --job one\n",
+            &[
+                "runs a script that belongs to no part: `cargo xtask check --job one`",
+                "has 0 steps that run `cargo xtask check --job",
+            ],
+        );
+        assert_split(
+            run,
+            &format!("{run}      - {}", run.trim_start()),
+            &["has 2 steps that run `cargo xtask check --job"],
+        );
+        assert_split(
+            "smoke --ignored",
+            "smoke",
+            &[
+                "has a script whose `if` is",
+                "runs a script that belongs to no part: `set -euo pipefail`",
+                "has 0 steps that run `smoke --ignored`",
+            ],
+        );
+        assert_split("'two'", "'one'", &["not `${{ matrix.job == 'two' }}`"]);
+    }
+
+    #[test]
+    fn the_receipt_of_each_part_has_a_name_of_its_own() {
+        assert_split(
+            "check-receipt-${{ matrix.job }}-",
+            "check-receipt-",
+            &["has 0 steps that upload `check-receipt-${{ matrix.job }}-...`"],
+        );
+    }
+
+    #[test]
+    fn a_split_workflow_that_cannot_be_read_is_a_problem() {
+        for text in ["", "jobs: [", "on: push\n"] {
+            let found = check_split([(PATH, Some(text.as_bytes()))], &sample());
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("is not a readable workflow"), "{found:?}");
+        }
+        assert_eq!(check_split([(PATH, None)], &sample()).len(), 1);
     }
 }

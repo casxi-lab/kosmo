@@ -50,11 +50,12 @@ order and stops at the first one that fails:
    [the fetch and deps steps](#the-fetch-and-deps-steps) describes;
 4. `fmt`, `clippy` with warnings as errors, and `test --locked`, in each
    workspace that `WORKSPACES` in `xtask/src/check.rs` lists: `xtask`,
-   `display`, `framework` and `desktop`. For each workspace that
-   `TESTS_BUILT_FIRST` lists, so far `framework`, `test` takes two commands,
-   one after the other: the first, with `--no-run`, only builds the tests, and
-   the second, the same command without it, runs them, the documentation tests
-   included. `clippy` then lints each workspace
+   `display`, `framework` and `desktop`. `test` takes each command that
+   `SPLIT_TESTS` lists, so far that of `framework` and the probe pass of
+   `desktop`, in four parts, one after the other: the first, with `--no-run`,
+   only builds the tests; two run them, the unit tests with the integration
+   tests of some names, then those of the others; and the last builds and runs
+   the documentation tests. `clippy` then lints each workspace
    that `ORDINARY_PASSES` lists once more, without one of its members and
    without test targets, so far `framework` without `kosmo-testkit`: that
    member turns on the test hooks of `kosmo-platform` through an ordinary
@@ -145,14 +146,15 @@ boundary crates (`kosmo-client` and `kosmo-server-headless`), which set
 `display/server-headless/src/host_mmap.rs`, and
 `display/server-headless/src/host_copy.rs`. Every external command run by
 `cargo xtask check` is also bounded by a 300-second per-command timeout
-(`COMMAND_TIMEOUT`) so a blocking wait is killed and reported cleanly instead
-of stalling CI, and the `layout` step verifies that every tracked integration
-test under `tests/**/*.rs` gated by an inner `#![cfg(feature = ...)]` attribute
-is covered by `FEATURE_PASSES` (and listed in `FEATURE_TEST_TARGETS` when that
-pass narrows its test targets) or by `PROBE_PASSES` (and listed in
-`PROBE_TEST_TARGETS` when that pass narrows its tests), and rejects any `[[test]]`
-`required-features` outside the layout allowlist (currently permitting only
-`kosmo-text/trusted_assets` with `required-features = ["trusted-asset-gen"]`).
+(`COMMAND_TIMEOUT`) so a blocking wait is killed, with every process that the
+command started, and reported cleanly instead of stalling CI, and the `layout`
+step verifies that every tracked integration test under `tests/**/*.rs` gated
+by an inner `#![cfg(feature = ...)]` attribute is covered by `FEATURE_PASSES`
+(and listed in `FEATURE_TEST_TARGETS` when that pass narrows its test targets)
+or by `PROBE_PASSES` (and listed in `PROBE_TEST_TARGETS` when that pass narrows
+its tests), and rejects any `[[test]]` `required-features` outside the layout
+allowlist (currently permitting only `kosmo-text/trusted_assets` with
+`required-features = ["trusted-asset-gen"]`).
 The root
 `clippy.toml` lets tests unwrap, expect and panic: code in `#[cfg(test)]`
 modules and in `#[test]` functions. `todo!()` is rejected in tests too. A
@@ -162,15 +164,20 @@ or carries an `#[allow]`, and every `#[allow]` states its reason with
 `disallowed_types`, whose lists the root `clippy.toml` holds, as
 [the determinism lints](#the-determinism-lints) describes.
 
+`cargo xtask check --job <name>` runs only the part of the check that
+[the jobs in CI](#the-jobs-in-ci) give to one of them.
+
 `cargo xtask check --receipt <path>` also writes a JSON receipt of the run to
 `<path>`, whether the check passes or fails, unless it fails before the first
 step, as rule 8 of [golden images and
-determinism](#golden-images-and-determinism) states. It records the commit,
+determinism](#golden-images-and-determinism) states. It records the job, or
+`null` for the whole check, the commit,
 whether the working tree was clean before and after the run, each step with
 its status, duration and the values it observed (for the `fmt`, `clippy` and
 `test` steps, the duration of each workspace's command in milliseconds, as
-`<workspace>_ms`, of the command that only builds the tests of a workspace, as
-`<workspace>_build_ms`, of each pass without a member, as
+`<workspace>_ms`, of the four parts of a split test command, as that name with
+`_build`, `_first`, `_second` and `_doc` before `_ms`, of each pass without a
+member, as
 `<workspace>_without_<member>_ms`, of each feature pass, as
 `<package>_<feature>_ms`, and of each probe pass, as
 `<workspace>_call-probes_ms`; for the `fetch` step and the `cargo metadata`
@@ -187,19 +194,53 @@ image (`ImageOS`, `ImageVersion`) and the GitHub Actions run (`GITHUB_RUN_ID`,
 `GITHUB_RUN_ATTEMPT`, `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_SHA`); a
 value the environment does not provide is `null`.
 
-CI runs the check as the job `cargo xtask check` of
-`.github/workflows/check.yml` on a GitHub-hosted `ubuntu-24.04-arm` runner,
-for the head commit of every pull request to `main` and for every push to
-`main`. It sets `CHECK_BASE` to the base commit of the pull request or to the
-commit before the push, installs the toolchain of `rust-toolchain.toml` with
-rustup, and uploads the receipt as the artifact
-`check-receipt-<commit>-<attempt>`.
+#### The jobs in CI
+
+CI runs the check in `.github/workflows/check.yml` on GitHub-hosted
+`ubuntu-24.04-arm` runners, for the head commit of every pull request to `main`
+and for every push to `main`. The check is split into jobs that run at the same
+time, each on a runner of its own:
+
+| Job | What it runs |
+| --- | --- |
+| `repository` | `layout`, `goldens`, `deps`, `docs`, `commits` and `workflows`; `fmt` of every workspace; `clippy` and `test` of `xtask` |
+| `display` | `clippy` and `test` of `display`, with its feature and probe passes; then, outside the check and its receipt, the smoke test of the nested host backend under Xvfb |
+| `framework` | `clippy` and `test` of `framework`, with its feature and probe passes and the pass without `kosmo-testkit` |
+| `desktop` | `clippy` and `test` of `desktop`, with its probe pass |
+
+Each job runs `cargo xtask check --job <name>` after the same `fetch` step,
+since only that one uses the network. The tests of `framework` and `desktop`
+build the display server, so every job fetches the packages of every workspace.
+Each sets `CHECK_BASE` to the base commit of the pull request or to the commit
+before the push, installs the toolchain of `rust-toolchain.toml` with rustup,
+and uploads its receipt as the artifact
+`check-receipt-<job>-<commit>-<attempt>`.
+
+The job named `cargo xtask check`, the one that the branch rules of `main`
+require, needs all of them and always runs. It fails unless every one of them
+succeeded: a job that failed, timed out, was cancelled or was skipped is no
+success.
+
+`JOBS` in `xtask/src/jobs.rs` gives each command and each internal step to
+exactly one job. Before a job runs its first step, it checks what could leave
+something out of all of them, so that a part that goes missing fails the others:
+
+- that each command and each internal step has exactly one job, and that each
+  job fetches first;
+- that exactly one part of a split test command runs each integration test that
+  is tracked, the unit tests of the libraries and of the programs, and the
+  documentation tests. When a new test falls between the patterns of
+  `SPLIT_TESTS`, change them;
+- that the workflow starts exactly these jobs, and that the required job needs
+  them, always runs and compares each result with `success`. The rules are those
+  of `check_split` in `xtask/src/workflows.rs`. They list the keys that these
+  jobs may have, so `continue-on-error`, with which a job that failed counts as
+  a success, is not allowed.
 
 #### The time budget
 
 `cargo xtask check` has a time budget in CI, which only this section states. It
-is read from the receipts of hosted runs, and when the check is split into
-parallel jobs, the job that takes longest counts:
+is read from the receipts of hosted runs, and the job that takes longest counts:
 
 | Line | Meaning |
 | --- | --- |
@@ -207,22 +248,25 @@ parallel jobs, the job that takes longest counts:
 | 1,200 s | The hard limit: no version is released while the check takes longer |
 | 240 s for one command | A command above it is reported and narrowed or split |
 
+The smoke test under Xvfb is in no receipt; the time of its step is added to
+that of the job `display`.
+
 The budget is distinct from the timeouts, which stop a run that hangs:
-`.github/workflows/check.yml` sets a 45-minute job timeout, and `xtask` enforces
-a 300-second timeout for each command (`COMMAND_TIMEOUT` in
-`xtask/src/check.rs`). The tests of `framework` are built by one command and run
-by the next, so the line for one command and the timeout hold for each of the
-two: `framework_build_ms` and `framework_ms` in the `test` step of a receipt.
-Receipts from before the two were separate hold their sum as `framework_ms`.
+`.github/workflows/check.yml` sets a 30-minute timeout for each job, and `xtask`
+enforces a 300-second timeout for each command (`COMMAND_TIMEOUT` in
+`xtask/src/check.rs`). The line for one command and the timeout hold for each
+part of a split command. Older receipts, of the whole check in one job, hold the
+run of the tests of `framework` as `framework_ms`, and the oldest their build
+too.
 
 The remedies, in order:
 
 1. Remove repeated work: loading the whole repository again, running tests in a
    probe pass that do not depend on probes, and separate test binaries that can
    be one.
-2. Split the check into parallel jobs. A job that needs all of them and always
-   runs keeps the name `cargo xtask check` and fails unless every one of them
-   succeeded, so the branch rules of `main` stay as they are.
+2. Split a command into more parts, or a job into more jobs, as
+   [the jobs in CI](#the-jobs-in-ci) describes. The required job keeps its name,
+   so the branch rules of `main` stay as they are.
 3. Cache external dependencies, and nothing else, with a time limit on
    restoring the cache.
 4. Lower the case counts of fuzz, random-sequence and property tests whose
@@ -251,12 +295,17 @@ its share of the budget before it starts, in what can be counted:
   of exhaustive vectors has at most 2 MB. The existing case counts (10,000 and
   1,000) and the bounded exhaustive depth (`STEPS = 6`) stay as they are.
 
-Only runs on runners of the same speed are compared. One commit took 549.7 s on
-a fast runner and 794.4 s and 825.1 s on slow ones (run `51292271501`); a run
-whose `display_ms` in the `test` step is at least 60 s counts as slow. On slow
-runners the check took 904.8 s and 932.8 s (runs `51098497943` and
-`51102504480`) before its last reduction, which removed repeated work, and
-551.6 s and 596.4 s after it (both attempts of run `51292424405`).
+Only jobs on runners of the same speed are compared. The runners of one run
+differ, so each job is judged by itself, from its first Clippy command, which
+builds the same external packages each time. A job counts as slow when that
+command takes at least:
+
+| Job | Command | Slow from |
+| --- | --- | --- |
+| `repository` | `xtask_ms` of `clippy` | 5.5 s |
+| `display` | `display_ms` of `clippy` | 9 s |
+| `framework` | `framework_ms` of `clippy` | 15.5 s |
+| `desktop` | `desktop_ms` of `clippy` | 13.5 s |
 
 ### The layout step
 
@@ -1976,7 +2025,8 @@ build turns them on. kosmo uses no coverage tools, neither
   and in `desktop/` these framework crates together with both backends with
   their test hooks, the facade, `kosmo-shell`, `kosmo-calc`, and `kosmo` — and
   runs the tests again that it covers, so its time adds to the check;
-  the receipt records it as `<workspace>_call-probes_ms` in both steps.
+  the receipt records it as `<workspace>_call-probes_ms` in both steps, in
+  `desktop/` the four parts of its tests in `test`.
 - A new test that depends on call probes in `display/` or `framework/` is an
   integration test that names the feature in its own file, and its name is
   added to `PROBE_TEST_TARGETS`; the `layout` step fails until it is.

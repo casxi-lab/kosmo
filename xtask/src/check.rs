@@ -1,5 +1,6 @@
 //! `cargo xtask check`: the required checks, in order, stopping at the first
-//! failure.
+//! failure. With `--job <name>`, only those that [`crate::jobs`] gives to the
+//! job of that name.
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -9,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::repo::{Entry, Tree};
-use crate::{commits, deps, docs, fetch, golden, layout, receipt, workflows};
+use crate::{commits, deps, docs, fetch, golden, jobs, layout, receipt, workflows};
 
 /// The Cargo workspaces that the format, Clippy and test steps cover, as
 /// repository-relative directories. The layout step checks that they are
@@ -17,12 +18,27 @@ use crate::{commits, deps, docs, fetch, golden, layout, receipt, workflows};
 /// layout table, which the fetch and deps steps read from the table.
 pub const WORKSPACES: [&str; 4] = ["xtask", "display", "framework", "desktop"];
 
-/// The workspaces whose tests the `test` step builds with one command and
-/// runs with the next, so that building and running each have a duration of
-/// their own in the receipt and all of [`COMMAND_TIMEOUT`]. The first command
-/// is the second with `--no-run`, so the second finds the test binaries built
-/// and builds only the documentation tests.
-pub const TESTS_BUILT_FIRST: [&str; 1] = ["framework"];
+/// The commands of the `test` step that are split into parts, so that each
+/// part has a duration of its own in the receipt and all of
+/// [`COMMAND_TIMEOUT`], as `(fact, first, second)`: the fact under which the
+/// receipt would record the whole command, without `_ms`, and two lists of
+/// patterns that divide its integration tests by their names. The parts are
+/// the command with arguments that choose what it runs, one after the other:
+///
+/// - `<fact>_build`, `--no-run`: builds every test and runs none;
+/// - `<fact>_first`: the unit tests, and the integration tests of `first`;
+/// - `<fact>_second`: the integration tests of `second`;
+/// - `<fact>_doc`: builds and runs the documentation tests.
+///
+/// The patterns are the only thing to change when one part grows.
+/// [`crate::jobs`] checks that exactly one part runs each integration test
+/// that is tracked. No pattern may take in `trusted_assets`, which `cargo
+/// xtask trusted-assets` runs: Cargo refuses a command that chooses a target
+/// without the features that it requires.
+pub const SPLIT_TESTS: [(&str, &[&str], &[&str]); 2] = [
+    ("framework", &["[!p-z]*"], &["[p-su-z]*", "t[!r]*"]),
+    ("desktop_call-probes", &["[!l-z]*"], &["[l-z]*"]),
+];
 
 /// The packages that the clippy and test steps build once more with
 /// features of their own turned on, as `(workspace, package, features)`,
@@ -135,8 +151,9 @@ pub const ORDINARY_PASSES: [(&str, &str); 1] = [("framework", "kosmo-testkit")];
 pub const OFFLINE: (&str, &str) = ("CARGO_NET_OFFLINE", "true");
 
 /// Per-command wall-clock timeout enforced by [`run_command`] and [`capture`].
-/// A command that exceeds this duration is killed and reaped so a blocking wait
-/// fails within minutes instead of stalling CI until the runner limit.
+/// A command that exceeds this duration is killed, with every process below
+/// it, and reaped, so a blocking wait fails within minutes instead of stalling
+/// CI until the runner limit, and no compiler or test keeps running.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A command run in the repository root.
@@ -154,7 +171,7 @@ pub struct Cmd {
 
 impl Cmd {
     /// The command as it is shown: the variables it sets, the program and
-    /// the arguments.
+    /// the arguments, a pattern in quotes, as a shell needs it.
     pub fn shown(&self) -> String {
         let mut parts: Vec<String> = self
             .env
@@ -162,7 +179,13 @@ impl Cmd {
             .map(|(name, value)| format!("{name}={value}"))
             .collect();
         parts.push(self.program.to_string_lossy().into_owned());
-        parts.extend(self.args.iter().cloned());
+        parts.extend(self.args.iter().map(|arg| {
+            if arg.contains('[') {
+                format!("'{arg}'")
+            } else {
+                arg.clone()
+            }
+        }));
         parts.join(" ")
     }
 }
@@ -237,21 +260,37 @@ fn per_workspace(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
         .collect()
 }
 
-/// The command that runs the tests of each workspace, with the command that
-/// builds them just before it for a workspace of [`TESTS_BUILT_FIRST`]; the
-/// time of that one is recorded as `<workspace>_build_ms`.
-fn workspace_tests() -> Vec<Cmd> {
-    WORKSPACES
-        .iter()
-        .zip(per_workspace(&["test", "--workspace", "--locked"], &[]))
-        .flat_map(|(workspace, run)| {
-            let build = TESTS_BUILT_FIRST.contains(workspace).then(|| {
-                let mut build = run.clone();
-                build.args.push("--no-run".to_string());
-                build.timing = format!("{workspace}_build_ms");
-                build
-            });
-            build.into_iter().chain([run])
+/// Each command of `commands`, or its parts if [`SPLIT_TESTS`] lists it.
+fn split_tests(commands: Vec<Cmd>) -> Vec<Cmd> {
+    commands
+        .into_iter()
+        .flat_map(|whole| {
+            let split = SPLIT_TESTS
+                .iter()
+                .find(|(fact, ..)| whole.timing == format!("{fact}_ms"));
+            let Some((fact, first, second)) = split else {
+                return vec![whole];
+            };
+            let tests = |patterns: &[&'static str]| -> Vec<&'static str> {
+                patterns
+                    .iter()
+                    .flat_map(|pattern| ["--test", pattern])
+                    .collect()
+            };
+            [
+                ("build", vec!["--no-run"]),
+                ("first", [vec!["--lib", "--bins"], tests(first)].concat()),
+                ("second", tests(second)),
+                ("doc", vec!["--doc"]),
+            ]
+            .into_iter()
+            .map(|(part, args)| {
+                let mut cmd = whole.clone();
+                cmd.args.extend(args.into_iter().map(str::to_string));
+                cmd.timing = format!("{fact}_{part}_ms");
+                cmd
+            })
+            .collect()
         })
         .collect()
 }
@@ -397,14 +436,14 @@ pub fn steps() -> Vec<Step> {
         },
         Step {
             name: "test",
-            action: Action::Commands(
+            action: Action::Commands(split_tests(
                 [
-                    workspace_tests(),
+                    per_workspace(&["test", "--workspace", "--locked"], &[]),
                     feature_passes(&["test", "--locked"], &[]),
                     probe_passes(&["test", "--locked"], &[]),
                 ]
                 .concat(),
-            ),
+            )),
         },
         Step {
             name: "docs",
@@ -440,7 +479,8 @@ fn check_workflows(root: &Path, facts: &mut Facts) -> Result<(), String> {
         println!("workflows: {}", files.join(", "));
     }
     facts.push(("files".to_string(), files.join(", ")));
-    let problems = workflows::check(tracked());
+    let mut problems = workflows::check(tracked());
+    problems.extend(jobs::workflow_problems(&tree));
     if problems.is_empty() {
         Ok(())
     } else {
@@ -511,6 +551,70 @@ fn format_timeout(timeout: Duration) -> String {
     }
 }
 
+/// The processes below `root`, itself first, as `ps` shows them now.
+fn process_tree(root: u32) -> Vec<u32> {
+    let listed = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let processes: Vec<(u32, u32)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .collect();
+    let mut tree = vec![root];
+    let mut at = 0;
+    while let Some(&parent) = tree.get(at) {
+        let children = processes.iter().filter(|(_, above)| *above == parent);
+        tree.extend(children.map(|(process, _)| *process));
+        at += 1;
+    }
+    tree
+}
+
+/// Sends `signal` to `processes`; one that has ended is no failure.
+fn send(signal: &str, processes: &[u32]) {
+    let _ = Command::new("kill")
+        .arg(signal)
+        .args(processes.iter().map(u32::to_string))
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// The most times that [`end`] looks for processes that it has not stopped.
+const MOST_LOOKS: usize = 20;
+
+/// Kills `child` and every process below it, such as the compilers and the
+/// tests that Cargo started, and waits for `child`.
+///
+/// The standard library kills one process, and offers a process group only to
+/// start one. In a group of its own, the command would no longer end with the
+/// check when Ctrl-C ends that in a terminal. So the processes are looked up,
+/// and stopped before they are killed: a stopped process starts no other, so
+/// the last look finds every one that is left.
+fn end(child: &mut Child) {
+    let mut stopped = Vec::new();
+    for _ in 0..MOST_LOOKS {
+        let tree = process_tree(child.id());
+        let running: Vec<u32> = tree
+            .iter()
+            .copied()
+            .filter(|process| !stopped.contains(process))
+            .collect();
+        stopped = tree;
+        if running.is_empty() {
+            break;
+        }
+        send("-STOP", &running);
+    }
+    send("-KILL", &stopped);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn wait_with_timeout(
     child: &mut Child,
     timeout: Duration,
@@ -523,8 +627,7 @@ fn wait_with_timeout(
             Ok(None) => {
                 let elapsed = started.elapsed();
                 if elapsed >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    end(child);
                     return Err(format!(
                         "`{shown}` timed out after {}",
                         format_timeout(timeout)
@@ -534,12 +637,16 @@ fn wait_with_timeout(
                 thread::sleep(remaining.min(Duration::from_millis(20)));
             }
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(child);
                 return Err(format!("cannot wait for `{shown}`: {error}"));
             }
         }
     }
+}
+
+/// Runs `cmd` in `root` with `run`, which gets [`COMMAND_TIMEOUT`].
+fn limited<T>(run: impl FnOnce(&Path, &Cmd, Duration) -> T, root: &Path, cmd: &Cmd) -> T {
+    run(root, cmd, COMMAND_TIMEOUT)
 }
 
 /// Runs `cmd` in `root`, its output going to this process's, failing when it
@@ -564,7 +671,7 @@ pub fn run_command_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Re
 /// Runs `cmd` in `root`, its output going to this process's, and fails
 /// when it exceeds [`COMMAND_TIMEOUT`] or does not exit with status 0.
 pub fn run_command(root: &Path, cmd: &Cmd) -> Result<(), String> {
-    run_command_with_timeout(root, cmd, COMMAND_TIMEOUT)
+    limited(run_command_with_timeout, root, cmd)
 }
 
 /// Runs `cmd` in `root` with its output captured, draining stdout and stderr
@@ -623,7 +730,7 @@ pub fn capture_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Result
 /// process's standard error when the command succeeds, and in the error, each
 /// line indented, when it fails.
 pub fn capture(root: &Path, cmd: &Cmd) -> Result<Vec<u8>, String> {
-    capture_with_timeout(root, cmd, COMMAND_TIMEOUT)
+    limited(capture_with_timeout, root, cmd)
 }
 
 /// Runs every command of `commands` in `root`, also after one fails, and
@@ -648,13 +755,21 @@ pub fn run_each(root: &Path, commands: &[Cmd], facts: &mut Facts) -> Result<(), 
     }
 }
 
-/// Entry point of `cargo xtask check`. With `receipt`, the run is recorded
-/// there whether it passes or fails.
-pub fn run(root: PathBuf, receipt: Option<PathBuf>) -> ExitCode {
+/// Entry point of `cargo xtask check`. With `job`, only the part of the check
+/// that this job has runs. With `receipt`, the run is recorded there whether
+/// it passes or fails.
+pub fn run(root: PathBuf, job: Option<&str>, receipt: Option<PathBuf>) -> ExitCode {
+    let steps = match job.map_or_else(|| Ok(steps()), |name| jobs::steps_of(&root, name)) {
+        Ok(steps) => steps,
+        Err(problem) => {
+            eprintln!("{problem}");
+            return ExitCode::FAILURE;
+        }
+    };
     let start = receipt
         .as_ref()
         .map(|_| (receipt::GitState::read(&root), receipt::Tools::read(&root)));
-    let outcomes = run_steps(&root, &steps());
+    let outcomes = run_steps(&root, &steps);
     let mut code = match failure(&outcomes) {
         None => {
             println!("check passed");
@@ -669,6 +784,7 @@ pub fn run(root: PathBuf, receipt: Option<PathBuf>) -> ExitCode {
     if let (Some(path), Some((before, tools))) = (receipt, start) {
         let after = receipt::GitState::read(&root);
         let text = receipt::render(
+            job,
             &before,
             &after,
             &outcomes,
@@ -749,9 +865,9 @@ mod tests {
                 if step.name == "clippy" {
                     expected.push("framework/Cargo.toml");
                 }
-                // The command that builds the tests of the framework.
+                // The tests of the framework are four commands.
                 if step.name == "test" {
-                    expected.insert(2, "framework/Cargo.toml");
+                    expected.splice(2..2, ["framework/Cargo.toml"; 3]);
                 }
                 // The test-hooks/test-capture passes and the probe passes of
                 // the display, framework, and desktop workspaces.
@@ -765,13 +881,17 @@ mod tests {
                         "desktop/Cargo.toml",
                     ]);
                 }
+                // So are those of the desktop with call probes.
+                if step.name == "test" {
+                    expected.extend(["desktop/Cargo.toml"; 3]);
+                }
                 assert_eq!(targets, expected, "{}", step.name);
             }
         }
     }
 
-    #[test]
-    fn the_tests_of_the_framework_are_built_by_one_command_and_run_by_the_next() {
+    /// The commands of the test step.
+    fn tests() -> Vec<Cmd> {
         let step = steps()
             .into_iter()
             .find(|step| step.name == "test")
@@ -779,10 +899,15 @@ mod tests {
         let Action::Commands(commands) = step.action else {
             panic!("the test step runs Cargo");
         };
-        // Written out in full: the command that runs the tests is the one of
-        // every other workspace, and the one just before it differs from it
-        // only in `--no-run` and in the name of its duration.
-        let expected = [
+        commands
+    }
+
+    #[test]
+    fn the_tests_of_the_framework_and_the_probe_pass_of_the_desktop_run_in_parts() {
+        let commands = tests();
+        // Written out in full: the parts are the command of every other
+        // workspace, each with what it chooses.
+        let defaults = [
             (
                 "xtask_ms",
                 "test --workspace --locked --manifest-path xtask/Cargo.toml",
@@ -796,28 +921,54 @@ mod tests {
                 "test --workspace --locked --manifest-path framework/Cargo.toml --no-run",
             ),
             (
-                "framework_ms",
-                "test --workspace --locked --manifest-path framework/Cargo.toml",
+                "framework_first_ms",
+                "test --workspace --locked --manifest-path framework/Cargo.toml --lib --bins --test [!p-z]*",
+            ),
+            (
+                "framework_second_ms",
+                "test --workspace --locked --manifest-path framework/Cargo.toml --test [p-su-z]* --test t[!r]*",
+            ),
+            (
+                "framework_doc_ms",
+                "test --workspace --locked --manifest-path framework/Cargo.toml --doc",
             ),
             (
                 "desktop_ms",
                 "test --workspace --locked --manifest-path desktop/Cargo.toml",
             ),
         ];
-        let passes = FEATURE_PASSES.len() + PROBE_PASSES.len();
-        let (defaults, _) = commands.split_at(commands.len() - passes);
-        let found: Vec<(&str, String)> = defaults
+        let probes = "test --locked --workspace --features kosmo-calc/call-probes,kosmo-calc/test-hooks,kosmo-shell/call-probes,kosmo/call-probes,kosmo/test-hooks --manifest-path desktop/Cargo.toml";
+        let desktop = [
+            ("desktop_call-probes_build_ms", "--no-run"),
+            (
+                "desktop_call-probes_first_ms",
+                "--lib --bins --test [!l-z]*",
+            ),
+            ("desktop_call-probes_second_ms", "--test [l-z]*"),
+            ("desktop_call-probes_doc_ms", "--doc"),
+        ];
+        let found: Vec<(&str, String)> = commands
             .iter()
             .map(|cmd| (cmd.timing.as_str(), cmd.args.join(" ")))
             .collect();
         assert_eq!(
-            found,
-            expected.map(|(timing, args)| (timing, args.to_string()))
+            found[..defaults.len()],
+            defaults.map(|(timing, args)| (timing, args.to_string()))
         );
-        for cmd in defaults {
+        assert_eq!(
+            found[found.len() - desktop.len()..],
+            desktop.map(|(timing, args)| (timing, format!("{probes} {args}")))
+        );
+        for cmd in &commands {
             assert_eq!(cmd.program, cargo(), "{}", cmd.shown());
             assert_eq!(cmd.env, offline(), "{}", cmd.shown());
         }
+        // As it is shown, a shell takes the pattern as Cargo gets it.
+        assert!(
+            commands[4]
+                .shown()
+                .ends_with(" --test '[p-su-z]*' --test 't[!r]*'")
+        );
     }
 
     /// The features that `PROBE_PASSES` turns on for the display workspace.
@@ -865,6 +1016,23 @@ mod tests {
             let Action::Commands(commands) = step.action else {
                 panic!("the {} step runs Cargo", step.name);
             };
+            // The parts of a split command turn on what it does; the first of
+            // them, with the name of the whole, stands for all of them here.
+            let commands: Vec<Cmd> = commands
+                .into_iter()
+                .filter_map(|mut cmd| {
+                    for (fact, ..) in SPLIT_TESTS {
+                        if let Some(part) = cmd.timing.strip_prefix(&format!("{fact}_")) {
+                            match part {
+                                "build_ms" => cmd.timing = format!("{fact}_ms"),
+                                "first_ms" | "second_ms" | "doc_ms" => return None,
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(cmd)
+                })
+                .collect();
             let (others, passes) = commands.split_at(commands.len() - 6);
             // The workspace commands and the pass without the testkit turn
             // on no feature.
@@ -1434,8 +1602,115 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_command_stops_the_later_commands_of_its_step() {
+        let root = scratch("later-commands");
+        let mark = |name: &str, script: &str| Cmd {
+            program: "sh".into(),
+            args: vec!["-c".into(), format!("touch {name}; {script}")],
+            env: Vec::new(),
+            timing: format!("{name}_ms"),
+        };
+        let step = Step {
+            name: "test",
+            action: Action::Commands(vec![
+                mark("first", "exit 0"),
+                mark("second", "exit 3"),
+                mark("third", "exit 0"),
+                mark("fourth", "exit 0"),
+            ]),
+        };
+        let outcomes = run_steps(&root, &[step]);
+        let ran = ["first", "second", "third", "fourth"].map(|name| root.join(name).exists());
+        std::fs::remove_dir_all(&root).expect("remove the scratch directory");
+        assert_eq!(ran, [true, true, false, false]);
+        let Status::Failed(detail) = &outcomes[0].status else {
+            panic!("the step fails: {outcomes:?}");
+        };
+        assert!(detail.contains("touch second"), "{detail}");
+        let keys: Vec<&str> = outcomes[0].facts.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["first_ms", "second_ms"]);
+    }
+
+    #[test]
     fn command_timeout_is_300_seconds() {
         assert_eq!(COMMAND_TIMEOUT, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn commands_run_with_the_command_timeout() {
+        // `run_command` and `capture` are `limited` with the function that
+        // takes a timeout; one that tells its timeout takes its place here.
+        let cmd = Cmd {
+            program: "true".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            timing: "true_ms".to_string(),
+        };
+        let told = limited(|_, _, timeout| timeout, Path::new("."), &cmd);
+        assert_eq!(told, COMMAND_TIMEOUT);
+        assert_eq!(run_command(Path::new("."), &cmd), Ok(()));
+        assert_eq!(capture(Path::new("."), &cmd), Ok(Vec::new()));
+    }
+
+    /// A new directory of this test process below the build directory.
+    fn scratch(name: &str) -> PathBuf {
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::repo::root().join("xtask").join("target"));
+        let dir = target
+            .join("tmp")
+            .join(format!("xtask-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the scratch directory");
+        dir
+    }
+
+    /// Whether the process `id` runs. One that has ended and that its parent
+    /// has not waited for yet does not.
+    fn runs(id: &str) -> bool {
+        let output = Command::new("ps")
+            .args(["-o", "stat=", "-p", id])
+            .output()
+            .expect("ps runs");
+        let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        !state.is_empty() && !state.starts_with('Z')
+    }
+
+    #[test]
+    fn a_timeout_ends_every_process_that_the_command_started() {
+        let root = scratch("process-tree");
+        // A command that starts a process that starts another, as Cargo
+        // starts a test that starts a server; each writes its identity.
+        let script = "echo $$ > command
+sh -c 'echo $$ > child; sh -c \"echo \\$\\$ > grandchild.new; mv grandchild.new grandchild; exec sleep 60\" & wait' &
+wait";
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: Vec::new(),
+            timing: "tree_ms".to_string(),
+        };
+        type Run = fn(&Path, &Cmd, Duration) -> Result<(), String>;
+        let runs_of: [(&str, Run); 2] = [
+            ("run", run_command_with_timeout),
+            ("capture", |root, cmd, timeout| {
+                capture_with_timeout(root, cmd, timeout).map(|_| ())
+            }),
+        ];
+        for (name, run) in runs_of {
+            for file in ["command", "child", "grandchild"] {
+                let _ = std::fs::remove_file(root.join(file));
+            }
+            let error = run(&root, &cmd, Duration::from_secs(2)).expect_err("it times out");
+            assert!(error.contains("timed out"), "{name}: {error}");
+            for file in ["command", "child", "grandchild"] {
+                let id = std::fs::read_to_string(root.join(file)).expect("each process ran");
+                assert!(!runs(id.trim()), "{name}: the {file} still runs");
+            }
+        }
+        std::fs::remove_dir_all(&root).expect("remove the scratch directory");
+        // The test sees a process that runs.
+        assert!(runs(&std::process::id().to_string()));
     }
 
     #[test]
