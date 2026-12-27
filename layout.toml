@@ -305,6 +305,13 @@ pure-core = false
 publish = false
 same-layer = ["kosmo-testkit"]
 
+[[crates.kosmo-math-model.external]]
+name = "num-bigint"
+version = "=0.4.8"
+default-features = true
+features = []
+resolved-features = ["default", "std"]
+
 [crates.kosmo-math-layout]
 path = "framework/math-layout"
 layer = "F0"

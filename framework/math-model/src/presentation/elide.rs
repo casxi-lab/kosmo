@@ -73,7 +73,9 @@ impl Omission {
     }
 
     /// What the parts show of the source, which is also the origin of the
-    /// [`NodeKind::Ellipsis`] in their place.
+    /// [`NodeKind::Ellipsis`] in their place. It is [`Origin::Frame`] for the
+    /// digits of a number in [another notation](crate::number_format), which are
+    /// none of its text.
     pub fn origin(&self) -> Origin {
         self.mark.origin()
     }

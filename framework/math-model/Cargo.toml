@@ -17,6 +17,7 @@ call-probes = ["dep:kosmo-testkit"]
 
 [dependencies]
 kosmo-testkit = { workspace = true, optional = true }
+num-bigint.workspace = true
 
 [lints]
 workspace = true
