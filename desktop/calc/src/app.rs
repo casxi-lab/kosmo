@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
+use std::sync::OnceLock;
 
 use kosmo_sdk::kosmo_controls::{
     Button, CommandPalette, Dialog, Flex, GroupBox, Label, Menu, MenuRow, PaletteList,
@@ -2065,9 +2066,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Builds the calculator's [`CommandPaletteModel`] for `profile` with the
     /// localized palette title from the active [`Locale`].
     pub fn palette_model(&self, profile: KeyMapProfile) -> CommandPaletteModel {
-        let title = Catalog::builtin(self.locale)
-            .and_then(|cat| cat.format(MessageId::PaletteTitle, &[]))
-            .unwrap_or_else(|_| "Command Palette".to_owned());
+        let title = texts(self.locale)(MessageId::PaletteTitle, "Command Palette");
         CommandPaletteModel::new(title, self.palette_commands(profile))
     }
 
@@ -2288,7 +2287,7 @@ impl<B: JobBackend> Calculator<B> {
     /// The text of the latest notice, if it still holds, and its color.
     fn notice(&self) -> Option<(String, ColorToken)> {
         let text = texts(self.locale);
-        let catalog = Catalog::builtin(self.locale).ok()?;
+        let catalog = messages(self.locale)?;
         let with = |id, name, value: &str| catalog.format(id, &[(name, value)]).ok();
         Some(match self.notice.as_ref()? {
             Notice::Refused(rejected) => (text(refusal_message(*rejected), ""), ColorToken::Error),
@@ -3419,18 +3418,9 @@ fn build_palette_view(
 ) -> View<Part> {
     let open = &palette.open;
     let selected = open.selected_index();
-    let (placeholder, empty_text) = match Catalog::builtin(locale) {
-        Ok(cat) => (
-            cat.format(MessageId::PaletteQueryPlaceholder, &[])
-                .unwrap_or_else(|_| "Type a command...".to_owned()),
-            cat.format(MessageId::PaletteNoMatches, &[])
-                .unwrap_or_else(|_| "No matching commands".to_owned()),
-        ),
-        Err(_) => (
-            "Type a command...".to_owned(),
-            "No matching commands".to_owned(),
-        ),
-    };
+    let text = texts(locale);
+    let placeholder = text(MessageId::PaletteQueryPlaceholder, "Type a command...");
+    let empty_text = text(MessageId::PaletteNoMatches, "No matching commands");
     let query_input = TextInput::from_model("Command query", &palette.query)
         .placeholder(placeholder)
         .focused(true);
@@ -3639,14 +3629,27 @@ fn value_copy(content: &Content) -> Option<(String, Vec<String>)> {
     Some((text.into_owned(), types))
 }
 
+/// The message catalog of `locale`. It is parsed once, because every view asks for
+/// many of its texts.
+fn messages(locale: Locale) -> Option<&'static Catalog> {
+    static EN: OnceLock<Option<Catalog>> = OnceLock::new();
+    static DE: OnceLock<Option<Catalog>> = OnceLock::new();
+    static PSEUDO: OnceLock<Option<Catalog>> = OnceLock::new();
+    let parsed = match locale {
+        Locale::En => &EN,
+        Locale::De => &DE,
+        Locale::QpsPloc => &PSEUDO,
+    };
+    let catalog = parsed.get_or_init(|| Catalog::builtin(locale).ok());
+    catalog.as_ref()
+}
+
 /// The texts of the message catalog of `locale`, each with the English text
 /// that stands in when the catalog does not give it.
 pub(crate) fn texts(locale: Locale) -> impl Fn(MessageId, &str) -> String {
-    let catalog = Catalog::builtin(locale);
+    let catalog = messages(locale);
     move |id: MessageId, english: &str| {
         catalog
-            .as_ref()
-            .ok()
             .and_then(|catalog| catalog.format(id, &[]).ok())
             .unwrap_or_else(|| english.to_owned())
     }
