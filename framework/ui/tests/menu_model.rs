@@ -41,6 +41,8 @@ const CALC_OP_INEQ: CommandId = CommandId::new("calc", "OpIneq", false);
 const CALC_CLEAR_LINE: CommandId = CommandId::new("calc", "ClearLine", false);
 const CALC_REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
 const CALC_REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
+const CALC_DELETE_ENTRY: CommandId = CommandId::new("calc", "DeleteEntry", false);
+const CALC_CLEAR_HISTORY: CommandId = CommandId::new("calc", "ClearHistory", false);
 
 const SHELL_SWITCH_APP: CommandId = CommandId::new("shell", "SwitchApp", false);
 const SHELL_SWITCH_APP_CALC: CommandId = CommandId::new("shell", "SwitchAppCalc", false);
@@ -48,11 +50,37 @@ const SHELL_SWITCH_APP_NOTES: CommandId = CommandId::new("shell", "SwitchAppNote
 const SHELL_STOP_ACTIVE_APP: CommandId = CommandId::new("shell", "StopActiveApp", false);
 const SHELL_OPEN_ABOUT: CommandId = CommandId::new("shell", "OpenAboutDialog", false);
 
-const CALC_EXTRA: &[Binding] = &[Binding {
-    trigger: Trigger::Char('d'),
-    mods: Mods::CTRL,
-    command: CALC_SWITCH_OPERATION,
-}];
+const CALC_EXTRA: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Char('d'),
+        mods: Mods::CTRL,
+        command: CALC_SWITCH_OPERATION,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::EXECUTE),
+        mods: Mods::SHIFT,
+        command: CALC_REUSE_INPUT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DELETE),
+        mods: Mods::CTRL.union(Mods::SHIFT),
+        command: CALC_CLEAR_HISTORY,
+    },
+];
+
+/// The keys of an entry of the history.
+const CALC_ENTRY: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Named(NamedKey::EXECUTE),
+        mods: Mods::NONE,
+        command: CALC_REUSE_RESULT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DELETE),
+        mods: Mods::NONE,
+        command: CALC_DELETE_ENTRY,
+    },
+];
 
 fn act(
     id: CommandId,
@@ -90,7 +118,7 @@ fn calc_idle_menu(p: KeyMapProfile) -> MenuModel {
         vec![
             act(EVALUATE_SELECTION, "Evaluate", true, p, CALC_EXTRA),
             blocked(CANCEL_JOB, "Cancel", "No calculation is running", p),
-            act(UNDO, "Undo", true, p, CALC_EXTRA),
+            act(UNDO, "Undo Edit", true, p, CALC_EXTRA),
             blocked(REDO, "Redo", "Nothing to redo", p),
             act(OPEN_CONTEXT_MENU, "Context Menu", true, p, CALC_EXTRA),
             MenuItem::Separator,
@@ -108,8 +136,15 @@ fn calc_idle_menu(p: KeyMapProfile) -> MenuModel {
                 ],
             ),
             MenuItem::Separator,
-            act(SCROLL_UP, "Scroll Up", true, p, CALC_EXTRA),
-            act(SCROLL_DOWN, "Scroll Down", true, p, CALC_EXTRA),
+            plain(SCROLL_UP, "Scroll Up", true),
+            plain(SCROLL_DOWN, "Scroll Down", true),
+            MenuItem::Separator,
+            blocked(
+                CALC_CLEAR_HISTORY,
+                "Clear History",
+                "The history is empty",
+                p,
+            ),
         ],
     )
     .expect("valid menu")
@@ -139,8 +174,10 @@ fn calc_running_menu(p: KeyMapProfile) -> MenuModel {
                 ],
             ),
             MenuItem::Separator,
-            act(SCROLL_UP, "Scroll Up", true, p, CALC_EXTRA),
-            act(SCROLL_DOWN, "Scroll Down", true, p, CALC_EXTRA),
+            plain(SCROLL_UP, "Scroll Up", true),
+            plain(SCROLL_DOWN, "Scroll Down", true),
+            MenuItem::Separator,
+            act(CALC_CLEAR_HISTORY, "Clear History", true, p, CALC_EXTRA),
         ],
     )
     .expect("valid menu")
@@ -152,8 +189,8 @@ fn calc_empty_undo_redo_menu(p: KeyMapProfile) -> MenuModel {
         vec![
             blocked(EVALUATE_SELECTION, "Evaluate", "The line is empty", p),
             blocked(CANCEL_JOB, "Cancel", "No calculation is running", p),
-            act(UNDO, "Undo", true, p, CALC_EXTRA),
-            act(REDO, "Redo", true, p, CALC_EXTRA),
+            act(UNDO, "Undo Edit", true, p, CALC_EXTRA),
+            act(REDO, "Redo Edit", true, p, CALC_EXTRA),
             blocked(CALC_CLEAR_LINE, "Clear Line", "The line is empty", p),
         ],
     )
@@ -188,15 +225,24 @@ fn calc_history_submenu_menu(p: KeyMapProfile) -> MenuModel {
     MenuModel::new(
         "History Entry",
         vec![
-            plain(CALC_REUSE_INPUT, "Reuse Input", true),
-            plain(CALC_REUSE_RESULT, "Reuse Result", false),
+            MenuItem::action(
+                CommandState::new(CALC_REUSE_RESULT, "Reuse Result")
+                    .disabled_because("The line cannot take this result")
+                    .with_profile_shortcut(p, CALC_ENTRY),
+            ),
+            act(CALC_REUSE_INPUT, "Reuse Input", true, p, CALC_EXTRA),
+            act(CALC_DELETE_ENTRY, "Delete Entry", true, p, CALC_ENTRY),
+            act(CALC_CLEAR_HISTORY, "Clear History", true, p, CALC_EXTRA),
+            MenuItem::Separator,
+            act(UNDO, "Undo Edit", true, p, CALC_EXTRA),
+            blocked(REDO, "Redo", "Nothing to redo", p),
             MenuItem::Separator,
             MenuItem::submenu(
                 "Scroll",
                 true,
                 vec![
-                    act(SCROLL_UP, "Scroll Up", true, p, &[]),
-                    act(SCROLL_DOWN, "Scroll Down", true, p, &[]),
+                    plain(SCROLL_UP, "Scroll Up", true),
+                    plain(SCROLL_DOWN, "Scroll Down", true),
                     act(SCROLL_PAGE_UP, "Page Up", true, p, &[]),
                     act(SCROLL_PAGE_DOWN, "Page Down", true, p, &[]),
                 ],

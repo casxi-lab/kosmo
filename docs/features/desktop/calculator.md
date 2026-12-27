@@ -141,10 +141,10 @@ clean exit on server termination and unreachable sockets. Two more files of
 `menus_dialogs_call_relations.rs`, test the menus of the calculator, their
 submenus and its modal dialog for clearing the input over
 `kosmo-server-headless`, with the call probes of the framework, the controls
-and the shell; `structured_results.rs` runs whole calculations from scripts, and
-`two_dimensional_input_call_relations.rs` one of them with the call probes of
-the formulas. These four need both features of `kosmo`, so they run only in the
-probe pass below.
+and the shell. `structured_results.rs` runs whole calculations from scripts, and
+`two_dimensional_input_call_relations.rs` and `history_call_relations.rs` some of
+them with the call probes of the formulas and of the history. These five need
+both features of `kosmo`, so they run only in the probe pass below.
 `cargo xtask check` runs all of them: the tests of `desktop/` without
 features, and then its probe pass,
 
@@ -170,7 +170,7 @@ text below the input, which are named by their text:
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#its-accessibility-node), after the [error](#errors-in-the-line) that is marked if there is one |
-| The reason of an [edit that was refused](#refused-edits), until the next key, or what is [wrong with the line](#errors-in-the-line) | `Role::Label` | Its text | None |
+| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again), or what is [wrong with the line](#errors-in-the-line) | `Role::Label` | Its text | None |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
@@ -212,22 +212,24 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+A` (`Alt+A` on `Device`) | `SELECT_ALL` | Selects the whole line |
 | `Ctrl+Left`, `Ctrl+Right`, and on `Host` also `Command+Left`, `Command+Right` | `MOVE_TO_START`, `MOVE_TO_END` | Moves the cursor to the start or the end of the line, also out of a fraction or another template |
 | `Ctrl+,`, `Ctrl+.` (`Alt+,`, `Alt+.` on `Device`) | `PREVIOUS_HOLE`, `NEXT_HOLE` | Moves the cursor to the nearest hole before or after it that the line has [for the operation](#operations) |
-| Delete | `DELETE_BACKWARD` | Deletes the selection or what is before the cursor. Behind a template, such as a fraction or a root, it moves the cursor into it, and at the start of a part of one it [takes the template apart](../math/two-dimensional-editing.md#deleting) |
-| `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line |
-| `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Redoes the most recently undone local edit group on the input line |
+| Delete | `DELETE_BACKWARD`; at an entry `calc.DeleteEntry`, `DELETE_ENTRY` | Deletes the selection or what is before the cursor. Behind a template, such as a fraction or a root, it moves the cursor into it, and at the start of a part of one it [takes the template apart](../math/two-dimensional-editing.md#deleting). While an entry of the history is selected it [deletes the entry](#deleting-entries) |
+| `Ctrl+Shift+Delete` | `calc.ClearHistory`, `CLEAR_HISTORY` | [Deletes every entry](#deleting-entries) of the history |
+| `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line, and when it has none left, [the latest deletion](#deleting-entries) in the history |
+| `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Makes again what was undone last |
 | `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected entry of the history, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
 | `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula in two dimensions](#operations), or into the `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
-| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, and `Scroll Down` |
+| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, `Scroll Down` and `Clear History`, or while an entry of the history is selected the [menu of the entry](#using-an-entry-again) |
 | `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
 | `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
 | `Alt+Shift+Left`, `Alt+Shift+Right` | `calc.ScrollResultLeft`, `calc.ScrollResultRight`; `SCROLL_RESULT_LEFT`, `SCROLL_RESULT_RIGHT` | Scrolls a result that is wider than the window to the side, by a line step |
 | `Alt+N`, `Alt+B` | `calc.NextOmission`, `calc.PreviousOmission`; `NEXT_OMISSION`, `PREVIOUS_OMISSION` | Selects the next or the previous place where [parts of the result are left out](#long-results) |
 | `Alt+Enter`, `Alt+Shift+Enter` | `calc.ShowMore`, `calc.ShowLess`; `SHOW_MORE`, `SHOW_LESS` | Shows more at the selected place, or takes the last step back |
-| Execute | `EVALUATE_SELECTION` | Submits the line with the operation |
+| Execute | `EVALUATE_SELECTION`; at an entry `calc.ReuseResult`, `REUSE_RESULT` | Submits the line with the operation. While an entry of the history is selected it [puts its result into the line](#using-an-entry-again) |
+| `Shift+Execute` | `calc.ReuseInput`, `REUSE_INPUT` | [Goes back to the calculation](#using-an-entry-again) of the selected entry |
 | Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else the newest of the older ones that still run (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
 Execute and Cancel are the named keys `NamedKey::EXECUTE` and
@@ -324,8 +326,8 @@ line, and their commas and their `)` move the cursor on:
 An edit that the line cannot take changes nothing, and a line of text below the
 input says why, in `ColorToken::Error` and in the language of the interface. It
 is a label, so a screen reader finds it too. The next key that does something in
-the calculator removes it, and so does leaving the window. This holds for typing
-and deleting, and for `Cut`, `Paste`, `Undo` and `Redo`:
+the calculator removes it. This holds for typing and deleting, and for `Cut`, `Paste`, `Undo`,
+`Redo` and what [comes from the history](#using-an-entry-again):
 
 | What is refused | Text in English |
 | --- | --- |
@@ -561,15 +563,68 @@ copies its value.
   entry the first one in view stays where it is, but a list that shows its
   beginning goes on showing it, so that a new entry appears there.
 - What is typed or pasted while an entry is selected goes into the input line, at
-  its cursor, and the focus goes back there. So it does with undo, redo and
-  Execute, which acts on the input line, when a menu or the command palette opens
-  and when the history scrolls by a page or from the context menu.
+  its cursor, and the focus goes back there. So it does with undo and redo, when
+  the command palette opens and when the history scrolls by a page or from the
+  context menu. The [menu of the entry](#using-an-entry-again) leaves the entry
+  selected.
 - Keys that are pressed so quickly that they come together act one after the
   other, each where the one before it has led. Only the scroll place can differ
   then, and with it the first entry in view, where `Down` starts: an entry that is
   selected and left again at once does not come into view, and page steps add up
   beyond an end that was not in view before them.
 - The window can lose the focus and get it back, and the same entry is selected.
+
+### Using an entry again
+
+While an entry is selected, these commands use it. The focus goes back to the
+input line then, and one undo takes back what they did:
+
+- `Reuse Result`, the key Execute, puts the value of the entry into the line, at
+  the cursor or in the place of the selection, as a formula in two dimensions and
+  in brackets where the line needs them. The current operation stays. When the
+  value has conditions or assumptions, they are not in the line, and a line of
+  text below the input names them: `Not in the line: if x > 1`. When they are
+  longer than 40 characters, it shows their beginning.
+- `Reuse Input`, the key `Shift+Execute`, goes back to the calculation of the
+  entry: its formula takes the place of the whole line, and its
+  [operation](#operations) becomes the current one. When that changes the
+  operation, a line of text below the input names the new one, because nothing
+  else in the window does: `Current operation: Differentiate x`. Execute then
+  submits the same calculation again.
+
+The undo that takes the old line back takes the operation of before back with it,
+and the redo brings both again. An operation that you choose yourself in between
+stays.
+
+`Ctrl+M` opens the menu of the selected entry, with `Reuse Result`, `Reuse
+Input`, `Delete Entry`, `Clear History`, `Undo`, `Redo` and the submenu `Scroll`.
+Which of them are [disabled](#disabled-commands), and why, is asked for this
+entry.
+
+There is one line of text below the input. It is a label in the language of the
+interface, a new one takes the place of the one before, and leaving the window
+does not remove it. A [refused edit](#refused-edits) and the conditions stay until
+the next key that does something in the calculator, and the operation until the
+line or the operation changes or the line is submitted. Without any of these it
+says what is [wrong with the line](#errors-in-the-line).
+
+### Deleting entries
+
+- `Delete Entry`, the key Delete, deletes the selected entry. The next older entry
+  is selected then, or else the next newer one. When none is left, the focus goes
+  to the input line. Holding the key deletes one entry only, and nothing in the
+  line after it.
+- `Clear History`, the key `Ctrl+Shift+Delete`, deletes every entry, from
+  anywhere, and the focus goes to the input line. It does not ask first, because
+  undo brings the entries back.
+- Undo brings a deleted entry, or all that were cleared, back to their place, with
+  their results; none of them is selected. It [first takes back the edits of the
+  line](../framework/scratchpad.md#one-undo-for-the-line-and-the-history) since
+  the last submission. The menus and the command palette name what the next undo
+  and redo change: `Undo Edit`, `Undo Delete Entry` or `Undo Clear History`, and
+  the same with `Redo`.
+- The result view goes on showing the result of an entry that was deleted, and a
+  job goes on when its entry is deleted.
 
 ### The text of an entry
 
@@ -619,7 +674,7 @@ as a whole:
 | The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 | 8,256 |
 | The result, [in two dimensions](../framework/controls.md#the-result-view), whole or with parts left out, which is more than one that is text can have | 16,384 | 4,096 |
 | The 32 entries of the history, all in view | 25,856 | 3,200 |
-| All else: the reason of a refused edit or what is wrong with the line, the progress bar, what marks the selected place of the result, and the groups around the parts | 128 | 128 |
+| All else: the line of text below the input, the progress bar, what marks the selected place of the result, and the groups around the parts | 128 | 128 |
 | Together | 62,848 | 15,680 |
 
 The build of `kosmo-calc` fails when a sum is more than a display list holds.
@@ -672,7 +727,9 @@ active-keymap shortcut state from the model as a single source of truth. The
 interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
 `Cancel`, `Undo`, `Redo`, `Clear Line` (enabled with non-empty input), the
 1-level `Operation` submenu with the seven [operations](#operations), `Scroll Up`,
-and `Scroll Down`, the same while a job runs. The production auxiliary surface driver
+`Scroll Down` and `Clear History`, the same while a job runs;
+`Calculator::context_menu_model(profile)` gives it, or the [menu of the selected
+entry](#using-an-entry-again). The production auxiliary surface driver
 (`CalcAuxSurfaces`, `preferred_popup_size`, and `step_aux_surfaces` in
 `desktop/calc/src/run.rs`, wired into `step_animated_round`, `run_animated`,
 and `run_to_idle` with a caller-owned `CalcAuxSurfaces` and main surface ID)
@@ -725,13 +782,20 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | `Evaluate` | No place in the job layer is free for another job | `Too many calculations at once` |
 | `Cancel` | No job runs | `No calculation is running` |
 | `Cancel` | Every job that runs is being cancelled already | `The calculation is being cancelled` |
-| `Undo` | There is no local edit to undo | `Nothing to undo` |
-| `Redo` | There is no undone edit to redo | `Nothing to redo` |
+| `Undo` | There is no local edit and no deletion to undo | `Nothing to undo` |
+| `Redo` | There is no undone edit or deletion to redo | `Nothing to redo` |
 | `Clear Line` | The line is empty | `The line is empty` |
+| `Reuse Result`, `Reuse Input`, `Delete Entry` | No entry of the history is selected | `No entry is selected` |
+| `Reuse Result` | The job of the entry still runs, or ended without a result | `There is no result` |
+| `Reuse Result` | The result is an error | `The result is an error` |
+| `Reuse Result` | The result is a state, such as `Undecided` | `The result is not a value` |
+| `Reuse Result` | The result is no formula, such as the roots or the solution of an inequality, or kosmo cannot read it back | `The line cannot take this result` |
+| `Reuse Result` | The line refuses it | The text of the [refused edit](#refused-edits) |
+| `Clear History` | The history has no entry | `The history is empty` |
 
 - `Copy`, `Cut` and `Paste`, which depend on what they would copy or on the
-  clipboard, and `Reuse Input` and `Reuse Result` show no reason when they are
-  disabled. No other command is ever disabled.
+  clipboard, show no reason when they are disabled. No other command is ever
+  disabled.
 - A running job by itself disables no command: the line can be edited, and
   submitted again, while it runs. Only when every one of the 8 places of the job
   layer is taken can the line not be evaluated, until a job has ended. A job
@@ -740,10 +804,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
   Every operation submits one job now. A pair of an exact and an approximate job
   needs two places, so with one place left it is disabled for the same reason.
   The reasons of an empty and of an incomplete line come first.
-- Right after a submission there is nothing to undo or to redo, since a
-  submission commits the edits of the line, and the calculator has no command
-  that deletes an entry. The Scratchpad would [undo a deletion
-  next](../framework/scratchpad.md#one-undo-for-the-line-and-the-history).
+- Right after a submission there is no edit to undo, since a submission commits
+  the edits of the line. When an entry was deleted before, undo [brings it
+  back](#deleting-entries) then. There is nothing to redo.
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
@@ -900,10 +963,9 @@ records do not depend on the host that runs the check.
 - `Ctrl+Left` and `Ctrl+Right`, and `Command+Left` and `Command+Right`, have not
   been tried on a real keyboard. A host can [keep such a chord for
   itself](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
-- A selected entry can only be copied: no command puts its formula or its value
-  into the line, none deletes an entry and there is no document-level undo,
-  although the Scratchpad can reuse and delete entries and undo a deletion; the
-  history is in memory only and is lost when the calculator ends.
+- Only a whole entry is reused, not a part of its value. The conditions of a value
+  do not come into the line with it. The history cannot be searched, and it is in
+  memory only and is lost when the calculator ends.
 - The tests reach the script runner, the query and the test hooks only in
   builds whose command line turns on `call-probes` and `test-hooks`, as
   [running it](#running-it) states.
@@ -1429,3 +1491,40 @@ subprocess startup and shutdown timeouts.
     `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`,
     `keys_that_edit_or_move_the_focus_do_the_same_in_one_round`;
     `app::clipboard_tests::pair_05_history_entry_to_formula`.
+42. A selected entry gives its result to the line, at the cursor, and the
+    operation stays; or its input takes the place of the whole line, and its
+    operation is the current one. Each is one step for undo. The operation goes
+    back with the line that it came with, and one that the user chose since stays.
+    A line of text names the operation that came back, and the conditions that a
+    value has left behind. The keys and the menu of the entry do the same. Tests:
+    `tests/history.rs`:
+    `a_result_goes_into_the_line_at_its_cursor_and_the_operation_stays`,
+    `an_input_comes_back_with_its_operation_and_undo_takes_both_back`,
+    `undo_changes_the_operation_only_with_the_step_that_brought_an_input_back`,
+    `a_value_that_is_reused_without_its_conditions_names_them`,
+    `the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it`.
+43. An entry is deleted, and the next older one is selected then; a key that is
+    held deletes one entry and nothing in the line. The whole history is deleted
+    at once. Undo brings each back with its results, after the edits of the line,
+    and the commands name what the next undo and redo change. Tests:
+    `tests/history.rs`:
+    `a_deleted_entry_gives_the_selection_to_the_one_below_it`,
+    `a_held_backspace_deletes_one_entry_and_nothing_in_the_line`,
+    `the_whole_history_is_deleted_at_once_and_comes_back_at_once`,
+    `undo_and_redo_say_what_they_change`.
+44. The commands of an entry say why they cannot run, for no entry, no result, an
+    error, a state and a result that is no formula, and their keys do nothing
+    then. Test: `tests/history.rs`:
+    `a_command_of_an_entry_says_why_it_cannot_run`.
+45. Every sequence of three of the six keys of the history, pressed together, does
+    what it does with a round for each key. Test: `tests/history.rs`:
+    `keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own`.
+46. `tests/scripts/history-reuse.script` and `history-undo.script` do the same
+    over a `kosmo-server-headless` process, with results of kalyx, each twice with
+    the same record and the same frames, and reach the public entries of the
+    history that `tests/history_call_relations.rs` lists. Tests: in
+    `desktop/kosmo`, `tests/structured_results.rs`:
+    `a_result_and_a_calculation_of_the_history_are_used_again`,
+    `a_cleared_history_and_a_deleted_entry_come_back`;
+    `tests/history_call_relations.rs`:
+    `the_scripts_of_the_history_reach_its_public_entries`.
