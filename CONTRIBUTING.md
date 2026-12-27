@@ -301,9 +301,10 @@ its share of the budget before it starts, in what can be counted:
   1,000) and the bounded exhaustive depth (`STEPS = 6`) stay as they are.
 
 Only jobs on runners of the same speed are compared. The runners of one run
-differ, so each job is judged by itself, from its first Clippy command, which
-builds the same external packages each time. A job counts as slow when that
-command takes at least:
+differ, so each job is judged by itself, from its first Clippy command. Most of
+its time goes to the external packages, so it grows slowly; after a change of
+those, of the toolchain or of a build profile, compare the limits with new
+receipts. A job counts as slow when that command takes at least:
 
 | Job | Command | Slow from |
 | --- | --- | --- |
