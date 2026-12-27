@@ -1870,13 +1870,9 @@ impl<B: JobBackend> Calculator<B> {
         let line = self.pad.line().snapshot();
         let items = line.content_of(fragment).ok_or(CopyError::NothingToCopy)?;
         let text = formula_items_text(&items, start);
-        // This is asked of the part and not of its text, which can be that of another
-        // formula: `x` beside a fraction misses a sign, and its text is a call. A line
-        // without its comparison is an expression.
-        let is_complete = [start, Start::Input]
-            .iter()
-            .any(|start| parse(&items, *start).completeness() == Completeness::Complete);
-        if !is_complete && has_hole_of(&line, self.operation.start(), fragment, start) {
+        // The text has nothing that shows a hole, and can be that of another formula: `x`
+        // beside a fraction misses a sign, and its text is a call.
+        if has_hole_of(&line, self.operation.start(), fragment, start) {
             return Err(CopyError::HasHole);
         }
         Ok(ClipboardWriteRequest {
@@ -4025,6 +4021,10 @@ fn has_hole_of(line: &Snapshot, start: Start, fragment: Fragment, part_start: St
     };
     if holes.iter().any(|own| is_inside(own.position)) {
         return true;
+    }
+    // An inequality without its comparison is an expression, and misses nothing as one.
+    if parse(&part, Start::Input).completeness() == Completeness::Complete {
+        return false;
     }
     let kind = |kind| match kind {
         // A part of spaces has no token, and the line misses an operand there.
