@@ -1385,17 +1385,22 @@ clock.
 33. In each of the 48 formulas that the tests of the layout engine set, the steps go
     from the outermost part into each part and back, and come once to each that is
     drawn. The four that are passed over are two products without a sign and two typed
-    spaces. The ground of each part is the boxes that the engine gives for its source.
-    A part on three lines has three rectangles, and one on 40 lines 32; a cell of a
-    piecewise value, a mark with its note, a condition and a text have their own. After
-    each step the part is in view, down and to the side, and a reader who scrolls away
+    spaces, and the only nodes that share a source, and are one part, are the two holes
+    of the formula with an open bracket. The ground of each part is the boxes that the
+    engine gives for its source. A part on three lines has three rectangles, and one on
+    40 lines 32, none of them behind what stands beside the part in its first and its
+    last line; a cell of a piecewise value, a mark with its note, a condition and a text
+    have their own. After each
+    step the part is in view, down and to the side, and a reader who scrolls away
     stays there. What is selected stays when the result becomes stale or has another
     size or other colours, when a place is opened or closed, and gives way to the
     smallest part around it when it is not shown. Tests: `kosmo-math-controls`
     `tests/result_selection.rs`:
     `a_part_on_several_lines_has_a_ground_on_each_of_them`,
     `a_part_on_very_many_lines_has_one_ground_behind_those_in_the_middle`,
+    `the_ground_of_very_many_lines_is_not_behind_what_stands_beside_the_part`,
     `a_mark_is_a_part_that_opens_where_it_is_selected`,
+    `a_part_of_a_condition_is_no_mark_and_stays_while_the_value_opens`,
     `each_cell_of_a_piecewise_value_has_a_ground_of_its_own`,
     `a_value_that_is_text_is_one_part_without_its_head`,
     `the_value_its_condition_and_its_assumptions_are_beside_each_other`,
@@ -1406,6 +1411,7 @@ clock.
     `the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once`,
     `a_number_that_is_written_another_way_is_selected_as_a_whole`,
     `a_range_that_is_no_part_selects_the_smallest_part_around_it`,
+    `a_selection_in_another_result_is_another_turn`,
     `more_lines_than_there_are_rectangles_have_one_behind_those_in_the_middle`.
 34. A value, a state, an error, a stale result and a result that is waited for have
     each their text and their colour, in a `Role::Status` with the same name whose

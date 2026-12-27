@@ -69,9 +69,23 @@ fn sources(tree: &PresentationTree) -> Vec<(Origin, Node)> {
     sources
 }
 
+/// How many sources more than one node of `tree` has.
+fn shared(tree: &PresentationTree) -> usize {
+    let mut origins = Vec::new();
+    let mut waiting = vec![tree.root()];
+    while let Some(node) = waiting.pop() {
+        origins.push(node.origin());
+        waiting.extend(node.children());
+    }
+    let times = |own| origins.iter().filter(|origin| **origin == own).count();
+    let sources = sources(tree).into_iter();
+    sources.filter(|(own, _)| times(*own) > 1).count()
+}
+
 #[test]
 fn the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once() {
     let mut passed_over = Vec::new();
+    let mut together = Vec::new();
     let mut reached = 0;
     for formula in &formulas::FORMULAS {
         let tree = PresentationTree::new((formula.tree)());
@@ -103,6 +117,10 @@ fn the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once() {
             }
         }
         reached += visits.len();
+        let shared = shared(&tree);
+        if shared > 0 {
+            together.push((formula.name, shared));
+        }
     }
     assert_eq!(formulas::FORMULAS.len(), 48);
     // The signs of products that are written side by side, and typed spaces.
@@ -117,6 +135,10 @@ fn the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once() {
             ("typed-line", space()),
         ]
     );
+    // Several nodes with one source are one part, which is reached once. In the 48
+    // formulas these are only the two holes at the end of `(x + `: a missing operand
+    // and a missing bracket.
+    assert_eq!(together, [("unclosed-bracket", 1)]);
     assert_eq!(reached, 360);
 }
 
