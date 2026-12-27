@@ -9,9 +9,11 @@ them. The character grid draws it in rows of characters.
 
 The rules are in the architecture: [the kinds of nodes and their
 origins](../../architecture.md#presentation-tree), [what a presentation may
-rewrite](../../architecture.md#what-a-presentation-may-rewrite), [what a long
-formula leaves out](../../architecture.md#what-a-long-formula-leaves-out), [the
-display block of a result](../../architecture.md#display-block-of-a-result) and
+rewrite](../../architecture.md#what-a-presentation-may-rewrite), [a number in
+another notation](../../architecture.md#a-number-in-another-notation), [what a
+long formula leaves out](../../architecture.md#what-a-long-formula-leaves-out),
+[the display block of a
+result](../../architecture.md#display-block-of-a-result) and
 [the characters and the places of the
 grid](../../architecture.md#character-grid).
 The documentation of the module `presentation` states what holds for rows.
@@ -45,6 +47,27 @@ notation. The line `(x + 1)/2 <= pi`, read as a condition, in both:
 ------- <= pi     ─────── ≤ π
    2                 2
 ```
+
+### Numbers in another notation
+
+`DisplayItem::parts_in` takes a `NumberFormat`, a notation and a number of
+significant digits, and gives the same parts as `DisplayItem::parts` with a value
+that is an integer or a fraction written in that notation. `NumberFormat::write`
+gives the digits and the power of ten alone. The value `1/3` with six digits:
+
+| `NumberNotation` | Tree in linear text | `ResultPart::number`, in linear text |
+| --- | --- | --- |
+| `Fraction`, the default | `1/3` | `None` |
+| `Decimal` | `~ 0.333333` | `0.333333`, rounded |
+| `Scientific` | `~ 3.33333*10^(-1)` | `3.33333*10^(-1)`, rounded |
+| `Engineering` | `~ 333.333*10^(-3)` | `333.333*10^(-3)`, rounded |
+
+The sign ≈, `~` in linear text, is part of the tree of a rounded number, so
+whoever draws the tree draws it. `ResultPart::number` gives the number that the
+tree shows without that sign. Text that says the value in words takes it from
+there, and has to say that it is rounded where `DecimalNumber::is_rounded` is
+`true`. The block of the part has the exact text in every notation; that is what
+to copy.
 
 ### Long formulas
 
@@ -158,6 +181,9 @@ and no part has one of a value of more than 65,536 bytes.
 
 ## Limits
 
+- Numbers have 3 to 30 significant digits. Repeating decimals have no notation of
+  their own. No program offers the notations yet: the calculator and the
+  line-mode terminal show the exact text.
 - Only sums, products, numbers and nested parts are shortened. A long list of
   arguments, a long name and a number with a point are not. The [result
   view](../framework/controls.md#long-results) of the calculator opens the places
@@ -396,7 +422,37 @@ with kalyx 0.2.0.
     `a_range_has_the_innermost_part_that_shows_it`,
     `a_mark_is_the_part_around_what_it_leaves_out`,
     `every_part_of_many_formulas_is_reached_once`.
-25. A copy of a value or of an operand in it has the characters that kalyx wrote,
+25. A number in another notation has the digits of a long division, rounded to
+    nearest with ties to even, for each of the 12,232 fractions up to 1 with a
+    denominator up to 200 with 3, 6 and 10 digits, for numbers from 10⁻¹¹ to
+    10¹² of both signs and for integers of 4,096 bits and of 4,096 decimal
+    digits. Tests: `tests/number_format.rs`:
+    `fractions_with_three_digits_are_those_of_a_long_division`,
+    `fractions_with_six_digits_are_those_of_a_long_division`,
+    `fractions_with_ten_digits_are_those_of_a_long_division`,
+    `numbers_of_every_size_are_those_of_a_long_division`,
+    `a_carry_adds_a_digit_as_in_a_long_division`,
+    `an_integer_of_4096_bits`, `an_integer_of_4096_decimal_digits`; in
+    `number_format::tests`:
+    `a_tie_goes_to_the_even_digit`, `a_carry_can_add_a_digit`,
+    `a_negative_number_is_rounded_like_a_positive_one`,
+    `zero_is_zero_in_every_notation`, `an_integer_is_whole_in_a_decimal`,
+    `all_digits_before_the_point_are_written_in_a_decimal`,
+    `a_small_number_has_a_power_of_ten_in_a_decimal`, `the_longest_numbers`.
+26. A rounded number stands after ≈ and one that fits its digits does not. Tests:
+    `number_format::tests::a_number_that_fits_the_digits_is_exact`,
+    `number_format::tests::any_other_number_is_rounded_and_keeps_its_zeros`,
+    `presentation::number::tests::a_rounded_number_stands_after_its_sign`.
+27. Only a value that is a number is written in another notation, one node of it
+    has the origin of the exact text, and the text of the block stays. Tests in
+    `presentation::number::tests`:
+    `only_a_value_that_is_a_number_is_written_in_another_notation`,
+    `one_node_has_the_origin_of_the_whole_number`,
+    `a_condition_stays_beside_a_number`, `the_beginning_of_a_number_is_none`,
+    `an_exact_text_is_read_as_before`,
+    `digits_are_left_out_of_a_long_number_after_it_is_written`;
+    `number_format::tests::a_text_that_is_no_number_stays`.
+28. A copy of a value or of an operand in it has the characters that kalyx wrote,
     and kalyx alone reads them as the same value or operand. This holds for two values
     of each kind that is read back, for 26 listed parts of these and three more values,
     and for every other part of them that is a formula. In the values that are read from
