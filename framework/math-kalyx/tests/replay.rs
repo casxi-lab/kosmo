@@ -1,54 +1,113 @@
 //! The replay of old inputs on the locked kalyx. A frozen corpus holds what
-//! an earlier kalyx version made of each of its inputs: the value that the
-//! text reads as, whether its result reads back, and the output line.
-//! Each input runs again as a job of the kalyx runner, and every output line
-//! that is not the frozen one, byte for byte, must be listed in the table of
-//! differences beside the corpus, with both lines and the place in the
+//! one kalyx version made of each of its inputs: the value that the text
+//! reads as, whether its result reads back, and the output line. There is one
+//! corpus for each version that kosmo has locked. Each input runs again, as a
+//! job of the kalyx runner when kosmo submits its operation, and every output
+//! line that is not the frozen one, byte for byte, must be listed in the table
+//! of differences beside the corpus, with both lines and the place in the
 //! contract of the locked kalyx that states the change. No entry of that
 //! table excuses a text that reads as another value, a value that became
 //! another value or an error, or an old value that no longer reads back. A
 //! value that the locked kalyx no longer gives within the limits of its
 //! request is listed like every other change.
 //!
-//! `data/README.md` describes both files. A corpus is never written again
+//! `data/README.md` describes the files. A corpus is never written again
 //! once it is frozen, since no build holds two versions of kalyx.
 
 mod support;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use kalyx::parse;
+use kalyx::command::serialize;
+use kalyx::syntax::{parse_condition, parse_real_set};
+use kalyx::{execute, parse};
 use kosmo_jobs::{
-    ErrorClass, Limits, Operation, OutcomeKind, Request, SerializeFailure, SessionId, Submission,
+    ErrorClass, Limits, Operand, Operation, OutcomeKind, Request, SerializeFailure, SessionId,
+    Submission,
 };
-use kosmo_math_kalyx::{NotReusable, convert, read_back, read_output_line};
-use kosmo_math_model::display::Content;
+use kosmo_math_kalyx::{
+    NotReusable, OperandRole, RequestLines, convert_from, input_start, read_back_as,
+    read_output_line,
+};
+use kosmo_math_model::display::{Content, ValueKind};
 use kosmo_math_model::version::Versions;
-use kosmo_math_model::{Completeness, EditBuffer, Invalid, Rejected};
+use kosmo_math_model::{Completeness, EditBuffer, Invalid, Rejected, Start};
 use kosmo_testkit::digest::sha256_hex;
 use support::jobs::KalyxJobs;
 use support::{Checked, context, line, wide};
 
-/// The corpus frozen with kalyx 0.1.0.
-const CORPUS: &str = include_str!("data/replay-0.1.0.tsv");
+/// A frozen corpus and the table of its differences.
+struct Corpus {
+    /// The file with its rows, and the SHA-256 of that file.
+    text: &'static str,
+    sha256: &'static str,
+    /// How many rows each source has, in the order of the file.
+    sources: &'static [(&'static str, usize)],
+    /// The differences between the corpus and the locked kalyx.
+    differences: &'static str,
+}
 
-/// The SHA-256 of the corpus.
-const CORPUS_SHA256: &str = "117d0f9b7fe16e60d49d2e5c62c85c975e3315039c100ad240d000ae7fbc7d82";
+/// The corpus frozen with kalyx 0.1.0. Its rows are those of the answer
+/// vectors, of the complete inputs, of the error spans, of the random lines,
+/// of the inputs near kalyx's default limits, of the names of functions and
+/// constants and of the signs that kosmo did not type when the corpus was
+/// frozen.
+const FIRST: Corpus = Corpus {
+    text: include_str!("data/replay-0.1.0.tsv"),
+    sha256: "117d0f9b7fe16e60d49d2e5c62c85c975e3315039c100ad240d000ae7fbc7d82",
+    sources: &[
+        ("r02/", 58),
+        ("complete/", 69),
+        ("span/", 14),
+        ("random/", 300),
+        ("limits/", 13),
+        ("names/", 20),
+        ("signs/", 5),
+    ],
+    differences: include_str!("data/replay-0.1.0-differences.tsv"),
+};
 
-/// The rows of the corpus: those of the answer vectors, of the complete
-/// inputs, of the error spans, of the random lines, of the inputs near
-/// kalyx's default limits, of the names of functions and constants and of the
-/// signs that kosmo did not type when the corpus was frozen.
-const ROWS: [(&str, usize); 7] = [
-    ("r02/", 58),
-    ("complete/", 69),
-    ("span/", 14),
-    ("random/", 300),
-    ("limits/", 13),
-    ("names/", 20),
-    ("signs/", 5),
+/// The corpus frozen with kalyx 0.2.0. `data/README.md` says what the rows of
+/// each source are.
+const SECOND: Corpus = Corpus {
+    text: include_str!("data/replay-0.2.0.tsv"),
+    sha256: "933044758f545a33e5461c2bae0f010c25c336c21527da96b183a21b7455faba",
+    sources: &[
+        ("kinds/", 59),
+        ("operations/", 65),
+        ("errors/", 53),
+        ("states/", 2),
+        ("functions/", 75),
+        ("conditions/", 32),
+        ("cancelled/", 62),
+        ("names/", 26),
+        ("limits/", 80),
+        ("typed/", 31),
+        ("random/", 130),
+    ],
+    differences: include_str!("data/replay-0.2.0-differences.tsv"),
+};
+
+/// Every corpus.
+const CORPORA: [&Corpus; 2] = [&FIRST, &SECOND];
+
+/// The operations that kosmo submits. The rows of the others go to kalyx
+/// itself.
+const SUBMITTED: [Operation; 12] = [
+    Operation::Eval,
+    Operation::Expand,
+    Operation::Diff,
+    Operation::Simplify,
+    Operation::Subs,
+    Operation::At,
+    Operation::Roots,
+    Operation::Factor,
+    Operation::Fexpr,
+    Operation::Ask,
+    Operation::Refine,
+    Operation::Ineq,
 ];
 
 /// The rows whose old value the locked kalyx does not give under the default
@@ -60,9 +119,9 @@ const LOST: [(&str, &str); 1] = [(
     "error\t0\t0\t0\tResourceLimit\t0..35\tField(max_integer_bits)\t-\t4096\tRequired(4203)\tresource limit exceeded: max_integer_bits",
 )];
 
-/// What typing the text of a row gives, for each row that did not give a
-/// complete line while a line could hold neither comparisons nor `=` nor
-/// commas. Every other row gave a complete one.
+/// What typing the text of a row of the first corpus gives, for each row that
+/// did not give a complete line while a line could hold neither comparisons
+/// nor `=` nor commas. Every other row gave a complete one.
 const NOT_COMPLETE: [(&str, &str); 12] = [
     ("r02/balanced_sum_2048", "rejected TooManyItems after 4096"),
     ("r02/depth_limit_1", "rejected TooDeep after 64"),
@@ -88,12 +147,15 @@ const RETYPED: [(&str, &str); 5] = [
     ("signs/05", "invalid SurplusComma@1..2"),
 ];
 
-/// The columns of a corpus. The last one is the output line as kalyx writes
-/// it, whose own fields are separated by tabs too, without its line feed.
-const COLUMNS: &str = "id\tline\toperation\tvariable\ttext\tlimits\tterm\treuse\toutput";
+/// The columns of the first corpus. The last one is the output line as kalyx
+/// writes it, whose own fields are separated by tabs too, without its line
+/// feed.
+const FIRST_COLUMNS: &str = "id\tline\toperation\tvariable\ttext\tlimits\tterm\treuse\toutput";
 
-/// The differences between the corpus and the locked kalyx.
-const DIFFERENCES: &str = include_str!("data/replay-0.1.0-differences.tsv");
+/// The columns of a later corpus, which also has the operands of each request
+/// and what typing its text gave.
+const COLUMNS: &str =
+    "id\tline\toperation\tvariable\ttext\tlimits\toperands\ttyped\tterm\treuse\toutput";
 
 /// The columns of a table of differences. Both output lines are written as
 /// [`escaped`] gives them.
@@ -126,6 +188,11 @@ struct Row<'a> {
     variable: &'a str,
     text: &'a str,
     limits: &'a str,
+    /// The operands beside the text, as [`operands`] reads them.
+    operands: &'a str,
+    /// What typing the text gave when the corpus was frozen; the first
+    /// corpus does not say.
+    typed: Option<&'a str>,
     /// What the kalyx version of the corpus made of them.
     reading: Reading,
 }
@@ -133,9 +200,9 @@ struct Row<'a> {
 /// What a kalyx version makes of the input of a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Reading {
-    /// The display text of the term that the text reads as under wide
-    /// limits, or `-` when it reads as none. The limits of the row show in
-    /// its output only.
+    /// The display text of what the text reads as under wide limits, a term,
+    /// a condition or a set as its operation reads it, or `-` when it reads
+    /// as none. The limits of the row show in its output only.
     term: String,
     /// Whether the value of the corpus reads back: `same`, `too-long`, or
     /// `-` for a row without a value.
@@ -158,27 +225,28 @@ struct Difference<'a> {
     contract: &'a str,
 }
 
-/// The rows of `corpus`, in order.
-fn rows(corpus: &str) -> Checked<Vec<Row<'_>>> {
-    let mut lines = corpus.lines();
-    assert_eq!(lines.next(), Some(COLUMNS));
+/// The rows of the corpus `text`, in order.
+fn rows(text: &str) -> Checked<Vec<Row<'_>>> {
+    let mut lines = text.lines();
+    let columns = match lines.next() {
+        Some(FIRST_COLUMNS) => 9,
+        Some(COLUMNS) => 11,
+        header => return Err(format!("not the columns of a corpus: {header:?}").into()),
+    };
     lines
         .map(|row| {
-            let columns: Vec<&str> = row.splitn(9, '\t').collect();
-            let &[
-                id,
-                line,
-                operation,
-                variable,
-                text,
-                limits,
-                term,
-                reuse,
-                output,
-            ] = columns.as_slice()
-            else {
-                return Err(format!("not nine columns: {row:?}").into());
+            let fields: Vec<&str> = row.splitn(columns, '\t').collect();
+            let (request, operands, typed, reading) = match *fields.as_slice() {
+                [a, b, c, d, e, f, term, reuse, output] if columns == 9 => {
+                    ([a, b, c, d, e, f], "", None, [term, reuse, output])
+                }
+                [a, b, c, d, e, f, g, typed, term, reuse, output] => {
+                    ([a, b, c, d, e, f], g, Some(typed), [term, reuse, output])
+                }
+                _ => return Err(format!("not {columns} columns: {row:?}").into()),
             };
+            let [id, line, operation, variable, text, limits] = request;
+            let [term, reuse, output] = reading.map(str::to_string);
             Ok(Row {
                 id,
                 line,
@@ -186,14 +254,44 @@ fn rows(corpus: &str) -> Checked<Vec<Row<'_>>> {
                 variable,
                 text,
                 limits,
+                operands,
+                typed,
                 reading: Reading {
-                    term: term.into(),
-                    reuse: reuse.into(),
-                    output: output.into(),
+                    term,
+                    reuse,
+                    output,
                 },
             })
         })
         .collect()
+}
+
+/// The operands that the column `written` holds, each with its role: entries
+/// `role=text` with a `;` between them, in the order of the request. A `\`
+/// or a `;` of a text has a `\` before it.
+fn operands(written: &str) -> Checked<Vec<(String, String)>> {
+    if written.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    let mut entry = String::new();
+    let mut chars = written.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ';' => entries.push(std::mem::take(&mut entry)),
+            '\\' => match chars.next() {
+                Some(c @ ('\\' | ';')) => entry.push(c),
+                other => return Err(format!("a backslash before {other:?}").into()),
+            },
+            c => entry.push(c),
+        }
+    }
+    entries.push(entry);
+    let split = |entry: &String| {
+        let (role, text) = entry.split_once('=').ok_or("role=text")?;
+        Ok((role.to_string(), text.to_string()))
+    };
+    entries.iter().map(split).collect()
 }
 
 /// The entries of the table of differences `table`, in order.
@@ -227,7 +325,20 @@ fn escaped(output: &str) -> String {
 /// no line, or an error of a resource limit.
 fn limited(output: &str) -> bool {
     let mut fields = output.split('\t');
-    output == NONE || (fields.next() == Some("error") && fields.nth(3) == Some("ResourceLimit"))
+    output == NONE
+        || (matches!(fields.next(), Some("error" | "error-at"))
+            && fields.nth(3) == Some("ResourceLimit"))
+}
+
+/// The kind and the display text of the value that `output` shows, without
+/// the condition and the assumptions of an answer.
+fn value(output: &str) -> Option<(&str, &str)> {
+    let fields: Vec<&str> = output.split('\t').collect();
+    match *fields.as_slice() {
+        ["value", _, _, _, text] => Some((ValueKind::Term.name(), text)),
+        ["answer", _, _, _, kind, text, _, _] => Some((kind, text)),
+        _ => None,
+    }
 }
 
 /// What is wrong with the reading `now` of `row` by the locked kalyx, given
@@ -243,7 +354,8 @@ fn problems(row: &Row, now: &Reading, entries: &[&Difference]) -> Vec<&'static s
         problems.push("the old value no longer reads back in the same way");
     }
     let changed = now.output != frozen.output;
-    if changed && frozen.output.starts_with("value\t") && !limited(&now.output) {
+    let old = value(&frozen.output);
+    if old.is_some() && value(&now.output) != old && !limited(&now.output) {
         problems.push("the value became something else");
     }
     match entries {
@@ -271,9 +383,9 @@ fn problems(row: &Row, now: &Reading, entries: &[&Difference]) -> Vec<&'static s
     problems
 }
 
-/// The default limits of kalyx 0.1.0, under which the corpus was frozen.
-/// They are written out, so that each request stays the same request when
-/// the default limits of kosmo or of kalyx change.
+/// The default limits of kalyx 0.1.0 and of kalyx 0.2.0, which a request has
+/// where its row names no other. They are written out, so that each request
+/// stays the same request when the default limits of kosmo or of kalyx change.
 fn frozen_limits() -> Limits {
     let mut limits = Limits::new();
     limits.max_work = 100_000;
@@ -296,34 +408,103 @@ fn limits(written: &str) -> Checked<Limits> {
         for setting in written.split(';') {
             let (field, value) = setting.split_once('=').ok_or("field=value")?;
             match field {
+                "max_work" => limits.max_work = value.parse()?,
+                "max_input_bytes" => limits.max_input_bytes = value.parse()?,
+                "max_output_bytes" => limits.max_output_bytes = value.parse()?,
                 "max_depth" => limits.max_depth = value.parse()?,
-                "max_exponent" => limits.max_exponent = value.parse()?,
+                "max_nodes" => limits.max_nodes = value.parse()?,
+                "max_storage_bytes" => limits.max_storage_bytes = value.parse()?,
                 "max_integer_bits" => limits.max_integer_bits = value.parse()?,
-                _ => return Err(format!("a limit that no row sets: {field}").into()),
+                "max_exponent" => limits.max_exponent = value.parse()?,
+                "max_frames" => limits.max_frames = value.parse()?,
+                _ => return Err(format!("no limit has this name: {field}").into()),
             }
         }
     }
     Ok(limits)
 }
 
-/// The display text of the term that the locked kalyx reads from `text`, or
-/// `-` when it reads none, both under wide limits.
-fn term(text: &str) -> Checked<String> {
-    match parse(text, &mut context(wide())) {
-        Ok(term) => Ok(term.display(&mut context(wide()))?),
-        Err(_) => Ok(NONE.to_string()),
+/// The operation that kosmo submits under the name `name`, if there is one.
+fn submitted(name: &str) -> Option<Operation> {
+    SUBMITTED
+        .into_iter()
+        .find(|operation| operation.name() == name)
+}
+
+/// The start symbol from which the text of an operation is read.
+fn start(operation: &str) -> Start {
+    match operation {
+        "rel-and" | "rel-or" | "rel-not" => Start::Condition,
+        "interval" | "set" | "set-complement" | "set-union" | "set-intersect"
+        | "set-difference" | "contains" => Start::RealSet,
+        _ => submitted(operation).map_or(Start::Input, input_start),
     }
+}
+
+/// The display text of what the locked kalyx reads from `text` where `start`
+/// is read, or `-` when it reads nothing, both under wide limits.
+fn term(text: &str, start: Start) -> Checked<String> {
+    let mut context = context(wide());
+    let display = match start {
+        Start::Condition => {
+            parse_condition(text, &mut context).map(|term| term.display(&mut context))
+        }
+        Start::RealSet => {
+            parse_real_set(text, &mut context).map(|set| set.format_display(&mut context))
+        }
+        _ => parse(text, &mut context).map(|term| term.display(&mut context)),
+    };
+    display.map_or_else(|_| Ok(NONE.to_string()), |display| Ok(display?))
+}
+
+/// The display text of the value that the locked kalyx reads from `text`, a
+/// value of the kind `kind`, under wide limits.
+fn value_again(kind: ValueKind, text: &str) -> Checked<Option<String>> {
+    // An operation that gives a value of the kind as it is. No operation
+    // takes a field or an element alone: the text of an element has both.
+    let plain = |operation: &str| kalyx::Request::new(operation, "", text);
+    let element = |field: &str, element: &str| {
+        kalyx::Request::new("field-element", "", element).with_operand("field", field)
+    };
+    let request = match kind {
+        ValueKind::Term => return Ok(Some(term(text, Start::Input)?)),
+        ValueKind::FunctionValue => plain("fexpr"),
+        ValueKind::RealAlgebraic => plain("alg"),
+        ValueKind::ComplexAlgebraic => plain("complex"),
+        ValueKind::RealSet => plain("set"),
+        ValueKind::NumberField => element(text, "a"),
+        ValueKind::FieldElement => {
+            let parts = text.strip_prefix("field_element(");
+            let parts = parts.and_then(|parts| parts.strip_suffix(')')?.rsplit_once(", "));
+            let (field, value) = parts.ok_or("a field and an element")?;
+            element(field, value)
+        }
+        kind => return Err(format!("not read back: {kind:?}").into()),
+    };
+    let output = support::values::output_of(&request)?;
+    let output = std::str::from_utf8(&output)?.trim_end_matches('\n');
+    let again = value(output).map(|(_, text)| text);
+    Ok(match kind {
+        ValueKind::NumberField => again
+            .and_then(|text| text.strip_prefix("field_element(")?.strip_suffix(", a)"))
+            .map(str::to_string),
+        _ => again.map(str::to_string),
+    })
 }
 
 /// Whether the value that the output line `output` shows reads back.
 fn reuse(output: &str) -> Checked<&'static str> {
-    let Some(display) = output.strip_prefix("value\t0\t0\t0\t") else {
+    let Some((name, display)) = value(output) else {
         return Ok(NONE);
     };
-    match read_back(display) {
+    let kind = ValueKind::from_name(name).ok_or("a kind that kosmo knows")?;
+    let Some(start) = kind.start() else {
+        return Ok(NONE);
+    };
+    match read_back_as(kind, display) {
         Ok(snapshot) => {
-            let converted = convert(&snapshot)?;
-            if term(&converted)? != display {
+            let converted = convert_from(&snapshot, start)?;
+            if value_again(kind, &converted)?.as_deref() != Some(display) {
                 return Ok(ANOTHER);
             }
             Ok(SAME)
@@ -333,28 +514,67 @@ fn reuse(output: &str) -> Checked<&'static str> {
     }
 }
 
-/// Checks that the line of `row`, when it was typed, converts to its text.
+/// The request of `row` for the job layer, which submits `operation`.
+fn job_request(row: &Row, operation: Operation) -> Checked<Request> {
+    let request = Request::new(operation, row.variable, row.text);
+    let operands = operands(row.operands)?;
+    Ok(operands.into_iter().fold(request, |request, (role, text)| {
+        request.with_operand(Operand::new(role, text))
+    }))
+}
+
+/// The lines of `row`, when each of them can be typed and kosmo knows the
+/// role of each operand.
+fn request_lines(row: &Row) -> Checked<Option<RequestLines>> {
+    let roles = [
+        OperandRole::Binding,
+        OperandRole::Point,
+        OperandRole::Property,
+        OperandRole::Width,
+    ];
+    if row.line == NONE {
+        return Ok(None);
+    }
+    let mut lines = RequestLines::new(line(row.line)?.snapshot());
+    for (name, text) in operands(row.operands)? {
+        let role = roles.into_iter().find(|role| role.name() == name);
+        let (Some(role), Ok(operand)) = (role, line(&text)) else {
+            return Ok(None);
+        };
+        lines = lines.with_operand(role, operand.snapshot());
+    }
+    Ok(Some(lines))
+}
+
+/// Checks that the line of `row`, when it was typed, converts to its text,
+/// and that its lines give its request when each of them is complete.
 fn check_line(row: &Row) -> Checked {
     if row.line != NONE {
-        let text = convert(&line(row.line)?.snapshot())?;
+        let text = convert_from(&line(row.line)?.snapshot(), start(row.operation))?;
         if text != row.text {
             return Err(format!("the line converts to {text:?}").into());
         }
     }
+    if let (Some(operation), Some(lines)) = (submitted(row.operation), request_lines(row)?)
+        && let Ok(request) = lines.request(operation, row.variable)
+        && request != job_request(row, operation)?
+    {
+        return Err(format!("the lines give {request:?}").into());
+    }
     Ok(())
 }
 
-/// What typing `text` one character after the other gives: the state of the
-/// line with its holes or its invalid part, or the first rejection and how
-/// many characters came before it.
-fn typed(text: &str) -> String {
+/// What typing `text` one character after the other gives where `start` is
+/// read: the state of the line with its holes or its invalid part, or the
+/// first rejection and how many characters came before it.
+fn typed(text: &str, start: Start) -> String {
     let mut buffer = EditBuffer::new();
     for (before, c) in text.chars().enumerate() {
         if let Err(rejected) = buffer.insert_char(c) {
             return format!("rejected {rejected:?} after {before}");
         }
     }
-    match buffer.completeness() {
+    match kosmo_math_model::parse(&buffer.snapshot().content(), start).completeness() {
         Completeness::Complete => "complete".to_string(),
         Completeness::Incomplete(holes) => {
             let holes = holes
@@ -365,6 +585,38 @@ fn typed(text: &str) -> String {
         Completeness::Invalid(Invalid { kind, fragment }) => {
             format!("invalid {kind:?}@{}..{}", fragment.start(), fragment.end())
         }
+    }
+}
+
+/// The output line of the locked kalyx for `row`, whose operation kosmo does
+/// not submit, written as the kalyx runner writes one: `None` for a value that
+/// does not fit `limits`, and an error that does not under the default limits
+/// of kalyx.
+fn executed(row: &Row, limits: Limits) -> Checked<Option<Vec<u8>>> {
+    let limits = kalyx::Limits::new()
+        .with_max_work(limits.max_work)
+        .with_max_input_bytes(limits.max_input_bytes)
+        .with_max_output_bytes(limits.max_output_bytes)
+        .with_max_depth(limits.max_depth)
+        .with_max_nodes(limits.max_nodes)
+        .with_max_storage_bytes(limits.max_storage_bytes)
+        .with_max_integer_bits(limits.max_integer_bits)
+        .with_max_exponent(limits.max_exponent)
+        .with_max_frames(limits.max_frames);
+    let mut request = kalyx::Request::new(row.operation, row.variable, row.text);
+    for (role, text) in &operands(row.operands)? {
+        request = request.with_operand(role, text);
+    }
+    let mut own = context(limits);
+    let outcome = execute(&request, &mut own);
+    match serialize(&outcome, &mut own) {
+        Ok(written) => Ok(Some(written)),
+        Err(error) if error.kind() != kalyx::ErrorKind::ResourceLimit => Err(error.into()),
+        Err(_) if outcome.result().is_ok() => Ok(None),
+        Err(_) => Ok(Some(serialize(
+            &outcome,
+            &mut context(kalyx::Limits::new()),
+        )?)),
     }
 }
 
@@ -385,27 +637,38 @@ impl Replay {
     /// old value of `row` still reads back.
     fn reading(&mut self, row: &Row) -> Checked<Reading> {
         Ok(Reading {
-            term: term(row.text)?,
+            term: term(row.text, start(row.operation))?,
             reuse: reuse(&row.reading.output)?.to_string(),
             output: self.output(row, limits(row.limits)?)?,
         })
     }
 
     /// The output of the locked kalyx for the input of `row` under `limits`.
-    /// When the line was typed, kosmo reads the output line as an answer to
-    /// it. The versions are 0, as those of kalyx's own program.
+    /// The versions are 0, as those of kalyx's own program.
     fn output(&mut self, row: &Row, limits: Limits) -> Checked<String> {
-        let operation = [Operation::Eval, Operation::Expand, Operation::Diff]
-            .into_iter()
-            .find(|operation| operation.name() == row.operation)
-            .ok_or("an operation that kosmo submits")?;
-        let request = Request::new(operation, row.variable, row.text);
+        let written = match submitted(row.operation) {
+            Some(operation) => self.submit(job_request(row, operation)?, limits)?,
+            None => executed(row, limits)?,
+        };
+        let Some(written) = written else {
+            return Ok(NONE.to_string());
+        };
+        let output = std::str::from_utf8(&written)?
+            .strip_suffix('\n')
+            .ok_or("a line ends with a line feed")?;
+        check_readable(row, &written, output.starts_with("error"))?;
+        Ok(output.to_string())
+    }
+
+    /// The output line of a job with `request` under `limits`, or `None` when
+    /// its value does not fit them.
+    fn submit(&mut self, request: Request, limits: Limits) -> Checked<Option<Vec<u8>>> {
         let submission = Submission::new(self.session, Versions::default(), request);
         let submission = submission.with_limits(limits);
         let id = self.jobs.layer.submit(submission)?;
         let terminal = self.jobs.layer.wait(id).ok_or("no terminal state")?;
-        let written = match terminal.record().lines() {
-            [written] => written,
+        match terminal.record().lines() {
+            [written] => Ok(Some(written.clone())),
             [] => {
                 let [report] = self.jobs.finished(id)?.requests() else {
                     return Err("not one report".into());
@@ -415,34 +678,52 @@ impl Replay {
                 if ended != (OutcomeKind::Value, unfit) {
                     return Err(format!("no output line: {ended:?}").into());
                 }
-                return Ok(NONE.to_string());
+                Ok(None)
             }
-            _ => return Err("several output lines".into()),
-        };
-        if row.line != NONE {
-            let snapshot = line(row.line)?.snapshot();
-            let item = read_output_line(written, Versions::default(), &snapshot);
-            if let Content::Unreadable(reason) = item.content {
-                return Err(format!("kosmo cannot read the output line: {reason:?}").into());
-            }
+            _ => Err("several output lines".into()),
         }
-        let output = std::str::from_utf8(written)?
-            .strip_suffix('\n')
-            .ok_or("a line ends with a line feed")?;
-        Ok(output.to_string())
+    }
+}
+
+/// Checks that kosmo reads the output line `written` for `row`. The range of
+/// an error lies in a line, so an error is read only as an answer to lines
+/// that kosmo submits or to a line that was typed as a value.
+fn check_readable(row: &Row, written: &[u8], error: bool) -> Checked {
+    let versions = Versions::default();
+    let item = match (submitted(row.operation), request_lines(row)?) {
+        (Some(operation), Some(lines)) => lines.read_output_line(operation, written, versions),
+        _ if row.line != NONE && start(row.operation) == Start::Input => {
+            read_output_line(written, versions, &line(row.line)?.snapshot())
+        }
+        _ if error => return Ok(()),
+        _ => read_output_line(written, versions, &line("")?.snapshot()),
+    };
+    match item.content {
+        Content::Unreadable(reason) => {
+            Err(format!("kosmo cannot read the output line: {reason:?}").into())
+        }
+        _ => Ok(()),
     }
 }
 
 #[test]
-fn the_corpus_is_the_frozen_file() -> Checked {
-    assert_eq!(sha256_hex(CORPUS.as_bytes()), CORPUS_SHA256);
-    let rows = rows(CORPUS)?;
-    let mut counts = BTreeMap::new();
-    for row in &rows {
-        let source = row.id.split_inclusive('/').next().ok_or("a source")?;
-        *counts.entry(source).or_insert(0) += 1;
+fn each_corpus_is_the_frozen_file() -> Checked {
+    for corpus in CORPORA {
+        assert_eq!(sha256_hex(corpus.text.as_bytes()), corpus.sha256);
+        let rows = rows(corpus.text)?;
+        let mut sources: Vec<(&str, usize)> = Vec::new();
+        for row in &rows {
+            let source = row.id.split_inclusive('/').next().ok_or("a source")?;
+            match sources.last_mut() {
+                Some((last, count)) if *last == source => *count += 1,
+                _ => sources.push((source, 1)),
+            }
+        }
+        assert_eq!(sources, corpus.sources);
+        // No two rows share a name.
+        let names: BTreeSet<&str> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(names.len(), rows.len());
     }
-    assert_eq!(counts, BTreeMap::from(ROWS));
     // The limits written out are the default limits of the locked kalyx too;
     // those of kosmo may differ. When a kalyx version has other defaults,
     // this comparison goes, and the limits written out stay.
@@ -457,9 +738,12 @@ fn the_corpus_is_the_frozen_file() -> Checked {
     assert_eq!(ours.max_integer_bits, theirs.max_integer_bits);
     assert_eq!(ours.max_exponent, theirs.max_exponent);
     assert_eq!(ours.max_frames, theirs.max_frames);
-    // No two rows share a name.
-    let names: BTreeMap<&str, &Row> = rows.iter().map(|row| (row.id, row)).collect();
-    assert_eq!(names.len(), rows.len());
+    Ok(())
+}
+
+#[test]
+fn the_first_corpus_holds_values_errors_and_the_reserved_names() -> Checked {
+    let rows = rows(FIRST.text)?;
     // Both kinds of output lines that kalyx 0.1.0 writes for the operations
     // that kosmo submits are there, and no other.
     for kind in ["value\t", "error\t"] {
@@ -481,12 +765,82 @@ fn the_corpus_is_the_frozen_file() -> Checked {
     Ok(())
 }
 
+/// The kinds of errors that a request can give to kalyx 0.2.0. Its other two
+/// faults, `Internal` and `VariableMismatch`, come from no request;
+/// `displayed_errors.rs` and `output_lines.rs` read lines of them that are
+/// written out.
+const REQUESTED_ERRORS: [&str; 11] = [
+    "ContradictoryAssumptions",
+    "DivisionByZero",
+    "InvalidBinding",
+    "InvalidInterval",
+    "NonIntegerExponent",
+    "NotPolynomial",
+    "OutsideDomain",
+    "ResourceLimit",
+    "Syntax",
+    "UnknownSymbol",
+    "Unsupported",
+];
+
+#[test]
+fn the_second_corpus_holds_every_kind_of_line_value_and_error() -> Checked {
+    let rows = rows(SECOND.text)?;
+    let mut lines = BTreeSet::new();
+    let mut values = BTreeSet::new();
+    let mut errors = BTreeSet::new();
+    let mut requests = BTreeSet::new();
+    let mut answered = BTreeSet::new();
+    let mut roles = BTreeSet::new();
+    for row in &rows {
+        let output = &row.reading.output;
+        let mut fields = output.split('\t');
+        let line = fields.next().ok_or("a field")?;
+        lines.insert(line);
+        if let Some((kind, _)) = value(output) {
+            values.insert(kind);
+            answered.insert(row.operation);
+        } else if line.starts_with("error") {
+            errors.insert(fields.nth(3).ok_or("a kind of error")?);
+        } else if line == "state" {
+            answered.insert(row.operation);
+        }
+        for (role, _) in operands(row.operands)? {
+            roles.insert(role);
+        }
+        let request = (
+            row.operation,
+            row.variable,
+            row.text,
+            row.limits,
+            row.operands,
+        );
+        assert!(requests.insert(request), "{}: twice", row.id);
+    }
+    // A value that does not fit the limits of its request has no line.
+    let kinds = [NONE, "answer", "error", "error-at", "state", "value"];
+    assert_eq!(lines, BTreeSet::from(kinds));
+    let kinds: BTreeSet<&str> = ValueKind::ALL.iter().map(|kind| kind.name()).collect();
+    assert_eq!(values, kinds);
+    assert_eq!(errors, BTreeSet::from(REQUESTED_ERRORS));
+    // Each of the 65 operations of kalyx 0.2.0 answered, and each of its 19
+    // roles of an operand came up.
+    assert_eq!(answered.len(), 65, "{answered:?}");
+    assert_eq!(roles.len(), 19, "{roles:?}");
+    for operation in SUBMITTED {
+        assert!(answered.contains(operation.name()), "{operation:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn each_typed_line_converts_to_the_text_of_its_row() -> Checked {
     let mut found = Vec::new();
-    for row in &rows(CORPUS)? {
-        if let Err(error) = check_line(row) {
-            found.push(format!("{}: {error}", row.id));
+    for corpus in CORPORA {
+        for row in &rows(corpus.text)? {
+            if let Err(error) = check_line(row) {
+                found.push(format!("{}: {error}", row.id));
+            }
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -499,7 +853,7 @@ fn typing_each_text_gives_the_same_line_as_before_or_a_listed_one() -> Checked {
         let entry = list.iter().find(|(row, _)| *row == id);
         entry.map(|(_, line)| *line)
     };
-    let rows = rows(CORPUS)?;
+    let rows = rows(FIRST.text)?;
     for (id, now) in RETYPED {
         assert_ne!(listed(&NOT_COMPLETE, id), Some(now), "{id}");
     }
@@ -510,9 +864,17 @@ fn typing_each_text_gives_the_same_line_as_before_or_a_listed_one() -> Checked {
     for row in &rows {
         let before = listed(&NOT_COMPLETE, row.id).unwrap_or("complete");
         let expected = listed(&RETYPED, row.id).unwrap_or(before);
-        let now = typed(row.text);
+        let now = typed(row.text, start(row.operation));
         if now != expected {
             found.push(format!("{}: {now}, not {expected}", row.id));
+        }
+    }
+    // A later corpus says itself what typing its texts gave.
+    for row in &self::rows(SECOND.text)? {
+        let before = row.typed.ok_or("what typing the text gave")?;
+        let now = typed(row.text, start(row.operation));
+        if now != before {
+            found.push(format!("{}: {now}, not {before}", row.id));
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -521,26 +883,29 @@ fn typing_each_text_gives_the_same_line_as_before_or_a_listed_one() -> Checked {
 
 #[test]
 fn each_input_gives_the_frozen_output_or_a_listed_difference() -> Checked {
-    let rows = rows(CORPUS)?;
-    let entries = differences(DIFFERENCES)?;
     let mut replay = Replay::new()?;
     let mut found = Vec::new();
-    for row in &rows {
-        let now = match replay.reading(row) {
-            Ok(now) => now,
-            Err(error) => {
-                found.push(format!("{}: {error}", row.id));
-                continue;
+    for corpus in CORPORA {
+        let rows = rows(corpus.text)?;
+        let entries = differences(corpus.differences)?;
+        for row in &rows {
+            let now = match replay.reading(row) {
+                Ok(now) => now,
+                Err(error) => {
+                    found.push(format!("{}: {error}", row.id));
+                    continue;
+                }
+            };
+            let entries: Vec<&Difference> =
+                entries.iter().filter(|entry| entry.id == row.id).collect();
+            for problem in problems(row, &now, &entries) {
+                found.push(format!("{}: {problem}: {now:?}", row.id));
             }
-        };
-        let entries: Vec<&Difference> = entries.iter().filter(|entry| entry.id == row.id).collect();
-        for problem in problems(row, &now, &entries) {
-            found.push(format!("{}: {problem}: {now:?}", row.id));
         }
-    }
-    for entry in &entries {
-        if !rows.iter().any(|row| row.id == entry.id) {
-            found.push(format!("{}: an entry for no row", entry.id));
+        for entry in &entries {
+            if !rows.iter().any(|row| row.id == entry.id) {
+                found.push(format!("{}: an entry for no row", entry.id));
+            }
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -548,10 +913,10 @@ fn each_input_gives_the_frozen_output_or_a_listed_difference() -> Checked {
 }
 
 #[test]
-fn the_default_limits_of_kosmo_keep_every_old_value_but_one() -> Checked {
+fn the_default_limits_of_kosmo_keep_every_value_of_the_first_corpus_but_one() -> Checked {
     let mut replay = Replay::new()?;
     let mut lost = Vec::new();
-    for row in &rows(CORPUS)? {
+    for row in &rows(FIRST.text)? {
         if !row.reading.output.starts_with("value\t") {
             continue;
         }
@@ -567,10 +932,10 @@ fn the_default_limits_of_kosmo_keep_every_old_value_but_one() -> Checked {
 }
 
 #[test]
-fn the_corpus_writes_only_values_and_errors() -> Checked {
+fn the_first_corpus_writes_only_values_and_errors() -> Checked {
     let mut replay = Replay::new()?;
     let mut kinds = BTreeSet::new();
-    for row in &rows(CORPUS)? {
+    for row in &rows(FIRST.text)? {
         let output = replay
             .output(row, limits(row.limits)?)
             .map_err(|error| format!("{}: {error}", row.id))?;
@@ -593,6 +958,8 @@ fn sample(output: &str, reuse: &str) -> Row<'static> {
         variable: "",
         text: "1+1",
         limits: NONE,
+        operands: "",
+        typed: None,
         reading: Reading {
             term: "2".to_string(),
             reuse: reuse.to_string(),
@@ -661,9 +1028,73 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
         );
     }
 
+    // The value of an answer is judged like that of a value line. Its
+    // condition can change, which is a listed change.
+    let row = sample("answer\t0\t0\t0\tquery\ttrue\ttrue\t-", NONE);
+    for (locked, expected) in [
+        ("answer\t0\t0\t0\tquery\ttrue\tx != 0\t-", None),
+        (NONE, None),
+        (
+            "answer\t0\t0\t0\tquery\tfalse\ttrue\t-",
+            Some("the value became something else"),
+        ),
+        (
+            "answer\t0\t0\t0\tterm\ttrue\ttrue\t-",
+            Some("the value became something else"),
+        ),
+        (
+            "error-at\t0\t0\t0\tSyntax\t-\t-\t-\t-\t-\tm\t1",
+            Some("the value became something else"),
+        ),
+        (
+            "error-at\t0\t0\t0\tResourceLimit\t-\t-\t-\t-\t-\tm\t1",
+            None,
+        ),
+    ] {
+        let became = now(&row, &|now| now.output = locked.to_string());
+        let frozen = &escaped(&row.reading.output);
+        let locked = &escaped(locked);
+        let listed = Difference {
+            frozen,
+            locked,
+            ..entry
+        };
+        let found = problems(&row, &became, &[&listed]);
+        assert_eq!(found, expected.into_iter().collect::<Vec<_>>());
+    }
+
     // A display text that reads as another term than the one it shows.
     assert_eq!(reuse("value\t0\t0\t0\t2")?, SAME);
     assert_eq!(reuse("value\t0\t0\t0\t1+1")?, ANOTHER);
+
+    // So it is for a value of another kind; the other kinds are not read back.
+    let answer = |kind: &str, text: &str| format!("answer\t0\t0\t0\t{kind}\t{text}\t-\t-");
+    for (kind, text, expected) in [
+        ("real-set", "Icc(0, 1)", SAME),
+        ("real-set", "union(Icc(0, 1), Icc(1, 2))", ANOTHER),
+        ("real-algebraic", "root(-2 + x^2, 1)", SAME),
+        ("real-algebraic", "root(-4 + x^2, 1)", ANOTHER),
+        ("number-field", "field(1 + x^2, 1)", SAME),
+        (
+            "field-element",
+            "field_element(field(1 + x^2, 1), a^2)",
+            ANOTHER,
+        ),
+        ("query", "true; evidence: proved", NONE),
+    ] {
+        assert_eq!(reuse(&answer(kind, text))?, expected, "{text}");
+    }
+
+    // A `;` or a backslash in the text of an operand has a backslash before it.
+    let pair = |role: &str, text: &str| (role.to_string(), text.to_string());
+    assert_eq!(operands("")?, []);
+    assert_eq!(
+        operands("a=x = 1;b=\\;\\\\;a=")?,
+        [pair("a", "x = 1"), pair("b", ";\\"), pair("a", "")]
+    );
+    for wrong in ["a", "a=1;", "a=\\t", "a=\\"] {
+        assert!(operands(wrong).is_err(), "{wrong}");
+    }
 
     // A backslash before a `t` is not a tab in a table of differences.
     assert_eq!(escaped("a\\tb\tc"), "a\\\\tb\\tc");
@@ -730,10 +1161,18 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
 }
 
 /// The row of a corpus for the input of `row`, with what the locked kalyx
-/// makes of it.
+/// makes of it. Its line is the one of `row`, or `-` when kosmo does not
+/// convert that line.
 fn completed(replay: &mut Replay, row: &Row) -> Checked<String> {
-    check_line(row)?;
-    let output = replay.output(row, limits(row.limits)?)?;
+    let start = start(row.operation);
+    let typed_line = line(row.line).ok().map(|line| line.snapshot());
+    let converts = typed_line.is_some_and(|line| convert_from(&line, start).is_ok());
+    let row = Row {
+        line: if converts { row.line } else { NONE },
+        ..row.clone()
+    };
+    check_line(&row)?;
+    let output = replay.output(&row, limits(row.limits)?)?;
     let reuse = reuse(&output)?;
     if reuse == ANOTHER {
         return Err("the value reads back as another one".into());
@@ -745,7 +1184,9 @@ fn completed(replay: &mut Replay, row: &Row) -> Checked<String> {
         row.variable,
         row.text,
         row.limits,
-        &term(row.text)?,
+        row.operands,
+        &typed(row.text, start),
+        &term(row.text, start)?,
         reuse,
         &output,
     ];
@@ -761,11 +1202,14 @@ fn write_corpus() -> Checked {
         fs::read_to_string(&inputs).map_err(|error| format!("{}: {error}", inputs.display()))?;
     let mut replay = Replay::new()?;
     let mut written = format!("{COLUMNS}\n");
+    let mut found = Vec::new();
     for row in rows(&inputs)? {
-        let row = completed(&mut replay, &row).map_err(|error| format!("{}: {error}", row.id))?;
-        written.push_str(&row);
-        written.push('\n');
+        match completed(&mut replay, &row) {
+            Ok(row) => written.push_str(&format!("{row}\n")),
+            Err(error) => found.push(format!("{}: {error}", row.id)),
+        }
     }
+    assert!(found.is_empty(), "{}", found.join("\n"));
     fs::write(directory.join("replay.tsv"), written)?;
     Ok(())
 }

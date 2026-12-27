@@ -52,11 +52,12 @@ compares the rendering with the whole file. A change that moves kosmo to
 another kalyx version, or changes the bound or how a cut text ends, rewrites
 the file.
 
-`replay-0.1.0.tsv` is a frozen corpus: 479 inputs and what kalyx 0.1.0 made
-of each of them, written while kosmo locked that version. `tests/replay.rs`
-runs every input again on the locked kalyx, so moving to a later version
-cannot change an old result unseen. No build holds two versions of kalyx, so
-the file is never written again; the test states its SHA-256. It has a header
+`replay-0.1.0.tsv` and `replay-0.2.0.tsv` are frozen corpora: inputs and what
+the kalyx version in the name made of each of them, written while kosmo
+locked that version. `tests/replay.rs` runs every input again on the locked
+kalyx, so moving to a later version cannot change an old result unseen. No
+build holds two versions of kalyx, so the files are never written again; the
+test states their SHA-256. `replay-0.1.0.tsv` has 479 inputs. It has a header
 row and these tab-separated columns:
 
 | Column | Holds |
@@ -96,30 +97,85 @@ tail -n +2 replay-0.1.0.tsv | cut -f3-6 | kalyx | cmp - expected
 rm expected
 ```
 
-`replay-0.1.0-differences.tsv` lists every input whose output line on the
-locked kalyx is not the frozen one, byte for byte, one row each: the `id`,
-both output lines with each backslash written `\\` and each tab `\t`, and the
-place in the contract of the locked kalyx that states the change. An output
-of `-` says that the value does not fit the limits of its request, so that
-kalyx writes no line. The test fails for a change that is not listed and for
-a row that lists none. It accepts no row for a text that reads as another
-term or as none, for an old value that no longer reads back as itself, or for
-a value that became another value or an error other than a resource limit.
-With kalyx 0.2.0 the table has 109 rows: 103 inputs that kalyx 0.1.0 answered
-with an error, and 6 values that no longer fit the limits of their requests.
+`replay-0.2.0.tsv` has 615 inputs. It has the same columns and two more,
+`operands` and `typed`, and three of them hold more:
 
-The requests of a corpus keep the default limits of its kalyx version, so that
-both versions answer the same request. kosmo's own default limits allow more
-work. Another test runs, under those limits, the inputs that had a value: all
+| Column | Holds |
+| --- | --- |
+| `line` | As above. The line is read from the start symbol of its operation: a condition for `ineq` and the operations `rel-…`, a set for `interval`, `contains` and the operations `set…`, and a value for the others |
+| `operation`, `variable`, `text`, `limits`, `operands` | The request. The operands stand after the limits, each as `role=text` with a `;` between two of them; a `\` or a `;` in a text has a `\` before it |
+| `typed` | What typing the text one character after the other gave: `complete`, the holes or the invalid part of the line, or the first rejection and how many characters came before it |
+| `term` | The display text of what the text reads as: a term, a condition or a set, as for `line` |
+| `reuse` | For a value of one of the seven kinds that are read back, whether its text gives the same value again, as above; otherwise `-` |
+| `output` | The output line, or `-` for a value whose line does not fit the limits of the request, so that kalyx writes none |
+
+| Rows | Inputs |
+| --- | --- |
+| `kinds/`, 59 | Values of all 23 kinds, and more than one of a kind where its text has several forms, as an empty list of roots |
+| `operations/`, 65 | Each operation that no row above has, and others with more operands or another form of answer |
+| `errors/`, 53 | Requests that end in an error: in the input, in an operand or in a step inside the request, with a range or without |
+| `states/`, 2 | A polynomial whose factors kalyx does not find, with a `max_work` that is large enough for it to say so, and with that of kosmo |
+| `functions/`, 75 | The functions and constants, their special values, exact arithmetic and the canonical form |
+| `conditions/`, 32 | Answers of the operations on functions with their conditions and assumptions |
+| `cancelled/`, 62 | Parts of an expression that are multiplied by 0, raised to the power 0 or subtracted from themselves, among them a `piecewise`, a `substitute` and a `derivative` with a negative power inside, whose results a later version may correct |
+| `names/`, 26 | Symbols without a value as operands, names that a later version may read in another way, and writings that kalyx 0.2.0 does not read, such as `[1, 2]` |
+| `limits/`, 80 | Requests on both sides of a limit: of `max_work` as kosmo and as kalyx set it, of the work that a value and that its line need, and of each other limit |
+| `typed/`, 31 | Lines as a user types them, with numbers that conversion rewrites |
+| `random/`, 130 | The first lines of the generator in `tests/typed_lines.rs`, from its seed: 90 values that hold more than a number or a name, 30 conditions and 10 bindings |
+
+Together they have every kind of output line, every kind of value, every one of
+the 65 operations and every role of an operand of kalyx 0.2.0, and the 11
+kinds of errors that a request can give. kosmo submits 12 of the operations,
+which run as its jobs; the others go to kalyx itself.
+
+Each row names the `max_work` of its request, 1,000,000 in most of them: the
+default of kosmo when the corpus was frozen, under which a user gets these
+lines. In the rows `limits/` it is also a smaller number, or `-` in the column
+for the defaults of kalyx 0.2.0, which are those of kalyx 0.1.0. A limit that
+`limits` does not name has that default in both corpora. The test writes the
+defaults out, so both versions answer the same request whatever the defaults
+of kosmo and of kalyx become.
+
+The program of kalyx 0.2.0 reads no operands. Where `kalyx` is the program that
+`cargo install --locked kalyx@0.2.0` installs, these commands, run in this
+directory, print nothing: they compare the rows without operands and with a
+line.
+
+```sh
+tail -n +2 replay-0.2.0.tsv | awk -F '\t' '$7 == "" && $11 != "-"' > rows
+cut -f11- rows > expected
+cut -f3-6 rows | kalyx | cmp - expected
+rm rows expected
+```
+
+`replay-0.1.0-differences.tsv` and `replay-0.2.0-differences.tsv` list every
+input whose output line on the locked kalyx is not the frozen one, byte for
+byte, one row each: the `id`, both output lines with each backslash written
+`\\` and each tab `\t`, and the place in the contract of the locked kalyx that
+states the change. An output of `-` says that the value does not fit the
+limits of its request, so that kalyx writes no line. The test fails for a
+change that is not listed and for a row that lists none. It accepts no row for
+a text that reads as another term or as none, for an old value that no longer
+reads back as itself, or for a value that became another value or an error
+other than a resource limit. The condition and the assumptions of an answer
+are not part of its value, so a change of them is listed. With kalyx 0.2.0 the
+first table has 109 rows: 103 inputs that kalyx 0.1.0 answered with an error,
+and 6 values that no longer fit the limits of their requests. The second has
+none, since kalyx 0.2.0 wrote its corpus.
+
+kosmo's own default limits allow more work than those of the first corpus.
+Another test runs, under those limits, the inputs that had a value: all
 give the old value again except `limits/07`, whose integers are too long.
 
 A change that moves kosmo to another kalyx version is made in two steps.
 First, with the old version still locked, it freezes a corpus of the inputs
-that the old version reads and that no earlier corpus holds with a value. The
-file `framework/target/tmp/replay-inputs.tsv` takes the header row and one
-row for each of these inputs, with `-` in the last three columns. This
-command, run in `framework`, writes the same rows with all columns to
-`replay.tsv` beside it:
+that the old version reads and that no earlier corpus holds with a value, and
+of inputs that it answers with an error. The file
+`framework/target/tmp/replay-inputs.tsv` takes the header row of
+`replay-0.2.0.tsv` and one row for each of these inputs, with `-` in the last
+four columns. This command, run in `framework`, writes the same rows with all
+columns to `replay.tsv` beside it, with `-` for a line that kosmo does not
+convert:
 
 ```sh
 cargo test --locked -p kosmo-math-kalyx --test replay -- --ignored --exact write_corpus
@@ -127,6 +183,7 @@ cargo test --locked -p kosmo-math-kalyx --test replay -- --ignored --exact write
 
 It becomes `replay-<old version>.tsv` here, with a table of differences that
 has only its header row. `tests/replay.rs` then names both files, with the
-digest of the corpus, its rows by source and the limits of the requests that
-name none; until it does, the new corpus is not replayed. Second, with the
-new version locked, the change lists the differences of every corpus.
+digest of the corpus and its rows by source; until it does, the new corpus is
+not replayed. A request whose row names no limit has the defaults that the
+test writes out. Second, with the new version locked, the change lists the
+differences of every corpus.
