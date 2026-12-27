@@ -235,9 +235,11 @@ impl Window {
             .nodes()
             .filter(|(_, node)| node.is_selected() == Some(true));
         let selected: Vec<_> = selected.map(|(id, _)| id).collect();
-        if self.selected().is_some() {
+        if let Some(entry) = self.selected() {
             assert_eq!(focused.role(), Role::ListItem);
             assert_eq!(selected, [tree.focus()]);
+            let name = focused.label().unwrap();
+            assert!(name.starts_with(&format!("job {entry}: ")), "{name}");
         } else {
             assert_eq!((focused.role(), selected.len()), (Role::TextInput, 0));
         }
@@ -505,7 +507,8 @@ impl Window {
     fn enter(&mut self, (line, head, rest): Case, gate: Option<Gate>) {
         let mut keys = vec![(KeyMeaning::Char('a'), CTRL)];
         keys.extend(line.chars().map(|char| (KeyMeaning::Char(char), 0)));
-        self.together(&keys);
+        // The backend holds only so many events.
+        keys.chunks(500).for_each(|keys| self.together(keys));
         let source = self.shell.app().scratchpad().versions().source.get();
         let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
         let report = RequestReport::new(
@@ -914,6 +917,74 @@ fn described(window: &Window) -> (String, Vec<(Role, String)>) {
         (line.role(), text.to_string())
     });
     (entry.label().unwrap().to_string(), lines.collect())
+}
+
+#[test]
+fn assistive_technology_learns_what_every_entry_is_and_where() {
+    let mut window = Window::new(FontTier::Standard);
+    (0..MIXED.len()).for_each(|n| window.submit(MIXED[n]));
+    // What is asked is too long for the name of its entry, then what comes back, and
+    // then both. The name has the beginning of each of them all the same.
+    let long: &str = vec!["x"; 300].join(" + ").leak();
+    for (line, value) in [(long, "7"), ("7", long), (long, long)] {
+        window.submit((line, "value", value));
+    }
+    window.press(DOWN);
+    window.press(DOWN);
+
+    let shown = window.shell.app().scratchpad().history();
+    let ids: Vec<u64> = shown
+        .iter()
+        .rev()
+        .map(|entry| entry.id().first().get())
+        .collect();
+    let tree = window.backend.a11y_tree(window.main).unwrap().unwrap();
+    let list = find(tree, Role::List, HISTORY_NAME).unwrap();
+    let entries = tree.node(list).unwrap().children();
+    assert_eq!(entries.len(), ids.len());
+    let mut without_place = 0;
+    for ((position, id), entry) in (1..).zip(&ids).zip(entries) {
+        let entry = tree.node(*entry).unwrap();
+        let name = entry.label().unwrap();
+        assert_eq!(entry.role(), Role::ListItem, "{name}");
+        assert!(name.starts_with(&format!("job {id}: eval ")), "{name}");
+        assert!(name.contains(" => "), "{name}");
+        assert_eq!(entry.position_in_set(), Some(position), "{name}");
+        assert_eq!(entry.size_of_set(), Some(ids.len()), "{name}");
+        assert_eq!(entry.is_selected(), Some(position == 2), "{name}");
+        // An entry that is not in view is there too, but it has no place.
+        let is_in_view = window.seen.last().unwrap().entry(*id).is_some();
+        assert_eq!(entry.bounds().is_some(), is_in_view, "{name}");
+        without_place += usize::from(!is_in_view);
+        // Each formula, value and condition, and each line of text, has its own name.
+        assert!(entry.children().len() >= 2, "{name}");
+        for line in entry.children() {
+            let line = tree.node(*line).unwrap();
+            assert!(matches!(line.role(), Role::Math | Role::Label), "{name}");
+            let text = line.value().or(line.label());
+            assert!(text.is_some_and(|text| !text.is_empty()), "{name}");
+        }
+    }
+    assert!(without_place > 0);
+
+    let name = |position: usize| {
+        let entry = tree.node(entries[position]).unwrap();
+        let (asked, outcome) = entry.label().unwrap().split_once(" => ").unwrap();
+        (asked.to_string(), outcome.to_string())
+    };
+    // The third from the top is the first of the three.
+    let [both, value, line] = [0, 1, 2].map(name);
+    let is_cut = |text: &str| text.contains(" + x") && text.ends_with(" bytes)");
+    assert!(is_cut(&line.0) && line.1.ends_with("): 7"), "{line:?}");
+    assert!(
+        value.0.ends_with(": eval 7") && is_cut(&value.1),
+        "{value:?}"
+    );
+    assert!(is_cut(&both.0) && is_cut(&both.1), "{both:?}");
+    // The formula itself has its whole text.
+    let entry = tree.node(entries[2]).unwrap();
+    let formula = tree.node(entry.children()[0]).unwrap();
+    assert_eq!(formula.value().or(formula.label()), Some(long));
 }
 
 #[test]
