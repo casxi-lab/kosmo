@@ -70,7 +70,9 @@ fn one_node_has_the_origin_of_the_whole_number() {
         let expected = vec![(text.to_owned(), shown.to_owned())];
         assert_eq!(sources(&part), expected);
         assert_eq!(part.block().text(), text);
-        let sign = if part.is_rounded() { "~ " } else { "" };
+        let number = part.number().unwrap();
+        assert_eq!(number.linear_text(), shown);
+        let sign = if number.is_rounded() { "~ " } else { "" };
         assert_eq!(part.tree().linear_text(), format!("{sign}{shown}"));
     }
 }
@@ -78,7 +80,7 @@ fn one_node_has_the_origin_of_the_whole_number() {
 #[test]
 fn a_rounded_number_stands_after_its_sign() {
     let part = value("-1/3", NumberNotation::Scientific);
-    assert!(part.is_rounded());
+    assert!(part.number().unwrap().is_rounded());
     let whole = Fragment::between(NodeId::new(0), 0, 4);
     let NodeKind::Row(nodes) = part.tree().root().kind() else {
         panic!("{part:?}");
@@ -100,12 +102,20 @@ fn a_rounded_number_stands_after_its_sign() {
     ];
     let [minus, times] = operators.map(NodeKind::Operator);
     assert_eq!((nodes[0].kind(), nodes[2].kind()), (&minus, &times));
+    let NodeKind::Superscript { base, exponent } = nodes[3].kind() else {
+        panic!("{nodes:?}");
+    };
+    assert_eq!(base.kind(), &NodeKind::Number("10".to_owned()));
+    let NodeKind::Row(nodes) = exponent.kind() else {
+        panic!("{exponent:?}");
+    };
+    assert_eq!(nodes[0].kind(), &minus);
     let grid = CharacterGrid::draw(part.tree(), Charset::Unicode, 80, 40).unwrap();
     let rows: Vec<&str> = grid.rows().iter().map(|row| row.trim_end()).collect();
     assert_eq!(rows, ["             −1", "≈ −3.33333×10"]);
 
     let exact = value("3/8", NumberNotation::Decimal);
-    assert!(!exact.is_rounded());
+    assert!(!exact.number().unwrap().is_rounded());
     assert_eq!(exact.tree().root().kind().name(), "Number");
 }
 
@@ -132,7 +142,7 @@ fn only_a_value_that_is_a_number_is_written_in_another_notation() {
                 changes,
                 "{kind:?} {notation:?}"
             );
-            assert_eq!(parts[0].is_rounded(), changes);
+            assert_eq!(parts[0].number().is_some(), changes);
         }
         // A formula keeps its coefficients, and what is beside a value too.
         let formula = DisplayItem {
@@ -171,6 +181,19 @@ fn a_condition_stays_beside_a_number() {
     let decimal = decimal.unwrap();
     assert_eq!(decimal[0].tree().linear_text(), "~ 0.333333");
     assert_eq!(decimal[1..], exact[1..]);
+    // Also one that is a number itself.
+    let item = DisplayItem {
+        content: Content::Answer(Answer {
+            kind: ValueKind::Term,
+            text: "1/3".to_owned(),
+            condition: Some("1/3".to_owned()),
+            assumptions: Some("1/3".to_owned()),
+        }),
+        ..item
+    };
+    let decimal = item.parts_in(six(NumberNotation::Decimal)).unwrap();
+    assert_eq!(decimal.len(), 3);
+    assert_eq!(decimal[1..], item.parts().unwrap()[1..]);
 }
 
 #[test]
@@ -190,7 +213,7 @@ fn an_exact_text_is_read_as_before() {
         let block = parts[0].block();
         let read = PresentationTree::of_line(&block.items(), crate::Start::Input);
         assert_eq!(parts[0].tree(), &read);
-        assert!(!parts[0].is_rounded());
+        assert_eq!(parts[0].number(), None);
         for digits in digits {
             let format = NumberFormat {
                 notation: NumberNotation::Fraction,
@@ -218,6 +241,19 @@ fn digits_are_left_out_of_a_long_number_after_it_is_written() {
     let (text, what) = shown(&long, NumberNotation::Decimal);
     assert_eq!(text, "~ 3333333333... (25 digits)3333333334");
     assert_eq!(what, [(Elided::Digits, 25)]);
+    // Still one node has a source, and it is not the mark.
+    let part = value(&long, NumberNotation::Decimal);
+    let shortened = shorten_value(&[part], &Opened::new()).unwrap();
+    assert_eq!(shortened.omissions()[0].origin(), Origin::Frame);
+    let mut waiting = vec![shortened.tree().root()];
+    let mut sources = Vec::new();
+    while let Some(node) = waiting.pop() {
+        waiting.extend(node.children());
+        if node.origin() != Origin::Frame {
+            sources.push(node.linear_text());
+        }
+    }
+    assert_eq!(sources, ["3333333333... (25 digits)3333333334"]);
     // With a power of ten it is short.
     let (text, what) = shown(&long, NumberNotation::Scientific);
     assert_eq!((text.as_str(), what.len()), ("~ 3.33333*10^44", 0));

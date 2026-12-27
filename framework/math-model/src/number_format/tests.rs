@@ -178,4 +178,8 @@ fn the_longest_numbers() {
     assert_eq!(small, "≈3.00000×10^-32000");
     let large = written(&format!("{above}/3"), NumberNotation::Engineering, 6);
     assert_eq!(large, "≈25.9259×10^31998");
+    // More digits before the point than a display text has bytes.
+    let text = format!("1{}/3", "0".repeat(70_000));
+    let whole = written(&text, NumberNotation::Decimal, 6);
+    assert_eq!(whole, format!("≈{}", "3".repeat(70_000)));
 }

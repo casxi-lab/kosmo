@@ -61,7 +61,8 @@
 //! of a deep formula, and [`shorten_value`] does this for a result. The mark
 //! has the origin of what it stands for, so the nodes of a row still lie end to
 //! end, and the digits of a number on both sides of a mark are a row with the
-//! origin of the number.
+//! origin of the number. Digits that are none of the text, those of a number in
+//! another notation, have no source, and neither has a mark for them.
 //!
 //! # One node for each origin
 //!
@@ -82,8 +83,9 @@
 //!
 //! A number that [`DisplayItem::parts_in`](crate::display::DisplayItem::parts_in)
 //! writes in another notation than its text is one node with the origin of the
-//! whole text. Its digits, its sign and its power of ten show no part of the text
-//! and have no source, and neither has the ≈ before a rounded number.
+//! whole text. When it is a row of a sign, digits and a power of ten, these show no
+//! part of the text and have no source, and neither has the ≈ before a rounded
+//! number.
 //!
 //! # What stands side by side
 //!

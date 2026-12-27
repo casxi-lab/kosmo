@@ -55,17 +55,19 @@ significant digits, and gives the same parts as `DisplayItem::parts` with a valu
 that is an integer or a fraction written in that notation. `NumberFormat::write`
 gives the digits and the power of ten alone. The value `1/3` with six digits:
 
-| `NumberNotation` | Tree in linear text | `is_rounded` |
+| `NumberNotation` | Tree in linear text | `ResultPart::number`, in linear text |
 | --- | --- | --- |
-| `Fraction`, the default | `1/3` | `false` |
-| `Decimal` | `~ 0.333333` | `true` |
-| `Scientific` | `~ 3.33333*10^(-1)` | `true` |
-| `Engineering` | `~ 333.333*10^(-3)` | `true` |
+| `Fraction`, the default | `1/3` | `None` |
+| `Decimal` | `~ 0.333333` | `0.333333`, rounded |
+| `Scientific` | `~ 3.33333*10^(-1)` | `3.33333*10^(-1)`, rounded |
+| `Engineering` | `~ 333.333*10^(-3)` | `333.333*10^(-3)`, rounded |
 
 The sign ≈, `~` in linear text, is part of the tree of a rounded number, so
-whoever draws the tree draws it. Text that says the value in words has to say
-that it is rounded where `is_rounded` is `true`. The block of the part has the
-exact text in every notation; that is what to copy.
+whoever draws the tree draws it. `ResultPart::number` gives the number that the
+tree shows without that sign. Text that says the value in words takes it from
+there, and has to say that it is rounded where `DecimalNumber::is_rounded` is
+`true`. The block of the part has the exact text in every notation; that is what
+to copy.
 
 ### Long formulas
 
@@ -379,6 +381,7 @@ with kalyx 0.2.0.
     `fractions_with_six_digits_are_those_of_a_long_division`,
     `fractions_with_ten_digits_are_those_of_a_long_division`,
     `numbers_of_every_size_are_those_of_a_long_division`,
+    `a_carry_adds_a_digit_as_in_a_long_division`,
     `an_integer_of_4096_bits`, `an_integer_of_4096_decimal_digits`; in
     `number_format::tests`:
     `a_tie_goes_to_the_even_digit`, `a_carry_can_add_a_digit`,

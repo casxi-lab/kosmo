@@ -48,8 +48,9 @@ pub enum NumberNotation {
     /// With a decimal point: `0.375`, or `0.333333` with six digits. The digits
     /// before the point are all written, however many there are: an integer stays
     /// as it is, and any other number is rounded to an integer when they are more
-    /// than there may be. A number that is less than 0.0001 is written in
-    /// scientific notation instead, because its zeros would hide its size.
+    /// than there may be. A number other than zero whose magnitude rounds to less
+    /// than 0.0001 is written in scientific notation instead, because its zeros
+    /// would hide its size.
     Decimal,
     /// With one digit before the point and a power of ten: `3.75×10^-1`.
     Scientific,
@@ -101,7 +102,7 @@ pub struct DecimalNumber {
 }
 
 impl DecimalNumber {
-    /// Whether the exact number has more digits than are written.
+    /// Whether the number that is written is another one than the exact number.
     pub const fn is_rounded(&self) -> bool {
         self.is_rounded
     }
@@ -125,6 +126,20 @@ impl DecimalNumber {
             0 => None,
             exponent => Some(exponent),
         }
+    }
+
+    /// The number in one line of characters, such as `-3.33333*10^(-1)`, as
+    /// [`PresentationTree::linear_text`](crate::presentation::PresentationTree::linear_text)
+    /// writes it. That it [is rounded](DecimalNumber::is_rounded) is not in it, so
+    /// whoever shows it has to say so beside it. It is not for calculating.
+    pub fn linear_text(&self) -> String {
+        let sign = if self.is_negative { "-" } else { "" };
+        let power = match self.exponent {
+            0 => String::new(),
+            exponent @ 1.. => format!("*10^{exponent}"),
+            exponent => format!("*10^({exponent})"),
+        };
+        format!("{sign}{}{power}", self.significand)
     }
 }
 
@@ -251,15 +266,17 @@ impl Rounded {
         };
         // How many digits stand before the point.
         let before = usize::try_from(self.exponent - exponent + 1);
+        // The width of a format string would end at 65,535 characters.
         let text = match before {
             Ok(before) if before > 0 => {
                 let (whole, part) = self.digits.split_at(before.min(self.digits.len()));
+                let zeros = "0".repeat(before - whole.len());
                 let point = if part.is_empty() { "" } else { "." };
-                format!("{whole:0<before$}{point}{part}")
+                format!("{whole}{zeros}{point}{part}")
             }
             _ => {
                 let zeros = usize::try_from(exponent - self.exponent - 1).unwrap_or(0);
-                format!("0.{:0<zeros$}{}", "", self.digits)
+                format!("0.{}{}", "0".repeat(zeros), self.digits)
             }
         };
         (text, exponent)

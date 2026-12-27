@@ -5,7 +5,7 @@ use super::{
     Bounds, DisplayBlock, DisplayBlockError, Node, NodeKind, Opened, PresentationTree, Shortened,
 };
 use crate::display::{Content, DisplayItem, MAX_DISPLAY_BYTES, ValueKind, beginning, parts_of};
-use crate::number_format::NumberFormat;
+use crate::number_format::{DecimalNumber, NumberFormat};
 use crate::{Fragment, Origin};
 
 /// What a [`ResultPart`] says about the result.
@@ -29,7 +29,7 @@ pub struct ResultPart {
     block: DisplayBlock,
     tree: PresentationTree,
     cut_from: Option<usize>,
-    is_rounded: bool,
+    number: Option<DecimalNumber>,
 }
 
 impl ResultPart {
@@ -50,11 +50,12 @@ impl ResultPart {
         &self.tree
     }
 
-    /// Whether the tree shows a rounded number. It then starts with ≈, and
+    /// The number that the tree shows in another notation than the exact text,
+    /// which [`ResultPart::block`] has, or `None` when the tree shows that text. The
+    /// tree of a [rounded](DecimalNumber::is_rounded) number starts with ≈, and
     /// whoever writes the part as text has to say that it is rounded.
-    /// [`ResultPart::block`] has the exact number.
-    pub const fn is_rounded(&self) -> bool {
-        self.is_rounded
+    pub const fn number(&self) -> Option<&DecimalNumber> {
+        self.number.as_ref()
     }
 
     /// The length of the whole text in bytes when the block holds only its
@@ -84,7 +85,7 @@ impl ResultPart {
             block,
             tree,
             cut_from,
-            is_rounded: false,
+            number: None,
         })
     }
 
@@ -108,7 +109,7 @@ impl ResultPart {
         );
         if let Some(tree) = number::tree_of(&number, Origin::Fragment(whole)) {
             self.tree = tree;
-            self.is_rounded = number.is_rounded();
+            self.number = Some(number);
         }
         self
     }
@@ -181,6 +182,10 @@ impl DisplayItem {
     /// all other values stay as they are, and so does the text of every part:
     /// what is copied is the exact number.
     ///
+    /// The places that are [opened](crate::presentation::Opened) in a long value
+    /// are those of one tree. In another format it can be another tree, so whoever
+    /// changes the format closes them.
+    ///
     /// ```
     /// use kosmo_math_model::display::{Content, DisplayItem};
     /// use kosmo_math_model::number_format::{Digits, NumberFormat, NumberNotation};
@@ -195,8 +200,9 @@ impl DisplayItem {
     ///     digits: Digits::new(6).unwrap_or_default(),
     /// };
     /// let parts = item.parts_in(format)?;
-    /// assert!(parts[0].is_rounded());
     /// assert_eq!(parts[0].tree().linear_text(), "~ 0.333333");
+    /// let number = parts[0].number();
+    /// assert!(number.is_some_and(|it| it.is_rounded() && it.linear_text() == "0.333333"));
     /// assert_eq!(parts[0].block().text(), "1/3");
     /// # Ok::<(), kosmo_math_model::presentation::DisplayBlockError>(())
     /// ```

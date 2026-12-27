@@ -1022,7 +1022,9 @@ it.
 
 A tree made from a line of text, a result's display text or a line typed in the
 terminal, is rewritten only as this table says. Everything else stays as it is
-written, so that what the screen shows can be typed.
+written, so that what the screen shows can be typed. The one exception is a value
+that is shown [in another notation](#a-number-in-another-notation) because the
+reader chose it.
 
 | Rewriting | Done | Reason or bound |
 | --- | --- | --- |
@@ -1055,16 +1057,18 @@ written, so that what the screen shows can be typed.
 - Which functions exist comes from the function catalog that kosmo keeps for
   the locked kalyx version; a function without a row above is drawn by its
   name.
-- A transform adds only three kinds of mark: the `{` of a piecewise table, the
-  word `otherwise` in its last row, and presentation brackets, around the base
-  of a superscript or an operand of a connective. `otherwise` is mathematical
-  notation like a function name and is not translated.
+- A transform of a line adds only three kinds of mark: the `{` of a piecewise
+  table, the word `otherwise` in its last row, and presentation brackets, around
+  the base of a superscript or an operand of a connective. `otherwise` is
+  mathematical notation like a function name and is not translated.
 
 ### A number in another notation
 
-kalyx writes an exact rational number as an integer or a fraction. When a reader
-chooses so, a result that is such a number is shown in one of three other
-notations, with a chosen number of significant digits from 3 to 30.
+kalyx writes an exact rational number as an integer or a fraction. An application
+can let the reader choose one of three other notations for a result that is such a
+number, and a number of significant digits from 3 to 30. No application does so
+yet. What is shown then, such as ≈ 0.333333, is not for typing: ≈ belongs to no
+line.
 
 | Exact | Decimal, 6 digits | Scientific, 6 digits | Engineering, 6 digits |
 | --- | --- | --- | --- |
@@ -1082,19 +1086,22 @@ notations, with a chosen number of significant digits from 3 to 30.
   the end. One that fits is exact: it has no ≈ and no needless zeros.
 - A decimal has all digits before its point, however many were chosen: a zero in
   the place of a digit would look like one. So an integer is never rounded in a
-  decimal, and another number is rounded to an integer at most. A number that is
-  less than 0.0001 has a power of ten in a decimal too.
+  decimal, and another number is rounded to an integer at most. A number that
+  rounds to less than 0.0001 has a power of ten in a decimal too.
 - 10⁰ is not written.
 - Only a value that is [read back](features/math/formula-conversion.md#value-kinds)
   as an expression, and whose whole text is an integer or a fraction, is
   rewritten. A coefficient in a formula stays a fraction, and conditions,
   assumptions, sets, states, errors and numbers of roots stay as they are.
 - One node has the origin of the whole exact text, the one that shows the number.
-  Its sign, its digits and its power of ten are `Frame`, and so is the ≈ before
-  it. What is copied or put into the line is the text at the origin, the exact
-  number.
+  When it is a row of a sign, digits and a power of ten, these are `Frame`, and so
+  is the ≈ before the number. What is copied or put into the line is the text at
+  the origin, the exact number.
 - Parts of a long number are [left out](#what-a-long-formula-leaves-out) of what
-  is shown, after it is written in its notation.
+  is shown, after it is written in its notation. The digits that are missing are
+  then none of the exact text, so their mark is `Frame` too. An opened place is
+  one of a tree, and another notation is another tree: whoever changes the
+  notation closes the places.
 
 ### What a long formula leaves out
 
@@ -1112,7 +1119,7 @@ is no rewriting: what is shown is as it was, and the reader can open the rest.
 - What is left out follows from the tree, from the bounds and from what the
   reader opened. It does not depend on a width, so that a value has the same
   parts in a wide window, in a narrow one and in a terminal.
-- The mark has the origin of what it stands for. The sign before it is the one
+- The mark has the origin of what it stands for, if that has one. The sign before it is the one
   that stood before the first part that is missing. The number of levels is how
   deep the missing part nests itself.
 - Conditions are never shortened. The condition and the assumptions of a result

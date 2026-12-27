@@ -3,7 +3,7 @@
 //! uses no big integers.
 
 use kosmo_math_model::display::{Content, DisplayItem};
-use kosmo_math_model::number_format::{Digits, NumberFormat, NumberNotation};
+use kosmo_math_model::number_format::{DecimalNumber, Digits, NumberFormat, NumberNotation};
 use kosmo_math_model::version::Versions;
 
 /// What a number is written as, and whether it is rounded.
@@ -152,7 +152,8 @@ fn written(text: &str, notation: NumberNotation, count: u8) -> Written {
     let parts = item.parts_in(NumberFormat { notation, digits });
     let parts = parts.unwrap_or_default();
     assert_eq!(parts[0].block().text(), text);
-    (parts[0].tree().linear_text(), parts[0].is_rounded())
+    let is_rounded = parts[0].number().is_some_and(DecimalNumber::is_rounded);
+    (parts[0].tree().linear_text(), is_rounded)
 }
 
 /// The notations that can round.
@@ -271,6 +272,26 @@ fn numbers_of_every_size_are_those_of_a_long_division() {
         }
     }
     assert_eq!(numbers, 46 * 22);
+}
+
+#[test]
+fn a_carry_adds_a_digit_as_in_a_long_division() {
+    for (above, below, count, text) in [
+        ("1999", 200, 3, "~ 10.0"),
+        ("19999", 20, 4, "~ 1000"),
+        ("99996", 1_000_000_000, 4, "~ 0.0001000"),
+        ("1999999", 2, 3, "~ 1000000"),
+        ("2499", 2_500, 3, "~ 1.00"),
+    ] {
+        let fraction = format!("{above}/{below}");
+        let decimal = written(&fraction, NumberNotation::Decimal, count);
+        assert_eq!(decimal, (text.to_owned(), true));
+        for notation in DECIMAL {
+            let expected = by_hand(above, 0, below, notation, count.into());
+            let number = written(&fraction, notation, count);
+            assert_eq!(number, expected, "{fraction} {notation:?}");
+        }
+    }
 }
 
 /// The digits of 2 to the `power` less one, by doubling them.

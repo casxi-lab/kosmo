@@ -6,9 +6,10 @@
 //! which renders each result as lines of text against the versions it was
 //! computed from, with the condition under which it holds. The
 //! [`number_format`] module writes an exact number as a decimal or in scientific
-//! notation, as a reader chooses. The [`presentation`] module holds the tree of a formula in two dimensions,
-//! which a layout engine sets, leaves out parts of a long one, and draws it in
-//! rows of characters.
+//! or engineering notation, for an application that offers them. The
+//! [`presentation`] module holds the tree of a formula in two dimensions, which a
+//! layout engine sets, leaves out parts of a long one, and draws it in rows of
+//! characters.
 //!
 //! An [`EditBuffer`] holds one line as a root block of characters and
 //! two-dimensional templates, such as fractions, whose slots are blocks of
