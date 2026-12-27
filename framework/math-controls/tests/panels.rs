@@ -18,10 +18,13 @@ use kosmo_platform::accesskit::{Node, NodeId, Role, TreeUpdate};
 use kosmo_render::{MAX_COMMANDS, MAX_ITEMS as MAX_DRAWN_ITEMS};
 use kosmo_text::{FontSet, MONO, SANS};
 use kosmo_types::{KeyAction, KeyMeaning, MAX_BUFFER_SIDE, MonoTime, NamedKey};
-use kosmo_ui::{Appearance, FontTier, Locale, Output, TOKENS, Tokens, TreeBox};
+use kosmo_ui::{
+    Appearance, DEFAULT_SCROLL_LINE_STEP, FontTier, Locale, Output, TOKENS, Tokens, TreeBox,
+};
 use support::script::run;
 use support::{
-    Calc, Checked, OPERATIONS_HERE, Ran, SURFACE, failed, font_set, key, keyed, press, text_of,
+    Calc, Checked, OPERATIONS_HERE, Ran, SURFACE, failed, font_set, key, keyed, list_of_panel,
+    press, text_of,
 };
 
 /// The size of a panel over a window of 480 by 200 pixels.
@@ -275,6 +278,23 @@ fn a_query_finds_names_first_and_then_words_of_the_explanations() -> Checked {
             " monomial_order ",
             "poly-ring <variables> <monomial_order>",
         ),
+        // A call, whatever the parameter of the function is called.
+        (Locale::En, "sin(x)", "sin(z)"),
+        (Locale::En, "cos(x)", "cos(z)"),
+        (Locale::En, "tan(x)", "tan(z)"),
+        (Locale::En, "sqrt(x)", "sqrt(z)"),
+        // Other names of a function.
+        (Locale::En, "ln", "log(z)"),
+        (Locale::De, "ln", "log(z)"),
+        (Locale::En, "arcsin", "asin(x)"),
+        (Locale::De, "arcsin", "asin(x)"),
+        (Locale::En, "arccos", "acos(x)"),
+        (Locale::De, "arccos", "acos(x)"),
+        (Locale::En, "arctan", "atan(x)"),
+        (Locale::De, "arctan", "atan(x)"),
+        (Locale::De, "wurzel", "sqrt(z)"),
+        // A constant is explained too.
+        (Locale::En, "circumference", "pi"),
     ] {
         let panel = searched(locale, query)?;
         let first = panel.selected().map(PanelEntry::title);
@@ -285,6 +305,13 @@ fn a_query_finds_names_first_and_then_words_of_the_explanations() -> Checked {
     for (locale, query, expected) in [
         (Locale::En, "squ", "Square root"),
         (Locale::En, "absolute value", "Absolute value"),
+        (Locale::En, "power", "Superscript (power)"),
+        (Locale::En, "nth root", "Nth root"),
+        (Locale::De, "potenz", "Hochstellung (Potenz)"),
+        // How they are typed.
+        (Locale::En, "a/b", "Fraction"),
+        (Locale::En, "x^", "Superscript (power)"),
+        (Locale::En, "otherwise", "Two cases"),
         (Locale::De, "BRUCH", "Bruch"),
         (Locale::De, "wurzel", "Quadratwurzel"),
     ] {
@@ -351,12 +378,13 @@ fn a_panel_is_a_dialog_with_a_query_and_a_list_of_options() -> Checked {
     assert_eq!(fonts, [MONO, SANS, SANS, SANS]);
     let list = nodes.one(Role::ListBox)?;
     assert_eq!(list.label(), Some("Matching entries"));
+    assert_eq!(list.size_of_set(), Some(83));
     // Those out of view are there too.
     let options = nodes.with(Role::ListBoxOption);
     assert_eq!(options.len(), 83);
     for (number, option) in options.iter().enumerate() {
-        assert_eq!(option.position_in_set(), Some(number + 1));
-        assert_eq!(option.size_of_set(), Some(83));
+        assert_eq!(option.position_in_set(), Some(number));
+        assert_eq!(option.size_of_set(), None);
     }
     let described = |number: usize| {
         let option = options[number];
@@ -411,7 +439,7 @@ fn the_keys_select_one_entry() -> Checked {
     let typed = |c| press(KeyMeaning::Char(c));
     let mut before = Some("Fraction");
     for (event, expected) in [
-        (plain(NamedKey::DOWN), Some("Superscript")),
+        (plain(NamedKey::DOWN), Some("Superscript (power)")),
         (plain(NamedKey::UP), Some("Fraction")),
         (plain(NamedKey::UP), Some("Two cases")),
         (plain(NamedKey::DOWN), Some("Fraction")),
@@ -420,9 +448,9 @@ fn the_keys_select_one_entry() -> Checked {
         (plain(NamedKey::PAGE_UP), Some("Fraction")),
         (shift(NamedKey::DOWN), Some("Two cases")),
         (shift(NamedKey::UP), Some("Fraction")),
-        (plain(NamedKey::DOWN), Some("Superscript")),
+        (plain(NamedKey::DOWN), Some("Superscript (power)")),
         // Moving in the query leaves the entry.
-        (typed('s'), Some("Superscript")),
+        (typed('s'), Some("Superscript (power)")),
         (plain(NamedKey::DOWN), Some("Square root")),
         (plain(NamedKey::LEFT), Some("Square root")),
         (plain(NamedKey::RIGHT), Some("Square root")),
@@ -443,8 +471,7 @@ fn the_keys_select_one_entry() -> Checked {
         );
         // An update has only the nodes that changed: those of the old and of the
         // new entry, if there is another one.
-        let is_same = mem::replace(&mut before, expected) == expected;
-        if output.accessibility.is_empty() || is_same {
+        if mem::replace(&mut before, expected) == expected {
             continue;
         }
         let nodes = Nodes::of(&output)?;
@@ -482,6 +509,127 @@ fn bottom(boxes: &[TreeBox], index: usize) -> i32 {
     top(boxes, index) + boxes[index].size.height().units()
 }
 
+/// The title of the selected entry.
+fn selected(ran: &Ran) -> Option<String> {
+    let panel = ran.app.panel.as_ref();
+    let title = panel.and_then(InsertPanel::selected).map(PanelEntry::title);
+    title.map(str::to_owned)
+}
+
+/// The numbers of the boxes of the list and of the selected entry.
+fn boxes_of_selected(ran: &Ran) -> Checked<(usize, usize)> {
+    let panel = ran.app.panel.as_ref().ok_or("no panel")?;
+    let place = titles(panel)
+        .iter()
+        .position(|&title| Some(title) == selected(ran).as_deref());
+    let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+    let of_kind = |kind| {
+        let boxes = laid.boxes().iter().enumerate();
+        boxes
+            .filter(move |(_, b)| b.kind.name() == kind)
+            .map(|(at, _)| at)
+    };
+    let list = of_kind("palette-list").next().ok_or("no list")?;
+    let option = of_kind("palette-option").nth(place.ok_or("nothing is selected")?);
+    Ok((list, option.ok_or("no option")?))
+}
+
+/// Where the selected entry starts on the surface.
+fn top_of_selected(ran: &Ran) -> Checked<i32> {
+    let (_, option) = boxes_of_selected(ran)?;
+    let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+    Ok(top(laid.boxes(), option))
+}
+
+/// Whether the start and the end of the selected entry are in view.
+fn in_view(ran: &Ran) -> Checked<(bool, bool)> {
+    let (list, option) = boxes_of_selected(ran)?;
+    let boxes = ran.runtime.layout(SURFACE).ok_or("no layout")?.boxes();
+    let mut lines = (0..boxes.len()).filter(|&at| boxes[at].parent == Some(option));
+    let last = lines.next_back().ok_or("no line")?;
+    let starts = top(boxes, option) >= top(boxes, list);
+    Ok((starts, bottom(boxes, last) <= bottom(boxes, list)))
+}
+
+/// In a list that is lower than its entries each key shows the end of the entry
+/// from which one reads on: another query, a page and going round to the first
+/// entry its start, and going round to the last entry its end.
+#[test]
+fn a_key_shows_the_start_of_an_entry_that_is_higher_than_the_list() -> Checked {
+    let mut fonts = font_set()?;
+    let double = tokens(FontTier::Double);
+    let (start, end) = ((true, false), (false, true));
+    for query in ["root", "abs", "angle"] {
+        let (mut ran, _) = opened_as(Calc::default(), 'f', (464, 184), double, &mut fonts)?;
+        for letter in query.chars() {
+            ran.round(vec![press(KeyMeaning::Char(letter))], &mut fonts)?;
+            assert_eq!(in_view(&ran)?, start, "{letter} of {query}");
+        }
+    }
+    let (mut ran, _) = opened_as(Calc::default(), 'f', (464, 184), double, &mut fonts)?;
+    let last = Some("field-value <input> <field>");
+    for (named, title, shows) in [
+        (NamedKey::UP, last, end),
+        (NamedKey::DOWN, Some("sin(z)"), start),
+        (NamedKey::PAGE_DOWN, Some("atan(x)"), start),
+        (NamedKey::PAGE_UP, Some("sin(z)"), start),
+    ] {
+        press_named(&mut ran, named, &mut fonts)?;
+        assert_eq!(selected(&ran).as_deref(), title, "{named:?}");
+        assert_eq!(in_view(&ran)?, shows, "{named:?}");
+    }
+    Ok(())
+}
+
+/// Keys that come together do what they do one after another: each waits for the
+/// layout after the one before it.
+#[test]
+fn keys_that_come_together_go_through_an_entry_too() -> Checked {
+    let mut fonts = font_set()?;
+    let double = tokens(FontTier::Double);
+    let keys = [NamedKey::DOWN; 6].map(|down| press(KeyMeaning::Named(down)));
+    let mut ends = Vec::new();
+    for at_once in [1, 2, 6] {
+        let (mut ran, _) = opened_as(Calc::default(), 'f', (464, 184), double, &mut fonts)?;
+        for keys in keys.chunks(at_once) {
+            ran.round(keys.to_vec(), &mut fonts)?;
+            // Those that were put off come first in the next rounds.
+            for _ in 1..at_once {
+                ran.round(Vec::new(), &mut fonts)?;
+            }
+        }
+        ends.push((selected(&ran), top_of_selected(&ran)?));
+    }
+    assert_ne!(ends[0].0.as_deref(), Some("sin(z)"));
+    assert_eq!(ends[1], ends[0]);
+    assert_eq!(ends[2], ends[0]);
+    Ok(())
+}
+
+/// Where another entry was laid out says nothing about the selected one.
+#[test]
+fn a_panel_does_not_take_the_place_of_another_entry() -> Checked {
+    let mut fonts = font_set()?;
+    let double = tokens(FontTier::Double);
+    let (mut ran, _) = opened_as(Calc::default(), 'f', (464, 184), double, &mut fonts)?;
+    // At the end of the last entry.
+    press_named(&mut ran, NamedKey::UP, &mut fonts)?;
+    let (list, place) = list_of_panel(&ran.runtime).ok_or("no list")?;
+    let last = selected(&ran);
+    let panel = ran.app.panel.as_mut().ok_or("no panel")?;
+    for tells_again in [false, true] {
+        // Round to the first entry, and back without going through it.
+        panel.apply(PanelAction::Next, MonoTime::ZERO);
+        assert_eq!(panel.selected().map(PanelEntry::title), Some("sin(z)"));
+        if tells_again {
+            panel.laid_out(&list, &place);
+        }
+        panel.apply(PanelAction::Previous, MonoTime::ZERO);
+        assert_eq!(panel.selected().map(PanelEntry::title), last.as_deref());
+    }
+    Ok(())
+}
+
 /// In a list that is lower than an entry the arrow keys go through the entry
 /// first, so that its last line, the reason, comes into view.
 #[test]
@@ -490,33 +638,22 @@ fn the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list() -> Chec
     let app = Calc::default();
     let (mut ran, _) = opened_as(app, 'f', (464, 184), tokens(FontTier::Double), &mut fonts)?;
     search(&mut ran, "refine", &mut fonts)?;
-    let selected = |ran: &Ran| {
-        let panel = ran.app.panel.as_ref();
-        let title = panel.and_then(InsertPanel::selected).map(PanelEntry::title);
-        title.map(str::to_owned)
-    };
     let first = selected(&ran);
     assert_eq!(first.as_deref(), Some("refine <variable> <input> <width>"));
-    // Whether the start and the end of the first entry are in view.
-    let in_view = |ran: &Ran| -> Checked<(bool, bool)> {
-        let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
-        let boxes = laid.boxes();
-        let option = boxes.iter().position(|b| b.kind.name() == "palette-option");
-        let list = boxes.iter().position(|b| b.kind.name() == "palette-list");
-        let (option, list) = (option.ok_or("no option")?, list.ok_or("no list")?);
-        let mut lines = (0..boxes.len()).filter(|&at| boxes[at].parent == Some(option));
-        let reason = lines.next_back().ok_or("no line")?;
-        let starts = top(boxes, option) >= top(boxes, list);
-        Ok((starts, bottom(boxes, reason) <= bottom(boxes, list)))
-    };
     assert_eq!(in_view(&ran)?, (true, false));
     let mut steps = 0;
+    let step = DEFAULT_SCROLL_LINE_STEP.units();
     while !in_view(&ran)?.1 {
+        let before = top_of_selected(&ran)?;
         press_named(&mut ran, NamedKey::DOWN, &mut fonts)?;
         assert_eq!(selected(&ran), first);
+        // A line at a time, so that nothing is passed over.
+        let moved = before - top_of_selected(&ran)?;
+        assert!(0 < moved && moved <= step, "{moved}");
         steps += 1;
         assert!(steps < 40, "the reason does not come into view");
     }
+    assert!(steps > 1);
     assert!(!in_view(&ran)?.0);
     // At its end the next key goes on.
     while selected(&ran) == first {
@@ -539,6 +676,21 @@ fn the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list() -> Chec
     assert_eq!(selected(&ran), first);
     press_named(&mut ran, NamedKey::UP, &mut fonts)?;
     assert_ne!(selected(&ran), first);
+    Ok(())
+}
+
+/// A list says how many entries match, and each entry which of them it is.
+#[test]
+fn a_filtered_list_counts_the_entries_that_match() -> Checked {
+    let mut fonts = font_set()?;
+    let mut ran = opened(EditBuffer::new(), 't', &mut fonts)?;
+    let output = ran.round(vec![press(KeyMeaning::Char('q'))], &mut fonts)?;
+    // The third of six is the only one now.
+    let nodes = Nodes::of(&output)?;
+    assert_eq!(nodes.one(Role::ListBox)?.size_of_set(), Some(1));
+    let option = nodes.one(Role::ListBoxOption)?;
+    assert_eq!(option.label(), Some("Square root"));
+    assert_eq!(option.position_in_set(), Some(0));
     Ok(())
 }
 
@@ -613,7 +765,7 @@ fn a_script_inserts_from_the_panels() -> Checked {
         "matches 6 selected Some(\"Fraction\")",
         "query \"ro\"",
         "matches 2 selected Some(\"Square root\")",
-        "matches 2 selected Some(\"N-th root\")",
+        "matches 2 selected Some(\"Nth root\")",
         "matches 83 selected Some(\"atan(x)\")",
         "matches 83 selected Some(\"field-value <input> <field>\")",
     ] {

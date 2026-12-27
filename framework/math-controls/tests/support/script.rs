@@ -21,7 +21,7 @@ use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{MonoTime, PixelFormat};
 use kosmo_ui::Shell;
 
-use super::{Calc, Checked, MATH_BYTES, MONO_BYTES, NoJobs, SANS_BYTES, place_of_list, text_of};
+use super::{Calc, Checked, MATH_BYTES, MONO_BYTES, NoJobs, SANS_BYTES, list_of_panel, text_of};
 
 /// The main surface of a script on a new headless backend, which numbers
 /// its surfaces from 1.
@@ -68,8 +68,8 @@ impl Driver<HeadlessBackend> for LineDriver {
             .shell
             .run_round(platform, deadline)
             .map_err(|error| error.to_string())?;
-        let place = place_of_list(self.shell.runtime());
-        self.shell.app_mut().tell_panel(place);
+        let list = list_of_panel(self.shell.runtime());
+        self.shell.app_mut().tell_panel(list);
         self.record
             .extend(end.output.record.lines().iter().cloned());
         for (surface, list, _) in &end.output.frames {

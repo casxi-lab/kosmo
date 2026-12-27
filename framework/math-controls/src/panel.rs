@@ -9,12 +9,17 @@ use kosmo_math_model::{EditBuffer, Rejected};
 use kosmo_types::{Fx, MonoTime};
 use kosmo_ui::{
     Catalog, ColorToken, Command, DEFAULT_SCROLL_LINE_STEP, DISMISS_OVERLAY, Key, L10nError,
-    ListPlace, Locale, MENU_ACTIVATE, MENU_NEXT, MENU_PREV, MessageId, SCROLL_PAGE_DOWN,
-    SCROLL_PAGE_UP, TextModel, View,
+    ListPlace, Locale, MAX_LAYOUT_INPUT, MENU_ACTIVATE, MENU_NEXT, MENU_PREV, MessageId,
+    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, TextModel, View,
 };
 
 /// How many entries `PageUp` and `PageDown` go over.
 const PAGE: usize = 5;
+
+/// The top of an entry that shows its start, and that of one that shows its end:
+/// the list keeps to its entries, so this is as far up as the entry goes.
+const START: Option<Fx> = Some(Fx::ZERO);
+const END: Option<Fx> = Some(Fx::from_units(-MAX_LAYOUT_INPUT.units()));
 
 /// A panel of templates or of functions while it is open: its entries, the query
 /// that filters them, and which of them is selected.
@@ -28,10 +33,12 @@ const PAGE: usize = 5;
 ///
 /// An entry matches when each word of the query stands in its name or in how it
 /// is written, or begins a word of its explanation, whatever the case of the
-/// letters. An entry with the query as its name comes first, then those whose
-/// names begin with it, then those with it elsewhere in their names, and then
-/// the others; entries alike keep their order. Whenever an entry matches, exactly
-/// one is selected.
+/// letters. Of a word such as `sin(x)` only what comes before the bracket counts,
+/// and of how an operation is written only the names of its operands beside
+/// `<input>` and `<variable>`. An entry with the query as its name comes first,
+/// then those whose names begin with it, then those with it elsewhere in their
+/// names, and then the others; entries alike keep their order. Whenever an entry
+/// matches, exactly one is selected.
 ///
 /// ```
 /// use kosmo_controls::TextEdit;
@@ -59,8 +66,8 @@ pub struct InsertPanel {
     matches: Vec<usize>,
     /// The selected entry, by its number in `matches`.
     selected: usize,
-    /// How far the top of the selected entry is below that of the list, once the
-    /// keys have scrolled through the entry.
+    /// How far the top of the selected entry is below that of the list, or `None`
+    /// when the list moves no further than it has to.
     top: Option<Fx>,
     /// Where the latest layout put the selected entry: its top, how high it is,
     /// and how high the list is.
@@ -90,9 +97,11 @@ pub enum PanelAction {
     /// Selects the entry below, or the first one from the last. An entry that is
     /// higher than the list first scrolls to its end.
     Next,
-    /// Selects an entry several places above, or the first one.
+    /// Selects an entry several places above, or the first one, and shows its
+    /// start.
     PageUp,
-    /// Selects an entry several places below, or the last one.
+    /// Selects an entry several places below, or the last one, and shows its
+    /// start.
     PageDown,
     /// Chooses the selected entry.
     Choose,
@@ -113,6 +122,15 @@ impl PanelAction {
             DISMISS_OVERLAY => PanelAction::Close,
             _ => PanelAction::Query(TextEdit::of(command)?),
         })
+    }
+
+    /// Whether what the action does depends on where the selected entry was laid
+    /// out. The control around the palette [puts such a key
+    /// off](kosmo_ui::Context::defer) that comes after another one
+    /// ([`Context::is_outdated`](kosmo_ui::Context::is_outdated)), so that the panel
+    /// learns first [where the list is](InsertPanel::laid_out).
+    pub const fn waits(self) -> bool {
+        matches!(self, PanelAction::Previous | PanelAction::Next)
     }
 }
 
@@ -200,7 +218,7 @@ impl InsertPanel {
         let result = edit(&mut self.query);
         if self.query.text() != before {
             self.matches = entries::matching(&self.entries, &self.query.text());
-            self.select(0);
+            self.select(0, START);
         }
         result
     }
@@ -215,18 +233,27 @@ impl InsertPanel {
         self.matches().nth(self.selected)
     }
 
-    /// Selects the entry `place` of those that match.
-    fn select(&mut self, place: usize) {
+    /// Selects the entry `place` of those that match, with its top `top` below
+    /// that of the list. Without `top` the list moves no further than it has to, and
+    /// an entry that is higher than the list shows the end by which it comes in.
+    fn select(&mut self, place: usize, top: Option<Fx>) {
         self.selected = place;
-        (self.top, self.laid_out) = (None, None);
+        (self.top, self.laid_out) = (top, None);
     }
 
-    /// Learns from `place`, which the presentation state of the list has after a
-    /// layout, where the selected entry is. Without it the keys go past the parts
-    /// of an entry that do not fit into the list.
-    pub fn laid_out(&mut self, place: &ListPlace) {
-        let revealed = place.revealed;
+    /// Learns where the selected entry is from `list`, the list in the latest
+    /// [`view`](InsertPanel::view), and `place`, which its presentation state has
+    /// after the layout. Without them, or while the list still shows another entry,
+    /// the keys go past the parts of an entry that do not fit into the list.
+    pub fn laid_out(&mut self, list: &PaletteList, place: &ListPlace) {
+        let shows_it = list.shown() == self.selected_key();
+        let revealed = place.revealed.filter(|_| shows_it);
         self.laid_out = revealed.map(|(top, height)| (top, height, place.viewport));
+    }
+
+    /// The key of the selected entry in the list.
+    fn selected_key(&self) -> Option<Key> {
+        self.matches.get(self.selected).map(|&number| key(number))
     }
 
     /// Scrolls through the selected entry by a line, and says whether it does: not
@@ -261,10 +288,12 @@ impl InsertPanel {
             }
             PanelAction::Previous if self.scroll_inside(false) => {}
             PanelAction::Next if self.scroll_inside(true) => {}
-            PanelAction::Previous => self.select(selected.checked_sub(1).unwrap_or(last)),
-            PanelAction::Next => self.select(if selected < last { selected + 1 } else { 0 }),
-            PanelAction::PageUp => self.select(selected.saturating_sub(PAGE)),
-            PanelAction::PageDown => self.select((selected + PAGE).min(last)),
+            PanelAction::Previous if selected == 0 => self.select(last, END),
+            PanelAction::Previous => self.select(selected - 1, None),
+            PanelAction::Next if selected == last => self.select(0, START),
+            PanelAction::Next => self.select(selected + 1, None),
+            PanelAction::PageUp => self.select(selected.saturating_sub(PAGE), START),
+            PanelAction::PageDown => self.select((selected + PAGE).min(last), None),
             PanelAction::Choose => {
                 let entry = self.selected().filter(|entry| entry.reason().is_none())?;
                 return Some(PanelOutcome::Chosen(entry.choice()));
@@ -294,14 +323,15 @@ impl InsertPanel {
         let query = TextInput::from_model(self.texts.query.as_str(), &self.query)
             .placeholder(self.texts.placeholder.as_str())
             .focused(true);
-        let shown = self.matches.get(self.selected).map(|&number| key(number));
-        let list = PaletteList::new(self.texts.list.as_str()).scrolling(shown, self.top);
+        let list = PaletteList::new(self.texts.list.as_str())
+            .count(self.matches.len())
+            .scrolling(self.selected_key(), self.top);
         let mut list = part(2, PanelPart::List(list));
         for (place, &number) in self.matches.iter().enumerate() {
             let option = self.entries[number]
                 .option()
                 .highlighted(place == self.selected)
-                .place(place + 1, self.matches.len());
+                .place(place);
             let labels = [option.title_label()].into_iter();
             let labels = labels.chain(option.detail_labels());
             let labels: Vec<Label> = labels.chain(option.reason_label()).collect();

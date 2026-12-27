@@ -144,6 +144,7 @@ impl<A: App> Control<A> for CommandPalette {
 pub struct PaletteList {
     name: String,
     spacing: Space,
+    count: Option<usize>,
     scrolling: Option<Scrolling>,
 }
 
@@ -163,6 +164,7 @@ impl PaletteList {
         PaletteList {
             name: name.into(),
             spacing: Space::Xs,
+            count: None,
             scrolling: None,
         }
     }
@@ -184,6 +186,20 @@ impl PaletteList {
     /// Sets vertical spacing between result rows.
     pub fn spacing(self, spacing: Space) -> PaletteList {
         PaletteList { spacing, ..self }
+    }
+
+    /// The key of the option that a scrolling list keeps in view.
+    pub fn shown(&self) -> Option<Key> {
+        self.scrolling?.shown
+    }
+
+    /// Sets how many options the list has, for a reader that says which one of
+    /// how many an option is.
+    pub fn count(self, count: usize) -> PaletteList {
+        PaletteList {
+            count: Some(count),
+            ..self
+        }
     }
 
     /// Accessible name of the list box.
@@ -224,6 +240,9 @@ impl<A: App> Control<A> for PaletteList {
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
         node.set_role(Role::ListBox);
         node.set_label(self.name.as_str());
+        if let Some(count) = self.count {
+            node.set_size_of_set(count);
+        }
     }
 
     fn draw(&self, _: &mut DrawContext<'_, State>) {}
@@ -247,7 +266,7 @@ pub struct PaletteOption {
     label: String,
     font: Font,
     details: Vec<String>,
-    place: Option<(usize, usize)>,
+    place: Option<usize>,
     disabled: bool,
     checked: Option<bool>,
     shortcut: Option<String>,
@@ -293,10 +312,11 @@ impl PaletteOption {
         PaletteOption { details, ..self }
     }
 
-    /// Sets which option it is, from 1, and how many the list has.
-    pub fn place(self, position: usize, count: usize) -> PaletteOption {
+    /// Sets which option of its list it is, from 0. The list has their
+    /// [count](PaletteList::count).
+    pub fn place(self, place: usize) -> PaletteOption {
         PaletteOption {
-            place: Some((position, count)),
+            place: Some(place),
             ..self
         }
     }
@@ -431,9 +451,8 @@ impl<A: App> Control<A> for PaletteOption {
         if !description.is_empty() {
             node.set_description(description.join(". "));
         }
-        if let Some((position, count)) = self.place {
-            node.set_position_in_set(position);
-            node.set_size_of_set(count);
+        if let Some(place) = self.place {
+            node.set_position_in_set(place);
         }
         if let Some(checked) = self.checked {
             node.set_toggled(Toggled::from(checked));
