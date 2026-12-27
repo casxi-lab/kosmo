@@ -828,7 +828,7 @@ pub struct Calculator<B> {
     /// What the window shows below the input line.
     notice: Option<Notice>,
     /// The inputs that came back with another operation, for undo and redo, the
-    /// oldest first. The user's own choice of an operation ends them.
+    /// oldest first. They end when the user changes the operation.
     recalls: VecDeque<Recall>,
     /// What was wrong with the line when it was to be calculated last, and the
     /// version of it that was not submitted for this.
@@ -2573,11 +2573,14 @@ impl<B: JobBackend> Calculator<B> {
     /// and its operation is the current one. One undo takes both back.
     fn recall(&mut self, id: GroupId, time: MonoTime) {
         let operation = self.pad.entry(id).and_then(Operation::of);
+        let last = self.pad.next_undo_step();
         match self.pad.recall_at(id, time) {
             Ok(step) => {
                 self.selection.go(Some(id), None);
                 let (before, after) = (self.operation, operation.unwrap_or(self.operation));
                 if before != after {
+                    // What was undone cannot be made again after this step.
+                    self.recalls.retain(|recall| Some(recall.step) <= last);
                     if self.recalls.len() >= self.pad.undo_capacity() {
                         self.recalls.pop_front();
                     }

@@ -851,9 +851,22 @@ fn inputs_that_come_back_are_kept_as_long_as_undo_reaches_them() {
     let most = app.pad.undo_capacity();
     (0..most + 2).for_each(|n| app.recall(ids[n % 2], MonoTime::ZERO));
     assert_eq!((app.pad.undo_len(), app.recalls.len()), (most, most));
-    let last = app.operation;
+    for _ in 0..most {
+        let last = app.operation;
+        app.undo();
+        assert_ne!(app.operation, last);
+    }
+    assert_eq!((app.pad.undo_len(), app.operation), (0, Operation::Eval));
+
+    // Those that are undone again do not push out one that undo still reaches.
+    app.recall(ids[0], MonoTime::ZERO);
+    for _ in 0..=most {
+        app.recall(ids[1], MonoTime::ZERO);
+        app.undo();
+        assert_eq!(app.operation, Operation::DiffX);
+    }
     app.undo();
-    assert_ne!(app.operation, last);
+    assert_eq!((app.pad.undo_len(), app.operation), (0, Operation::Eval));
 }
 
 #[test]

@@ -97,6 +97,7 @@ kosmo's display server (`kosmo calc --display <path>`), headlessly against
 `kosmo-server-host`, with local undo and redo, context menus and submenus,
 modal dialogs, a command palette with in-application appearance switching,
 progress indication, a history of formulas whose entries the arrow keys select,
+to put a result or a whole input back into the line or to delete an entry,
 cross-client clipboard mediation, and automatic server-restart reconnection, verified by
 cross-process end-to-end, crash-recovery, disconnect, and call-relation tests.
 On a host computer, the `kosmo` program also computes one line at a time in a
