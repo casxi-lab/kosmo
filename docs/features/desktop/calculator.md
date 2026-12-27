@@ -466,6 +466,12 @@ and settings versions, and marks the result that it shows `, stale` once
 the line or the settings change after it, as [the result
 view](../framework/controls.md#the-result-view) describes.
 
+While the job of the line as it is runs and there is no older result, the result view
+says [that it waits](../framework/controls.md#waiting-and-approximate-results), such as
+`pending (source 3, settings 0)`. An older result stays there instead, marked `, stale`.
+After a change of the line nothing is waited for, because the result of the job then
+goes only into its entry.
+
 A value is shown in two dimensions: `1/2+1/3` gives a fraction, `sqrt(2)` a
 root with its line, a piecewise value a brace with its cases, and several
 conditions stand below each other. It is drawn as kalyx writes it, so a quotient
@@ -537,8 +543,8 @@ A result that is an error or a state has no parts, so these keys pass it by too.
 - What the line does not take stays where it is, and the line below the input says why
   with the reason that [the menu](#disabled-commands) shows: a sign, a condition, the
   terms, factors or digits behind a mark `⋯`, or any part of a result that is no formula
-  of the line, such as a solution. A mark in a formula of many levels stands for one
-  formula, which does go into the line.
+  of the line, such as a solution. A mark in a formula of many levels does go into the
+  line when it leaves out one operand.
 - What is typed goes into the line, and the focus with it. So it does with a paste, undo
   and redo, and with the panels of templates and functions. The menu of the result, which
   has `Reuse Result`, `Show More`, `Show Less`, `Next Omission`, `Previous Omission`,
@@ -984,7 +990,8 @@ from its own state alone, without the platform, the backend or a time:
   value is `content`, and those of a function by cases are `condition`, `value`
   and `otherwise`;
 - `result -` for an empty result view, or `result <text>` for each line of
-  its text, which is the same when it is drawn in two dimensions;
+  its text, which is the same when it is drawn in two dimensions, also when it is that
+  of a result that is waited for;
 - `history <count>` with the number of entries of the history, and then for
   each of them, newest first and whether it is in view or not, `entry <k> <text>`
   with its place in the list, from 1, for each line of its
@@ -1029,7 +1036,7 @@ The view model records of `late.script` at its three checkpoints are:
 ```text
 operation diff x
 input x^2 cursor 1.exponent.1
-result -
+result pending (source 3, settings 0)
 history 1
 entry 1 job 1: diff x x^2 => pending
 ```
@@ -1781,3 +1788,10 @@ subprocess startup and shutdown timeouts.
     `a_part_of_a_result_goes_into_a_new_line_that_is_evaluated`;
     `tests/history_call_relations.rs`:
     `the_scripts_of_the_history_and_of_the_result_reach_their_public_entries`.
+56. While the job of the line runs and there is no older result, the result view says
+    that it waits, with the versions of the line, and has no parts to select or copy. An
+    older result stays instead, as a stale one. After a change of the line, after another
+    submission and after a job without a result it says nothing of the job before. Tests:
+    `app::result_tests::a_result_that_is_waited_for_says_so_while_no_older_one_is_there`;
+    `tests/resubmitted_line.rs`:
+    `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.

@@ -2681,13 +2681,27 @@ impl<B: JobBackend> Calculator<B> {
         Some((place, text))
     }
 
-    /// The result view of the slot's display value.
+    /// The result view of the slot's display value, or without one that of the result
+    /// that is waited for.
     fn result(&self) -> ResultView {
-        let shown = self
-            .slot
-            .shown(self.pad.versions(), self.pad.latest().as_ref());
+        let versions = self.pad.versions();
+        let latest = self.pad.latest();
+        let shown = self.slot.shown(versions, latest.as_ref());
+        if shown == Shown::Empty && self.is_waiting() {
+            return ResultView::waiting(RESULT_NAME, versions);
+        }
         ResultView::reading(RESULT_NAME, shown, &self.result_reading, self.locale)
             .explained(|id| self.text(id, ""))
+    }
+
+    /// Whether the job of the line as it is has not ended. The result of any other job
+    /// goes only to its entry.
+    fn is_waiting(&self) -> bool {
+        let latest = self.pad.latest();
+        let entry = latest.and_then(|id| self.pad.kept_entry(id));
+        entry.is_some_and(|entry| {
+            entry.versions() == self.pad.versions() && entry.outcome().is_none()
+        })
     }
 
     /// What the user opened in the result that is shown, and what of it is

@@ -6,7 +6,7 @@ use kosmo_sdk::kosmo_jobs::{ErrorClass, OutcomeKind};
 use kosmo_sdk::kosmo_math_model::version::{ContextVersion, SettingsVersion};
 use kosmo_sdk::kosmo_platform::ClipboardPort as _;
 use kosmo_sdk::kosmo_types::{KeyMeaning, NamedKey};
-use kosmo_sdk::kosmo_ui::{FontTier, MIME_TEXT_PLAIN};
+use kosmo_sdk::kosmo_ui::{FontTier, JobPort as _, MIME_TEXT_PLAIN};
 
 use super::panel::tests::Window;
 use super::tests::{Calc, calculator, deliver, submit, value};
@@ -21,6 +21,61 @@ type Outcome<'a> = (OutcomeKind, ErrorClass, &'static str, &'a str);
 /// condition and its assumptions.
 const fn answer(fields: &str) -> Outcome<'_> {
     (OutcomeKind::Value, ErrorClass::NoError, "answer", fields)
+}
+
+#[test]
+fn a_result_that_is_waited_for_says_so_while_no_older_one_is_there() {
+    let result = |app: &Calc| {
+        let view = app.result();
+        (view.text().map(str::to_owned), view.color())
+    };
+    let waits = |source: u64| {
+        let text = format!("pending (source {source}, settings 0)");
+        (Some(text), Some(ColorToken::TextSecondary))
+    };
+    let gate = Some(Gate::Finished);
+    let (mut app, mut jobs) = calculator();
+    assert_eq!(result(&app), (None, None));
+    submit(&mut app, &mut jobs, "1/2", value("1/2"), gate);
+    let source = app.pad.versions().source.get();
+    assert_eq!(result(&app), waits(source));
+    assert!(
+        app.record()
+            .contains(&format!("result {}", waits(source).0.unwrap()))
+    );
+    // There is nothing in it to go to or to copy.
+    assert!(!app.result_has_parts());
+    assert_eq!(app.shown_result(), None);
+    // An entry that was deleted gets its result all the same.
+    app.delete_entry(app.pad.latest().unwrap());
+    assert_eq!(result(&app), waits(source));
+    // The result of a line that was changed goes only to its entry.
+    app.edit(Edit::TypeChar('1'), MonoTime::ZERO);
+    assert_eq!(result(&app), (None, None));
+
+    // The last submission counts, and no older result is hidden.
+    submit(&mut app, &mut jobs, "2+3", value("5"), gate);
+    let source = app.pad.versions().source.get();
+    assert_eq!(result(&app), waits(source));
+    jobs.layer_mut().controllable().release(0, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    assert_eq!(result(&app), waits(source));
+    jobs.layer_mut().controllable().release(1, Gate::Finished);
+    deliver(&mut app, &mut jobs);
+    let five = format!("value (source {source}, settings 0): 5");
+    assert_eq!(result(&app).0, Some(five));
+    submit(&mut app, &mut jobs, "4+5", value("9"), gate);
+    let five = format!("value (source {source}, settings 0, stale): 5");
+    assert_eq!(result(&app).0, Some(five));
+
+    // A job that ends without a result leaves none.
+    let (mut app, mut jobs) = calculator();
+    let id = submit(&mut app, &mut jobs, "1", value("1"), Some(Gate::Between(0)));
+    assert!(result(&app).0.is_some());
+    jobs.cancel(&id);
+    jobs.layer_mut().controllable().release(0, Gate::Between(0));
+    deliver(&mut app, &mut jobs);
+    assert_eq!(result(&app), (None, None));
 }
 
 /// The window after the calculation of `text` gave `outcome`, with `line` typed
