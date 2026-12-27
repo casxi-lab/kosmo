@@ -183,8 +183,8 @@ text below the input, which are named by their text:
 A flex container has no name of its own, so the calculator's control gives the
 root flex column the role `Role::Window` and its name. The input line holds
 focus by default and is the default focus of the accessibility tree. An entry of
-the history has the focus while it is [selected](#selecting-an-entry). Tests find each control only by its role and name with
-`kosmo_testkit::query::find`, as
+the history has the focus while it is [selected](#selecting-an-entry). Tests find
+each control only by its role and name with `kosmo_testkit::query::find`, as
 [queries](../framework/accessibility.md#queries) describes, and never by
 its place in the tree or its identifier.
 
