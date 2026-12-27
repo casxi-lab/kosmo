@@ -460,9 +460,13 @@ pub fn steps() -> Vec<Step> {
     ]
 }
 
-/// The workflows step on the tracked files; the files it read become facts.
+/// The workflows step on the tracked files.
 fn check_workflows(root: &Path, facts: &mut Facts) -> Result<(), String> {
-    let tree = Tree::load(root)?;
+    check_workflows_in(&Tree::load(root)?, facts)
+}
+
+/// The workflows step on `tree`; the files it read become facts.
+fn check_workflows_in(tree: &Tree, facts: &mut Facts) -> Result<(), String> {
     let tracked = || {
         tree.entries().map(|(path, entry)| match entry {
             Entry::File(bytes) => (path, Some(bytes.as_slice())),
@@ -480,7 +484,7 @@ fn check_workflows(root: &Path, facts: &mut Facts) -> Result<(), String> {
     }
     facts.push(("files".to_string(), files.join(", ")));
     let mut problems = workflows::check(tracked());
-    problems.extend(jobs::workflow_problems(&tree));
+    problems.extend(jobs::workflow_problems(tree));
     if problems.is_empty() {
         Ok(())
     } else {
@@ -594,7 +598,8 @@ const MOST_LOOKS: usize = 20;
 /// start one. In a group of its own, the command would no longer end with the
 /// check when Ctrl-C ends that in a terminal. So the processes are looked up,
 /// and stopped before they are killed: a stopped process starts no other, so
-/// the last look finds every one that is left.
+/// the last look finds every one that is left. A process whose parent has
+/// ended is below another one by then, and stays.
 fn end(child: &mut Child) {
     let mut stopped = Vec::new();
     for _ in 0..MOST_LOOKS {
@@ -1599,6 +1604,18 @@ mod tests {
             let distinct: BTreeSet<&str> = keys.iter().copied().collect();
             assert_eq!(distinct.len(), keys.len(), "{}: {keys:?}", step.name);
         }
+    }
+
+    #[test]
+    fn the_workflows_step_holds_the_jobs_to_their_form() {
+        let mut tree = Tree::load(&crate::repo::root()).unwrap();
+        assert_eq!(check_workflows_in(&tree, &mut Facts::new()), Ok(()));
+        // A workflow that is well-formed, with one job of the check left out.
+        let path = ".github/workflows/check.yml";
+        let text = tree.text(path).unwrap().replace("display, ", "");
+        tree.insert(path, Entry::File(text.into_bytes()));
+        let problems = check_workflows_in(&tree, &mut Facts::new()).unwrap_err();
+        assert!(problems.contains("starts `display` 0 times"), "{problems}");
     }
 
     #[test]

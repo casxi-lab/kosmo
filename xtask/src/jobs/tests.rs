@@ -275,6 +275,41 @@ fn an_unknown_job_is_refused() {
     }
 }
 
+#[test]
+fn no_job_runs_while_something_is_left_out() {
+    // Every job refuses to start, also those that have nothing to do with it.
+    let refused = |tree: &Tree, steps: fn() -> Vec<Step>, problem: &str| {
+        for job in &JOBS {
+            let problems = steps_in(tree, steps(), job.name).map(|_| ()).unwrap_err();
+            assert_eq!(problems, problem, "{}", job.name);
+        }
+    };
+    let whole = tree();
+    refused(
+        &whole,
+        || {
+            with_tests(|commands| {
+                let mut new = commands[0].clone();
+                new.timing = "sample_ms".to_string();
+                new.args = vec!["test".to_string()];
+                commands.push(new);
+            })
+        },
+        "no job of the check runs test of sample",
+    );
+    let mut files = tree();
+    files.insert("framework/ui/tests/traces.rs", Entry::File(Vec::new()));
+    refused(
+        &files,
+        check::steps,
+        &format!("{FRAMEWORK}: no part runs the integration test traces"),
+    );
+    let mut files = tree();
+    files.insert(WORKFLOW, Entry::File(Vec::new()));
+    let problem = one(workflow_problems(&files));
+    refused(&files, check::steps, &problem);
+}
+
 /// The steps of the check with `change` made to the commands of the `test`
 /// step.
 fn with_tests(change: impl FnOnce(&mut Vec<Cmd>)) -> Vec<Step> {
@@ -358,6 +393,16 @@ fn a_test_that_no_part_runs_is_a_problem() {
     );
     // One part gone, and then every part but the one that only builds.
     let steps = with_tests(|commands| commands.retain(|cmd| fact(cmd) != "framework_doc"));
+    assert_eq!(
+        one(part_problems(&steps, &tree())),
+        format!("{FRAMEWORK}: no part runs the documentation tests")
+    );
+    // A part that only builds runs nothing.
+    let steps = with_tests(|commands| {
+        named(commands, "framework_doc")
+            .args
+            .push("--no-run".into());
+    });
     assert_eq!(
         one(part_problems(&steps, &tree())),
         format!("{FRAMEWORK}: no part runs the documentation tests")

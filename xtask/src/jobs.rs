@@ -144,17 +144,21 @@ const WORKFLOW: &str = ".github/workflows/check.yml";
 /// The steps of the job `name`, once the jobs, the parts of the tests and the
 /// workflow in `root` have been checked.
 pub fn steps_of(root: &Path, name: &str) -> Result<Vec<Step>, String> {
+    steps_in(&Tree::load(root)?, check::steps(), name)
+}
+
+/// The part of `steps` that the job `name` runs, or every problem of the split
+/// of `steps` with the files of `tree`.
+fn steps_in(tree: &Tree, steps: Vec<Step>, name: &str) -> Result<Vec<Step>, String> {
     let Some(job) = JOBS.iter().find(|job| job.name == name) else {
         let names = JOBS.map(|job| job.name).join(", ");
         return Err(format!(
             "`{name}` is not a job of the check; the jobs are {names}"
         ));
     };
-    let steps = check::steps();
     let mut problems = job_problems(&steps, &JOBS);
-    let tree = Tree::load(root)?;
-    problems.extend(part_problems(&steps, &tree));
-    problems.extend(workflow_problems(&tree));
+    problems.extend(part_problems(&steps, tree));
+    problems.extend(workflow_problems(tree));
     if problems.is_empty() {
         Ok(select(job, steps))
     } else {

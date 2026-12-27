@@ -237,6 +237,11 @@ something out of all of them, so that a part that goes missing fails the others:
   jobs may have, so `continue-on-error`, with which a job that failed counts as
   a success, is not allowed.
 
+The other jobs report a change that breaks the required job itself: without
+`if: ${{ always() }}`, for example, they fail, the required job is skipped, and
+GitHub counts that as passed. So before a change of the workflow is merged, look
+at the result of every job, not only at the required one.
+
 #### The time budget
 
 `cargo xtask check` has a time budget in CI, which only this section states. It
