@@ -831,9 +831,8 @@ describes the files and the commands that write and verify them.
 - A fraction, a root and what stands between brackets or bars are not broken
   into lines.
 - Only parts that have one source can be selected, not several beside each other,
-  such as two of three terms. The calculator selects nothing but the places where
-  parts are left out so far, and no application shows a result that is waited for or an
-  approximate one.
+  such as two of three terms. No application shows a result that is waited for or an
+  approximate one yet.
 - When a step is too much to draw, the view alone knows it. The application
   counts the step, so `Less` has to take it back before it closes what is shown.
   When it takes the place to be open as a whole, the place cannot be selected

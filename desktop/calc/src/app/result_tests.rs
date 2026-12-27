@@ -279,14 +279,67 @@ fn what_edits_the_line_leaves_the_result_and_a_list_of_commands_does_not() {
             window.named(NamedKey::CANCEL);
             assert_eq!(window.app().focused_place(), FocusPlace::Result);
             assert_eq!(window.part().as_deref(), selected);
-            // Its first command puts the part into the line too.
-            if key == 'm' {
-                window.key(KeyMeaning::Char('m'), mods);
-                window.named(NamedKey::EXECUTE);
-                assert_eq!(window.line(), "2*(x+1) cursor 7");
+            // The command puts the part into the line from there too. It is the first
+            // one of the menu.
+            window.key(KeyMeaning::Char(key), mods);
+            if key == 'p' {
+                window.typed("reuse result");
             }
+            window.named(NamedKey::EXECUTE);
+            assert_eq!(window.line(), "2*(x+1) cursor 7");
+            assert_eq!(window.app().focused_place(), FocusPlace::Line);
         }
     }
+}
+
+#[test]
+fn a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line() {
+    let sum = ["x"; 41].join(" + ");
+    let mut window = window("x", value(&sum), Some(""));
+    let alt = |key| (KeyMeaning::Named(key), ALT);
+    let note = Some("Copied in full, with what is left out here");
+    window.go(&[]);
+    assert_eq!(
+        (window.copied(), window.below().as_deref()),
+        (sum.clone(), note)
+    );
+    // The first term has nothing left out in it.
+    window.named(DOWN);
+    assert_eq!((window.copied(), window.below()), ("x".to_owned(), None));
+    window.key(KeyMeaning::Char('n'), ALT);
+    let hidden = window.part().unwrap();
+    let hidden = hidden.strip_prefix("value ").unwrap();
+    assert_eq!(hidden.matches('x').count(), 31);
+    assert!(window.app().result_reading().omission().is_some());
+    assert_eq!(
+        (window.copied(), window.below().as_deref()),
+        (hidden.to_owned(), note)
+    );
+    let state = window.reuse();
+    let reason = Some("The line cannot take this part");
+    assert_eq!((state.enabled, state.reason.as_deref()), (false, reason));
+    // More of it is shown, and then all of it. The focus stays.
+    for left in [21, 0] {
+        let (key, mods) = alt(NamedKey::EXECUTE);
+        window.key(key, mods);
+        assert_eq!(window.app().focused_place(), FocusPlace::Result);
+        let item = window.app().shown_result().unwrap();
+        let omissions = window.app().result_reading().omissions(item);
+        let count = omissions.iter().map(|own| own.count()).sum::<usize>();
+        assert_eq!(count, left);
+        assert!(window.part().is_some());
+    }
+    // With the focus in the line a mark is selected and nothing else, and typing
+    // leaves it.
+    window.key(KeyMeaning::Char('['), CTRL);
+    let (key, mods) = (KeyMeaning::Named(NamedKey::EXECUTE), ALT | 0x02);
+    window.key(key.clone(), mods);
+    window.key(key, mods);
+    assert_eq!(window.app().focused_place(), FocusPlace::Line);
+    let mark = window.app().result_reading().omission();
+    assert!(mark.is_some());
+    window.typed("1");
+    assert_eq!(window.app().result_reading().omission(), mark);
 }
 
 #[test]

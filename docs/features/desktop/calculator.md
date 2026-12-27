@@ -1,16 +1,17 @@
 # One-line calculator
 
-The library `kosmo-calc` in the `desktop/` workspace is the one-line calculator
-of kosmo, the first application of its framework. It shows one window with a
-line of formula input, a result view and the history of what was submitted. You
-type a formula on the line [in two dimensions](#typing-in-two-dimensions): `/`
-makes a fraction and `^` an exponent. You undo or redo local edits with `Ctrl+Z`
-and `Ctrl+Y` (or `Ctrl+Shift+Z`), choose the [operation](#operations), submit the
-line as a job and cancel what still runs. The result view takes only a result
-that is current for the line when it arrives, and shows it [in two dimensions
-too](#results). The [history](#the-history-list) shows each submission with its
-formula and its outcome set in the same way, and the arrow keys select one of
-them. The calculator holds the line, its versions and the history in a
+The library `kosmo-calc` in the `desktop/` workspace is the one-line calculator of
+kosmo, the first application of its framework. It shows one window with a line of
+formula input, a result view and the history of what was submitted. You type a formula
+on the line [in two dimensions](#typing-in-two-dimensions): `/` makes a fraction and `^`
+an exponent. You undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
+`Ctrl+Shift+Z`), choose the [operation](#operations), submit the line as a job and
+cancel what still runs. The result view takes only a result that is current for the line
+when it arrives, and shows it [in two dimensions too](#results). You go [through the
+parts of the result](#the-parts-of-a-result) by the arrow keys, copy one or put it into
+the line. The [history](#the-history-list) shows each submission with its formula and
+its outcome set in the same way, and the arrow keys select one of them. The calculator
+holds the line, its versions and the history in a
 [Scratchpad](../framework/scratchpad.md) and runs its jobs on the [job
 layer](../framework/job-layer.md).
 
@@ -144,8 +145,8 @@ submenus and its modal dialog for clearing the input over
 and the shell. `structured_results.rs` runs whole calculations from scripts, and
 `two_dimensional_input_call_relations.rs`, `history_call_relations.rs` and
 `insert_call_relations.rs` some of them with the call probes of the formulas, of the
-history and of the panels. These six need both features of `kosmo`, so they run only in
-the probe pass below.
+history, of the parts of a result and of the panels. These six need both features of
+`kosmo`, so they run only in the probe pass below.
 `cargo xtask check` runs all of them: the tests of `desktop/` without
 features, and then its probe pass,
 
@@ -171,7 +172,7 @@ text below the input, which are named by their text:
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#its-accessibility-node), after the [error](#errors-in-the-line) that is marked if there is one |
-| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again) or the operation that was chosen in the panel of functions, what is [wrong with the line](#errors-in-the-line), or else the [argument at the cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor) | `Role::Label` | Its text | None |
+| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [a part of a result](#the-parts-of-a-result) or [an entry](#using-an-entry-again) that was used again, or about [a copy](#copying), the operation that was chosen in the panel of functions, what is [wrong with the line](#errors-in-the-line), or else the [argument at the cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor) | `Role::Label` | Its text | None |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
@@ -183,8 +184,9 @@ text below the input, which are named by their text:
 
 A flex container has no name of its own, so the calculator's control gives the
 root flex column the role `Role::Window` and its name. The input line holds
-focus by default and is the default focus of the accessibility tree. An entry of
-the history has the focus while it is [selected](#selecting-an-entry). Tests find
+focus by default and is the default focus of the accessibility tree. The result has
+the focus while you [go through its parts](#the-parts-of-a-result), and an entry of
+the history while it is [selected](#selecting-an-entry). Tests find
 each control only by its role and name with `kosmo_testkit::query::find`, as
 [queries](../framework/accessibility.md#queries) describes, and never by
 its place in the tree or its identifier.
@@ -202,14 +204,15 @@ with `Alt`, and the two keys `Shift+Execute` and `Ctrl+Shift+Delete` for the
 history to the [key map of the host or of the
 device](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
 The formula editing control and an entry of the history bind `Up` and `Down` while
-they have the focus, and the entry Execute and Delete too.
+they have the focus, and the entry Execute and Delete too. The result binds the four
+arrow keys and Execute (`RESULT_BINDINGS`) while it has the focus.
 Where the two key maps differ, the key of `Host` comes first:
 
 | Key | Command | What it does |
 | --- | --- | --- |
 | A character | `INSERT_TEXT` | Types the character at the cursor. `/` makes [a fraction, `^` an exponent and `sqrt(` a root](#typing-in-two-dimensions) |
-| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor through the line and through each part of a fraction, an exponent or another template in it |
-| `Up`, `Down` | `MOVE_UP`, `MOVE_DOWN` | Moves the cursor to what is above or below it in the formula, such as from the numerator to the denominator. Where there is nothing below, `Down` [selects an entry](#selecting-an-entry) of the history; from there both move to the next older or newer one. In an open menu they move to another row, by `MENU_NAV_BINDINGS` |
+| Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor through the line and through each part of a fraction, an exponent or another template in it. In [the result](#the-parts-of-a-result) it goes to the part before or after the selected one. `Right` goes from a numerator to its denominator in both |
+| `Up`, `Down` | `MOVE_UP`, `MOVE_DOWN` | Moves the cursor to what is above or below it in the formula, such as from the numerator to the denominator. Where there is nothing below, `Down` [selects an entry](#selecting-an-entry) of the history; from there both move to the next older or newer one. In [the result](#the-parts-of-a-result) `Down` goes to the first part inside the selected one, and `Up` to the part around it. In an open menu they move to another row, by `MENU_NAV_BINDINGS` |
 | `Shift+Left`, `Shift+Right` | `EXTEND_LEFT`, `EXTEND_RIGHT` | Extends the selection, which [takes in a whole template](../math/two-dimensional-editing.md#moving-and-selecting), such as a fraction or a root, when it leaves a part of one |
 | `Ctrl+A` (`Alt+A` on `Device`) | `SELECT_ALL` | Selects the whole line |
 | `Ctrl+Left`, `Ctrl+Right`, and on `Host` also `Command+Left`, `Command+Right` | `MOVE_TO_START`, `MOVE_TO_END` | Moves the cursor to the start or the end of the line, also out of a fraction or another template |
@@ -218,22 +221,23 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+Shift+Delete` | `calc.ClearHistory`, `CLEAR_HISTORY` | [Deletes every entry](#deleting-entries) of the history |
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line, and when it has none left, [the latest deletion](#deleting-entries) in the history |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Makes again what was undone last |
-| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected entry of the history, Formula selection, current exact `ResultView` value, whole Formula line, or while the line is empty a stale `ResultView` value) as an eager sealed clipboard snapshot. [Some copies are refused](#copying) |
+| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected part of the result, selected entry of the history, Formula selection, current exact `ResultView` value, whole Formula line, or while the line is empty a stale `ResultView` value) as an eager sealed clipboard snapshot. [Some copies are refused](#copying) |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
 | `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula in two dimensions](#operations), or into the `CommandPalette` query `TextInput` |
-| `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
+| `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Goes round the window, forwards and backwards and from anywhere in the formula: the input line, [the result](#the-parts-of-a-result), and the entries of the history [from the newest to the oldest](#selecting-an-entry) |
+| `Alt+Down`, `Alt+Up` | `FOCUS_DOWN`, `FOCUS_UP` | Goes to what is below or above in the window: from the input line to [the result](#the-parts-of-a-result), from there to the first entry in view, and back |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
-| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Insert Template`, `Insert Function`, `Scroll Up`, `Scroll Down` and `Clear History`, or while an entry of the history is selected the [menu of the entry](#using-an-entry-again) |
+| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Insert Template`, `Insert Function`, `Scroll Up`, `Scroll Down` and `Clear History`, or the menu of [the result](#the-parts-of-a-result) or of [an entry of the history](#using-an-entry-again) while a part of the one or the other is selected |
 | `Ctrl+P` (`Alt+P` on `Device`) | `OPEN_COMMAND_PALETTE` | Opens the command palette, which finds commands by their names: those of the menus except the ones that scroll the history, `Switch Operation`, and those of the result and the appearance. The commands that remove something [are the last ones](#using-an-entry-again) |
 | `Ctrl+T` (`Alt+T` on `Device`) | `OPEN_TEMPLATES` | Opens the [panel of templates](../math/templates-and-catalog.md#opening-a-panel), which has [keys of its own](../math/templates-and-catalog.md#opening-a-panel) |
 | `Ctrl+F` (`Alt+F` on `Device`) | `OPEN_FUNCTIONS` | Opens the panel of functions and operations |
-| `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected |
+| `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected, but the selected part of the result is |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
 | `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
 | `Alt+Shift+Left`, `Alt+Shift+Right` | `calc.ScrollResultLeft`, `calc.ScrollResultRight`; `SCROLL_RESULT_LEFT`, `SCROLL_RESULT_RIGHT` | Scrolls a result that is wider than the window to the side, by a line step |
 | `Alt+N`, `Alt+B` | `calc.NextOmission`, `calc.PreviousOmission`; `NEXT_OMISSION`, `PREVIOUS_OMISSION` | Selects the next or the previous place where [parts of the result are left out](#long-results) |
 | `Alt+Enter`, `Alt+Shift+Enter` | `calc.ShowMore`, `calc.ShowLess`; `SHOW_MORE`, `SHOW_LESS` | Shows more at the selected place, or takes the last step back |
-| Execute | `EVALUATE_SELECTION`; at an entry `calc.ReuseResult`, `REUSE_RESULT` | Submits the line with the operation. While an entry of the history is selected it [puts its result into the line](#using-an-entry-again) |
+| Execute | `EVALUATE_SELECTION`; in the result and at an entry `calc.ReuseResult`, `REUSE_RESULT` | Submits the line with the operation. In the result it [puts the selected part into the line](#the-parts-of-a-result), and at an entry of the history [its result](#using-an-entry-again) |
 | `Shift+Execute` | `calc.ReuseInput`, `REUSE_INPUT` | [Goes back to the calculation](#using-an-entry-again) of the selected entry |
 | Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else what [comes after it](#disabled-commands) (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
@@ -510,23 +514,61 @@ page](../framework/controls.md#long-results) describes:
 - Nothing of this submits a job or changes the text of the result, which is
   [copied](#copying) and read out as a whole.
 
+### The parts of a result
+
+`Alt+Down` or `Ctrl+]` goes from the input line to the result and selects its whole
+value. From there the arrow keys go through the parts as [the result
+view](../framework/controls.md#the-selected-part) describes: `Down` to the first part
+inside, `Up` to the part around, `Left` and `Right` to the one beside it, also to the
+condition and the assumptions. In `5/6`, `Down` goes to the `5` and `Right` from there
+to the `6`. `Alt+Up` and `Ctrl+[` go back to the line, whose text and cursor are as they
+were. `Down` alone goes from the line to the history as before and passes the result by.
+A result that is an error or a state has no parts, so these keys pass it by too.
+
+- `Ctrl+C` [copies](#copying) the selected part.
+- Execute, the command `Reuse Result`, puts it into the line, at the cursor or in the
+  place of what is selected there, as a formula in two dimensions and in brackets where
+  the line needs them: the denominator of `1/(x+1)` behind `2*` gives `2*(x+1)`, and in
+  an empty line `x+1`. The brackets that a fraction bar or an exponent replaces, and any
+  others around the whole part, come along only where they are needed. The focus goes
+  back to the line then, one undo takes the part out again, and the history stays as it
+  is. A part of the value comes without the condition and the assumptions of the result.
+  The line below the input names them, as for [an entry](#using-an-entry-again).
+- What the line does not take stays where it is, and the line below the input says why
+  with the reason that [the menu](#disabled-commands) shows: a sign, a mark `⋯`, a
+  condition, or any part of a result that is no formula of the line, such as a solution.
+- What is typed goes into the line, and the focus with it. So it does with a paste, undo
+  and redo, and with the panels of templates and functions. The menu of the result, which
+  has `Reuse Result`, `Show More`, `Show Less`, `Next Omission`, `Previous Omission`,
+  `Undo` and `Redo`, and the command palette leave the part selected, and so do
+  scrolling, another text size and another contrast.
+- After an edit of the line the result is stale. It still has its parts, and they are
+  copied and reused as before. Another result starts at its whole value. If that has no
+  parts, the focus goes to the line.
+- `Alt+N`, `Alt+B`, `Alt+Enter` and `Alt+Shift+Enter` go through [what is left
+  out](#long-results) in the result too, and with the focus in the line they select
+  nothing else.
+
 ### Copying
 
 A copy of the result, or of the selected entry of the history, takes the exact
-value with its condition, whatever the screen makes of it:
+value with its condition, whatever the screen makes of it. A copy of a [part of the
+result](#the-parts-of-a-result) takes that part alone, with what is left out in it:
 
 - The copied text is the display text of the value. When the value has a
   condition or assumptions, the lines `condition: ...` and `assumptions: ...`
   follow it.
-- A value without either is offered as mathematics and as plain text when it is
-  [of a kind that is read back](../math/formula-conversion.md#value-kinds) and a
-  line can hold its text. Any other copy is offered as plain text only, so a
-  condition is never lost in a formula line.
+- A value without either, or a part of it, is offered as mathematics and as plain text
+  when it is [of a kind that is read back](../math/formula-conversion.md#value-kinds)
+  and a line can hold its text, as [copying a
+  part](../math/presentation-tree.md#copying) describes. Any other copy is offered as
+  plain text only, so a condition is never lost in a formula line.
 - Where the screen [leaves parts of the result out](#long-results), the copy has
   them all the same. The line of text below the input then says `Copied in full,
   with what is left out here`.
 - Once the line has changed after its result, the line is copied, and the stale
-  result only while the line is empty.
+  result only while the line is empty. A part of it that is selected is copied all the
+  same.
 - An entry without a value gives its input.
 
 In two cases nothing is copied or cut. The clipboard and the line stay as they
@@ -535,7 +577,7 @@ interface and until the next key that does something in the calculator:
 
 | What is not copied | Text in English |
 | --- | --- |
-| A text of more than 4,096 bytes: a part of the line or all of it, a result, or an entry of the history. It is never cut short, and an entry does not give its input for a value that is too long | `Not copied: the text has 4097 bytes, and the clipboard takes 4096`, with the number of its bytes |
+| A text of more than 4,096 bytes: a part of the line or all of it, a result or a part of it, or an entry of the history. It is never cut short, and an entry does not give its input for a value that is too long | `Not copied: the text has 4097 bytes, and the clipboard takes 4096`, with the number of its bytes |
 | A part of the line, or all of it, with a hole that the line has there, such as `1/` without a denominator. The text of a copy has nothing that shows a hole | `Not copied: something is missing in the formula` |
 
 A part that only ends beside a hole misses nothing itself, such as the `2` of
@@ -577,8 +619,9 @@ cursor. From there `Down` and `Up` go to the next older and to the next newer
 entry, `Down` on the oldest one does nothing, and `Up` on the newest one goes back
 to the input line, whose text and cursor are as they were. `Up` in the input line
 never goes to the history. `Ctrl+]` and `Ctrl+[` go to the next older and to the
-next newer entry too, and they do so from anywhere in a formula and in a ring: the
-input line stands between the oldest entry and the newest. A selected entry has
+next newer entry too, and they do so from anywhere in a formula and in a ring: behind
+the oldest entry comes the input line, then [the result](#the-parts-of-a-result) while
+it has parts, and then the newest entry. A selected entry has
 the focus and is marked by the colour of a selection and a frame, and `Ctrl+C`
 copies its value.
 
@@ -788,8 +831,9 @@ interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
 Template` and `Insert Function`, which open [the
 panels](../math/templates-and-catalog.md), `Scroll Up`, `Scroll Down` and `Clear
 History`, the same while a job runs;
-`Calculator::context_menu_model(profile)` gives it, or the [menu of the selected
-entry](#using-an-entry-again). The production auxiliary surface driver
+`Calculator::context_menu_model(profile)` gives it, or the menu of [the
+result](#the-parts-of-a-result) or of the [selected entry](#using-an-entry-again) while
+the focus is there. The production auxiliary surface driver
 (`CalcAuxSurfaces`, `preferred_popup_size`, and `step_aux_surfaces` in
 `desktop/calc/src/run.rs`, wired into `step_animated_round`, `run_animated`,
 and `run_to_idle` with a caller-owned `CalcAuxSurfaces` and main surface ID)
@@ -849,11 +893,12 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | `Undo` | There is no local edit and no deletion to undo | `Nothing to undo` |
 | `Redo` | There is no undone edit or deletion to redo | `Nothing to redo` |
 | `Clear Line` | The line is empty | `The line is empty` |
-| `Reuse Result`, `Reuse Input`, `Delete Entry` | No entry of the history is selected | `No entry is selected` |
+| `Reuse Result`, `Reuse Input`, `Delete Entry` | No entry of the history is selected, and for `Reuse Result` no part of the result either | `No entry is selected` |
 | `Reuse Result` | The job of the entry still runs, or ended without a result | `There is no result` |
 | `Reuse Result` | The result is an error | `The result is an error` |
 | `Reuse Result` | The result is a state, such as `Undecided` | `The result is not a value` |
 | `Reuse Result` | The result is no formula, such as the roots or the solution of an inequality, or kosmo cannot read it back | `The line cannot take this result` |
+| `Reuse Result` | The selected [part of the result](#the-parts-of-a-result) is no operand, such as a sign or a condition | `The line cannot take this part` |
 | `Reuse Result` | The line refuses it | The text of the [refused edit](#refused-edits) |
 | `Clear History` | The history has no entry | `The history is empty` |
 
@@ -938,8 +983,10 @@ from its own state alone, without the platform, the backend or a time:
   each of them, newest first and whether it is in view or not, `entry <k> <text>`
   with its place in the list, from 1, for each line of its
   [text](#the-text-of-an-entry);
-- `selected <k>` with the place of the [selected entry](#selecting-an-entry), and
-  no such line without one.
+- `selected <k>` with the place of the [selected entry](#selecting-an-entry), or
+  `selected value <text>`, `selected condition <text>` or `selected assumptions <text>`
+  with the text of the selected [part of the result](#the-parts-of-a-result) while the
+  focus is in the result, and no such line without either.
 
 No line holds a line feed, a tab or another control character. The record
 is the `view` part of the records that the [script
@@ -1040,17 +1087,18 @@ records do not depend on the host that runs the check.
 - Derivatives, integrals, sums and matrices are not typed in two dimensions: a
   call such as `derivative(u, x, 1)` stays in one line.
 - The input line is not broken into lines. No line of a result or of an entry ends
-  within a fraction, a root or brackets. The parts of a result cannot be selected,
-  only the places where parts are [left out](#long-results), and those of an entry
-  cannot be opened.
+  within a fraction, a root or brackets.
+- One [part of the result](#the-parts-of-a-result) at a time can be selected, not
+  several beside each other, such as two of three terms. The parts of an entry of the
+  history cannot be selected, nor can what is left out of it be opened.
 - There is no pointer input: only keys move the cursor and select, and the result
   and the history [scroll](#scrolling) by keys and commands only.
 - `Ctrl+Left` and `Ctrl+Right`, and `Command+Left` and `Command+Right`, have not
   been tried on a real keyboard. A host can [keep such a chord for
   itself](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
-- Only a whole entry is reused, not a part of its value. The conditions of a value
-  do not come into the line with it. The history cannot be searched, and it is in
-  memory only and is lost when the calculator ends.
+- An entry is copied and reused as a whole; go back to its calculation to reuse a part.
+  The conditions of a value do not come into the line with it. The history cannot be
+  searched, and it is in memory only and is lost when the calculator ends.
 - The tests reach the script runner, the query and the test hooks only in
   builds whose command line turns on `call-probes` and `test-hooks`, as
   [running it](#running-it) states.
@@ -1626,7 +1674,7 @@ subprocess startup and shutdown timeouts.
     `a_result_and_a_calculation_of_the_history_are_used_again`,
     `a_cleared_history_and_a_deleted_entry_come_back`;
     `tests/history_call_relations.rs`:
-    `the_scripts_of_the_history_reach_its_public_entries`.
+    `the_scripts_of_the_history_and_of_the_result_reach_their_public_entries`.
 47. While the job of a submission runs, and while only a back-computation runs, the
     seven commands of the [table](#disabled-commands) do what it says, undo and
     redo for the line and for the history. Tests:
@@ -1680,3 +1728,42 @@ subprocess startup and shutdown timeouts.
     `a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so`,
     `a_stale_result_is_copied_when_the_line_is_empty`,
     `a_value_of_each_kind_that_is_read_back_is_offered_as_mathematics`.
+53. `Ctrl+]`, `Ctrl+[`, `Alt+Down` and `Alt+Up`, and the keys of the device for them, go
+    through the input line, the result and the entries of the history, and the arrow keys
+    go through the parts of the result without leaving it. What edits the line leaves the
+    result with nothing selected in it. The menu, the command palette, scrolling the
+    history, the text size and the contrast leave the part selected. Another result starts
+    at its whole value, and one without parts sends the focus to the line. Any two of
+    fifteen keys pressed together with a third one do in the result what they do with a
+    round for each key. Tests: `app::result_tests::`
+    `the_keys_of_each_profile_go_to_the_result_and_away_from_it`,
+    `what_edits_the_line_leaves_the_result_and_a_list_of_commands_does_not`,
+    `the_selected_part_stays_when_the_history_scrolls_and_the_text_grows`;
+    `tests/history.rs`:
+    `the_next_result_starts_at_its_whole_value_or_sends_the_focus_to_the_line`,
+    `keys_of_the_result_do_the_same_in_one_round_as_in_rounds_of_their_own`.
+54. The selected part of the result, stale or not, is copied and goes into the line, at
+    the cursor or in the place of a selection, in brackets where the line needs them, as
+    one step for undo and with the result and the history as they were. The conditions
+    that it leaves behind are named. For a value, a sign, a mark and a condition that
+    the line does not take, and for a line without room, `Reuse Result` is disabled, and
+    the key says the same reason and changes nothing. A result that differs in its
+    source, its context, its settings or its submission from the one of the line changes
+    neither the part nor what is copied and reused, whether it comes first or late.
+    Tests: `app::result_tests::`
+    `a_part_goes_to_the_cursor_in_brackets_where_it_needs_them`,
+    `a_part_takes_the_place_of_what_is_selected_in_the_line`,
+    `a_part_of_a_stale_result_is_copied_and_goes_into_the_line`,
+    `the_conditions_that_do_not_go_into_the_line_are_named`,
+    `a_part_that_the_line_does_not_take_says_why_in_the_menu_and_to_the_key`,
+    `a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line`,
+    `a_result_that_comes_too_late_changes_neither_the_part_nor_what_is_reused`.
+55. `tests/scripts/result-reuse.script` puts the denominator of a fraction, and the base
+    of a power from a stale result, into new lines and evaluates these, over a
+    `kosmo-server-headless` process and with results of kalyx, twice with the same
+    record and the same frames. Every node of its accessibility trees has a role and a
+    name, and it asks the layout both for the boxes of a part and for the part at a
+    point. Tests: in `desktop/kosmo`, `tests/structured_results.rs`:
+    `a_part_of_a_result_goes_into_a_new_line_that_is_evaluated`;
+    `tests/history_call_relations.rs`:
+    `the_scripts_of_the_history_and_of_the_result_reach_their_public_entries`.
