@@ -7,7 +7,7 @@ use kosmo_types::{Fx, MonoTime, Point, Rect, Size};
 
 use crate::access::TextRunA11y;
 use crate::command::{Binding, Command};
-use crate::layout::{LaidText, Node, TreeBox};
+use crate::layout::{LaidText, ListPlace, Node, TreeBox};
 use crate::measure::Measure;
 use crate::meter::{Reading, StoreClass};
 use crate::nav::{PageId, ScopeId};
@@ -374,8 +374,8 @@ pub trait Control<A: App>: Clone {
     }
 
     /// The control's layout node, from its value and its presentation
-    /// state `state`: a row, a column or a scroll container, which lays
-    /// out the control's children, or a leaf, such as a text or content
+    /// state `state`: a row, a column, a scroll container or a scroll list,
+    /// which lays out the control's children, or a leaf, such as a text or content
     /// that measures itself. [`layout`](crate::layout())
     /// calls it once for each control it lays out. By default the control
     /// is [`Node::Empty`], a leaf of size zero without a baseline, which
@@ -405,6 +405,16 @@ pub trait Control<A: App>: Clone {
     fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut Self::State) {
         let _ = (viewport, range);
         self.scrolled(offset, state);
+    }
+
+    /// Learns the `place` that the layout pass of a round gave the control's
+    /// [scroll list](crate::ScrollList). A control that keeps the place in its
+    /// presentation state asks for it again in its next layout, so that the list
+    /// stays where it is and requests beyond its ends do not add up. When several
+    /// surfaces show the main tree, the place is that of the first one that has
+    /// the list. Does nothing by default.
+    fn listed(&self, place: ListPlace, state: &mut Self::State) {
+        let _ = (place, state);
     }
 
     /// Asks the control of a scroll container for the offset `offset`, at
@@ -579,6 +589,8 @@ pub struct Context<'a, A: App, S> {
     /// The control's box in the last layout of the surface of this
     /// invocation, unless that layout may be out of date.
     pub(crate) laid: Option<&'a TreeBox>,
+    /// Whether that layout may be out of date.
+    pub(crate) is_outdated: bool,
     /// Whether the handler put its key off through [`Context::defer`].
     pub(crate) deferred: bool,
 }
@@ -627,6 +639,16 @@ impl<A: App, S> Context<'_, A, S> {
     /// which the key was pressed.
     pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)> {
         self.laid?.measured.as_ref()?.get()
+    }
+
+    /// Whether the last layout may be out of date, because an earlier key of the
+    /// round has output a message or the view has been rebuilt since.
+    /// [`Context::measured`] gives nothing then. A control without a measured
+    /// leaf whose keys depend on what is in view, or on where the messages of the
+    /// earlier keys move the focus, asks this and [puts its key
+    /// off](Context::defer).
+    pub const fn is_outdated(&self) -> bool {
+        self.is_outdated
     }
 
     /// Puts the key of this invocation off: it and the later keys of the

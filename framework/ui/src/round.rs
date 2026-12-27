@@ -22,7 +22,7 @@ use crate::command::{
 };
 use crate::focus::{Dropped, EffectiveGen, Event, FocusTable, RegionGen, Stamp, SurfaceId};
 use crate::hit::LayoutError;
-use crate::layout::{Constraint, Kept, LayoutTree, relayout};
+use crate::layout::{Constraint, Kept, LayoutTree, ListPlace, relayout};
 use crate::meter::Reading;
 use crate::nav::{
     FocusError, FocusManager, FocusTransition, FocusTree, ModalFocusTrap, NavDirection, PageId,
@@ -508,7 +508,7 @@ impl<A: App> Round<'_, A> {
     ///
     /// The runtime keeps each surface's layout for the next round, which
     /// lays out only dirty subtrees: a control is dirty when it is new,
-    /// when its layout node differs other than in a scroll request, or when
+    /// when its layout node differs other than in its request, or when
     /// its children differ. A subtree without a dirty control under the
     /// constraint of the round before keeps its layout; a box whose control
     /// is not dirty keeps its size and its children's positions while its
@@ -517,15 +517,20 @@ impl<A: App> Round<'_, A> {
     /// baselines change, and stops at the latest at a box under a tight
     /// constraint, a layout boundary, whose baseline stays. A change of the
     /// request of a scroll container alone moves only the container's
-    /// content. Another size, other tokens or another font set lays the
-    /// surface out whole. The result is that of [`layout`](crate::layout())
+    /// content, and that of a [scroll list](crate::ScrollList) lays out the
+    /// children that come into view. Another size, other tokens or another font
+    /// set lays the surface out whole. The result is that of [`layout`](crate::layout())
     /// byte for byte.
     ///
     /// After the layout pass, each scroll container learns its offset
-    /// through [`Control::scrolled`]. Then the kept layouts take each
+    /// through [`Control::scrolled`], and each scroll list its place through
+    /// [`Control::listed`]. Then the kept layouts take each
     /// container's offset from the request that its node gives after that,
     /// brought into the range of its content, without laying anything out,
-    /// so each is the layout of the tree as the round leaves it, unless
+    /// and a surface with a scroll list that asks for another place than the one
+    /// that it has there is laid out again, as when another surface that shows
+    /// the same tree decided the place. So each is the layout of the tree as
+    /// the round leaves it, unless
     /// `scrolled` changes a node in more than its request or to a request
     /// whose absolute value exceeds `MAX_LAYOUT_INPUT`. A surface that
     /// `input` does not list loses its layout, and so does a surface whose
@@ -914,10 +919,12 @@ impl<A: App> Runtime<A> {
 
     /// How many controls the layout passes of this runtime visited so far,
     /// over all its surfaces. The first layout of a surface visits each of
-    /// its controls once. A later one visits a control when it comes to its
-    /// box, to lay it out again or to take it from the layout before; a
-    /// subtree that it takes whole counts once, for its root. So the
-    /// difference over a round tells how far the round's layout pass went.
+    /// its controls once, except those in the children that a scroll list does
+    /// not come to while it looks for its place. A later one visits a control
+    /// when it comes to its box, to lay it out again or to take it from the
+    /// layout before; a subtree that it takes whole counts once, for its root.
+    /// So the difference over a round tells how far the round's layout pass
+    /// went.
     ///
     /// Only layouts that were completed count: the visits of a layout that
     /// failed are lost. The comparison of every control's layout node with
@@ -1413,8 +1420,8 @@ impl<A: App> Runtime<A> {
 
     /// The layout pass: lays out each surface of `sizes` against its
     /// layout of the round before, keeps the layouts, records each, tells
-    /// each scroll container its offset, and lets the kept layouts follow
-    /// the requests that the controls wrote back.
+    /// each scroll container its offset and each scroll list its place, and
+    /// lets the kept layouts follow the requests that the controls wrote back.
     fn lay_out(
         &mut self,
         fonts: &mut FontSet,
@@ -1430,36 +1437,10 @@ impl<A: App> Runtime<A> {
                 continue;
             }
             let kept = before.remove(&surface);
-            let tree = self.surface_trees.get(&surface).unwrap_or(&self.tree);
-            let laid = surface_size(size)
-                .ok_or(LayoutError::InputOutOfRange)
-                .and_then(|size| {
-                    let constraint = Constraint::tight(size);
-                    relayout(tree, constraint, tokens, fonts, fonts_id, kept.as_ref())
-                });
-            match laid {
-                Ok((kept, work)) => {
-                    #[cfg(feature = "call-probes")]
-                    {
-                        self.layout_visits = self.layout_visits.saturating_add(kept.visits());
-                    }
-                    record.push(format!(
-                        "layout surface {} boxes {} laid {} texts {}",
-                        surface.get(),
-                        kept.tree().boxes().len(),
-                        work.laid,
-                        work.texts
-                    ));
-                    self.layouts.insert(surface, kept);
-                }
-                Err(error) => record.push(format!(
-                    "layout surface {} failed {}",
-                    surface.get(),
-                    describe_layout_error(error)
-                )),
-            }
+            self.lay_out_surface(surface, size, tokens, (&mut *fonts, fonts_id), kept, record);
         }
         let mut metrics: BTreeMap<WidgetId, (Fx, Fx, Fx)> = BTreeMap::new();
+        let mut places: BTreeMap<WidgetId, ListPlace> = BTreeMap::new();
         for (&surface, kept) in &self.layouts {
             if let Some(surface_tree) = self.surface_trees.get_mut(&surface) {
                 for (widget, offset, viewport, range) in kept.scroll_metrics() {
@@ -1468,7 +1449,15 @@ impl<A: App> Runtime<A> {
                             .scrolled_metrics(offset, viewport, range, &mut node.state);
                     }
                 }
+                for (widget, place) in kept.list_places() {
+                    if let Some(node) = surface_tree.node_mut(widget) {
+                        node.control.listed(place, &mut node.state);
+                    }
+                }
                 continue;
+            }
+            for (widget, place) in kept.list_places() {
+                places.entry(widget).or_insert(place);
             }
             for (widget, offset, viewport, range) in kept.scroll_metrics() {
                 metrics
@@ -1487,7 +1476,22 @@ impl<A: App> Runtime<A> {
                     .scrolled_metrics(offset, viewport, range, &mut node.state);
             }
         }
+        for (widget, place) in places {
+            if let Some(node) = self.tree.node_mut(widget) {
+                node.control.listed(place, &mut node.state);
+            }
+        }
         self.reveal();
+        // A surface on which a list is not at the place written back, which
+        // another surface decided, is laid out again.
+        for (&surface, &size) in sizes {
+            let tree = self.surface_trees.get(&surface).unwrap_or(&self.tree);
+            let kept = self.layouts.get(&surface);
+            if kept.is_some_and(|kept| !kept.lists_follow(tree)) {
+                let kept = self.layouts.remove(&surface);
+                self.lay_out_surface(surface, size, tokens, (&mut *fonts, fonts_id), kept, record);
+            }
+        }
         // A surface whose range was larger laid a container out with a
         // larger offset than the one written back; its kept layout follows
         // the request now, without laying anything out, so that it is the
@@ -1495,6 +1499,47 @@ impl<A: App> Runtime<A> {
         for (&surface, kept) in &mut self.layouts {
             let tree = self.surface_trees.get(&surface).unwrap_or(&self.tree);
             kept.follow_requests(tree);
+        }
+    }
+
+    /// Lays out `surface` at `size` against `kept`, its layout before, with the
+    /// font set and its number `fonts`, and keeps and records the layout.
+    fn lay_out_surface(
+        &mut self,
+        surface: SurfaceId,
+        size: PixelSize,
+        tokens: &Tokens,
+        (fonts, fonts_id): (&mut FontSet, u64),
+        kept: Option<Kept>,
+        record: &mut Record,
+    ) {
+        let tree = self.surface_trees.get(&surface).unwrap_or(&self.tree);
+        let laid = surface_size(size)
+            .ok_or(LayoutError::InputOutOfRange)
+            .and_then(|size| {
+                let constraint = Constraint::tight(size);
+                relayout(tree, constraint, tokens, fonts, fonts_id, kept.as_ref())
+            });
+        match laid {
+            Ok((kept, work)) => {
+                #[cfg(feature = "call-probes")]
+                {
+                    self.layout_visits = self.layout_visits.saturating_add(kept.visits());
+                }
+                record.push(format!(
+                    "layout surface {} boxes {} laid {} texts {}",
+                    surface.get(),
+                    kept.tree().boxes().len(),
+                    work.laid,
+                    work.texts
+                ));
+                self.layouts.insert(surface, kept);
+            }
+            Err(error) => record.push(format!(
+                "layout surface {} failed {}",
+                surface.get(),
+                describe_layout_error(error)
+            )),
         }
     }
 
@@ -2511,8 +2556,9 @@ impl<A: App> Runtime<A> {
     ) -> Option<ControlOutcome<R>> {
         let can_advance_region =
             active_surface.is_some_and(|surface| self.focus.region_gen(surface).next().is_some());
+        let is_outdated = self.layouts_stale || self.dirty_view;
         let laid = active_surface
-            .filter(|_| !self.layouts_stale && !self.dirty_view)
+            .filter(|_| !is_outdated)
             .and_then(|surface| self.layouts.get(&surface))
             .and_then(|kept| kept.laid(id));
         let node = match active_surface {
@@ -2535,6 +2581,7 @@ impl<A: App> Runtime<A> {
             pending_page_switch: None,
             pending_modal_dismiss: false,
             laid,
+            is_outdated,
             deferred: false,
         };
         let value = f(&node.control, &mut cx);

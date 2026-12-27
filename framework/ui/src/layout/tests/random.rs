@@ -1,11 +1,12 @@
 //! Random trees under random constraints from fixed seeds. Each group lays
-//! out a random tree of rows, columns, scroll containers, text leaves,
-//! measured leaves and fixed-size leaves under a random root constraint,
+//! out a random tree of rows, columns, scroll containers, scroll lists, text
+//! leaves, measured leaves and fixed-size leaves under a random root constraint,
 //! twice, with one font set for all groups. One group in
 //! `OUT_OF_RANGE_EVERY` has one input out of its range: a side of the root
 //! constraint or of a fixed-size leaf one unit beyond `MAX_LAYOUT_INPUT`, a
-//! root constraint whose smallest size exceeds its largest, or a scroll
-//! request one unit beyond its range.
+//! root constraint whose smallest size exceeds its largest, or the request of
+//! a scroll container or a scroll list one unit beyond its range. None of them
+//! is in a child of a scroll list, which may not be laid out.
 //!
 //! Nothing panics. A group out of range gives
 //! `LayoutError::InputOutOfRange` and no tree. In every other group, every
@@ -16,7 +17,10 @@
 //! where its natural size exceeds its largest size; the child of a scroll
 //! container lies within the content's range along the axis and within
 //! the viewport across it, and the offset is the request brought into 0 to
-//! the content's length less the viewport's; a measured leaf keeps the lines
+//! the content's length less the viewport's; the children of a scroll list
+//! that are laid out are one after the other and those in view, all others have
+//! empty boxes, and no room is left above the first child, nor below the last
+//! one while the list does not show its start; a measured leaf keeps the lines
 //! that its content gives at the largest width of its constraint, and one
 //! larger than `MAX_LAYOUT_INPUT` is cut to its constraint and marks
 //! overflow, where a fixed-size leaf is refused; and the two layouts write
@@ -24,7 +28,8 @@
 //!
 //! Each group in range is also changed twice at random, one change after
 //! the other: a control's value, the children of a control, the scroll
-//! request in a control's presentation state, or the root constraint.
+//! request in a control's presentation state, the place that a scroll list asks
+//! for, or the root constraint.
 //! After each change the tree laid out against the layout before equals
 //! the tree laid out whole, byte for byte. That holds for the lines of the
 //! measured leaves too, which take over what they can of the lines before.
@@ -32,17 +37,17 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kosmo_text::FontSet;
-use kosmo_types::{Fx, Size};
+use kosmo_types::{Fx, Point, Size};
 
 use super::{Layouts, Part, Slips, Spec, build, changed_slip, fonts, random_slip, rebuild};
 use crate::hit::LayoutError;
 use crate::layout::{
-    Align, Axis, Column, Constraint, Font, LayoutTree, MAX_LAYOUT_INPUT, Overflow, Row, RowAlign,
-    TreeBox, layout, relayout,
+    Align, Axis, Column, Constraint, Font, LayoutTree, ListAnchor, MAX_LAYOUT_INPUT, Overflow, Row,
+    RowAlign, ScrollList, TreeBox, layout, relayout,
 };
 use crate::random::SplitMix64;
-use crate::tokens::{ColorToken, FontSize, Space, TOKENS};
-use crate::tree::{Tree, WidgetId};
+use crate::tokens::{ColorToken, FontSize, Space, TOKENS, Tokens};
+use crate::tree::{Key, Tree, WidgetId};
 
 /// The seed of the first group; group `n` uses `SEED + n`.
 const SEED: u64 = 0x6b6f_736d_6f00_0303;
@@ -137,6 +142,23 @@ fn request(rng: &mut SplitMix64) -> Fx {
     })
 }
 
+/// A scroll list that asks for a random place and, half of the time, reveals a
+/// child. It may ask for children that it does not have.
+pub(super) fn list(rng: &mut SplitMix64) -> ScrollList {
+    let anchor = ListAnchor {
+        key: (rng.below(4) > 0).then(|| Key::new(rng.below(6) as u64)),
+        index: rng.below(6),
+        offset: match rng.below(3) {
+            0 => request(rng),
+            _ => Fx::from_units(rng.below(400 * 64) as i32 - 200 * 64),
+        },
+    };
+    let reveal = (rng.below(2) == 0).then(|| Key::new(rng.below(6) as u64));
+    let mut list = ScrollList::new(anchor).reveal(reveal);
+    list.spacing = space(rng);
+    list
+}
+
 /// A spacing token, or none.
 fn space(rng: &mut SplitMix64) -> Option<Space> {
     [
@@ -164,8 +186,8 @@ fn fragment(rng: &mut SplitMix64, font: Font) -> String {
     characters.into_iter().collect()
 }
 
-/// A random node: a row 20%, a column 20%, a scroll container 10%, a text
-/// leaf 25% while the tree has fewer than `MAX_TEXTS`, a measured leaf 10%,
+/// A random node: a row 20%, a column 20%, a scroll container 10%, a scroll
+/// list 5%, a text leaf 25% while the tree has fewer than `MAX_TEXTS`, a measured leaf 10%,
 /// and otherwise a fixed-size leaf.
 fn part(rng: &mut SplitMix64, texts: &mut usize) -> Part {
     match rng.below(100) {
@@ -196,13 +218,14 @@ fn part(rng: &mut SplitMix64, texts: &mut usize) -> Part {
             Part::Text(fragment(rng, font), font, size, ColorToken::Text)
         }
         75..85 => Part::Measured(random_slip(rng)),
+        85..90 => Part::List(list(rng)),
         _ => Part::Fixed(Size::new(side(rng), side(rng)).unwrap()),
     }
 }
 
 /// A random tree of 1 to `MAX_NODES` nodes, at most `MAX_DEPTH` deep: each
-/// node after the root goes under a random row, column or scroll container
-/// that can take it, a scroll container only while it has no child.
+/// node after the root goes under a random row, column, scroll list or scroll
+/// container that can take it, a scroll container only while it has no child.
 fn tree(rng: &mut SplitMix64) -> Vec<Draft> {
     let count = 1 + rng.below(MAX_NODES);
     let mut texts = 0;
@@ -217,7 +240,7 @@ fn tree(rng: &mut SplitMix64) -> Vec<Draft> {
                 let draft = &drafts[index];
                 draft.depth < MAX_DEPTH
                     && match draft.part {
-                        Part::Row(_) | Part::Column(_) => true,
+                        Part::Row(_) | Part::Column(_) | Part::List(_) => true,
                         Part::Scroll(..) => draft.children.is_empty(),
                         Part::Text(..)
                         | Part::Fixed(_)
@@ -268,16 +291,26 @@ fn root(rng: &mut SplitMix64) -> Constraint {
     )
 }
 
-/// The indices of the drafts that `wanted` picks.
+/// The indices of the drafts that `wanted` picks, of those that are in no scroll
+/// list, so that they are laid out.
 fn indices(drafts: &[Draft], wanted: fn(&Part) -> bool) -> Vec<usize> {
-    (0..drafts.len())
-        .filter(|&index| wanted(&drafts[index].part))
-        .collect()
+    let mut picked = Vec::new();
+    let mut next = vec![0];
+    while let Some(index) = next.pop() {
+        if wanted(&drafts[index].part) {
+            picked.push(index);
+        }
+        if !matches!(drafts[index].part, Part::List(_)) {
+            next.extend(&drafts[index].children);
+        }
+    }
+    picked.sort_unstable();
+    picked
 }
 
 /// Puts one input of `drafts` or `constraint` out of its range, and says
-/// which. Without a fixed-size leaf or a scroll container to change, a
-/// side of the root constraint goes beyond its range instead.
+/// which. Without a fixed-size leaf, a scroll container or a scroll list to
+/// change, a side of the root constraint goes beyond its range instead.
 fn beyond(rng: &mut SplitMix64, drafts: &mut [Draft], constraint: &mut Constraint) -> Beyond {
     let past = Fx::from_units(MAX_LAYOUT_INPUT.units() + 1);
     let wanted = rng.below(4);
@@ -293,15 +326,20 @@ fn beyond(rng: &mut SplitMix64, drafts: &mut [Draft], constraint: &mut Constrain
         }
         return Beyond::LeafSide;
     }
-    let scrolls = indices(drafts, |part| matches!(part, Part::Scroll(..)));
+    let scrolls = indices(drafts, |part| {
+        matches!(part, Part::Scroll(..) | Part::List(_))
+    });
     if wanted == 3 && !scrolls.is_empty() {
         let index = scrolls[rng.below(scrolls.len())];
-        if let Part::Scroll(_, request) = &mut drafts[index].part {
-            *request = if rng.below(2) == 0 {
-                past
-            } else {
-                Fx::from_units(-past.units())
-            };
+        let past = if rng.below(2) == 0 {
+            past
+        } else {
+            Fx::from_units(-past.units())
+        };
+        match &mut drafts[index].part {
+            Part::Scroll(_, request) => *request = past,
+            Part::List(list) => list.request.anchor.offset = past,
+            _ => {}
         }
         return Beyond::Request;
     }
@@ -414,6 +452,9 @@ fn check(tree: &LayoutTree, parts: &[&Part]) -> Result<(), String> {
             return Err(format!("box {index} is outside its constraint"));
         }
         let kids = &children[index];
+        if check_skipped(laid, kids, part).map_err(|why| format!("box {index}: {why}"))? {
+            continue;
+        }
         let checked = match part {
             Part::Row(row) => {
                 let by_baseline = row.align == RowAlign::Baseline;
@@ -423,6 +464,7 @@ fn check(tree: &LayoutTree, parts: &[&Part]) -> Result<(), String> {
                 check_lane(laid, kids, Axis::Y, column.spacing, column.padding, false)
             }
             Part::Scroll(axis, request) => check_scroll(laid, kids, *axis, *request),
+            Part::List(list) => check_list(laid, kids, list, &TOKENS),
             Part::Fixed(natural) => {
                 let natural = lengths(*natural, Axis::X);
                 (laid.overflow == expected_overflow(natural, constraint))
@@ -520,6 +562,102 @@ fn check_lane(
     Ok(())
 }
 
+/// Whether the box `laid` of `part` is skipped. Then it is empty, as those of
+/// its children `kids` are; and only a scroll list skips a child.
+pub(super) fn check_skipped(
+    laid: &TreeBox,
+    kids: &[&TreeBox],
+    part: &Part,
+) -> Result<bool, String> {
+    if !laid.skipped {
+        let skips = kids.iter().any(|kid| kid.skipped);
+        return match part {
+            Part::List(_) => Ok(false),
+            _ if skips => Err("no list and skips a child".to_string()),
+            _ => Ok(false),
+        };
+    }
+    let empty = laid.constraint == Constraint::default()
+        && laid.position == Point::default()
+        && laid.size == Size::ZERO
+        && laid.text.is_none()
+        && laid.measured.is_none()
+        && !laid.draws
+        && kids.iter().all(|kid| kid.skipped);
+    if empty {
+        Ok(true)
+    } else {
+        Err("skipped and not empty".to_string())
+    }
+}
+
+/// Checks a scroll list `laid` and its children `kids`, laid out with `tokens`.
+pub(super) fn check_list(
+    laid: &TreeBox,
+    kids: &[&TreeBox],
+    list: &ScrollList,
+    tokens: &Tokens,
+) -> Result<(), String> {
+    if laid.overflow != Overflow::default() || laid.scroll != Point::default() {
+        return Err("a scroll list marks overflow or has an offset".to_string());
+    }
+    let whole = |units: i64| (units + 63).div_euclid(64) * 64;
+    let gap = list
+        .spacing
+        .map_or(0, |space| whole(i64::from(tokens.space(space).units())));
+    let height = i64::from(laid.constraint.max.height().units());
+    let shown = i64::from(laid.size.height().units());
+    let first = kids.iter().position(|kid| !kid.skipped);
+    let last = kids.iter().rposition(|kid| !kid.skipped);
+    let (Some(first), Some(last)) = (first, last) else {
+        let room = laid.constraint.max.width() > Fx::ZERO && height >= 64;
+        return if kids.is_empty() || !room {
+            Ok(())
+        } else {
+            Err("the list shows no child".to_string())
+        };
+    };
+    let mut next = None;
+    for (at, kid) in kids.iter().enumerate().take(last + 1).skip(first) {
+        let top = i64::from(kid.position.y.units());
+        let end = top + whole(i64::from(kid.size.height().units())).max(64);
+        if kid.skipped || kid.position.x != Fx::ZERO || top % 64 != 0 {
+            return Err(format!("the child {at} is not laid out at a whole pixel"));
+        }
+        if next.is_some_and(|next| next != top) {
+            return Err(format!("the child {at} is not after the one before it"));
+        }
+        if first != last && (end <= 0 || top >= height) {
+            return Err(format!("the child {at} is not in view"));
+        }
+        next = Some(end + gap);
+    }
+    let top = i64::from(kids[first].position.y.units());
+    let end = next.unwrap_or(0) - gap;
+    let at_start = first == 0 && top == 0;
+    if top > gap || (first == 0 && top > 0) {
+        return Err(format!("room above the first child: {top}"));
+    }
+    if last + 1 == kids.len() {
+        if !at_start && height - end >= 64 {
+            return Err(format!("room below the last child: {}", height - end));
+        }
+    } else if end + gap < height {
+        return Err("a child in view is not laid out".to_string());
+    }
+    let all = at_start && last + 1 == kids.len() && end <= height.div_euclid(64) * 64;
+    let wanted = if all {
+        let last = kids[last];
+        i64::from(last.position.y.units()) + i64::from(last.size.height().units())
+    } else {
+        height
+    };
+    if shown != wanted.max(i64::from(laid.constraint.min.height().units())) {
+        return Err(format!("the list is {shown} high instead of {wanted}"));
+    }
+    Ok(())
+}
+
 /// Checks a scroll container `laid`, its children `kids` and its offset.
 fn check_scroll(laid: &TreeBox, kids: &[&TreeBox], axis: Axis, request: Fx) -> Result<(), String> {
     if laid.overflow != Overflow::default() {
@@ -608,14 +746,15 @@ enum Change {
     Value,
     Children,
     State,
+    Place,
     Constraint,
 }
 
 /// Changes one thing of a group at random and says what: the value of a
 /// control, now and then into a control of another kind; the children of
 /// a control, by a new child or by a subtree removed; the scroll request
-/// in the presentation state of a scroll container; or the root
-/// constraint. A change of value or children goes into `drafts`, from
+/// in the presentation state of a scroll container; the place that a scroll list
+/// asks for; or the root constraint. A change of value, children or place goes into `drafts`, from
 /// which the caller rebuilds the tree.
 fn change(
     rng: &mut SplitMix64,
@@ -624,7 +763,7 @@ fn change(
     constraint: &mut Constraint,
 ) -> Change {
     let mut texts = 0;
-    match rng.below(4) {
+    match rng.below(5) {
         0 => {
             let index = rng.below(drafts.len());
             drafts[index].part = match (&drafts[index].part, rng.below(2)) {
@@ -671,6 +810,22 @@ fn change(
             tree.node_mut(id).unwrap().state = request(rng);
             Change::State
         }
+        3 => {
+            let lists = |draft: &&mut Draft| matches!(draft.part, Part::List(_));
+            let count = drafts.iter_mut().filter(lists).count();
+            if count == 0 {
+                *constraint = root(rng);
+                return Change::Constraint;
+            }
+            let at = rng.below(count);
+            let asked = list(rng);
+            if let Some(draft) = drafts.iter_mut().filter(lists).nth(at)
+                && let Part::List(list) = &mut draft.part
+            {
+                list.request = asked.request;
+            }
+            Change::Place
+        }
         _ => {
             *constraint = root(rng);
             Change::Constraint
@@ -696,7 +851,7 @@ fn changed_group(
     let mut changes = Vec::with_capacity(CHANGES);
     for _ in 0..CHANGES {
         let change = change(&mut rng, &mut drafts, &mut tree, &mut constraint);
-        if matches!(change, Change::Value | Change::Children) {
+        if matches!(change, Change::Value | Change::Children | Change::Place) {
             rebuild(&mut tree, &spec(&drafts, 0));
         }
         changes.push(change);
@@ -751,6 +906,7 @@ fn layouts_against_the_layout_before_equal_whole_layouts_after_random_changes() 
         Change::Value,
         Change::Children,
         Change::State,
+        Change::Place,
         Change::Constraint,
     ] {
         assert!(

@@ -1811,7 +1811,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  108 probes are these, each named after its crate and entry:
+  112 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1819,6 +1819,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-ui::deliver` | `ResultSlot::deliver`, the delivery of a result into a result slot |
   | `kosmo-ui::finish_with` | `Round::finish_with`, the second step of a round with its layout pass |
   | `kosmo-ui::grid` | `layout::lay_grid` (via `Round::finish_with`), laying out grid containers |
+  | `kosmo-ui::scroll_list` | `layout::lay_list` (via `Round::finish_with`), laying out the children of a scroll list that are in view |
   | `kosmo-ui::measured_leaf` | `Leaf::measure` (via `Round::finish_with` or `layout`), measuring the content of a measured leaf |
   | `kosmo-ui::frame_clock` | `FrameClock::on_frame_hint`, advancing active animations on a platform frame hint |
   | `kosmo-ui::request_frame` | `Shell::schedule_frame_requests` (via internal `schedule_frame_requests_at`), requesting the next platform frame for active animations |
@@ -1868,6 +1869,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-layout::vertical` | `MathBoxes::vertical`, giving where the cursor of a formula goes when it moves up or down (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the formula editing control in two dimensions, or as a line of text |
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
+  | `kosmo-math-controls::math_view` | `<MathView as Control>::draw`, painting the read-only formula control |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at` and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the deletion or the edit that was undone last |

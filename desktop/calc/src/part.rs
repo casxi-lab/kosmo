@@ -1,28 +1,29 @@
 //! The calculator's controls.
 
 use kosmo_sdk::kosmo_controls::{
-    Button, CommandPalette, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow,
-    PaletteList, PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu,
-    TextInput,
+    Button, CommandPalette, Dialog, Flex, GroupBox, Label, Menu, MenuRow, PaletteList,
+    PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu, TextInput,
 };
 use kosmo_sdk::kosmo_jobs::JobBackend;
-use kosmo_sdk::kosmo_math_controls::{Formula, ResultView};
+use kosmo_sdk::kosmo_math_controls::{Formula, MathView, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
-use kosmo_sdk::kosmo_scratchpad::GroupId;
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
-    Binding, Command, Context, Control, DrawContext, Handling, Kind, Node, Phase, TextRunA11y,
-    TimerLabel,
+    Binding, Command, CommandId, Context, Control, DrawContext, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NEXT,
+    FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, Handling, INSERT_TEXT, Kind, ListPlace, Node, Phase,
+    TextRunA11y, TimerLabel,
 };
 
 use crate::WINDOW_NAME;
 use crate::app::{Action, Calculator};
+use crate::history::{HistoryEntry, HistoryList};
 
 /// A control of the calculator's view: one of the basic controls of
-/// `kosmo-controls` or the math controls of `kosmo-math-controls`, to which
-/// it delegates its kind, bindings, handling of commands, focus and timer
-/// callbacks, layout, scroll offset write-back, accessibility node (including
-/// `Role::TextRun` data for `TextInput`) and drawing. The root window closes
+/// `kosmo-controls`, the math controls of `kosmo-math-controls` or one of its
+/// own for the history, to which it delegates its kind, bindings, handling of
+/// commands, focus and timer callbacks, layout, the write-back of scroll offsets
+/// and places, accessibility node (including `Role::TextRun` data for
+/// `TextInput`) and drawing. The root window closes
 /// the active undo group when focus leaves the surface. All of them share the
 /// presentation state `kosmo_controls::State`, which is the state of this
 /// enum too.
@@ -32,8 +33,9 @@ pub enum Part {
     /// accessibility node is a `Role::Window` named [`WINDOW_NAME`], where a
     /// flex container has no name of its own.
     Window(Flex),
-    /// The input line, the focused control.
-    Input(Formula<Action>),
+    /// The input line, the focused control unless an entry of the history is
+    /// selected, and whether one is.
+    Input(Formula<Action>, bool),
     /// The result view.
     Result(ResultView),
     /// The indeterminate progress bar driven by `FrameClock` while a job runs.
@@ -43,16 +45,14 @@ pub enum Part {
     /// The horizontal scroll viewport in it, at whose width the result breaks
     /// its lines.
     ResultSideScroll(ScrollView),
-    /// The vertical scroll viewport bounding the history grid.
-    HistoryScroll(ScrollView),
     /// The vertical scroll viewport bounding an interactive context menu popup.
     MenuScroll(ScrollView),
-    /// The history grid.
-    History(Grid),
-    /// An entry of the history grid, paired with its identity, that of its
-    /// submission group, so
-    /// gaining or losing focus emits `Action::SelectHistoryEntry`.
-    Entry(GroupId, ListItem),
+    /// The list of the history.
+    History(HistoryList),
+    /// An entry in it.
+    Entry(HistoryEntry),
+    /// A formula of an entry.
+    Math(MathView),
     /// Context menu panel rendered on a popup surface.
     Menu(Menu),
     /// Single-level cascading submenu panel rendered beside or below its parent
@@ -89,15 +89,15 @@ macro_rules! each {
     ($part:expr, $control:ident => $call:expr) => {
         match $part {
             Part::Window($control) => $call,
-            Part::Input($control) => $call,
+            Part::Input($control, _) => $call,
             Part::Result($control) => $call,
             Part::Progress($control) => $call,
             Part::ResultScroll($control) => $call,
             Part::ResultSideScroll($control) => $call,
-            Part::HistoryScroll($control) => $call,
             Part::MenuScroll($control) => $call,
             Part::History($control) => $call,
-            Part::Entry(_, $control) => $call,
+            Part::Entry($control) => $call,
+            Part::Math($control) => $call,
             Part::Menu($control) => $call,
             Part::Submenu($control) => $call,
             Part::MenuRow($control) => $call,
@@ -115,6 +115,16 @@ macro_rules! each {
         }
     };
 }
+
+/// The commands that move the focus, which they do at once.
+const FOCUS_MOVES: [CommandId; 6] = [
+    FOCUS_NEXT,
+    FOCUS_PREV,
+    FOCUS_UP,
+    FOCUS_DOWN,
+    FOCUS_LEFT,
+    FOCUS_RIGHT,
+];
 
 impl<B: JobBackend> Control<Calculator<B>> for Part {
     type State = State;
@@ -140,13 +150,25 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         if let Part::PaletteQuery(input) = self {
             return input.handle_with(phase, command, cx, Action::PaletteQueryEdit);
         }
+        if let Part::Input(_, is_selected) = self {
+            // A key goes on from where the earlier keys of the round lead. They can
+            // lead to an entry of the history, where the focus is only after the
+            // round. Or the focus came here in this round from the entry that is
+            // still selected: then only a character does the same already now.
+            let waits = if *is_selected {
+                command.id != INSERT_TEXT
+            } else {
+                FOCUS_MOVES.contains(&command.id) && cx.is_outdated()
+            };
+            if waits {
+                cx.defer();
+                return Handling::Unhandled;
+            }
+        }
         each!(self, c => Control::<Calculator<B>>::handle(c, phase, command, cx))
     }
 
     fn receives_focused_notifications(&self) -> bool {
-        if matches!(self, Part::Entry(_, _)) {
-            return true;
-        }
         each!(self, c => Control::<Calculator<B>>::receives_focused_notifications(c))
     }
 
@@ -154,8 +176,8 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         if matches!(self, Part::Window(_)) && !holds {
             cx.message(Action::FocusLost);
         }
-        if let Part::Entry(id, _) = self {
-            cx.message(Action::SelectHistoryEntry(holds.then_some(*id)));
+        if matches!(self, Part::Input(_, true)) && holds {
+            cx.message(Action::SelectHistoryEntry(None));
         }
         each!(self, c => Control::<Calculator<B>>::focus(c, holds, cx));
     }
@@ -174,6 +196,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
 
     fn scrolled_metrics(&self, offset: Fx, viewport: Fx, range: Fx, state: &mut State) {
         each!(self, c => Control::<Calculator<B>>::scrolled_metrics(c, offset, viewport, range, state))
+    }
+
+    fn listed(&self, place: ListPlace, state: &mut State) {
+        each!(self, c => Control::<Calculator<B>>::listed(c, place, state))
     }
 
     fn reveal(&self, offset: Fx, state: &mut State) {

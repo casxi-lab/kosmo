@@ -88,12 +88,13 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
 
 /// The framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 35] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 37] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
+    "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
@@ -124,11 +125,12 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 35] = [
     "kosmo-ui::l10n_format",
     "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
+    "kosmo-ui::scroll_list",
 ];
 
 /// All client-side call probes, those of the display stack and of the
 /// framework, in lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 37] = [
+const ALL_CLIENT_ENTRIES: [&str; 39] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
     "kosmo-jobs::open_session",
@@ -136,6 +138,7 @@ const ALL_CLIENT_ENTRIES: [&str; 37] = [
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
+    "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
@@ -166,6 +169,7 @@ const ALL_CLIENT_ENTRIES: [&str; 37] = [
     "kosmo-ui::l10n_format",
     "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
+    "kosmo-ui::scroll_list",
 ];
 
 /// What the calculator shows at the checkpoint: the derivative of `x^2`

@@ -14,11 +14,11 @@ use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Key, Kind, Tree, WidgetId};
 
 /// The largest layout input: 2^18 pixels, 2^24 units. The sides of a
-/// constraint and of a leaf and the absolute value of a scroll request are
-/// at most this; [`layout`] refuses a larger one with
-/// [`LayoutError::InputOutOfRange`], except that it cuts the size and the
-/// baseline of a measured leaf. It is the largest width that `kosmo-text`
-/// lays out, so a text leaf always gets a width it accepts.
+/// constraint and of a leaf and the absolute value of a scroll request and of
+/// the offset that a scroll list asks for are at most this; [`layout`] refuses
+/// a larger one with [`LayoutError::InputOutOfRange`], except that it cuts the
+/// size and the baseline of a measured leaf. It is the largest width that
+/// `kosmo-text` lays out, so a text leaf always gets a width it accepts.
 pub const MAX_LAYOUT_INPUT: Fx = Fx::from_units(1 << 24);
 
 const _: () = assert!(MAX_LAYOUT_INPUT.units() == kosmo_text::MAX_WIDTH.units());
@@ -255,6 +255,124 @@ impl Scroll {
     }
 }
 
+/// A place in a [`ScrollList`]: one of its children, and how far the top of
+/// that child is from the top of the list.
+///
+/// The default is the start of the list, whatever its first child is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ListAnchor {
+    /// The key of the child, or `None` for the child at `index`.
+    pub key: Option<Key>,
+    /// The index of the child, which counts when no child has the key.
+    pub index: usize,
+    /// How far the top of the child is below the top of the list, which is
+    /// negative when it is above.
+    pub offset: Fx,
+}
+
+impl ListAnchor {
+    /// The place after the children moved up by `length`, or down by a negative
+    /// one. It stays within what a layout accepts.
+    pub fn moved_up(self, length: Fx) -> ListAnchor {
+        let units = i64::from(self.offset.units()) - i64::from(length.units());
+        let most = i64::from(MAX_LAYOUT_INPUT.units());
+        let units = i32::try_from(units.clamp(-most, most)).unwrap_or(0);
+        ListAnchor {
+            offset: Fx::from_units(units),
+            ..self
+        }
+    }
+}
+
+/// Where a layout put the children of a [`ScrollList`], which its control
+/// learns through [`Control::listed`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ListPlace {
+    /// The first child in view, with its key while the list has children. A list
+    /// that asks for it again is laid out as it is.
+    pub anchor: ListAnchor,
+    /// The most height that the list may have, which it has unless all children
+    /// fit.
+    pub viewport: Fx,
+    /// Whether the list shows its start.
+    pub at_start: bool,
+    /// Whether the list shows its end, which it does together with its start when
+    /// all children fit.
+    pub at_end: bool,
+    /// How far the top of the child that the list [reveals](ScrollList::reveal)
+    /// is from the top of the list, and how high that child is.
+    pub revealed: Option<(Fx, Fx)>,
+}
+
+/// A scroll list: a viewport onto a column of children of any height, which
+/// lays out only the children in view.
+///
+/// The list asks for a place, one of its children and how far that child is from
+/// the top of the list, and not for an offset from the start as a [`Scroll`]
+/// does: how long the children above are is not known while they are not laid
+/// out, and a child in view stays where it is when others come or go above it.
+/// The layout brings the place into range, so that no room is left above the
+/// first child, nor below the last one unless all of them fit.
+///
+/// All children stay in the control tree and keep their identity, their state
+/// and their accessibility nodes. A child that is not in view has a box of size
+/// zero that is marked as [skipped](TreeBox::skipped), and so has each of its
+/// descendants.
+///
+/// The children are as wide as the list at most, and each takes its height in
+/// whole pixels, rounded up, so that they keep their distances while they move.
+/// The list takes the whole width that it gets, and the height of its children
+/// when they all fit. Where nothing limits its height, as in a column or in a
+/// scroll container along `y`, it lays them all out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ScrollList {
+    spacing: Option<Space>,
+    request: ListRequest,
+}
+
+/// What a scroll list asks for: a place, and a child to bring into view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct ListRequest {
+    anchor: ListAnchor,
+    reveal: Option<Key>,
+}
+
+impl ScrollList {
+    /// The list that asks for the place `anchor`, which a control reads from its
+    /// presentation state, without spacing.
+    pub const fn new(anchor: ListAnchor) -> ScrollList {
+        ScrollList {
+            spacing: None,
+            request: ListRequest {
+                anchor,
+                reveal: None,
+            },
+        }
+    }
+
+    /// The list with `spacing` between its children.
+    pub const fn spacing(self, spacing: Space) -> ScrollList {
+        ScrollList {
+            spacing: Some(spacing),
+            ..self
+        }
+    }
+
+    /// The list, which brings its child with the key `key` into view: a child
+    /// that fits is in view as a whole, and one that does not fit fills the list.
+    /// The list moves no further than it has to, so a higher child is seen from
+    /// the end by which it comes in. Without such a child it does nothing.
+    pub const fn reveal(self, key: Option<Key>) -> ScrollList {
+        ScrollList {
+            request: ListRequest {
+                reveal: key,
+                ..self.request
+            },
+            ..self
+        }
+    }
+}
+
 /// The font of a text leaf: one of the two interface fonts of `kosmo-text`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Font {
@@ -328,6 +446,7 @@ pub struct Grid {
     row_gap: Option<Space>,
     padding: Option<Space>,
     align: Align,
+    painted: bool,
 }
 
 impl Grid {
@@ -340,6 +459,7 @@ impl Grid {
             row_gap: None,
             padding: None,
             align: Align::Start,
+            painted: false,
         }
     }
 
@@ -356,6 +476,7 @@ impl Grid {
                 row_gap: None,
                 padding: None,
                 align: Align::Start,
+                painted: false,
             };
         }
         let mut stored = [1_u16; MAX_GRID_COLUMNS];
@@ -371,6 +492,7 @@ impl Grid {
             row_gap: None,
             padding: None,
             align: Align::Start,
+            painted: false,
         }
     }
 
@@ -401,6 +523,15 @@ impl Grid {
     /// The grid with cells aligned vertically inside each row by `align`.
     pub const fn align(self, align: Align) -> Grid {
         Grid { align, ..self }
+    }
+
+    /// The grid whose control draws, below the cells, such as the ground of a
+    /// row that is selected. The control of any other grid draws nothing.
+    pub const fn painted(self) -> Grid {
+        Grid {
+            painted: true,
+            ..self
+        }
     }
 
     /// The declared column count.
@@ -644,11 +775,12 @@ impl<'a> Frame<'a> {
 
 /// The layout node of a control, which [`Control::layout`] gives.
 ///
-/// Rows, columns, grids, flex containers, fixed-height containers, frames
-/// and scroll containers lay out the control's children; leaves have none
-/// of their own. A leaf's children, and the children of a scroll or
+/// Rows, columns, grids, flex containers, fixed-height containers, frames,
+/// scroll containers and scroll lists lay out the control's children; leaves
+/// have none of their own. A leaf's children, and the children of a scroll or
 /// fixed-height container after its first, are laid out with the tight
-/// constraint of size zero and placed at the origin, so they take no room.
+/// constraint of size zero and placed at the origin, so they take no room. The
+/// children of a scroll list that are not in view are not laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Node<'a> {
     /// A leaf of size zero that draws nothing and has no baseline: the
@@ -673,6 +805,8 @@ pub enum Node<'a> {
     Column(Column),
     /// A scroll container.
     Scroll(Scroll),
+    /// A scroll list, which lays out only its children in view.
+    ScrollList(ScrollList),
     /// A multi-column weighted grid container.
     Grid(Grid),
     /// A main-axis flex container.
@@ -740,10 +874,14 @@ pub struct TreeBox {
     /// Which axes overflow.
     pub overflow: Overflow,
     /// Whether the control draws: true for text, measured, fixed-size, band
-    /// and frame nodes.
+    /// and frame nodes and for [painted](Grid::painted) grids.
     pub draws: bool,
     /// The laid-out text of a text leaf or titled frame.
     pub text: Option<LaidText>,
+    /// Whether the box was not laid out, because it is or is in a child of a
+    /// [`ScrollList`] that is not in view. Its position, its size and its
+    /// constraint are zero, and it has no text.
+    pub skipped: bool,
     /// The content of a measured leaf and its boxes.
     pub(crate) measured: Option<LaidLeaf>,
 }
@@ -814,7 +952,9 @@ impl LayoutTree {
     /// - `baseline`, the baseline, or `-` without one;
     /// - `scroll`, the scroll offset, `x` and `y`;
     /// - `overflow`, `none`, `x`, `y` or `xy`;
-    /// - `draws`, `yes` or `no`.
+    /// - `draws`, `yes` or `no`;
+    ///
+    /// and the word `skipped` for a box that was not laid out.
     ///
     /// Every number is an integer: a count, a key, or a value in 1/64
     /// pixel. The same tree gives the same text byte for byte. The text and
@@ -835,11 +975,12 @@ impl LayoutTree {
                 (true, true) => "xy",
             };
             let draws = if laid.draws { "yes" } else { "no" };
+            let skipped = if laid.skipped { " skipped" } else { "" };
             // Writing into a `String` does not fail.
             let _ = writeln!(
                 text,
                 "{index} parent {parent} kind {:?} key {} min {} {} max {} {} at {} {} \
-                 size {} {} baseline {baseline} scroll {} {} overflow {overflow} draws {draws}",
+                 size {} {} baseline {baseline} scroll {} {} overflow {overflow} draws {draws}{skipped}",
                 laid.kind.name(),
                 laid.key.get(),
                 laid.constraint.min.width().units(),
@@ -894,6 +1035,13 @@ impl LayoutTree {
 ///   constraint, without overflow. Its offset is the request brought into
 ///   0 to the content's length less its own, or 0 when the content is
 ///   shorter.
+/// - A scroll list passes each child in view a width from 0 to its own largest
+///   width and a height from 0 to [`MAX_LAYOUT_INPUT`]. It lays its children
+///   out from the one that it asks for, downwards and then upwards until the
+///   list is full, and brings the child that it reveals into view. It passes
+///   the others nothing, and their boxes and those below them are skipped. An
+///   input out of range in one of them fails the layout only when the list
+///   comes to that child while it looks for its place.
 /// - A grid divides its available width (less padding and column gaps)
 ///   across 1 to [`MAX_GRID_COLUMNS`] integer-weighted tracks with
 ///   deterministic left-to-right remainder distribution, lays children out
@@ -918,9 +1066,9 @@ impl LayoutTree {
 /// and a half, for a centred child, is rounded by `kosmo_types::round`.
 /// It returns [`LayoutError::InputOutOfRange`] and no tree for a
 /// constraint whose smallest size exceeds its largest, for a constraint,
-/// a fixed-size leaf, the size of a paragraph or a scroll request beyond
-/// [`MAX_LAYOUT_INPUT`], and for a table of tokens with a negative spacing,
-/// a spacing beyond [`MAX_LAYOUT_INPUT`] or a font size that `kosmo-text`
+/// a fixed-size leaf, the size of a paragraph, a scroll request or the place
+/// that a scroll list asks for beyond [`MAX_LAYOUT_INPUT`], and for a table
+/// of tokens with a negative spacing, a spacing beyond [`MAX_LAYOUT_INPUT`] or a font size that `kosmo-text`
 /// does not lay out; and [`LayoutError::Overflow`] when a sum of lengths,
 /// or a position that the text layout gives, does not fit the numeric
 /// representation. It never panics.
@@ -968,8 +1116,8 @@ impl OwnedText {
 }
 
 /// A layout node as a layout keeps it for the next: the node with its text
-/// owned and, for a scroll container, without its request, which changes
-/// only the container's offset.
+/// owned and, for a scroll container or a scroll list, without its request,
+/// which changes only what is in view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Shape {
     Empty,
@@ -984,6 +1132,9 @@ enum Shape {
     Scroll {
         axis: Axis,
         wraps: bool,
+    },
+    ScrollList {
+        spacing: Option<Space>,
     },
     Grid(Grid),
     Flex {
@@ -1004,29 +1155,49 @@ enum Shape {
     },
 }
 
+/// What a node asks for beside its shape: the offset of a scroll container or
+/// the place of a scroll list, and the default for other nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Request {
+    offset: Fx,
+    list: ListRequest,
+}
+
 impl Shape {
-    /// The shape of `node` and its scroll request, zero for a node that is
-    /// not a scroll container.
-    fn of(node: Node<'_>) -> (Shape, Fx) {
+    /// The shape of `node` and its request.
+    fn of(node: Node<'_>) -> (Shape, Request) {
         match node {
-            Node::Empty => (Shape::Empty, Fx::ZERO),
-            Node::Fixed(size) => (Shape::Fixed(size), Fx::ZERO),
-            Node::Text(text) => (Shape::Text(OwnedText::from_text(text)), Fx::ZERO),
+            Node::Empty => (Shape::Empty, Request::default()),
+            Node::Fixed(size) => (Shape::Fixed(size), Request::default()),
+            Node::Text(text) => (Shape::Text(OwnedText::from_text(text)), Request::default()),
             Node::Measured { leaf, size } => (
                 Shape::Measured {
                     leaf: leaf.clone(),
                     size,
                 },
-                Fx::ZERO,
+                Request::default(),
             ),
-            Node::Row(row) => (Shape::Row(row), Fx::ZERO),
-            Node::Column(column) => (Shape::Column(column), Fx::ZERO),
+            Node::Row(row) => (Shape::Row(row), Request::default()),
+            Node::Column(column) => (Shape::Column(column), Request::default()),
             Node::Scroll(Scroll {
                 axis,
                 request,
                 wraps,
-            }) => (Shape::Scroll { axis, wraps }, request),
-            Node::Grid(grid) => (Shape::Grid(grid), Fx::ZERO),
+            }) => {
+                let request = Request {
+                    offset: request,
+                    ..Request::default()
+                };
+                (Shape::Scroll { axis, wraps }, request)
+            }
+            Node::ScrollList(ScrollList { spacing, request }) => {
+                let request = Request {
+                    list: request,
+                    ..Request::default()
+                };
+                (Shape::ScrollList { spacing }, request)
+            }
+            Node::Grid(grid) => (Shape::Grid(grid), Request::default()),
             Node::Flex(flex) => (
                 Shape::Flex {
                     axis: flex.axis,
@@ -1036,10 +1207,10 @@ impl Shape {
                     padding: flex.padding,
                     align: flex.align,
                 },
-                Fx::ZERO,
+                Request::default(),
             ),
-            Node::FixedHeight(fixed) => (Shape::FixedHeight(fixed), Fx::ZERO),
-            Node::Band(band) => (Shape::Band(band), Fx::ZERO),
+            Node::FixedHeight(fixed) => (Shape::FixedHeight(fixed), Request::default()),
+            Node::Band(band) => (Shape::Band(band), Request::default()),
             Node::Frame(frame) => (
                 Shape::Frame {
                     title: frame.title.map(OwnedText::from_text),
@@ -1047,7 +1218,7 @@ impl Shape {
                     spacing: frame.spacing,
                     fill_width: frame.fill_width,
                 },
-                Fx::ZERO,
+                Request::default(),
             ),
         }
     }
@@ -1063,6 +1234,8 @@ pub(crate) struct Kept {
     shapes: Vec<Shape>,
     ends: Vec<usize>,
     index: BTreeMap<WidgetId, usize>,
+    /// The scroll lists that are laid out.
+    lists: BTreeMap<WidgetId, KeptList>,
     constraint: Constraint,
     tokens: Tokens,
     fonts: u64,
@@ -1071,6 +1244,37 @@ pub(crate) struct Kept {
     /// tree nor its text holds it.
     #[cfg(feature = "call-probes")]
     visits: u64,
+}
+
+/// What a layout keeps of a scroll list: what the list asked for and the place
+/// that it got.
+#[derive(Clone, Copy, Debug)]
+struct KeptList {
+    asked: ListRequest,
+    place: ListPlace,
+}
+
+impl KeptList {
+    /// Whether the list, with the same children, is laid out as it is when it
+    /// asks for `request`: for what it asked before, or for the place that it
+    /// got.
+    fn gives(&self, request: &ListRequest) -> bool {
+        let start = self.place.at_start && request.anchor == ListAnchor::default();
+        *request == self.asked
+            || (start || request.anchor == self.place.anchor)
+                && (request.reveal.is_none() || request.reveal == self.asked.reveal)
+    }
+
+    /// The same list when it asks for `request`, which [gives](KeptList::gives)
+    /// the same layout.
+    fn asking(self, request: ListRequest) -> KeptList {
+        let mut place = self.place;
+        place.revealed = place.revealed.filter(|_| request.reveal.is_some());
+        KeptList {
+            asked: request,
+            place,
+        }
+    }
 }
 
 impl Kept {
@@ -1099,7 +1303,7 @@ impl Kept {
             .enumerate()
             .zip(&self.shapes)
             .filter_map(|((at, laid), shape)| match shape {
-                Shape::Scroll { axis, .. } => {
+                Shape::Scroll { axis, .. } if !laid.skipped => {
                     let viewport = main(laid.size, *axis);
                     let content = self
                         .children(at)
@@ -1111,6 +1315,21 @@ impl Kept {
                 }
                 _ => None,
             })
+    }
+
+    /// Each scroll list that is laid out, with its place.
+    pub(crate) fn list_places(&self) -> impl Iterator<Item = (WidgetId, ListPlace)> + '_ {
+        self.lists.iter().map(|(&id, list)| (id, list.place))
+    }
+
+    /// Whether each scroll list is laid out as its control in `tree` now asks.
+    pub(crate) fn lists_follow<A: App>(&self, tree: &Tree<A>) -> bool {
+        self.lists.iter().all(|(&id, list)| {
+            tree.node(id).is_none_or(|node| {
+                let (_, request) = Shape::of(node.control.layout(&node.state));
+                list.gives(&request.list)
+            })
+        })
     }
 
     /// The bytes that the layout counts, with its texts and measured leaves.
@@ -1140,7 +1359,7 @@ impl Kept {
     /// the place its measured leaf brings into view is seen, each with its new
     /// offset in whole pixels, so that a leaf that draws on whole pixels does not
     /// move against the viewport. A place that is longer than a viewport is seen
-    /// from its start.
+    /// from its start. A scroll list does not move for it.
     pub(crate) fn revealing(&self, id: WidgetId) -> Vec<(WidgetId, Fx)> {
         let mut moves = Vec::new();
         let boxes = &self.tree.boxes;
@@ -1188,16 +1407,17 @@ impl Kept {
     /// Gives each scroll container of the tree the offset that the
     /// request of its control's node in `tree` now gives, brought into the
     /// range of its content, without laying anything out: the layout of the
-    /// tree after a change of requests alone, while each request is within
+    /// tree after a change of these requests alone, while each request is within
     /// `MAX_LAYOUT_INPUT` either way. A container whose node now differs in
-    /// more than its request keeps its offset.
+    /// more than its request keeps its offset. A scroll list has to be laid out
+    /// to follow its request.
     pub(crate) fn follow_requests<A: App>(&mut self, tree: &Tree<A>) {
         for at in 0..self.tree.boxes.len() {
             let Some(Shape::Scroll { axis, .. }) = self.shapes.get(at) else {
                 continue;
             };
             let axis = *axis;
-            let Some(laid) = self.tree.boxes.get(at) else {
+            let Some(laid) = self.tree.boxes.get(at).filter(|laid| !laid.skipped) else {
                 continue;
             };
             let Some(node) = tree.node(laid.widget) else {
@@ -1212,7 +1432,7 @@ impl Kept {
                 .and_then(|child| self.tree.boxes.get(child))
                 .map_or(Size::ZERO, |child| child.size);
             if let Some(laid) = self.tree.boxes.get_mut(at) {
-                laid.scroll = offset(axis, request, content, laid.size);
+                laid.scroll = offset(axis, request.offset, content, laid.size);
             }
         }
     }
@@ -1263,7 +1483,7 @@ pub(crate) struct Work {
 /// When `kept` was laid out under the same constraint, with the same
 /// tokens and the same font set, only dirty subtrees are laid out again. A
 /// control is dirty when it is new, when its layout node differs from the
-/// one before other than in a scroll request, or when its children differ.
+/// one before other than in its request, or when its children differ.
 /// A subtree without a dirty control under the constraint of the layout
 /// before is taken from it whole. A box whose control is not dirty and
 /// whose children came out with the sizes and baselines of the layout
@@ -1272,9 +1492,10 @@ pub(crate) struct Work {
 /// sizes or baselines change, and stops at the latest at a box under a
 /// tight constraint whose baseline stays, a layout boundary. A scroll
 /// container's offset always follows its current request, so a change of
-/// the request alone moves only the container's content. With another
-/// constraint, other tokens or another font set the whole tree is laid out
-/// again. A measured leaf that is measured again is given its content and
+/// the request alone moves only the container's content. A scroll list whose
+/// request changed goes through its children again, and lays out those that
+/// come into view; its own size stays. With another constraint, other tokens
+/// or another font set the whole tree is laid out again. A measured leaf that is measured again is given its content and
 /// boxes of `kept`, unless the font set is another one. The result is that
 /// of [`layout`] byte for byte.
 pub(crate) fn relayout<A: App>(
@@ -1298,6 +1519,7 @@ pub(crate) fn relayout<A: App>(
         kept,
         last,
         boxes: Vec::with_capacity(tree.len()),
+        lists: BTreeMap::new(),
         work: Work::default(),
         #[cfg(feature = "call-probes")]
         visits: 0,
@@ -1307,7 +1529,7 @@ pub(crate) fn relayout<A: App>(
     }
     #[cfg(feature = "call-probes")]
     let visits = pass.visits;
-    let (boxes, work) = (pass.boxes, pass.work);
+    let (boxes, mut lists, work) = (pass.boxes, pass.lists, pass.work);
     let mut ends: Vec<usize> = (1..=boxes.len()).collect();
     for (index, laid) in boxes.iter().enumerate().rev() {
         let end = ends.get(index).copied().unwrap_or(index);
@@ -1321,12 +1543,16 @@ pub(crate) fn relayout<A: App>(
         let mark = marks.remove(&laid.widget).ok_or(LayoutError::Order)?;
         shapes.push(mark.shape);
         index.insert(laid.widget, at);
+        if laid.skipped {
+            lists.remove(&laid.widget);
+        }
     }
     let kept = Kept {
         tree: LayoutTree { boxes },
         shapes,
         ends,
         index,
+        lists,
         constraint,
         tokens: *tokens,
         fonts: fonts_id,
@@ -1341,11 +1567,12 @@ pub(crate) fn relayout<A: App>(
 struct Mark {
     /// The shape of the control's node.
     shape: Shape,
-    /// The scroll request of a scroll container; zero for other nodes.
-    request: Fx,
+    /// The request of the control's node.
+    request: Request,
     /// The control is dirty: new, with another shape or other children.
     dirty: bool,
-    /// The control or one of its descendants is dirty.
+    /// The control or one of its descendants is dirty, or is a scroll list that
+    /// asks for another place.
     below: bool,
 }
 
@@ -1363,7 +1590,11 @@ fn marks<A: App>(
         let dirty = !before.is_some_and(|(kept, at)| {
             kept.shapes.get(at) == Some(&shape) && kept.children_are(at, &node.children)
         });
+        let asks = kept
+            .and_then(|kept| kept.lists.get(&id))
+            .is_some_and(|list| !list.gives(&request.list));
         let below = dirty
+            || asks
             || node
                 .children
                 .iter()
@@ -1391,6 +1622,7 @@ struct Pass<'t, 'f, A: App> {
     kept: Option<&'t Kept>,
     last: Option<&'t Kept>,
     boxes: Vec<TreeBox>,
+    lists: BTreeMap<WidgetId, KeptList>,
     work: Work,
     /// How many controls the layout visited so far. A visit is one entry
     /// of [`Pass::lay`], so a subtree that is taken whole from the layout
@@ -1461,6 +1693,61 @@ impl Lane {
     }
 }
 
+/// One pixel, in 1/64 pixel.
+const PIXEL: i64 = 64;
+
+/// `length` in 1/64 pixel, rounded down to a whole pixel.
+fn whole_down(length: Fx) -> i64 {
+    i64::from(length.units()).div_euclid(PIXEL) * PIXEL
+}
+
+/// `length` in 1/64 pixel, rounded up to a whole pixel.
+fn whole_up(length: Fx) -> i64 {
+    (i64::from(length.units()) + PIXEL - 1).div_euclid(PIXEL) * PIXEL
+}
+
+/// The length of `units`, in 1/64 pixel.
+fn length(units: i64) -> Result<Fx, LayoutError> {
+    i32::try_from(units)
+        .map(Fx::from_units)
+        .map_err(|_| LayoutError::Overflow)
+}
+
+/// The children of a scroll list while a layout looks for those in view. Every
+/// place and length is in 1/64 pixel, and all but the height of the list are
+/// whole pixels.
+struct Items<'c> {
+    children: &'c [WidgetId],
+    /// The constraint of each child.
+    constraint: Constraint,
+    /// The spacing.
+    gap: i64,
+    /// The height of the list.
+    height: i64,
+    /// The height of the list in whole pixels.
+    room: i64,
+    /// The boxes of each child that is laid out, and the height that it takes.
+    laid: Vec<Option<(Vec<TreeBox>, i64)>>,
+    /// The top of each child from `first` to `last`.
+    tops: Vec<i64>,
+    first: usize,
+    last: usize,
+}
+
+impl Items<'_> {
+    /// Where the child `at` ends, which is laid out.
+    fn end(&self, at: usize) -> i64 {
+        self.tops[at] + self.laid[at].as_ref().map_or(0, |(_, height)| *height)
+    }
+
+    /// Moves the children from `first` to `last` down by `length`.
+    fn shift(&mut self, length: i64) {
+        for top in &mut self.tops[self.first..=self.last] {
+            *top += length;
+        }
+    }
+}
+
 impl<A: App> Pass<'_, '_, A> {
     /// Lays out the control `id` under `constraint`, as a child of the box
     /// `parent`, with its subtree, and returns the index of its box. The
@@ -1498,6 +1785,7 @@ impl<A: App> Pass<'_, '_, A> {
             overflow: Overflow::default(),
             draws: false,
             text: None,
+            skipped: false,
             measured: None,
         });
         let children = node.children.as_slice();
@@ -1528,8 +1816,12 @@ impl<A: App> Pass<'_, '_, A> {
                 self.unplaced(index, children)?;
                 Vec::new()
             }
+            Shape::ScrollList { spacing } => {
+                let laid = self.lay_list(index, children, constraint, *spacing, mark)?;
+                return self.finish(index, laid);
+            }
             Shape::Scroll { axis, wraps } => {
-                check_request(mark.request)?;
+                check_request(mark.request.offset)?;
                 let mut inner = Constraint::new(
                     Size::ZERO,
                     size(*axis, MAX_LAYOUT_INPUT, cross(constraint.max, *axis))?,
@@ -1562,6 +1854,11 @@ impl<A: App> Pass<'_, '_, A> {
                 self.compute(id, mark, &placed, constraint)?
             }
         };
+        self.finish(index, laid)
+    }
+
+    /// Gives the box `index` its result, and returns the index.
+    fn finish(&mut self, index: usize, laid: Laid) -> Result<usize, LayoutError> {
         let laid_box = self.boxes.get_mut(index).ok_or(LayoutError::Order)?;
         laid_box.size = laid.size;
         laid_box.baseline = laid.baseline;
@@ -1579,7 +1876,7 @@ impl<A: App> Pass<'_, '_, A> {
         let kept = self.kept?;
         let at = *kept.index.get(&id)?;
         let laid = kept.tree.boxes.get(at)?;
-        (laid.constraint == constraint).then_some(at)
+        (laid.constraint == constraint && !laid.skipped).then_some(at)
     }
 
     /// Takes the box `at` of the layout before with its subtree, as a child
@@ -1603,11 +1900,19 @@ impl<A: App> Pass<'_, '_, A> {
                 ),
                 None => return Err(LayoutError::Order),
             };
+            if let Some(list) = kept.lists.get(&laid.widget) {
+                let mark = self.marks.get(&laid.widget).ok_or(LayoutError::Order)?;
+                let list = list.asking(mark.request.list);
+                self.lists.insert(laid.widget, list);
+            }
             if let Some(Mark {
                 shape: Shape::Scroll { axis, .. },
-                request,
+                request: Request {
+                    offset: request, ..
+                },
                 ..
             }) = self.marks.get(&laid.widget)
+                && !laid.skipped
             {
                 check_request(*request)?;
                 let content = kept.children(from).next();
@@ -1657,7 +1962,7 @@ impl<A: App> Pass<'_, '_, A> {
                 let content = placed.first().map_or(Ok(Size::ZERO), |&index| {
                     self.child(index).map(|content| content.size)
                 })?;
-                offset(axis, mark.request, content, old.size)
+                offset(axis, mark.request.offset, content, old.size)
             }
             _ => old.scroll,
         };
@@ -1728,6 +2033,8 @@ impl<A: App> Pass<'_, '_, A> {
                 *spacing,
                 *fill_width,
             ),
+            // `Pass::lay` lays a scroll list out as a whole.
+            Shape::ScrollList { .. } => Err(LayoutError::Order),
             Shape::Scroll { axis, .. } => {
                 let content = placed.first().map_or(Ok(Size::ZERO), |&index| {
                     self.child(index).map(|content| content.size)
@@ -1736,7 +2043,7 @@ impl<A: App> Pass<'_, '_, A> {
                 Ok(Laid {
                     size: taken,
                     baseline: None,
-                    scroll: offset(*axis, mark.request, content, taken),
+                    scroll: offset(*axis, mark.request.offset, content, taken),
                     overflow: Overflow::default(),
                     draws: false,
                     text: None,
@@ -2047,7 +2354,7 @@ impl<A: App> Pass<'_, '_, A> {
                 baseline: None,
                 scroll: Point::default(),
                 overflow: constraint.overflow(natural),
-                draws: false,
+                draws: grid.painted,
                 text: None,
                 measured: None,
             });
@@ -2089,7 +2396,7 @@ impl<A: App> Pass<'_, '_, A> {
             baseline,
             scroll: Point::default(),
             overflow: constraint.overflow(natural),
-            draws: false,
+            draws: grid.painted,
             text: None,
             measured: None,
         })
@@ -2203,21 +2510,27 @@ impl<A: App> Pass<'_, '_, A> {
         self.boxes = saved;
         let mut laid = Vec::with_capacity(children.len());
         for subtree in subtrees {
-            let base = self.boxes.len();
-            laid.push(base);
-            for (local_i, mut tb) in subtree.into_iter().enumerate() {
-                tb.parent = if local_i == 0 {
-                    Some(index)
-                } else {
-                    match tb.parent {
-                        Some(parent) => Some(base.checked_add(parent).ok_or(LayoutError::Order)?),
-                        None => return Err(LayoutError::Order),
-                    }
-                };
-                self.boxes.push(tb);
-            }
+            laid.push(self.splice(index, subtree)?);
         }
         Ok(laid)
+    }
+
+    /// Adds the boxes `subtree` of a child of the box `parent` that was laid out
+    /// [apart](Self::lay_apart), and returns the index of the child's box.
+    fn splice(&mut self, parent: usize, subtree: Vec<TreeBox>) -> Result<usize, LayoutError> {
+        let base = self.boxes.len();
+        for (local_i, mut tb) in subtree.into_iter().enumerate() {
+            tb.parent = if local_i == 0 {
+                Some(parent)
+            } else {
+                match tb.parent {
+                    Some(parent) => Some(base.checked_add(parent).ok_or(LayoutError::Order)?),
+                    None => return Err(LayoutError::Order),
+                }
+            };
+            self.boxes.push(tb);
+        }
+        Ok(base)
     }
 
     /// The boxes of `child` laid out under `constraint`, apart from those of
@@ -2230,6 +2543,240 @@ impl<A: App> Pass<'_, '_, A> {
         self.boxes.clear();
         self.lay(child, None, constraint)?;
         Ok(std::mem::take(&mut self.boxes))
+    }
+
+    /// Lays out the scroll list `index` with its `children` in view, whose
+    /// place its `mark` asks for, and skips the others.
+    ///
+    /// The children are settled around the one that the list asks for and, when
+    /// the child to reveal is not in view then, around that one. Each child is
+    /// laid out at most once. One that was laid out on the way and is not in view
+    /// at the end is skipped like the others, so that the result depends on the
+    /// input alone.
+    fn lay_list(
+        &mut self,
+        index: usize,
+        children: &[WidgetId],
+        constraint: Constraint,
+        spacing: Option<Space>,
+        mark: &Mark,
+    ) -> Result<Laid, LayoutError> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-ui::scroll_list");
+        self.work.laid += 1;
+        let id = self.child(index)?.widget;
+        let request = mark.request.list;
+        check_request(request.anchor.offset)?;
+        let (width, height) = (constraint.max.width(), constraint.max.height());
+        let mut items = Items {
+            children,
+            constraint: Constraint::new(
+                Size::ZERO,
+                Size::new(width, MAX_LAYOUT_INPUT).ok_or(LayoutError::Overflow)?,
+            ),
+            gap: whole_up(self.space(spacing)),
+            height: i64::from(height.units()),
+            room: whole_down(height),
+            laid: vec![None; children.len()],
+            tops: vec![0; children.len()],
+            first: 0,
+            last: 0,
+        };
+        if children.is_empty() || width == Fx::ZERO || items.room == 0 {
+            for &child in children {
+                self.skip(child, index)?;
+            }
+            // Without room the list keeps the place that it asks for until it shows
+            // a child. Without a child there is none, and the next one is shown from
+            // its start.
+            let anchor = if children.is_empty() {
+                ListAnchor::default()
+            } else {
+                request.anchor
+            };
+            let place = ListPlace {
+                anchor,
+                viewport: height,
+                at_start: anchor == ListAnchor::default(),
+                at_end: children.is_empty(),
+                revealed: None,
+            };
+            self.keep_list(id, request, place);
+            let natural = if children.is_empty() {
+                Fx::ZERO
+            } else {
+                height
+            };
+            let natural = Size::new(width, natural).ok_or(LayoutError::Overflow)?;
+            return Laid::leaf(natural, constraint, false);
+        }
+        let tree = self.tree;
+        let key = |at: usize| Some(tree.node(*children.get(at)?)?.key);
+        let with_key = |wanted: Key| (0..children.len()).find(|&at| key(at) == Some(wanted));
+        let saved = std::mem::take(&mut self.boxes);
+        let mut at = request
+            .anchor
+            .key
+            .and_then(with_key)
+            .unwrap_or(request.anchor.index.min(children.len() - 1));
+        let revealed = request.reveal.and_then(with_key);
+        // Where the top of the child to reveal can be: the child is in the list as
+        // a whole, or the list is in the child.
+        let mut range = (i64::MIN, i64::MAX);
+        if let Some(child) = revealed {
+            let spare = items.room - self.item(&mut items, child)?;
+            range = (spare.min(0), spare.max(0));
+        }
+        let mut top = whole_down(request.anchor.offset);
+        if revealed == Some(at) {
+            // Otherwise others would be laid out that are not in view then.
+            top = top.clamp(range.0, range.1);
+        }
+        self.settle(&mut items, at, top)?;
+        if let Some(child) = revealed {
+            let top = if child < items.first {
+                i64::MIN
+            } else if child > items.last {
+                i64::MAX
+            } else {
+                items.tops[child]
+            };
+            let wanted = top.clamp(range.0, range.1);
+            if wanted != top {
+                at = child;
+                self.settle(&mut items, at, wanted)?;
+            }
+        }
+        // Without a child in view, in a list that is not higher than its spacing,
+        // the one that the others are settled around stands for it.
+        let mut in_view = (items.first..=items.last)
+            .filter(|&child| items.end(child) > 0 && items.tops[child] < items.height);
+        let first = in_view.next().unwrap_or(at);
+        let last = in_view.next_back().unwrap_or(first);
+        let place = ListPlace {
+            anchor: ListAnchor {
+                key: key(first),
+                index: first,
+                offset: length(items.tops[first])?,
+            },
+            viewport: height,
+            at_start: first == 0 && items.tops[first] == 0,
+            at_end: last + 1 == children.len() && items.end(last) <= items.room,
+            revealed: match revealed {
+                Some(child) => Some((
+                    length(items.tops[child])?,
+                    length(items.end(child) - items.tops[child])?,
+                )),
+                None => None,
+            },
+        };
+        self.keep_list(id, request, place);
+        let whole = place.at_start && place.at_end;
+        let natural = match items.laid[last]
+            .as_ref()
+            .and_then(|(boxes, _)| boxes.first())
+        {
+            Some(child) if whole => add(length(items.tops[last])?, child.size.height())?,
+            _ => height,
+        };
+        self.boxes = saved;
+        for (at, &child) in children.iter().enumerate() {
+            match items.laid[at].take() {
+                Some((subtree, _)) if (first..=last).contains(&at) => {
+                    let child = self.splice(index, subtree)?;
+                    self.place(child, Point::new(Fx::ZERO, length(items.tops[at])?))?;
+                }
+                _ => self.skip(child, index)?,
+            }
+        }
+        let natural = Size::new(width, natural).ok_or(LayoutError::Overflow)?;
+        Laid::leaf(natural, constraint, false)
+    }
+
+    /// Keeps the place that the scroll list `id` got for what it `asked`.
+    fn keep_list(&mut self, id: WidgetId, asked: ListRequest, place: ListPlace) {
+        self.lists.insert(id, KeptList { asked, place });
+    }
+
+    /// Puts the top of the child `at` of a scroll list at `top`, and the others
+    /// around it until the list is full. The children move together when that
+    /// leaves room above the first one, or below the last one while more of them
+    /// are above.
+    fn settle(&mut self, items: &mut Items<'_>, at: usize, top: i64) -> Result<(), LayoutError> {
+        self.item(items, at)?;
+        items.tops[at] = top;
+        (items.first, items.last) = (at, at);
+        self.fill_above(items)?;
+        while items.last + 1 < items.children.len() {
+            let next = items.end(items.last) + items.gap;
+            if next >= items.height {
+                return Ok(());
+            }
+            items.last += 1;
+            self.item(items, items.last)?;
+            items.tops[items.last] = next;
+        }
+        let room = items.room - items.end(items.last);
+        if room > 0 {
+            items.shift(room);
+            self.fill_above(items)?;
+        }
+        Ok(())
+    }
+
+    /// Puts children of a scroll list above the first one while there is room,
+    /// and moves all of them up when room is left above them.
+    fn fill_above(&mut self, items: &mut Items<'_>) -> Result<(), LayoutError> {
+        while items.first > 0 && items.tops[items.first] > items.gap {
+            let end = items.tops[items.first] - items.gap;
+            items.first -= 1;
+            items.tops[items.first] = end - self.item(items, items.first)?;
+        }
+        if items.first == 0 && items.tops[0] > 0 {
+            items.shift(-items.tops[0]);
+        }
+        Ok(())
+    }
+
+    /// Lays out the child `at` of a scroll list, unless it is laid out already,
+    /// and gives the height that it takes, which is at least one pixel.
+    fn item(&mut self, items: &mut Items<'_>, at: usize) -> Result<i64, LayoutError> {
+        if let Some((_, height)) = &items.laid[at] {
+            return Ok(*height);
+        }
+        let boxes = self.lay_apart(items.children[at], items.constraint)?;
+        let child = boxes.first().ok_or(LayoutError::Order)?;
+        let height = whole_up(child.size.height()).max(PIXEL);
+        items.laid[at] = Some((boxes, height));
+        Ok(height)
+    }
+
+    /// Gives the control `id`, a child of the box `parent`, and each of its
+    /// descendants a box that is not laid out.
+    fn skip(&mut self, id: WidgetId, parent: usize) -> Result<(), LayoutError> {
+        let mut next = vec![(id, parent)];
+        while let Some((id, parent)) = next.pop() {
+            let node = self.tree.node(id).ok_or(LayoutError::Order)?;
+            let index = self.boxes.len();
+            self.boxes.push(TreeBox {
+                widget: id,
+                parent: Some(parent),
+                kind: node.control.kind(),
+                key: node.key,
+                constraint: Constraint::default(),
+                position: Point::default(),
+                size: Size::ZERO,
+                baseline: None,
+                scroll: Point::default(),
+                overflow: Overflow::default(),
+                draws: false,
+                text: None,
+                skipped: true,
+                measured: None,
+            });
+            next.extend(node.children.iter().rev().map(|&child| (child, index)));
+        }
+        Ok(())
     }
 
     /// Resolves `height` from the active token table.

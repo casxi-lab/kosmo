@@ -646,6 +646,19 @@ fn pair_05_history_entry_to_formula() {
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.press_char(h.main, 'z', 0x01);
     assert_eq!(h.shell.app().focused_history_entry(), None);
+
+    // So does pasting there, and what is typed next follows what was pasted.
+    h.press_char(h.main, ']', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
+    let before = h.shell.app().input().value().to_owned();
+    h.press_char(h.main, 'c', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
+    h.press_char(h.main, 'v', 0x01);
+    assert_eq!(h.shell.app().focused_history_entry(), None);
+    let pasted = h.shell.app().input().value().to_owned();
+    assert_ne!(pasted, before);
+    h.type_text(h.main, "+1");
+    assert_eq!(h.shell.app().input().value(), format!("{pasted}+1"));
 }
 
 #[test]
@@ -1314,10 +1327,10 @@ fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
         // The job has no result yet, so its input is copied.
         let (text, _) = app.history_entry_copy_payload(id).unwrap();
         assert_eq!(text, line);
-        let entries = shown_entries(app.scratchpad().history());
-        let [(_, shown)] = entries.as_slice() else {
-            panic!("{entries:?}");
+        let [entry] = app.scratchpad().history() else {
+            panic!("{:?}", app.record());
         };
+        let shown = entry::text(entry);
         assert!(shown.contains(&format!(" {line} => ")), "{shown}");
     }
 }
@@ -1344,10 +1357,10 @@ fn an_entry_is_shown_and_copied_as_its_own_operation_reads_it() {
         read.completeness() == Completeness::Complete && read.same_operations(&submitted)
     };
 
-    let entries = shown_entries(app.scratchpad().history());
-    let [(_, shown)] = entries.as_slice() else {
-        panic!("{entries:?}");
+    let [entry] = app.scratchpad().history() else {
+        panic!("{:?}", app.record());
     };
+    let shown = entry::text(entry);
     let shown = shown
         .strip_prefix("job 1: ineq x ")
         .and_then(|shown| shown.strip_suffix(" => pending"))

@@ -163,7 +163,8 @@
 //! text metrics of a font set. Each control gives a [`Node`] through
 //! [`Control::layout`]: a [`Row`], a [`Column`], a [`Grid`], a [`Flex`], a
 //! [`FixedHeight`], a [`Scroll`] or a [`Frame`] container, which lays out the
-//! control's children, a [`Band`], a [`Text`] leaf, a leaf that measures
+//! control's children, a [`ScrollList`], which lays out those of them that are in
+//! view, a [`Band`], a [`Text`] leaf, a leaf that measures
 //! itself, a fixed-size leaf, or by default an empty leaf. The content of a
 //! leaf that measures itself is a [`Measure`] value in a [`Leaf`]: the
 //! layout keeps the boxes that it gives, the control draws from them, and a
@@ -187,8 +188,9 @@
 //! After the layout pass of a round, the control of each scroll container
 //! learns its offset through [`Control::scrolled`]; a control that keeps
 //! its request in its presentation state writes the offset back there,
-//! and by default a control writes nothing. When a measured leaf has another
-//! place to [bring into view](Measure::reveal) than before, the scroll
+//! and by default a control writes nothing. The control of each scroll list
+//! learns its [`ListPlace`] through [`Control::listed`] in the same way. When a
+//! measured leaf has another place to [bring into view](Measure::reveal) than before, the scroll
 //! containers around it that have to move are told so through
 //! [`Control::reveal`].
 //!
@@ -286,8 +288,8 @@ pub use l10n::{
 };
 pub use layout::{
     Align, Axis, Band, Column, Constraint, FixedHeight, Flex, Font, Frame, Grid, HeightSpec,
-    LaidText, LayoutTree, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node, Overflow, Row, RowAlign,
-    Scroll, Text, TreeBox, layout,
+    LaidText, LayoutTree, ListAnchor, ListPlace, MAX_GRID_COLUMNS, MAX_LAYOUT_INPUT, Node,
+    Overflow, Row, RowAlign, Scroll, ScrollList, Text, TreeBox, layout,
 };
 pub use measure::{Leaf, Measure, MeasureContext, Measured, Reveal};
 pub use menu::{

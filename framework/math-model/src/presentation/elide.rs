@@ -238,16 +238,14 @@ impl PresentationTree {
     /// assert_eq!(whole.tree(), &tree);
     /// # Ok::<(), kosmo_math_model::Rejected>(())
     /// ```
+    ///
+    /// [`shortenings`](PresentationTree::shortenings) gives the ones with less.
     pub fn shortened(&self, opened: &Opened, bounds: Bounds) -> Option<Shortened> {
         let outline = Outline::of(self.root());
         let build = |limits, applied: &[OmissionId]| {
-            let builder = Builder {
-                outline: &outline,
-                limits,
-                applied,
-                omissions: Vec::new(),
-            };
-            builder.build().filter(|short| short.is_within(bounds))
+            Builder::new(&outline, limits, applied)
+                .build()
+                .filter(|short| short.is_within(bounds))
         };
         let (limits, mut shown) = Limits::ALL
             .into_iter()
@@ -297,6 +295,27 @@ impl PresentationTree {
             omission.is_full = refused.contains(&omission.id);
         }
         Some(shown)
+    }
+
+    /// The formula with parts of what is long left out, as
+    /// [`shortened`](PresentationTree::shortened) gives it with nothing opened, and
+    /// then with more and more left out: with all four numbers halved once, twice
+    /// and three times. Each is within `bounds`, and none is the same as the one
+    /// before it.
+    ///
+    /// It is for whoever shows the formula in a place with bounds of its own, which
+    /// takes the first one that fits there. One with more left out can have more
+    /// nodes, because a number is one node, and a mark in it makes that several.
+    pub fn shortenings(&self, bounds: Bounds) -> impl Iterator<Item = Shortened> + use<'_> {
+        let outline = Outline::of(self.root());
+        let mut before = None;
+        Limits::ALL.into_iter().filter_map(move |limits| {
+            let short = Builder::new(&outline, limits, &[]).build();
+            let short =
+                short.filter(|short| short.is_within(bounds) && before.as_ref() != Some(short))?;
+            before = Some(short.clone());
+            Some(short)
+        })
     }
 }
 
@@ -508,7 +527,20 @@ enum Step {
     Leave(usize, usize),
 }
 
-impl Builder<'_, '_> {
+impl<'o, 'a> Builder<'o, 'a> {
+    const fn new(
+        outline: &'o Outline<'a>,
+        limits: Limits,
+        applied: &'o [OmissionId],
+    ) -> Builder<'o, 'a> {
+        Builder {
+            outline,
+            limits,
+            applied,
+            omissions: Vec::new(),
+        }
+    }
+
     /// `None` when a node would have too many levels.
     fn build(mut self) -> Option<Shortened> {
         let mut built: Vec<Node> = Vec::new();

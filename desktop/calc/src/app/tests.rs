@@ -19,7 +19,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use super::*;
-use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_SHOWN_ENTRIES};
+use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS};
 
 /// The clock of the job layer, which the calculator's submissions, without
 /// a time limit, never make it read.
@@ -430,9 +430,9 @@ fn only_the_last_scroll_steps_are_kept() {
 }
 
 #[test]
-fn the_list_shows_the_newest_entries_newest_first() {
+fn the_list_shows_every_entry_of_the_history_newest_first() {
     let (mut app, mut jobs) = calculator();
-    let total = MAX_SHOWN_ENTRIES + 2;
+    let total = MAX_HISTORY_ENTRIES + 2;
     for n in 1..=total {
         submit(
             &mut app,
@@ -444,15 +444,16 @@ fn the_list_shows_the_newest_entries_newest_first() {
         deliver(&mut app, &mut jobs);
     }
     let record = app.record();
-    assert_eq!(record[3], format!("history {MAX_SHOWN_ENTRIES}"));
+    assert_eq!(record[3], format!("history {MAX_HISTORY_ENTRIES}"));
     let entries: Vec<&str> = record[4..].iter().map(String::as_str).collect();
-    assert_eq!(entries.len(), MAX_SHOWN_ENTRIES);
+    assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
+    assert_eq!(app.entries.len(), MAX_HISTORY_ENTRIES);
     assert!(
         entries[0].starts_with(&format!("entry 1 job {total}: eval {total} => ")),
         "{entries:?}"
     );
     assert!(
-        entries[MAX_SHOWN_ENTRIES - 1].starts_with("entry 8 job 3: eval 3 => "),
+        entries[MAX_HISTORY_ENTRIES - 1].starts_with("entry 32 job 3: eval 3 => "),
         "{entries:?}"
     );
 }
@@ -602,9 +603,15 @@ fn an_error_is_explained_below_the_result_in_the_language_of_the_interface() {
 /// surface: the widest buffer, of four bytes per pixel, as high as the
 /// buffer limits allow, 8,192 by 2,048.
 pub(super) fn largest_frame(app: &mut Calc) -> (usize, usize) {
+    frame_of(app, MAX_BUFFER_SIDE)
+}
+
+/// The items and the commands of the one frame of `app` on a surface `width`
+/// pixels wide and as high as the buffer limits allow.
+fn frame_of(app: &mut Calc, width: u32) -> (usize, usize) {
     let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
-    let height = MAX_BUFFER_BYTES / 4 / MAX_BUFFER_SIDE;
-    let size = PixelSize::new(MAX_BUFFER_SIDE, height).unwrap();
+    let height = MAX_BUFFER_BYTES / 4 / width;
+    let size = PixelSize::new(width, height).unwrap();
     let surface = SurfaceId::new(1);
     let mut runtime = Runtime::new();
     let output = runtime.round(app, Input::new(MonoTime::ZERO)).finish_with(
@@ -1005,13 +1012,14 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
     let (mut app, mut jobs) = calculator();
     let long = "1".repeat(20_000);
     let fields = format!("function-value\t{long}\t{long} != 0\tx: real");
-    for _ in 0..MAX_SHOWN_ENTRIES {
+    const ENTRIES: usize = 8;
+    for _ in 0..ENTRIES {
         submit(&mut app, &mut jobs, "x", answer(&fields), None);
         deliver(&mut app, &mut jobs);
     }
     let record = app.record();
     // The result has three lines and so has each entry.
-    assert_eq!(record.len(), 3 + 3 + 3 * MAX_SHOWN_ENTRIES);
+    assert_eq!(record.len(), 3 + 3 + 3 * ENTRIES);
     let entries: Vec<&str> = record[6..].iter().map(String::as_str).collect();
     for entry in entries.chunks(3) {
         assert!(entry[0].contains(" => function-value ("), "{}", entry[0]);
@@ -1030,18 +1038,76 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
     assert!(commands <= MAX_COMMANDS, "{commands} commands");
 }
 
-/// The largest model's frame fits one display list: the history list
-/// shows its most entries, each cut at its bound, the result view its
-/// result at its bound, and the input line a formula at its own, half as many
-/// empty fractions as a line can hold. A line full of them is shown as text.
-/// Every result in the history is a
-/// resource limit whose parameter name is made of U+07FF, two bytes that are
-/// escaped as seven characters, the most glyphs for a byte that an output
-/// line of kalyx can give, since it holds no ASCII control character. The
-/// result view shows the last one of them as text, and then a condition in
-/// two dimensions that draws nearly the most items that a formula may. The
-/// surface is the widest within the buffer limits and high enough that every
-/// control is visible and drawn; a control draws all of its text, also
+/// The entry of `line`, whose job reported the fields `answered`, draws this many
+/// items, while the result view shows nothing.
+fn items_of_entry(line: &str, answered: &str) -> usize {
+    let (mut app, mut jobs) = calculator();
+    submit(&mut app, &mut jobs, line, answer(answered), None);
+    // The result comes too late for this line, so only the entry has it.
+    app.pad.insert_text("x").unwrap();
+    deliver(&mut app, &mut jobs);
+    frame_of(&mut app, 8_192).0
+}
+
+/// A number of more than 40 digits and a sum of more than 20 terms are shown in
+/// part in a value and never in what the value depends on.
+#[test]
+fn nothing_is_left_out_of_a_condition_or_an_assumption() {
+    let number = |digits: usize| "1".repeat(digits);
+    let fields = |condition: &str, assumptions: &str| {
+        items_of_entry(
+            "x",
+            &format!("function-value\tx\t{condition}\t{assumptions}"),
+        )
+    };
+    for digits in [41, 60, 120] {
+        // One condition, several of them, and conditions with an assumption.
+        let one = |digits| fields(&format!("{} != 0", number(digits)), "-");
+        assert_eq!(one(digits) - one(40), digits - 40);
+        let several = |digits| fields(&format!("and(x != 1, {} != 0)", number(digits)), "-");
+        assert_eq!(several(digits) - several(40), digits - 40);
+        let both = |digits| fields(&format!("{} != 0", number(digits)), "x: real");
+        assert_eq!(both(digits) - both(40), digits - 40);
+        assert!(both(digits) > one(digits));
+    }
+    let sum = |terms: usize| fields(&format!("{} != 0", vec!["x"; terms].join(" + ")), "-");
+    assert_eq!(sum(60) - sum(20), 2 * 40);
+    // Assumptions alone, one and many: a word and "x: real" for each of them.
+    let assumed = |count: usize| fields("-", &vec!["x: real"; count].join(", "));
+    let more = assumed(3) - assumed(2);
+    assert!(more >= "andx:real".len() && assumed(2) > assumed(1));
+    assert_eq!(assumed(15) - assumed(3), 12 * more);
+    // The value has a mark and a note.
+    let value = |digits| items_of_entry("x", &format!("function-value\t{}\t-\t-", number(digits)));
+    assert_eq!(value(41), value(40) + 20 + 1 + "21digits".len() - 40);
+}
+
+/// What draws more than its share is a line of text, a condition too.
+#[test]
+fn a_condition_beyond_its_share_is_a_line_of_text() {
+    let one = |digits| {
+        let condition = format!("{} != 0", "1".repeat(digits));
+        items_of_entry("x", &format!("function-value\tx\t{condition}\t-"))
+    };
+    let most = (150..170)
+        .rev()
+        .find(|digits| one(*digits) - one(40) == digits - 40);
+    let most = most.unwrap();
+    assert!(most > 160, "{most}");
+    assert_eq!(one(most + 1), one(4_000));
+}
+
+/// The largest model's frame fits one display list: the history has its most
+/// entries, each with a formula, a value and a condition that draw nearly what
+/// they may, the result view shows a result at its bound, and the input line a
+/// formula at its own, half as many empty fractions as a line can hold. A line
+/// full of them is shown as text.
+/// The result view shows first a resource limit whose parameter name is made of
+/// U+07FF, two bytes that are escaped as seven characters, the most glyphs for a
+/// byte that an output line of kalyx can give, since it holds no ASCII control
+/// character, and then a condition in two dimensions that draws nearly the most
+/// items that a formula may. The surface is as large as a buffer can be, and high
+/// enough that every entry is in view; a control draws all of its text, also
 /// beyond the right edge of the surface, where the frame clips it.
 #[test]
 fn the_largest_frame_fits_one_display_list() {
@@ -1063,19 +1129,27 @@ fn the_largest_frame_fits_one_display_list() {
     let terms = terms.join(" + ");
     let formula = format!("function-value\t{terms}\tand({conditions})\t-");
 
+    // An entry with the name of its operation, a formula and a value of 279 items
+    // and a condition of 170 with the word before it.
+    let sum = vec!["1234567890123"; 20].join("+");
+    let digits = "1".repeat(165);
+    let entry = format!("function-value\t{sum}\t{digits} != 0\t-");
+    // They all stand on one line each.
+    const ENTRY: usize = 279 + 279 + 170;
+    const _: () = assert!(ENTRY < MAX_ENTRY_ITEMS);
+
     for (formula, least) in [(None, 58_000), (Some(formula), 60_000)] {
         let (mut app, mut jobs) = calculator();
-        if let Some(formula) = &formula {
-            submit(&mut app, &mut jobs, "x", answer(formula), None);
-            deliver(&mut app, &mut jobs);
-        }
-        for _ in 0..MAX_SHOWN_ENTRIES {
-            submit(&mut app, &mut jobs, "x", limit, None);
-            if formula.is_some() {
-                // The result comes too late for this line, so only the entry
-                // has it.
-                app.pad.insert_text("x").unwrap();
-            }
+        match &formula {
+            Some(formula) => submit(&mut app, &mut jobs, "x", answer(formula), None),
+            None => submit(&mut app, &mut jobs, "x", limit, None),
+        };
+        deliver(&mut app, &mut jobs);
+        app.operation = Operation::DiffX;
+        for _ in 0..MAX_HISTORY_ENTRIES {
+            submit(&mut app, &mut jobs, &sum, answer(&entry), None);
+            // The result comes too late for this line, so only the entry has it.
+            app.pad.insert_text("x").unwrap();
             deliver(&mut app, &mut jobs);
         }
         app.pad.clear().unwrap();
@@ -1100,11 +1174,7 @@ fn the_largest_frame_fits_one_display_list() {
         add(&mut app);
         let record = app.record();
         let results = if formula.is_some() { 2 } else { 1 };
-        assert_eq!(record.len(), 3 + results + MAX_SHOWN_ENTRIES);
-        // Each entry is cut and escaped: most of its 896 bytes are U+07FF.
-        for line in &record[3 + results..] {
-            assert!(line.len() > 3 * MAX_ENTRY_BYTES, "{}", line.len());
-        }
+        assert_eq!(record.len(), 3 + results + 2 * MAX_HISTORY_ENTRIES);
         if formula.is_some() {
             assert!(
                 record[2].starts_with("result function-value ("),
@@ -1115,11 +1185,16 @@ fn the_largest_frame_fits_one_display_list() {
         }
 
         let [most_items, most_commands] = LARGEST_FRAME;
-        let (items, commands) = largest_frame(&mut app);
+        let (items, commands) = frame_of(&mut app, 4_096);
         assert!(items <= most_items, "{items} items");
         assert!(commands <= most_commands, "{commands} commands");
         // Every control was drawn: the glyphs of the texts, those of the
-        // formula and the marks of the holes.
+        // formulas and the marks of the holes. Nothing is left out of an entry.
+        let entries = std::mem::take(&mut app.entries);
+        let (others, _) = frame_of(&mut app, 4_096);
+        app.entries = entries;
+        let drawn = items - others;
+        assert!(drawn >= MAX_HISTORY_ENTRIES * ENTRY, "{drawn} items");
         assert!(items > least, "{items} items, not {least}");
         // A line, two frames and the sign between two of them for each fraction.
         assert!(commands > 4 * 2_048, "{commands} commands");
@@ -1128,9 +1203,78 @@ fn the_largest_frame_fits_one_display_list() {
         add(&mut app);
         let line = app.pad.line().items().len();
         assert_eq!(line, kosmo_sdk::kosmo_math_model::MAX_ITEMS);
-        let (items, commands) = largest_frame(&mut app);
+        let (items, commands) = frame_of(&mut app, 4_096);
         assert!(items <= most_items, "{items} items");
         assert!(commands <= most_commands, "{commands} commands");
+    }
+}
+
+#[test]
+fn an_entry_that_leaves_the_history_is_no_longer_selected() {
+    let (mut app, mut jobs) = calculator();
+    let mut add = |app: &mut Calc| {
+        let id = submit(app, &mut jobs, "1", value("1"), None);
+        deliver(app, &mut jobs);
+        id
+    };
+    let ids: Vec<GroupId> = (0..MAX_HISTORY_ENTRIES).map(|_| add(&mut app)).collect();
+    // The oldest entry makes room for a new one.
+    for (at, left) in [(0, None), (2, Some(ids[2]))] {
+        app.set_focused_history_entry(Some(ids[at]));
+        assert_eq!(app.focused_history_entry(), Some(ids[at]));
+        add(&mut app);
+        assert_eq!(app.focused_history_entry(), left);
+    }
+}
+
+/// An entry draws no more than its share, the selected one with its ground too,
+/// whether it is made of characters, of fraction lines, of high brackets that are
+/// put together from pieces, or of conditions, and also when it shows an error.
+#[test]
+fn an_entry_draws_no_more_than_its_share() {
+    let digits = vec!["1234567890123"; 20].join("+");
+    let lines = vec!["(1/2)/(3/4)"; 20].join("+");
+    let high = (2..9).fold("1/x".to_string(), |inner, n| format!("({inner})^{n}/x"));
+    let brackets = vec![high.as_str(); 20].join("+");
+    let condition = (1..40)
+        .map(|n| format!("1/(x+{n}) != 1/{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let long = format!("{} != 0", "1".repeat(4_000));
+    let name: String = std::iter::repeat_n('\u{7ff}', 2_100).collect();
+    let error = format!("ResourceLimit\t-\tParameter({name})\t-\t10\tUsed(11)\t-");
+    let given = |value: &str, condition: &str| format!("function-value\t{value}\t{condition}\t-");
+    let values = [
+        (&digits, given(&digits, &long)),
+        (&lines, given(&lines, "x != 0")),
+        (&brackets, given(&brackets, &format!("and({condition})"))),
+        (&digits, given("x", &format!("and({condition})"))),
+    ];
+    let cases = values
+        .iter()
+        .map(|(line, value)| (line.as_str(), answer(value)));
+    let error = (
+        OutcomeKind::ResourceLimit,
+        ErrorClass::Outcome,
+        "error",
+        error.as_str(),
+    );
+    for (line, reported) in cases.chain([(lines.as_str(), error)]) {
+        let (mut app, mut jobs) = calculator();
+        app.operation = Operation::DiffX;
+        let (no_items, no_commands) = frame_of(&mut app, 4_096);
+        submit(&mut app, &mut jobs, line, reported, None);
+        app.pad.insert_text("x").unwrap();
+        deliver(&mut app, &mut jobs);
+        app.pad.clear().unwrap();
+        app.move_in_history(None, HistoryMove::Older);
+        assert!(app.focused_history_entry().is_some());
+        let (items, commands) = frame_of(&mut app, 4_096);
+        let drawn = (items - no_items, commands - no_commands);
+        assert!(
+            drawn.0 <= MAX_ENTRY_ITEMS && drawn.1 <= MAX_ENTRY_COMMANDS,
+            "{line}: {drawn:?}"
+        );
     }
 }
 
@@ -1191,9 +1335,9 @@ fn a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_n
         let [(_, list, _)] = &output.frames[..] else {
             panic!("{step:?}: {} frames", output.frames.len());
         };
-        // The input line and the result are drawn in the math font. The last run
-        // is that of the 1 and the 2 of the fraction, which the result would not
-        // have as a line of text.
+        // The input line, the result and the entry of the history are drawn in the
+        // math font. The second run is that of the 1 and the 2 of the fraction,
+        // which the result would not have as a line of text.
         let runs: Vec<_> = list
             .commands()
             .iter()
@@ -1207,7 +1351,7 @@ fn a_change_of_the_text_size_or_the_contrast_sets_the_result_again_and_submits_n
                 _ => None,
             })
             .collect();
-        let [.., (size, color, 2)] = runs[..] else {
+        let [_, (size, color, 2), ..] = runs[..] else {
             panic!("{step:?}: {runs:?}");
         };
         digits.push((size, color));

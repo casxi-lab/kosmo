@@ -96,8 +96,8 @@ kosmo's display server (`kosmo calc --display <path>`), headlessly against
 `kosmo-server-headless` or inside a host preview window through
 `kosmo-server-host`, with local undo and redo, context menus and submenus,
 modal dialogs, a command palette with in-application appearance switching,
-progress indication, keyboard-scrollable history, cross-client clipboard
-mediation, and automatic server-restart reconnection, verified by
+progress indication, a history of formulas whose entries the arrow keys select,
+cross-client clipboard mediation, and automatic server-restart reconnection, verified by
 cross-process end-to-end, crash-recovery, disconnect, and call-relation tests.
 On a host computer, the `kosmo` program also computes one line at a time in a
 terminal: the [line-mode terminal](docs/features/desktop/line-mode-terminal.md)
@@ -105,8 +105,8 @@ reads expressions and a few commands from standard input and writes exact
 results, such as `2*x` for the derivative of `x^2`, to standard output, with
 fractions, powers and roots in two dimensions above their line. In the
 calculator you type fractions, exponents, roots, absolute values and functions
-by cases in two dimensions, and it shows its results in the same way, typeset
-with a math font. The calculator and the
+by cases in two dimensions, and it shows its results and its history in the same
+way, typeset with a math font. The calculator and the
 terminal both find roots, factor, expand, differentiate and
 solve inequalities; the terminal also simplifies, replaces names by values,
 evaluates a quotient of polynomials at a number, narrows the intervals of roots
@@ -242,7 +242,7 @@ application and system dialogs, single-line `TextInput`, and `CommandPalette`
 with `PaletteList` and `PaletteOption`, verified with 40 goldens and 8 call
 probes), `kosmo-math-controls`, the math controls (the formula editing control
 and the result view, which set formulas in two dimensions, and a read-only
-control for one formula, which no program uses yet), the headless backend
+control for one formula), the headless backend
 `kosmo-backend-headless`, which
 implements all ten traits of the platform interface without threads or a
 display, the

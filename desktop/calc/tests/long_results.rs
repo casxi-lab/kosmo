@@ -37,8 +37,8 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, COPY, Command, ContrastMode, CopyError, FontTier, Locale, Reading, Shell, Stamp,
-    StoreClass, SurfaceId, WidgetId,
+    Appearance, COPY, Command, ContrastMode, CopyError, FontTier, ListPlace, Locale, Reading,
+    Shell, Stamp, StoreClass, SurfaceId, WidgetId,
 };
 
 /// A clock that always reads 0.
@@ -211,6 +211,13 @@ impl Window {
 
     fn counts(&self) -> Vec<usize> {
         self.omissions().iter().map(Omission::count).collect()
+    }
+
+    /// Where the history is scrolled to.
+    fn history(&self) -> ListPlace {
+        let tree = self.shell.runtime().tree();
+        let list = tree.children(tree.root().unwrap())[HISTORY];
+        tree.state(list).unwrap().list().place
     }
 
     /// The offset of the scroll view that is the child `nth` of the window.
@@ -567,15 +574,22 @@ fn what_is_kept_does_not_grow_when_the_same_is_done_again() {
         window.named(NamedKey::DELETE);
     });
     repeats(&mut window, "scroll the history", |window| {
-        while {
-            let before = window.offset(HISTORY);
+        while !window.history().at_end {
             window.named(NamedKey::PAGE_DOWN);
-            window.offset(HISTORY) > before
-        } {}
-        assert!(window.offset(HISTORY) > 0);
-        while window.offset(HISTORY) > 0 {
+        }
+        assert!(!window.history().at_start);
+        while !window.history().at_start {
             window.named(NamedKey::PAGE_UP);
         }
+    });
+    repeats(&mut window, "select every entry", |window| {
+        while !window.history().at_end {
+            window.named(NamedKey::DOWN);
+        }
+        while window.shell.app().focused_history_entry().is_some() {
+            window.named(NamedKey::UP);
+        }
+        assert!(window.history().at_start);
     });
     repeats(&mut window, "another text size", |window| {
         window.look(ContrastMode::Standard, FontTier::Large);

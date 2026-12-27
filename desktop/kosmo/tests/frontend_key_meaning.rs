@@ -221,11 +221,13 @@ fn terminal_headless_and_display_frontends_agree_on_key_meaning_and_result() {
         term_value.trim_end()
     );
 
-    // 4. Verify HOST_US 4 scroll keys arrive over Keyboard v2 and dispatch the
-    // commands that scroll: the line above and below the cursor is none here.
+    // 4. Verify that the arrow and page keys of HOST_US arrive over Keyboard v2
+    // and move in the history: there is no line above or below the cursor here.
+    // `Down` selects the entry, which then has the focus and handles the next key
+    // itself, and that one leaves it again.
     for (hid, expected_log) in [
         (0x51_u16, " handled kosmo.MoveDown by app"),
-        (0x4E_u16, " handled kosmo.ScrollPageDown by app"),
+        (0x4E_u16, " handled kosmo.ScrollPageDown by control "),
         (0x52_u16, " handled kosmo.MoveUp by app"),
         (0x4B_u16, " handled kosmo.ScrollPageUp by app"),
     ] {

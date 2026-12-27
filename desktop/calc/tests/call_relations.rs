@@ -48,12 +48,13 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 /// The controllable backend runs no kalyx, the output line is a value and
 /// so has no span to map, and the job layer is still in use when the record
 /// is read, so the runner, `map_span` and `shutdown` are not among them.
-const ENTRIES: [&str; 37] = [
+const ENTRIES: [&str; 39] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
     "kosmo-math-controls::formula",
+    "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",
     "kosmo-math-kalyx::convert",
     "kosmo-math-kalyx::read_output_line",
@@ -86,6 +87,7 @@ const ENTRIES: [&str; 37] = [
     "kosmo-ui::l10n_format",
     "kosmo-ui::measured_leaf",
     "kosmo-ui::run_round",
+    "kosmo-ui::scroll_list",
 ];
 
 /// What the calculator shows at the checkpoint: the derivative of the line

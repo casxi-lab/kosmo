@@ -43,10 +43,31 @@ pub const MAX_MATH_COMMANDS: usize = 4_096;
 /// that is not enough.
 pub const MAX_MATH_ITEMS: usize = 16_384;
 
+/// The most that a formula draws: the commands of a display list and their
+/// items, which are glyphs and elements of paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DrawBounds {
+    /// The most commands.
+    pub commands: usize,
+    /// The most items of all these commands together.
+    pub items: usize,
+}
+
+impl DrawBounds {
+    /// The bounds of a control that shows one formula or one result.
+    const WHOLE: DrawBounds = DrawBounds {
+        commands: MAX_MATH_COMMANDS,
+        items: MAX_MATH_ITEMS,
+    };
+}
+
 /// The most characters of the line of text that takes the place of a formula
 /// beyond a bound. A longer line is cut there, far beyond the right edge of
 /// the widest surface.
 const MAX_LINE: usize = 4_096;
+
+/// What stands at the end of a line of text that is cut where it can be seen.
+const CUT: &str = " ...";
 
 /// The items of the frame of a hole: the start, three lines and the end of
 /// its path.
@@ -429,9 +450,12 @@ impl Drawing {
 /// there is nothing long in it, it is one line of text in Fira Sans, of at most
 /// 4,096 characters.
 ///
-/// Its accessibility node is a `Role::Math` that is named by the formula
-/// written in one line. The control has no presentation state of its own and
-/// handles no command.
+/// [`MathView::within`] gives one that draws much less, for a formula that is
+/// one of many.
+///
+/// Its accessibility node is a `Role::Math` with its name, which is the formula
+/// written in one line unless it was given another one. The control has no
+/// presentation state of its own and handles no command.
 ///
 /// ```
 /// use kosmo_math_controls::MathView;
@@ -461,17 +485,51 @@ impl MathView {
     /// the language `locale`.
     pub fn in_language(tree: PresentationTree, locale: Locale) -> MathView {
         let name = tree.linear_text();
+        MathView::with(tree, name, locale, None)
+    }
+
+    /// The control named `name` that shows `tree` as one of many formulas, with
+    /// the notes beside what is left out in the language `locale`.
+    ///
+    /// It draws at most `most` in the group of the control. Parts of what is long
+    /// are left out as in a result, also when the formula would be within the
+    /// bounds without that: a sum of more than 20 terms, for instance, shows 10.
+    /// When it draws more than `most` even so, more is left out, in at most three
+    /// steps. When that is not enough, it is its name in Fira Sans, of at most
+    /// `most.items` characters, which is broken into lines and ends with ` ...`
+    /// when it is cut.
+    ///
+    /// The conditions of a [list](NodeKind::ConditionList) and those beside the
+    /// values of a piecewise value are never left out. A condition alone looks like
+    /// a value, so give it as a list of one.
+    pub fn within(
+        tree: PresentationTree,
+        name: impl Into<String>,
+        locale: Locale,
+        most: DrawBounds,
+    ) -> MathView {
+        MathView::with(tree, name.into(), locale, Some(most))
+    }
+
+    fn with(
+        tree: PresentationTree,
+        name: String,
+        locale: Locale,
+        most: Option<DrawBounds>,
+    ) -> MathView {
         MathView {
             leaf: Leaf::new(Content {
                 tree,
                 line: name.clone(),
                 locale,
+                most,
             }),
             name,
         }
     }
 
-    /// The formula written in one line, the name of its accessibility node.
+    /// The name of its accessibility node, which is the formula written in one
+    /// line unless it was given another one.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -481,10 +539,12 @@ impl MathView {
 #[derive(Debug, PartialEq, Eq)]
 struct Content {
     tree: PresentationTree,
-    /// The formula written in one line.
+    /// The name of the control.
     line: String,
     /// The language of the notes beside what is left out.
     locale: Locale,
+    /// The bounds of a formula that is one of many.
+    most: Option<DrawBounds>,
 }
 
 /// What a [`MathView`] keeps of its layout.
@@ -499,9 +559,11 @@ enum Shown {
 }
 
 impl Content {
-    /// The formula `tree` in two dimensions, or `None` when it is beyond a bound.
+    /// The formula `tree` in two dimensions, or `None` when it is beyond a bound
+    /// or draws more than `most`.
     fn typeset(
         tree: &PresentationTree,
+        most: DrawBounds,
         size: FontSize,
         cx: &mut MeasureContext<'_>,
     ) -> Option<Measured<Shown>> {
@@ -513,13 +575,8 @@ impl Content {
         let boxes = typeset(&[tree], size, &previous, cx)?.pop()?;
         let overhang = Overhang::of(&boxes, cx);
         let mut drawing = Drawing::default();
-        drawing.add(
-            &boxes,
-            Point::new(overhang.left, Fx::ZERO),
-            MAX_MATH_ITEMS,
-            cx,
-        )?;
-        if drawing.commands() > MAX_MATH_COMMANDS {
+        drawing.add(&boxes, Point::new(overhang.left, Fx::ZERO), most.items, cx)?;
+        if drawing.commands() > most.commands {
             return None;
         }
         let width = Fx::from_units(width_of(&boxes, overhang));
@@ -539,6 +596,35 @@ impl Content {
         let short = self.tree.shortened(&Opened::new(), Bounds::SHOWN)?;
         (!short.omissions().is_empty()).then(|| noted(&short, self.locale))
     }
+
+    /// The formula in two dimensions, within what it may draw, or `None`.
+    fn formula(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Measured<Shown>> {
+        let Some(most) = self.most else {
+            let whole = Content::typeset(&self.tree, DrawBounds::WHOLE, size, cx);
+            return whole
+                .or_else(|| Content::typeset(&self.shortened()?, DrawBounds::WHOLE, size, cx));
+        };
+        let mut shortenings = self.tree.shortenings(Bounds::SHOWN);
+        shortenings.find_map(|short| Content::typeset(&noted(&short, self.locale), most, size, cx))
+    }
+
+    /// The text that stands for the formula, broken into lines when it is one of
+    /// many. `None` when the font set does not lay it out.
+    fn text(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Paragraph> {
+        let style = TextStyle::new(SANS, cx.font_size(size)).ok()?;
+        let (text, width) = match self.most {
+            None => (visible(&self.line, MAX_LINE).0, None),
+            Some(most) => {
+                let (mut text, is_cut) = visible(&self.line, most.items);
+                if is_cut {
+                    let kept = most.items.saturating_sub(CUT.len());
+                    text = text.chars().take(kept).chain(CUT.chars()).collect();
+                }
+                (text, Some(cx.wrap_width()))
+            }
+        };
+        cx.fonts().layout(&text, style, width).ok()
+    }
 }
 
 /// The formula `short` with the note of each omission in the language `locale`.
@@ -557,14 +643,10 @@ impl Measure for Content {
     type Boxes = Shown;
 
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Shown> {
-        let whole = Content::typeset(&self.tree, size, cx);
-        let measured = whole.or_else(|| Content::typeset(&self.shortened()?, size, cx));
-        if let Some(measured) = measured {
-            return measured;
+        if let Some(formula) = self.formula(size, cx) {
+            return formula;
         }
-        let style = TextStyle::new(SANS, cx.font_size(size));
-        let line = style.and_then(|style| cx.fonts().layout(&visible(&self.line), style, None));
-        let line = line.ok();
+        let line = self.text(size, cx);
         Measured {
             size: line
                 .as_ref()
@@ -587,19 +669,21 @@ impl Measure for Content {
     }
 }
 
-/// The first [`MAX_LINE`] characters of `line` with the code point in the place
-/// of each character that cannot be seen or that would end the line.
-fn visible(line: &str) -> String {
+/// The first `most` characters of `line` with the code point in the place of each
+/// character that cannot be seen or that would end the line, and whether there
+/// are more.
+fn visible(line: &str, most: usize) -> (String, bool) {
     let mut shown = String::new();
     // A code point is written as at least one character.
-    for c in line.chars().take(MAX_LINE) {
+    for c in line.chars().take(most.saturating_add(1)) {
         if c.is_control() || is_invisible(c) {
             shown.push_str(&visible_form(c));
         } else {
             shown.push(c);
         }
     }
-    shown.chars().take(MAX_LINE).collect()
+    let is_cut = shown.chars().nth(most).is_some();
+    (shown.chars().take(most).collect(), is_cut)
 }
 
 impl<A: App> Control<A> for MathView {
@@ -622,6 +706,8 @@ impl<A: App> Control<A> for MathView {
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-controls::math_view");
         match cx.measured::<Content>() {
             Some(Shown::Formula { drawing, .. }) => {
                 drawing.draw(ColorToken::Text, ColorToken::Error, cx);

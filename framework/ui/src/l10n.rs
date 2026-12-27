@@ -71,6 +71,13 @@ pub enum MessageId {
     CalcStatusRunning,
     /// Cancelled calculation job status (`calc.status_cancelled`).
     CalcStatusCancelled,
+    /// The word before the condition under which a value holds
+    /// (`calc.condition_if`).
+    CalcConditionIf,
+    /// The word between two conditions or assumptions (`calc.condition_and`).
+    CalcConditionAnd,
+    /// The word before the assumptions of a value (`calc.assuming`).
+    CalcAssuming,
     /// Evaluate semantic command label (`cmd.evaluate`).
     CmdEvaluate,
     /// Cancel semantic command and button label (`cmd.cancel`).
@@ -299,7 +306,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 102] = [
+    pub const ALL: [MessageId; 105] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -308,6 +315,9 @@ impl MessageId {
         MessageId::CalcHistoryCount,
         MessageId::CalcStatusRunning,
         MessageId::CalcStatusCancelled,
+        MessageId::CalcConditionIf,
+        MessageId::CalcConditionAnd,
+        MessageId::CalcAssuming,
         MessageId::CmdEvaluate,
         MessageId::CmdCancel,
         MessageId::CmdCopy,
@@ -415,6 +425,9 @@ impl MessageId {
             MessageId::CalcHistoryCount => "calc.history_count",
             MessageId::CalcStatusRunning => "calc.status_running",
             MessageId::CalcStatusCancelled => "calc.status_cancelled",
+            MessageId::CalcConditionIf => "calc.condition_if",
+            MessageId::CalcConditionAnd => "calc.condition_and",
+            MessageId::CalcAssuming => "calc.assuming",
             MessageId::CmdEvaluate => "cmd.evaluate",
             MessageId::CmdCancel => "cmd.cancel",
             MessageId::CmdCopy => "cmd.copy",
@@ -1214,7 +1227,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 91] = [
+        let simple_expected: [(MessageId, &str, &str); 94] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1222,6 +1235,9 @@ mod tests {
             (MessageId::CalcResultStale, "Stale", "Veraltet"),
             (MessageId::CalcStatusRunning, "Running", "Wird ausgeführt"),
             (MessageId::CalcStatusCancelled, "Cancelled", "Abgebrochen"),
+            (MessageId::CalcConditionIf, "if", "wenn"),
+            (MessageId::CalcConditionAnd, "and", "und"),
+            (MessageId::CalcAssuming, "assuming", "unter der Annahme"),
             (MessageId::CmdEvaluate, "Evaluate", "Berechnen"),
             (MessageId::CmdCancel, "Cancel", "Abbrechen"),
             (MessageId::CmdCopy, "Copy", "Kopieren"),

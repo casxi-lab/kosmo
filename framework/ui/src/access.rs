@@ -81,7 +81,11 @@ struct PreparedTextRun {
 /// Per-control accessibility data built independent of any surface's layout.
 struct ControlEntry {
     node: Node,
+    /// The axis of a scroll container.
     axis: Option<Axis>,
+    /// Whether the layout node is a scroll container or a scroll list, which
+    /// clip their children.
+    clips: bool,
     text_run: Option<PreparedTextRun>,
 }
 
@@ -126,25 +130,26 @@ pub(crate) struct Pushed {
 ///
 /// A control's node starts from its layout node: a text leaf is a
 /// `Role::Label` named by its text, a scroll container a `Role::ScrollView`,
-/// and any other node a `Role::GenericContainer` without a name; a new kind
-/// of layout node does not compile before its role is chosen here. The
-/// control's entry may change it; then its children are those of the
-/// control in the tree, in order, and the transform, the actions and child
-/// actions, the tree identifier and every property that the layout of a
-/// surface gives are cleared, whatever the entry wrote there.
+/// a scroll list a `Role::List`, and any other node a `Role::GenericContainer`
+/// without a name; a new kind of layout node does not compile before its role
+/// is chosen here. The control's entry may change it; then its children are
+/// those of the control in the tree, in order, and the transform, the actions
+/// and child actions, the tree identifier and every property that the layout of
+/// a surface gives are cleared, whatever the entry wrote there.
 pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
     let mut nodes = BTreeMap::new();
     for id in tree.preorder() {
         let Some(entry) = tree.node(id) else {
             continue;
         };
-        let (mut node, axis) = match entry.control.layout(&entry.state) {
+        let (mut node, axis, clips) = match entry.control.layout(&entry.state) {
             LayoutNode::Text(text) => {
                 let mut node = Node::new(Role::Label);
                 node.set_label(text.text());
-                (node, None)
+                (node, None, false)
             }
-            LayoutNode::Scroll(scroll) => (Node::new(Role::ScrollView), Some(scroll.axis())),
+            LayoutNode::Scroll(scroll) => (Node::new(Role::ScrollView), Some(scroll.axis()), true),
+            LayoutNode::ScrollList(_) => (Node::new(Role::List), None, true),
             LayoutNode::Empty
             | LayoutNode::Fixed(_)
             | LayoutNode::Measured { .. }
@@ -154,7 +159,7 @@ pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
             | LayoutNode::Flex(_)
             | LayoutNode::FixedHeight(_)
             | LayoutNode::Band(_)
-            | LayoutNode::Frame(_) => (Node::new(Role::GenericContainer), None),
+            | LayoutNode::Frame(_) => (Node::new(Role::GenericContainer), None, false),
         };
         entry.control.accessibility(&entry.state, &mut node);
         let text_run = if node.role() == Role::TextInput {
@@ -184,6 +189,7 @@ pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
             ControlEntry {
                 node,
                 axis,
+                clips,
                 text_run,
             },
         );
@@ -201,7 +207,9 @@ pub(crate) fn controls<A: App>(tree: &Tree<A>) -> Controls {
 /// 1/64 pixel, is converted exactly. A scroll container's node also has
 /// its offset along its axis, the range of the offset from 0 to the length
 /// of its content less its own, or 0 when the content is shorter, and
-/// clips its children. The focus is the control that the view marks as
+/// clips its children. A scroll list clips its children too, and has no offset
+/// and no range, which are not known. The node of a control that the layout
+/// skipped has no bounding box. The focus is the control that the view marks as
 /// focused, or the root without one.
 #[cfg(test)]
 pub(crate) fn surface<A: App>(
@@ -257,7 +265,12 @@ pub(crate) fn surface_with_focus<A: App>(
             x1: pixels(x + width),
             y1: pixels(y + height),
         };
-        node.set_bounds(bounds);
+        if !laid.skipped {
+            node.set_bounds(bounds);
+        }
+        if entry.clips {
+            node.set_clips_children();
+        }
         if let Some(axis) = entry.axis {
             // The content is the first child, the next box in preorder.
             let content = boxes
@@ -276,7 +289,6 @@ pub(crate) fn surface_with_focus<A: App>(
                     node.set_scroll_y_max(pixels((content.1 - height).max(0)));
                 }
             }
-            node.set_clips_children();
         }
         if let Some(text_run) = &entry.text_run {
             if synthetic_budget > 0 {
@@ -284,7 +296,9 @@ pub(crate) fn surface_with_focus<A: App>(
                 node.push_child(text_run.id);
                 node.set_text_selection(text_run.selection);
                 let mut run_node = text_run.node.clone();
-                run_node.set_bounds(bounds);
+                if !laid.skipped {
+                    run_node.set_bounds(bounds);
+                }
                 nodes.push((node_id(laid.widget), node));
                 nodes.push((text_run.id, run_node));
             } else {

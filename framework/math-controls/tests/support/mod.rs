@@ -24,7 +24,7 @@ pub mod results;
 pub mod script;
 
 use kosmo_controls::{ScrollStep, ScrollView, Stack, State};
-use kosmo_math_controls::{Edit, Formula, MathView, Omissions, ResultView};
+use kosmo_math_controls::{DrawBounds, Edit, Formula, MathView, Omissions, ResultView};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
@@ -229,6 +229,9 @@ pub enum Shows {
     /// The formula [`Calc::math`] alone in a row, which gives it as much width as
     /// there can be.
     MathInRow,
+    /// The formula [`Calc::math`] alone in a column, which gives it the width of
+    /// the surface.
+    MathInColumn,
 }
 
 /// A formula in two dimensions with the top left corner of its box at a
@@ -275,6 +278,8 @@ pub struct Calc {
     pub current: Versions,
     pub latest: Option<u64>,
     pub math: Option<Placed>,
+    /// What the formula may draw when it is one of many.
+    pub most: Option<DrawBounds>,
     pub shows: Shows,
     pub names: Names,
     /// What the reader opened in the result.
@@ -324,6 +329,18 @@ impl Calc {
             math: Some(Placed { tree, at }),
             shows: Shows::Math,
             ..Calc::default()
+        }
+    }
+
+    /// The control that shows the formula of `math`.
+    fn formula_view(&self, math: &Placed) -> MathView {
+        match self.most {
+            Some(most) => {
+                let tree = math.tree.clone();
+                let name = tree.linear_text();
+                MathView::within(tree, name, self.locale, most)
+            }
+            None => MathView::new(math.tree.clone()),
         }
     }
 
@@ -399,18 +416,20 @@ impl App for Calc {
             Shows::FocusedChild => unfocused()
                 .child(View::new(Key::new(1), Part::Stack(Stack::column())).focused())
                 .region(),
-            Shows::Math => self.math.as_ref().map_or_else(unfocused, placed).region(),
-            Shows::MathInRow => {
-                let formula = self
-                    .math
-                    .iter()
-                    .map(|math| MathView::new(math.tree.clone()));
+            Shows::Math => {
+                let math = self.math.as_ref();
+                math.map_or_else(unfocused, |math| placed(math, self.formula_view(math)))
+                    .region()
+            }
+            Shows::MathInRow | Shows::MathInColumn => {
+                let stack = match self.shows {
+                    Shows::MathInRow => Stack::row(),
+                    _ => Stack::column(),
+                };
+                let formula = self.math.iter().map(|math| self.formula_view(math));
                 formula
                     .map(|formula| View::new(Key::new(0), Part::Math(formula)))
-                    .fold(
-                        View::new(Key::new(0), Part::Stack(Stack::row())),
-                        View::child,
-                    )
+                    .fold(View::new(Key::new(0), Part::Stack(stack)), View::child)
                     .region()
             }
         }
@@ -428,14 +447,14 @@ impl App for Calc {
 /// `Space::S` around them, so it does not cut the formula off where it is
 /// moved onto whole pixels; the place is at least as far from the corner of
 /// the surface.
-fn placed(math: &Placed) -> View<Part> {
+fn placed(math: &Placed, formula: MathView) -> View<Part> {
     let padding = TOKENS.space(Space::S);
     let blank = |width: Fx, height: Fx| {
         let beyond = |length: Fx| length.checked_sub(padding).unwrap_or(Fx::ZERO);
         let size = Size::new(beyond(width), beyond(height)).unwrap_or(Size::ZERO);
         View::new(Key::new(0), Part::Blank(Blank(size)))
     };
-    let formula = View::new(Key::new(1), Part::Math(MathView::new(math.tree.clone())));
+    let formula = View::new(Key::new(1), Part::Math(formula));
     let column = Stack::column().padding(Space::S);
     let column = View::new(Key::new(1), Part::Stack(column))
         .child(blank(padding, math.at.y))
@@ -614,7 +633,7 @@ impl Ran {
             Shows::Both | Shows::ResultInRow => last(root),
             Shows::ResultBelow(_) | Shows::ResultInScrolls => last(last(root)?),
             Shows::Formula | Shows::Result => Ok(root),
-            Shows::FocusedChild | Shows::Math | Shows::MathInRow => {
+            Shows::FocusedChild | Shows::Math | Shows::MathInRow | Shows::MathInColumn => {
                 Err("the view shows no result view".to_string())
             }
         }

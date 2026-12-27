@@ -1,7 +1,7 @@
 //! Random rounds from fixed seeds for the accessibility pass. Each group
 //! runs up to `MAX_ROUNDS` rounds of an application whose model is a tree
-//! of the eight kinds of control of the mapping tests, rows and columns,
-//! which changes at random: controls are added, removed, moved, given
+//! of the eight kinds of control of the mapping tests, rows, columns and
+//! scroll lists, which changes at random: controls are added, removed, moved, given
 //! another kind or other values, names and scroll requests, reordered, and
 //! focused and made the region's root or not; now and then the view is too
 //! deep to be built. A bound command flips the state flags of the focused
@@ -22,11 +22,13 @@
 //! of its control, in order; the tree equals the whole tree that the pass
 //! builds for the control tree, the layouts and the focus; its focus is the
 //! focused control or the root; each bounding box is the control's box in
-//! the coordinates of the surface, each row and column is an unnamed
+//! the coordinates of the surface, and a control that the layout skipped has
+//! none, each row and column is an unnamed
 //! generic container, no node has a transform, actions or a tree
 //! identifier, each scroll container has the request brought into its range
-//! as its offset and does not scroll across its axis, and no other node
-//! scrolls or clips its children; and the round's update held every node
+//! as its offset and does not scroll across its axis, a scroll list clips its
+//! children and gives no offset, and no other node scrolls or clips its
+//! children; and the round's update held every node
 //! and the tree information when it was the first, came after a dropped one
 //! or had another root, was left out when no node and not the focus
 //! changed, and otherwise held exactly the nodes that changed. A rejected
@@ -51,7 +53,10 @@ use crate::app::{App, Context, Control, DrawContext, Handling, Message, Out, Pha
 use crate::command::{Binding, Command, CommandId, INSERT_TEXT, Mods, Trigger};
 use crate::focus::{Event, SurfaceId};
 use crate::hit::Placed;
-use crate::layout::{Axis, Column, Font, MAX_LAYOUT_INPUT, Node as LayoutNode, Row, Scroll, Text};
+use crate::layout::{
+    Axis, Column, Font, ListAnchor, MAX_LAYOUT_INPUT, Node as LayoutNode, Row, Scroll, ScrollList,
+    Text,
+};
 use crate::random::SplitMix64;
 use crate::round::{Input, LayoutInput, Runtime, ViewPass};
 use crate::testing::{font_set, key_event, stamp};
@@ -109,8 +114,8 @@ const BINDINGS: &[Binding] = &[Binding {
     command: FLIP,
 }];
 
-/// The kinds of the model's controls: the eight of the mapping tests, a row
-/// and a column.
+/// The kinds of the model's controls: the eight of the mapping tests, a row,
+/// a column and a scroll list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sort {
     Window,
@@ -123,9 +128,10 @@ enum Sort {
     Button,
     Row,
     Column,
+    ScrollList,
 }
 
-const SORTS: [Sort; 10] = [
+const SORTS: [Sort; 11] = [
     Sort::Window,
     Sort::Label,
     Sort::Input,
@@ -136,6 +142,7 @@ const SORTS: [Sort; 10] = [
     Sort::Button,
     Sort::Row,
     Sort::Column,
+    Sort::ScrollList,
 ];
 
 impl Sort {
@@ -174,6 +181,7 @@ impl Control<Model> for Part {
             Sort::Button => "button",
             Sort::Row => "row",
             Sort::Column => "column",
+            Sort::ScrollList => "scroll-list",
         })
     }
 
@@ -193,6 +201,11 @@ impl Control<Model> for Part {
                 LayoutNode::Text(Text::new(self.name, self.font, self.size))
             }
             Sort::Scroller => LayoutNode::Scroll(Scroll::new(self.axis, self.request)),
+            Sort::ScrollList => LayoutNode::ScrollList(ScrollList::new(ListAnchor {
+                key: None,
+                index: usize::from(self.flips),
+                offset: self.request,
+            })),
             Sort::Button => LayoutNode::Fixed(self.fixed),
         }
     }
@@ -250,7 +263,7 @@ impl Control<Model> for Part {
                     node.set_disabled();
                 }
             }
-            Sort::Row | Sort::Column => {
+            Sort::Row | Sort::Column | Sort::ScrollList => {
                 // What the pass sets or clears, whatever the entry writes.
                 node.set_children(vec![NodeId(u64::MAX)]);
                 node.set_bounds(Rect {
@@ -559,8 +572,9 @@ struct Kept {
 }
 
 /// Runs group `group` and returns the debug form of its updates, round by
-/// round; checks every round.
-fn run_group(group: u64, fonts: &mut FontSet) -> String {
+/// round; checks every round, and adds the controls that the layouts skipped to
+/// `skips`.
+fn run_group(group: u64, fonts: &mut FontSet, skips: &mut usize) -> String {
     let seed = SEED.wrapping_add(group);
     let mut rng = SplitMix64::new(seed);
     let fail =
@@ -711,6 +725,7 @@ fn run_group(group: u64, fonts: &mut FontSet) -> String {
             );
         }
         left.extend(before.iter().filter(|id| !after.contains(id)));
+        *skips += skipped(&runtime);
         let mut dropped = None;
         let Ok(built) = catch_unwind(AssertUnwindSafe(|| whole_trees(&runtime, &kept))) else {
             panic!("{}", fail(round, "building the whole trees panicked"));
@@ -899,7 +914,8 @@ fn check_tree(
         let node = tree
             .node(node_id(laid.widget))
             .ok_or("a box without a node")?;
-        if node.bounds() != Some(bounds) {
+        let bounds = (!laid.skipped).then_some(bounds);
+        if node.bounds() != bounds {
             return Err(format!(
                 "the bounds of {} are {:?}, not {bounds:?}",
                 laid.widget,
@@ -928,6 +944,9 @@ fn check_tree(
                 laid.widget
             ));
         }
+        if part.sort == Sort::ScrollList && node.role() != Role::List {
+            return Err(format!("{} is not a list", laid.widget));
+        }
         if part.sort != Sort::Scroller {
             if node.scroll_x().is_some()
                 || node.scroll_x_min().is_some()
@@ -935,7 +954,7 @@ fn check_tree(
                 || node.scroll_y().is_some()
                 || node.scroll_y_min().is_some()
                 || node.scroll_y_max().is_some()
-                || node.clips_children()
+                || node.clips_children() != (part.sort == Sort::ScrollList)
             {
                 return Err(format!("{} scrolls", laid.widget));
             }
@@ -975,16 +994,26 @@ fn check_tree(
     Ok(())
 }
 
+/// How many controls the layout of the first surface skipped.
+fn skipped(runtime: &Runtime<Model>) -> usize {
+    let layout = runtime.layout(SURFACES[0]);
+    layout.map_or(0, |layout| {
+        layout.boxes().iter().filter(|laid| laid.skipped).count()
+    })
+}
+
 #[test]
 fn random_rounds_keep_the_accessibility_trees_in_step_with_the_controls() {
     let mut fonts = font_set();
+    let mut skips = 0;
     for group in 0..GROUPS {
-        let first = run_group(group, &mut fonts);
-        let second = run_group(group, &mut fonts);
+        let first = run_group(group, &mut fonts, &mut skips);
+        let second = run_group(group, &mut fonts, &mut skips);
         assert!(
             first == second,
             "seed {:#x}, group {group}: two runs gave other updates",
             SEED.wrapping_add(group)
         );
     }
+    assert!(skips > 1_000, "{skips}");
 }

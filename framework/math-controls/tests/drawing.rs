@@ -2,17 +2,20 @@
 //! the layout engine set, at every font size, with a glyph for each
 //! character; the same pixels wherever its box lies between whole pixels;
 //! ink beyond its ends in its box; signs of parts without seams, and rules
-//! that meet their hooks; and one line of text for a formula beyond a bound.
+//! that meet their hooks; one line of text for a formula beyond a bound; and
+//! how much less a formula draws that is one of many.
 
 mod support;
 
-use kosmo_math_controls::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES};
+use kosmo_math_controls::{DrawBounds, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES};
 use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree, Symbol};
 use kosmo_math_model::{HoleKind, Origin};
 use kosmo_render::{Command, DisplayList, Path, PathElement};
 use kosmo_text::{FontGlyph, FontSet, MATH, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size, round};
-use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontSize, FontTier, Output, TOKENS, Tokens};
+use kosmo_ui::{
+    Appearance, ColorToken, ContrastMode, FontSize, FontTier, Locale, Output, TOKENS, Tokens,
+};
 use support::formulas::{self, FORMULAS};
 use support::golden::{self, HEADER, tall_fraction, tree};
 use support::{Calc, Checked, Ran, Shows, failed, font_set};
@@ -616,5 +619,211 @@ fn a_formula_with_more_commands_than_the_bound_is_shown_in_part() -> Checked {
     let shown = drawn(&beyond)?;
     assert!(!is_a_line_of_text(&shown));
     assert!(shown.len() < 200, "{}", shown.len());
+    Ok(())
+}
+
+/// The commands of `formula` as one of many that may each draw `most`, on a
+/// surface `width` pixels wide, without the groups.
+fn one_of_many(
+    formula: Node,
+    most: DrawBounds,
+    width: u32,
+    fonts: &mut FontSet,
+) -> Checked<Vec<Command>> {
+    let mut app = Calc::with_math(PresentationTree::new(formula), at(512, 512));
+    app.most = Some(most);
+    app.shows = Shows::MathInColumn;
+    let (_, output) = Ran::first_on(app, width, ROOM.1, fonts)?;
+    let commands = frame(&output)?.commands().iter();
+    let commands =
+        commands.filter(|command| !matches!(command, Command::PushClip { .. } | Command::PopClip));
+    Ok(commands.cloned().collect())
+}
+
+/// The items of `commands`, and the glyphs among them.
+fn items(commands: &[Command]) -> (usize, usize) {
+    let glyphs = commands.iter().map(|command| match command {
+        Command::Glyphs { glyphs, .. } => glyphs.len(),
+        _ => 0,
+    });
+    let elements = commands.iter().map(|command| match command {
+        Command::FillPath { path, .. } => path.elements().len(),
+        _ => 0,
+    });
+    let glyphs = glyphs.sum::<usize>();
+    (glyphs + elements.sum::<usize>(), glyphs)
+}
+
+/// The sum of `count` copies of `term`.
+fn sum_of(count: usize, term: &Node) -> Node {
+    let mut nodes = Vec::new();
+    for _ in 0..count {
+        if !nodes.is_empty() {
+            nodes.push(formulas::infix(Symbol::Plus, Origin::Frame));
+        }
+        nodes.push(term.clone());
+    }
+    formulas::row(nodes, Origin::Frame)
+}
+
+#[test]
+fn a_formula_that_is_one_of_many_leaves_out_as_much_as_a_result_and_more_beyond_its_bounds()
+-> Checked {
+    let mut fonts = font_set()?;
+    let room = DrawBounds {
+        commands: 32,
+        items: 280,
+    };
+    let seven = formulas::number("7", Origin::Frame);
+    // Up to 20 terms are shown, and of more the five at both ends, the mark and
+    // the note.
+    let mut glyphs = |count| -> Checked<usize> {
+        let drawn = one_of_many(sum_of(count, &seven), room, ROOM.0, &mut fonts)?;
+        assert!(!is_a_line_of_text(&drawn));
+        Ok(items(&drawn).1)
+    };
+    let short = |note: &str| 10 + 10 + 1 + note.chars().filter(|&c| c != ' ').count();
+    assert_eq!(glyphs(20)?, 39);
+    assert_eq!(glyphs(21)?, short("11 terms"));
+    assert_eq!(glyphs(400)?, short("390 terms"));
+    // The control for a formula of its own shows all of it.
+    let whole = drawn_formula(sum_of(21, &seven), TOKENS, &mut fonts)?;
+    assert_eq!(items(&whole).1, 41);
+    // A rule for each fraction, and runs for the two sizes and the note: 20
+    // fractions are within 32 commands and not within 20, where fewer are shown.
+    let fraction = formulas::fraction(seven.clone(), seven.clone(), Origin::Frame);
+    let sum = sum_of(20, &fraction);
+    let rules = |drawn: &[Command]| {
+        let rules = drawn.iter();
+        rules
+            .filter(|command| matches!(command, Command::FillRect { .. }))
+            .count()
+    };
+    let drawn = one_of_many(sum.clone(), room, ROOM.0, &mut fonts)?;
+    assert_eq!(rules(&drawn), 20);
+    for (commands, shown) in [(20, 5), (12, 5), (6, 2)] {
+        let most = DrawBounds { commands, ..room };
+        let drawn = one_of_many(sum.clone(), most, ROOM.0, &mut fonts)?;
+        assert!(drawn.len() <= commands, "{commands}: {}", drawn.len());
+        assert_eq!(rules(&drawn), shown, "{commands}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_formula_that_is_one_of_many_is_broken_text_when_too_little_can_be_left_out() -> Checked {
+    let mut fonts = font_set()?;
+    let most = DrawBounds {
+        commands: 32,
+        items: 280,
+    };
+    let width = 400;
+    // As much as is allowed is not cut.
+    let drawn = one_of_many(ones(280)?, most, width, &mut fonts)?;
+    assert!(!is_a_line_of_text(&drawn));
+    assert_eq!(items(&drawn).1, 280);
+    // Conditions are never left out, however many there are.
+    let x = || formulas::name("x", Origin::Frame);
+    let above = |right| {
+        let sign = formulas::infix(Symbol::Greater, Origin::Frame);
+        let right = formulas::number(right, Origin::Frame);
+        formulas::row(vec![x(), sign, right], Origin::Frame)
+    };
+    let list = |count: usize| {
+        let conditions = (0..count).map(|_| above("1")).collect();
+        Node::new(NodeKind::ConditionList(conditions), Origin::Frame).map_err(failed)
+    };
+    let drawn = one_of_many(list(30)?, most, width, &mut fonts)?;
+    assert!(!is_a_line_of_text(&drawn));
+    assert_eq!(items(&drawn).1, 90);
+    // Beyond the bound the text is cut where it can be seen, and has as many
+    // lines as it needs; a single word stays in one.
+    let style = TextStyle::new(SANS, TOKENS.font_size(FontSize::Body)).map_err(failed)?;
+    let room = Fx::from_pixels(width as i32).ok_or("too wide")?;
+    for (formula, is_broken) in [(list(94)?, true), (ones(281)?, false)] {
+        let text = PresentationTree::new(formula.clone()).linear_text();
+        let text: String = text.chars().take(276).chain(" ...".chars()).collect();
+        let expected = fonts.layout(&text, style, Some(room)).map_err(failed)?;
+        assert_eq!(expected.lines().len() > 2, is_broken, "{text}");
+        let expected = expected
+            .run(Point::default(), TOKENS.color(ColorToken::Text))
+            .map_err(failed)?;
+        let drawn = one_of_many(formula, most, width, &mut fonts)?;
+        assert_eq!(drawn, [expected], "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_formula_that_is_one_of_many_shows_as_much_as_fits_in_one_of_the_steps() -> Checked {
+    let mut fonts = font_set()?;
+    let most = DrawBounds {
+        commands: 32,
+        items: 280,
+    };
+    let number = |digits: usize| formulas::number(&"7".repeat(digits), Origin::Frame);
+    let fraction = |digits| formulas::fraction(number(digits), number(digits), Origin::Frame);
+    // Glyphs of the first step that fits. A number of which digits are left out is
+    // more nodes than the whole one, so a step that shows less can have more nodes.
+    for (term, count, shown) in [
+        // Ten digits, a mark and "26 digits" for each number.
+        (number(36), 8, 8 * (10 + 1 + 8) + 7),
+        (fraction(36), 4, 4 * 2 * (10 + 1 + 8) + 3),
+        // A fraction at each end, with five digits, a mark and "13 digits" for each
+        // number, and between them the mark and "6 terms".
+        (fraction(18), 8, 2 * 2 * (5 + 1 + 8) + 2 + 1 + 6),
+        (number(50), 10, 10 * (10 + 1 + 8) + 9),
+    ] {
+        let drawn = one_of_many(sum_of(count, &term), most, ROOM.0, &mut fonts)?;
+        assert_eq!(items(&drawn).1, shown, "{count}: {drawn:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_formula_that_is_one_of_many_has_its_notes_in_its_language() -> Checked {
+    let mut fonts = font_set()?;
+    let most = DrawBounds {
+        commands: 32,
+        items: 280,
+    };
+    let seven = formulas::number("7", Origin::Frame);
+    for (locale, note) in [(Locale::En, "11 terms"), (Locale::De, "11 Summanden")] {
+        let formula = PresentationTree::new(sum_of(21, &seven));
+        let mut app = Calc::with_math(formula, at(512, 512));
+        (app.most, app.locale, app.shows) = (Some(most), locale, Shows::MathInColumn);
+        let (_, output) = Ran::first_on(app, ROOM.0, ROOM.1, &mut fonts)?;
+        let commands = frame(&output)?.commands();
+        let glyphs = note.chars().filter(|&c| c != ' ').count();
+        assert_eq!(items(commands).1, 10 + 10 + 1 + glyphs, "{note}");
+    }
+    Ok(())
+}
+
+#[test]
+fn no_formula_that_is_one_of_many_draws_more_than_it_may() -> Checked {
+    let mut fonts = font_set()?;
+    let mut lines = 0;
+    for formula in &FORMULAS {
+        for count in [1, 6, 40] {
+            for (commands, items_) in [(32, 280), (16, 170), (3, 40), (1, 4)] {
+                let most = DrawBounds {
+                    commands,
+                    items: items_,
+                };
+                let sum = sum_of(count, &(formula.tree)());
+                let drawn = one_of_many(sum, most, 300, &mut fonts)?;
+                let what = format!("{} x {count} within {most:?}", formula.name);
+                assert!(drawn.len() <= commands, "{what}: {} commands", drawn.len());
+                assert!(
+                    items(&drawn).0 <= items_,
+                    "{what}: {} items",
+                    items(&drawn).0
+                );
+                lines += usize::from(is_a_line_of_text(&drawn));
+            }
+        }
+    }
+    assert!(lines > 0);
     Ok(())
 }

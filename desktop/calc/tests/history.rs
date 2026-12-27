@@ -1,0 +1,1187 @@
+//! The history in the window of the calculator, driven by keys and looked at
+//! after every round: the selected entry is always in view, what is not in view
+//! is neither laid out nor drawn, and entries that come or grow leave the others
+//! where they are.
+
+// The accessibility tree and the pixels need the test hooks; without them,
+// which only the command line turns on, this file compiles empty.
+#![cfg(all(feature = "test-hooks", feature = "call-probes"))]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test helpers construct known valid calculator states"
+)]
+
+use kosmo_calc::{
+    CalcAuxSurfaces, Calculator, HISTORY_NAME, Jobs, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR,
+    OP_FEXPR, OP_INEQ, OP_ROOTS, SURFACE_FORMAT, headless_backend, main_surface, resources,
+    step_aux_surfaces,
+};
+use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
+use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
+use kosmo_sdk::kosmo_jobs::{
+    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+};
+use kosmo_sdk::kosmo_platform::accesskit::Role;
+use kosmo_sdk::kosmo_platform::{
+    Capabilities, ClipboardPort, PlatformCaps, PlatformEvent, PlatformTestHooks, SurfacePort,
+    WaitEnd,
+};
+use kosmo_sdk::kosmo_render::{Color, Command as Drawn, DisplayList};
+use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
+use kosmo_sdk::kosmo_testkit::query::find;
+use kosmo_sdk::kosmo_types::{
+    Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
+    PixelFormat, Rect,
+};
+use kosmo_sdk::kosmo_ui::{
+    Appearance, ColorToken, Command, CommandId, ContrastMode, FontTier, Locale, RoundEnd,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Space, Stamp, SurfaceId,
+    Tokens,
+};
+
+/// A clock that always reads 0.
+struct Still;
+
+impl JobClock for Still {
+    fn now(&mut self) -> u64 {
+        0
+    }
+
+    fn fork(&self) -> Box<dyn JobClock> {
+        Box::new(Still)
+    }
+}
+
+/// A pixel in the units of positions.
+const PIXEL: i32 = 64;
+
+/// Ctrl and Alt, in the modifiers of a key.
+const CTRL: u16 = 0x01;
+const ALT: u16 = 0x04;
+
+/// A key with its modifiers.
+type Press = (KeyMeaning, u16);
+
+const UP: Press = (KeyMeaning::Named(NamedKey::UP), 0);
+const DOWN: Press = (KeyMeaning::Named(NamedKey::DOWN), 0);
+const PAGE_UP: Press = (KeyMeaning::Named(NamedKey::PAGE_UP), 0);
+const PAGE_DOWN: Press = (KeyMeaning::Named(NamedKey::PAGE_DOWN), 0);
+const NEXT: Press = (KeyMeaning::Char(']'), CTRL);
+const PREVIOUS: Press = (KeyMeaning::Char('['), CTRL);
+const EXECUTE: Press = (KeyMeaning::Named(NamedKey::EXECUTE), 0);
+const LEFT: Press = (KeyMeaning::Named(NamedKey::LEFT), 0);
+const BACKSPACE: Press = (KeyMeaning::Named(NamedKey::DELETE), 0);
+const ONE: Press = (KeyMeaning::Char('1'), 0);
+const SELECT_ALL: Press = (KeyMeaning::Char('a'), CTRL);
+const COPY: Press = (KeyMeaning::Char('c'), CTRL);
+const CUT: Press = (KeyMeaning::Char('x'), CTRL);
+
+/// An entry in view: its number, that of the first job of its group, and its top
+/// and its height in the list, in 1/64 pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InView {
+    entry: u64,
+    top: i32,
+    height: i32,
+    /// Its box and those of its lines.
+    boxes: usize,
+}
+
+impl InView {
+    fn bottom(self) -> i32 {
+        self.top + self.height
+    }
+}
+
+/// What a round left in the window.
+#[derive(Clone, Debug)]
+struct Seen {
+    selected: Option<u64>,
+    in_view: Vec<InView>,
+    /// The height of the list.
+    viewport: i32,
+    /// How many boxes the round laid out.
+    laid: usize,
+}
+
+impl Seen {
+    fn entry(&self, entry: u64) -> Option<InView> {
+        let mut in_view = self.in_view.iter().copied();
+        in_view.find(|shown| shown.entry == entry)
+    }
+}
+
+/// The calculator in its window, over jobs that report the lines that they are
+/// given.
+struct Window {
+    shell: Shell<Calculator<ControllableBackend>>,
+    backend: HeadlessBackend,
+    main: SurfaceId,
+    aux: CalcAuxSurfaces,
+    /// The time of the last key, in nanoseconds.
+    time: u64,
+    /// How often the window has got the focus.
+    focus: u64,
+    /// The display list of the last frame.
+    frame: Option<DisplayList>,
+    /// What each round left since it was last taken.
+    seen: Vec<Seen>,
+}
+
+impl Window {
+    fn new(tier: FontTier) -> Window {
+        let layer = JobLayer::new(ControllableBackend::new(), Box::new(Still));
+        let jobs = Jobs::new(layer).unwrap();
+        let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
+        let appearance = Appearance::new(ContrastMode::Standard, tier);
+        shell.app_mut().set_appearance(appearance);
+        let output = headless_backend().unwrap().caps().output();
+        let caps = PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output);
+        let mut backend = HeadlessBackend::new(caps, resources());
+        let main = backend.create_surface(main_surface().unwrap()).unwrap();
+        let mut window = Window {
+            shell,
+            backend,
+            main,
+            aux: CalcAuxSurfaces::new(output),
+            time: 0,
+            focus: 0,
+            frame: None,
+            seen: Vec::new(),
+        };
+        window.focus_in();
+        window.settle();
+        window
+    }
+
+    /// Where and when an event comes now.
+    fn stamp(&self) -> Stamp {
+        Stamp::new(Epoch::new(1), FocusGen::new(self.focus))
+    }
+
+    /// Gives the window the focus, before the next round.
+    fn focus_in(&mut self) {
+        self.focus += 1;
+        let (surface, stamp) = (self.main, self.stamp());
+        let event = PlatformEvent::FocusIn { surface, stamp };
+        self.backend.inject(event).unwrap();
+    }
+
+    /// Takes the focus from the window, before the next round.
+    fn focus_out(&mut self) {
+        let (surface, stamp) = (self.main, self.stamp());
+        let event = PlatformEvent::FocusOut { surface, stamp };
+        self.backend.inject(event).unwrap();
+    }
+
+    /// Runs rounds until the calculator is idle, as `run_to_idle` does, and
+    /// looks at the window after each of them.
+    fn settle(&mut self) {
+        loop {
+            let deadline = self.shell.next_deadline();
+            let is_due = |window: &Window| {
+                let deadline = window.shell.next_deadline();
+                deadline.is_some_and(|deadline| deadline <= MonoTime::from_nanos(window.time))
+            };
+            let quiet = !self.shell.has_receipts() && !is_due(self);
+            let end = self.shell.run_round(&mut self.backend, deadline).unwrap();
+            self.look(&end);
+            let (shell, backend) = (&mut self.shell, &mut self.backend);
+            let moved = step_aux_surfaces(&mut self.aux, shell, backend, self.main, &end);
+            let is_done = !moved && !self.shell.has_receipts() && !is_due(self);
+            if quiet && end.wait == WaitEnd::Idle && is_done {
+                break;
+            }
+        }
+        // The focus is where the selection is, also for assistive technology.
+        let tree = self.backend.a11y_tree(self.main).unwrap().unwrap();
+        let focused = tree.node(tree.focus()).unwrap();
+        let selected = tree
+            .nodes()
+            .filter(|(_, node)| node.is_selected() == Some(true));
+        let selected: Vec<_> = selected.map(|(id, _)| id).collect();
+        if self.selected().is_some() {
+            assert_eq!(focused.role(), Role::ListItem);
+            assert_eq!(selected, [tree.focus()]);
+        } else {
+            assert_eq!((focused.role(), selected.len()), (Role::TextInput, 0));
+        }
+        // It learns the place of every entry too, whether it is in view or not.
+        let list = tree.node(find(tree, Role::List, HISTORY_NAME).unwrap());
+        let entries = list.unwrap().children();
+        for (position, entry) in (1..).zip(entries) {
+            let entry = tree.node(*entry).unwrap();
+            let place = (entry.position_in_set(), entry.size_of_set());
+            assert_eq!(place, (Some(position), Some(entries.len())));
+        }
+    }
+
+    /// Checks the window as the round `end` left it: only entries in view are
+    /// laid out and drawn, and the selected one is in view.
+    fn look(&mut self, end: &RoundEnd) {
+        let Some(tree) = self.shell.runtime().layout(self.main) else {
+            return;
+        };
+        let boxes = tree.boxes();
+        let list = boxes.iter().position(|laid| laid.kind.name() == "history");
+        let list = list.unwrap();
+        let entry_of = |mut at: usize| loop {
+            match boxes[at].parent? {
+                parent if parent == list => return Some(at),
+                parent => at = parent,
+            }
+        };
+        let viewport = boxes[list].size.height().units();
+        let mut seen = Seen {
+            selected: self.selected(),
+            in_view: Vec::new(),
+            viewport,
+            laid: 0,
+        };
+        for (at, laid) in boxes.iter().enumerate() {
+            let Some(entry) = entry_of(at) else {
+                continue;
+            };
+            assert_eq!(laid.skipped, boxes[entry].skipped);
+            if laid.skipped {
+                assert!(laid.text.is_none() && laid.size == Default::default());
+                continue;
+            }
+            if at == entry {
+                let (top, height) = (laid.position.y.units(), laid.size.height().units());
+                assert!(top < viewport && top + height > 0, "{laid:?}");
+                seen.in_view.push(InView {
+                    entry: laid.key.get(),
+                    top,
+                    height,
+                    boxes: 0,
+                });
+            }
+            // The boxes are in preorder.
+            seen.in_view.last_mut().unwrap().boxes += 1;
+        }
+        let record = end.output.record.lines();
+        let laid = record.iter().find_map(|line| {
+            let line = line.strip_prefix(&format!("layout surface {} ", self.main.get()))?;
+            line.split(' ').nth(3)?.parse().ok()
+        });
+        seen.laid = laid.unwrap_or(0);
+        // An entry takes whole pixels, and the list moves by them.
+        let whole = |length: i32| (length + PIXEL - 1).div_euclid(PIXEL) * PIXEL;
+        let tokens = Tokens::for_appearance(self.shell.app().appearance());
+        for pair in seen.in_view.windows(2) {
+            let below = pair[1].top - pair[0].top - whole(pair[0].height);
+            assert_eq!(below, whole(tokens.space(Space::Xs).units()), "{seen:?}");
+        }
+        // A selected entry is whole in the list, or it fills the list.
+        if let Some(selected) = seen.selected {
+            let entry = seen.entry(selected);
+            let entry =
+                entry.unwrap_or_else(|| panic!("the selected entry is not in view: {seen:?}"));
+            let is_whole = entry.top >= 0 && entry.bottom() <= viewport;
+            let end = entry.top + whole(entry.height);
+            let fills = entry.top <= 0 && end > viewport - PIXEL;
+            assert!(is_whole || fills, "{seen:?}");
+        }
+        // The list draws a group for an entry in view, unless only the margin of
+        // the entry is, and nothing else.
+        for (_, frame, _) in end.output.frames.iter().filter(|(on, ..)| *on == self.main) {
+            self.frame = Some(frame.clone());
+            let place = Rect::new(boxes[list].position, boxes[list].size);
+            let mut depth = None;
+            let mut groups = Vec::new();
+            let mut grounds = Vec::new();
+            let mut frames = Vec::new();
+            for command in frame.commands() {
+                match (command, &mut depth) {
+                    (Drawn::PushClip { rect, .. }, None) if *rect == place => depth = Some(0),
+                    (Drawn::PushClip { rect, .. }, Some(depth)) => {
+                        if *depth == 0 {
+                            groups.push(*rect);
+                        }
+                        *depth += 1;
+                    }
+                    (Drawn::FillRect { rect, color }, Some(1)) => {
+                        assert_eq!(*color, tokens.color(ColorToken::Selection));
+                        assert_eq!(rect.size(), groups.last().unwrap().size());
+                        grounds.push(*groups.last().unwrap());
+                    }
+                    (Drawn::StrokePath { color, .. }, Some(1)) => {
+                        assert_eq!(*color, tokens.color(ColorToken::FocusRing));
+                        frames.push(*groups.last().unwrap());
+                    }
+                    (Drawn::PopClip, Some(0)) => break,
+                    (Drawn::PopClip, Some(depth)) => *depth -= 1,
+                    (_, Some(0)) => panic!("the list itself draws {command:?}"),
+                    _ => {}
+                }
+            }
+            // What an entry draws itself is a group before that of its lines.
+            let entries = groups.len() - grounds.len();
+            assert!(entries <= seen.in_view.len(), "{groups:?} for {seen:?}");
+            // The selected entry has the ground of what is selected, all of it, and
+            // a frame, and no other entry has them.
+            let selected = boxes
+                .iter()
+                .filter(|laid| laid.parent == Some(list) && Some(laid.key.get()) == seen.selected);
+            let selected: Vec<_> = selected
+                .map(|laid| Rect::new(laid.position, laid.size))
+                .collect();
+            assert_eq!(grounds, selected);
+            assert_eq!(frames, selected);
+        }
+        // An entry is as high as its lines with a margin around them.
+        for (at, laid) in boxes.iter().enumerate() {
+            if laid.parent != Some(list) || laid.skipped {
+                continue;
+            }
+            let lines = boxes.iter().filter(|line| line.parent == Some(at));
+            let bottom = lines.map(|line| line.position.y.units() + line.size.height().units());
+            let margin = 2 * PIXEL;
+            assert_eq!(laid.size.height().units(), bottom.max().unwrap() + margin);
+        }
+        self.seen.push(seen);
+    }
+
+    fn selected(&self) -> Option<u64> {
+        let selected = self.shell.app().focused_history_entry();
+        selected.map(|id| id.first().get())
+    }
+
+    /// Gives the calculator all of `keys` in one round.
+    fn together(&mut self, keys: &[Press]) {
+        keys.iter().for_each(|key| self.key(*key));
+        self.settle();
+    }
+
+    /// Queues the press of a key for the next round.
+    fn key(&mut self, (meaning, mods): Press) {
+        self.time += 1_000_000;
+        let event = KeyEvent {
+            usage: HidUsage::new(0x07, 0x51),
+            meaning,
+            mods: ModSet::from_bits(mods),
+            action: KeyAction::Press,
+            time: MonoTime::from_nanos(self.time),
+            synthetic: false,
+        };
+        self.backend.advance_to(event.time).unwrap();
+        let key = PlatformEvent::Key {
+            surface: self.main,
+            stamp: self.stamp(),
+            event,
+        };
+        self.backend.inject(key).unwrap();
+    }
+
+    /// The text in the clipboard.
+    fn clipboard(&mut self) -> String {
+        let text = self.backend.get_clipboard(self.main, "text/plain");
+        String::from_utf8(text.unwrap().unwrap().bytes).unwrap()
+    }
+
+    fn press(&mut self, key: Press) {
+        self.together(&[key]);
+    }
+
+    /// Gives the calculator the command `id`, as a menu does.
+    fn command(&mut self, id: CommandId) {
+        let time = MonoTime::from_nanos(self.time);
+        let command = Command { id, text: None };
+        assert!(self.shell.dispatch_command(&command, time), "{id}");
+        self.settle();
+    }
+
+    /// Submits `line` in the place of the line before. Its job reports the
+    /// output line of kind `head` with the fields `rest`.
+    fn submit(&mut self, (line, head, rest): Case) {
+        self.submit_gated((line, head, rest), None);
+    }
+
+    /// The same, but the job waits at `gate` until it is released.
+    fn submit_gated(&mut self, case: Case, gate: Option<Gate>) {
+        self.enter(case, gate);
+        self.press(EXECUTE);
+    }
+
+    /// Types what [`submit_gated`](Window::submit_gated) submits.
+    fn enter(&mut self, (line, head, rest): Case, gate: Option<Gate>) {
+        self.press((KeyMeaning::Char('a'), CTRL));
+        for char in line.chars() {
+            self.press((KeyMeaning::Char(char), 0));
+        }
+        let source = self.shell.app().scratchpad().versions().source.get();
+        let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
+        let report = RequestReport::new(
+            OutcomeKind::Value,
+            ErrorClass::NoError,
+            Some(line.into_bytes()),
+            EchoedVersions::new(source, 0, 0),
+        );
+        let jobs = self.shell.port_mut().layer_mut().controllable();
+        let mut plan = Plan::new().request(report);
+        if let Some(gate) = gate {
+            plan = plan.gate(gate, Release::Manual);
+        }
+        jobs.plan(jobs.received(), plan);
+    }
+
+    /// The color of each run of glyphs that the list of the history drew in the
+    /// last frame.
+    fn colors(&self) -> Vec<Color> {
+        let commands = self.list_commands();
+        let colors = commands.filter_map(|command| match command {
+            Drawn::Glyphs { color, .. } => Some(*color),
+            _ => None,
+        });
+        colors.collect()
+    }
+
+    /// What was drawn in the last frame from the list of the history on.
+    fn list_commands(&self) -> impl Iterator<Item = &Drawn> {
+        let tree = self.shell.runtime().layout(self.main).unwrap();
+        let list = tree
+            .boxes()
+            .iter()
+            .find(|laid| laid.kind.name() == "history");
+        let list = list.unwrap();
+        let place = Rect::new(list.position, list.size);
+        let commands = self.frame.as_ref().unwrap().commands().iter();
+        commands.skip_while(
+            move |command| !matches!(command, Drawn::PushClip { rect, .. } if *rect == place),
+        )
+    }
+
+    /// What the list of the history drew in the last frame: the size of the font
+    /// of each run of glyphs in it, in 1/64 pixel, with how many glyphs it has,
+    /// and the lines of fractions.
+    fn drawn(&self) -> (Vec<(i32, usize)>, usize) {
+        let (mut runs, mut bars) = (Vec::new(), 0);
+        for command in self.list_commands() {
+            match command {
+                Drawn::Glyphs { size, glyphs, .. } => runs.push((size.units(), glyphs.len())),
+                Drawn::FillRect { rect, .. } if rect.size().height().units() < 2 * PIXEL => {
+                    bars += 1;
+                }
+                _ => {}
+            }
+        }
+        (runs, bars)
+    }
+
+    /// Lets the job of submission order `order` pass `gate`.
+    fn release(&mut self, order: usize, gate: Gate) {
+        let jobs = self.shell.port_mut().layer_mut().controllable();
+        jobs.release(order, gate);
+        self.settle();
+    }
+
+    /// The pixels of the window.
+    fn pixels(&self) -> Vec<u8> {
+        let shown = self.backend.read_back(self.main).unwrap().unwrap();
+        shown.bytes.to_vec()
+    }
+
+    /// What the last round left.
+    fn last(&self) -> Seen {
+        self.seen.last().unwrap().clone()
+    }
+
+    /// The text that the input line holds, with its cursor.
+    fn line(&self) -> String {
+        self.shell.app().record()[1].clone()
+    }
+}
+
+/// A line, and the kind and the fields of the output line that its job reports.
+type Case = (&'static str, &'static str, &'static str);
+/// The runs of glyphs of an entry: the size of the font and the number of glyphs.
+type Runs<'a> = &'a [(i32, usize)];
+
+/// Entries of different heights: of one line and of more, with fractions in the
+/// formula, in the value and in neither, with conditions, and without a value.
+const MIXED: [Case; 8] = [
+    ("7", "value", "7"),
+    ("1/2", "value", "1/2"),
+    ("x^2/x", "answer", "function-value\tx\tx != 0\t-"),
+    (
+        "log(x)",
+        "answer",
+        "function-value\tlog(x)\tand(x > 0, x != 1, x != 2)\tx: real",
+    ),
+    ("1/0", "error", "DivisionByZero\t0..3\t-\t-\t-\t-\tm"),
+    ("2^x", "value", "2^x"),
+    ("sin(1)", "state", "Undecided"),
+    ("1/x/x/x", "value", "1/(1 + 1/(1 + 1/(1 + x)))"),
+];
+
+/// A result with a condition of twelve parts, each of them on a line, which is
+/// higher than the window at every font size.
+const TALL: Case = (
+    "log(x)",
+    "answer",
+    "function-value\tlog(x)\tand(a != 0, b != 0, c != 0, d != 0, f != 0, g != 0, h != 0, \
+     k != 0, m != 0, n != 0, p != 0, q != 0)\t-",
+);
+
+/// The entries that are in view in `now` and were not in `before`, as the boxes
+/// that they have together.
+fn come_into_view(before: &Seen, now: &Seen) -> usize {
+    let new = now.in_view.iter();
+    let new = new.filter(|shown| before.entry(shown.entry).is_none());
+    new.map(|shown| shown.boxes).sum()
+}
+
+#[test]
+fn every_entry_can_be_selected_and_up_goes_back_to_the_line_as_it_was() {
+    let mut window = Window::new(FontTier::Standard);
+    let count = u64::try_from(MAX_HISTORY_ENTRIES).unwrap();
+    for case in MIXED.iter().cycle().take(MAX_HISTORY_ENTRIES) {
+        window.submit(*case);
+    }
+    let start = window.last();
+    assert_eq!(start.selected, None);
+    assert!(start.in_view.len() < MAX_HISTORY_ENTRIES / 4);
+    let pixels = window.pixels();
+    window.seen = vec![start.clone()];
+
+    // Down selects them from the newest to the oldest, where it stays.
+    let mut selected = Vec::new();
+    while window.selected() != Some(1) || window.last().entry(1).unwrap().bottom() > start.viewport
+    {
+        window.press(DOWN);
+        selected.push(window.selected());
+    }
+    selected.dedup();
+    let order: Vec<_> = (1..=count).rev().map(Some).collect();
+    assert_eq!(selected, order);
+    let oldest = window.last();
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(1));
+    assert_eq!(window.last().in_view, oldest.in_view);
+    // Up selects them the other way around, and goes back to the line.
+    let mut selected = Vec::new();
+    while window.selected().is_some() {
+        window.press(UP);
+        selected.push(window.selected());
+    }
+    selected.dedup();
+    let order: Vec<_> = (1..=count).map(Some).chain([None]).collect();
+    assert_eq!(selected[..], order[usize::from(selected[0] != Some(1))..]);
+    assert_eq!(window.last().in_view, start.in_view);
+    assert!(window.pixels() == pixels, "the window is not as it was");
+
+    // Each step laid out at most the list and the entries that it brought into
+    // view, and the line of an error, which has another color when it is selected.
+    for pair in window.seen.windows(2) {
+        let new = come_into_view(&pair[0], &pair[1]);
+        assert!(pair[1].laid <= new + 2, "{pair:#?}");
+    }
+    // Up in the line does nothing.
+    window.press(UP);
+    assert_eq!(window.selected(), None);
+    assert_eq!(window.last().in_view, start.in_view);
+}
+
+#[test]
+fn a_step_lays_out_no_more_entries_than_it_shows() {
+    for tier in [FontTier::Standard, FontTier::Double] {
+        let mut window = Window::new(tier);
+        for case in MIXED {
+            window.submit(case);
+        }
+        for step in [SCROLL_DOWN, SCROLL_UP, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP] {
+            window.seen = vec![window.last()];
+            let mut before = None;
+            while before != Some(window.last().in_view) {
+                before = Some(window.last().in_view);
+                window.command(step);
+            }
+            for pair in window.seen.windows(2) {
+                let new = come_into_view(&pair[0], &pair[1]);
+                assert!(pair[1].laid <= new + 1, "{tier:?}: {pair:#?}");
+            }
+            // It came to the other end of the history.
+            let Seen {
+                in_view, viewport, ..
+            } = window.last();
+            if let SCROLL_DOWN | SCROLL_PAGE_DOWN = step {
+                let last = in_view.last().unwrap();
+                assert!(last.entry == 1 && last.bottom() <= viewport, "{last:?}");
+            } else {
+                assert_eq!((in_view[0].entry, in_view[0].top), (8, 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_entry_higher_than_the_list_scrolls_to_its_end_before_the_next_one() {
+    for tier in FontTier::ALL {
+        let mut window = Window::new(tier);
+        window.submit(("1", "value", "1"));
+        window.submit(TALL);
+        window.submit(("3", "value", "3"));
+        // From above its beginning comes first, and then the rest in steps.
+        window.press(DOWN);
+        assert_eq!(window.selected(), Some(3));
+        let mut tops = Vec::new();
+        loop {
+            window.press(DOWN);
+            if window.selected() != Some(2) {
+                break;
+            }
+            let Seen { viewport, .. } = window.last();
+            let entry = window.last().entry(2).unwrap();
+            assert!(entry.height > viewport, "{tier:?}: {entry:?} in {viewport}");
+            tops.push((entry.top, entry.bottom() <= viewport));
+        }
+        assert_eq!(window.selected(), Some(1), "{tier:?}");
+        assert_eq!(tops[0], (0, false), "{tier:?}");
+        assert!(tops.is_sorted_by(|a, b| a.0 > b.0), "{tier:?}: {tops:?}");
+        // The key that shows its end is the last one before the next entry.
+        let ends = tops.iter().filter(|(_, is_end)| *is_end).count();
+        assert!(ends == 1 && tops.last().unwrap().1, "{tier:?}: {tops:?}");
+
+        // From below its end comes first.
+        let mut tops = Vec::new();
+        loop {
+            window.press(UP);
+            if window.selected() != Some(2) {
+                break;
+            }
+            let entry = window.last().entry(2).unwrap();
+            tops.push((entry.top, entry.bottom() <= window.last().viewport));
+        }
+        assert_eq!(window.selected(), Some(3), "{tier:?}");
+        assert!(tops[0].1, "{tier:?}: {tops:?}");
+        assert!(tops.is_sorted_by(|a, b| a.0 < b.0), "{tier:?}: {tops:?}");
+        assert_eq!(tops.last().unwrap().0, 0, "{tier:?}");
+
+        // Without a selection the page keys reach its end as well.
+        window.press(UP);
+        assert_eq!(window.selected(), None);
+        window.command(SCROLL_PAGE_UP);
+        assert_eq!(window.last().in_view[0].top, 0);
+        let mut seen = 0;
+        loop {
+            if let Some(entry) = window.last().entry(2) {
+                assert!(-entry.top <= seen, "{tier:?}: a part never was in view");
+                seen = window.last().viewport - entry.top;
+            }
+            if window.last().entry(1).is_some() {
+                break;
+            }
+            window.press(PAGE_DOWN);
+            assert_eq!(window.selected(), None);
+        }
+    }
+}
+
+#[test]
+fn a_new_entry_shows_at_the_top_and_leaves_the_others_in_place_when_scrolled() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in MIXED {
+        window.submit(case);
+    }
+    // At the top it comes into view, first while it waits and then with its
+    // value, which is higher.
+    window.submit_gated(MIXED[7], Some(Gate::Finished));
+    let waiting = window.last().in_view[0];
+    assert_eq!((waiting.entry, waiting.top), (9, 0));
+    window.release(8, Gate::Finished);
+    let ended = window.last().in_view[0];
+    assert_eq!((ended.entry, ended.top), (9, 0));
+    assert!(ended.height > waiting.height);
+
+    // Below the top the first entry in view stays where it is.
+    for _ in 0..4 {
+        window.command(SCROLL_DOWN);
+    }
+    let first = window.last().in_view[0];
+    assert!(first.top < 0 || first.entry < 9, "{first:?}");
+    window.seen.clear();
+    window.submit_gated(TALL, Some(Gate::Finished));
+    window.release(9, Gate::Finished);
+    window.submit(("5", "value", "5"));
+    for seen in &window.seen {
+        assert_eq!(seen.in_view[0], first);
+    }
+    // They are above it.
+    while window.last().in_view[0].top != 0 || window.last().in_view[0].entry != 11 {
+        window.press(PAGE_UP);
+    }
+}
+
+#[test]
+fn the_selected_entry_stays_in_view_when_others_grow_and_when_the_text_does() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in &MIXED[..5] {
+        window.submit(*case);
+    }
+    window.submit_gated(TALL, Some(Gate::Finished));
+    window.submit_gated(MIXED[7], Some(Gate::Finished));
+    for _ in 0..4 {
+        window.press(DOWN);
+    }
+    assert_eq!(window.selected(), Some(4));
+    // `look` checks after every round that it is in view.
+    window.seen.clear();
+    for job in [5, 6] {
+        window.release(job, Gate::Finished);
+    }
+    for tier in FontTier::ALL.into_iter().chain([FontTier::Standard]) {
+        for contrast in [ContrastMode::HighContrast, ContrastMode::Standard] {
+            let appearance = Appearance::new(contrast, tier);
+            window.shell.app_mut().set_appearance(appearance);
+            window.shell.runtime_mut().mark_view_dirty();
+            window.settle();
+        }
+    }
+    assert!(window.seen.len() > 10);
+    assert!(window.seen.iter().all(|seen| seen.selected == Some(4)));
+}
+
+/// What the accessibility tree says of the entry in view at the top: its name,
+/// and the role and the text of each of its lines.
+fn described(window: &Window) -> (String, Vec<(Role, String)>) {
+    let tree = window.backend.a11y_tree(window.main).unwrap().unwrap();
+    let list = find(tree, Role::List, HISTORY_NAME).unwrap();
+    let entry = tree.node(list).unwrap().children()[0];
+    let entry = tree.node(entry).unwrap();
+    assert_eq!(entry.role(), Role::ListItem);
+    let lines = entry.children().iter().map(|line| {
+        let line = tree.node(*line).unwrap();
+        let text = line.value().or(line.label()).unwrap();
+        (line.role(), text.to_string())
+    });
+    (entry.label().unwrap().to_string(), lines.collect())
+}
+
+#[test]
+fn an_entry_shows_its_operation_its_formula_and_what_became_of_it() {
+    // Each operation with a line, the name above its formula, and the value.
+    // After the sign `=` stands only a value that equals the formula.
+    type Shown = (CommandId, Case, &'static str, &'static str);
+    let operations: [Shown; 7] = [
+        (OP_EVAL, ("1/2", "value", "1/2"), "", "= 1/2"),
+        (OP_DIFF, ("x^2", "value", "2*x"), "Differentiate x", "2*x"),
+        (
+            OP_ROOTS,
+            ("x", "answer", "roots\troot(x, 0)\t-\t-"),
+            "Find Roots in x",
+            "root(x, 0)",
+        ),
+        (
+            OP_FACTOR,
+            ("2*x", "value", "2*(x + 1)"),
+            "Factor in x",
+            "= 2*(x + 1)",
+        ),
+        (OP_EXPAND, ("x*x", "value", "x^2"), "Expand in x", "= x^2"),
+        (
+            OP_FEXPR,
+            ("x", "answer", "function-value\tx\t-\t-"),
+            "Show Condition",
+            "= x",
+        ),
+        (
+            OP_INEQ,
+            ("x>1", "answer", "real-set\tIoi(1)\t-\t-"),
+            "Solve Inequality in x",
+            "Ioi(1)",
+        ),
+    ];
+    let mut window = Window::new(FontTier::Standard);
+    let math = |text: &str| (Role::Math, text.to_string());
+    let label = |text: &str| (Role::Label, text.to_string());
+    for (operation, case, name, value) in operations {
+        window.command(operation);
+        window.submit(case);
+        let (_, lines) = described(&window);
+        // The roots are written as text, which has no two dimensions.
+        let value = match operation {
+            OP_ROOTS => label(value),
+            _ => math(value),
+        };
+        match &lines[..] {
+            [line, last] => assert_eq!((name, &value), ("", last), "{operation}: {line:?}"),
+            [first, line, last] => {
+                assert_eq!((first, last), (&label(name), &value), "{operation}");
+                assert_eq!(line.0, Role::Math);
+            }
+            _ => panic!("{operation}: {lines:?}"),
+        }
+    }
+
+    window.command(OP_EVAL);
+    let outcomes: [(Case, &[(Role, String)]); 5] = [
+        (MIXED[2], &[math("= x"), math("if x != 0")]),
+        (
+            MIXED[3],
+            &[
+                math("= log(x)"),
+                math("if x > 0 and x != 1 and x != 2 assuming x: real"),
+            ],
+        ),
+        (
+            MIXED[4],
+            &[label(
+                "error (source 30, settings 0): DivisionByZero at items 0..3",
+            )],
+        ),
+        (
+            MIXED[6],
+            &[label("state (source 36, settings 0): Undecided")],
+        ),
+        (MIXED[7], &[math("= 1/(1 + 1/(1 + 1/(1 + x)))")]),
+    ];
+    for (case, expected) in outcomes {
+        window.submit(case);
+        let (name, lines) = described(&window);
+        assert_eq!(lines[1..], *expected, "{name}");
+    }
+    window.submit_gated(MIXED[1], Some(Gate::Finished));
+    let (name, lines) = described(&window);
+    assert_eq!(name, "job 13: eval 1/2 => pending");
+    assert_eq!(lines, [math("1/2"), label("pending")]);
+}
+
+#[test]
+fn the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text() {
+    const SUM: &str = "x^9 + x^8 + x^7 + x^6 + x^5 + x^4 + x^3 + x^2 + x + 1";
+    // The runs of glyphs, those of the formula first, each with the size of its
+    // font, and the lines of the fractions. What is raised or is in a fraction in
+    // a fraction is smaller.
+    let [large, small, smaller] = [1024, 737, 594];
+    let expected: [(Case, Runs<'_>, usize); 7] = [
+        (("1", "value", "1"), &[(large, 1), (large, 2)], 0),
+        (("1/2", "value", "1/2"), &[(large, 2), (large, 3)], 2),
+        (
+            ("x^2", "value", "x^2"),
+            &[(large, 1), (small, 1), (large, 2), (small, 1)],
+            0,
+        ),
+        (
+            ("x^2", "value", "1/x^3 + 1/x^4"),
+            &[(large, 1), (small, 1), (large, 6), (small, 2)],
+            2,
+        ),
+        (
+            MIXED[7],
+            &[
+                (large, 1),
+                (small, 1),
+                (smaller, 2),
+                (large, 4),
+                (small, 3),
+                (smaller, 4),
+            ],
+            6,
+        ),
+        // Of sums as long as these nothing is left out.
+        (
+            ("1", "value", SUM),
+            &[(large, 1), (large, 20), (small, 8)],
+            0,
+        ),
+        (("1", "value", TWENTY), &[(large, 1), (large, 60)], 20),
+    ];
+    for (case, runs, lines) in expected {
+        let mut window = Window::new(FontTier::Standard);
+        window.submit(case);
+        assert_eq!(window.drawn(), (runs.to_vec(), lines), "{case:?}");
+    }
+}
+
+/// A sum of twenty fractions.
+const TWENTY: &str = "1/a + 1/b + 1/c + 1/d + 1/f + 1/g + 1/h + 1/k + 1/m + 1/n \
+                      + 1/p + 1/q + 1/r + 1/s + 1/t + 1/u + 1/v + 1/w + 1/x + 1/y";
+
+#[test]
+fn what_an_entry_shows_follows_the_selection_and_the_language() {
+    let mut window = Window::new(FontTier::Standard);
+    let [text, error] = {
+        let tokens = Tokens::for_appearance(window.shell.app().appearance());
+        [ColorToken::Text, ColorToken::Error].map(|token| tokens.color(token))
+    };
+    window.submit(MIXED[4]);
+    let colors = window.colors();
+    assert!(colors.contains(&text) && colors.contains(&error));
+    // The color of an error cannot be read on the ground of what is selected.
+    window.press(DOWN);
+    assert!(window.selected().is_some());
+    assert_eq!(window.colors(), vec![text; colors.len()]);
+    window.press(UP);
+    assert_eq!(window.colors(), colors);
+
+    window.submit(MIXED[2]);
+    for (locale, condition) in [(Locale::De, "wenn x != 0"), (Locale::En, "if x != 0")] {
+        window.shell.app_mut().set_locale(locale);
+        window.shell.runtime_mut().mark_view_dirty();
+        window.settle();
+        let (_, lines) = described(&window);
+        assert_eq!(lines.last().unwrap().1, condition);
+    }
+}
+
+#[test]
+fn a_page_leaves_the_selection_and_down_selects_the_first_entry_in_view() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in MIXED {
+        window.submit(case);
+    }
+    for pages in 0.. {
+        window.together(&[PAGE_UP; 8]);
+        (0..pages).for_each(|_| window.press(PAGE_DOWN));
+        let Seen {
+            in_view, viewport, ..
+        } = window.last();
+        // The first one can be in view in part, and comes into view as a whole.
+        window.press(DOWN);
+        assert_eq!(window.selected(), Some(in_view[0].entry));
+        window.press(PAGE_DOWN);
+        assert_eq!(window.selected(), None);
+        let first = window.last().in_view[0].entry;
+        window.press(DOWN);
+        assert_eq!(window.selected(), Some(first));
+        let last = in_view.last().unwrap();
+        if last.entry == 1 && last.bottom() <= viewport {
+            assert!(pages > 2 && in_view[0].entry < 6, "{pages} {in_view:?}");
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_key_that_leads_to_an_entry_that_has_left_the_history_selects_none() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in MIXED.iter().cycle().take(MAX_HISTORY_ENTRIES) {
+        window.submit(*case);
+    }
+    // The oldest entry makes room for a new one in the round after the key that
+    // submits it, in which the focus comes to it.
+    window.enter(MIXED[0], None);
+    window.together(&[EXECUTE, PREVIOUS]);
+    assert_eq!(window.selected(), None);
+    window.press(PREVIOUS);
+    assert_eq!(window.selected(), Some(2));
+}
+
+#[test]
+fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(MIXED[0]);
+    let line = window.line();
+    window.press(DOWN);
+    assert!(window.selected().is_some());
+    window.press((KeyMeaning::Char('1'), 0));
+    assert_eq!(window.selected(), None);
+    assert_ne!(window.line(), line);
+    // It is one more edit of the line, which one step takes back.
+    window.press((KeyMeaning::Char('z'), CTRL));
+    assert_eq!(window.line(), line);
+}
+
+/// Every way to press three of these keys, `PageUp` only as the last.
+fn threes() -> impl Iterator<Item = [Press; 3]> {
+    let keys = [DOWN, UP, ONE, PAGE_DOWN, PAGE_UP];
+    let pairs = (0..16).map(move |n| (keys[n / 4], keys[n % 4]));
+    pairs.flat_map(move |(a, b)| keys.map(|c| [a, b, c]))
+}
+
+/// The keys of one round are pressed before any of them has moved the focus or
+/// the history, and still each does what it does in a round of its own.
+#[test]
+fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in [MIXED[1], MIXED[7], TALL, MIXED[1], MIXED[0]] {
+        window.submit(case);
+    }
+    // Every time from a line of one digit and the start of the history, without a
+    // selection and with the entry above the highest one.
+    let mut anew = vec![ONE, (KeyMeaning::Char('a'), CTRL), ONE];
+    anew.extend([PAGE_UP; 4]);
+    let mut elsewhere = 0;
+    for from in [&[][..], &[DOWN, DOWN]] {
+        for keys in threes() {
+            // Without a selection the other two leave the history as it is.
+            if from.is_empty() && [UP, ONE].contains(&keys[0]) {
+                continue;
+            }
+            let mut results = [&keys[..], &[]].map(|together| {
+                window.together(&anew);
+                window.together(from);
+                window.together(together);
+                if together.is_empty() {
+                    keys.iter().for_each(|key| window.press(*key));
+                }
+                (window.selected(), window.line(), window.last().in_view)
+            });
+            let [together, apart] = &mut results;
+            assert_eq!(together.0, apart.0, "{from:?} {keys:?}");
+            assert_eq!(together.1, apart.1, "{from:?} {keys:?}");
+            // Without a layout between two keys the history can end up scrolled
+            // elsewhere, with these keys only when the last one leaves the
+            // selection: an entry that is selected and left again in one round does
+            // not come into view, and steps add up beyond an end that was not in
+            // view.
+            if together.2 != apart.2 {
+                elsewhere += 1;
+                assert!([ONE, PAGE_DOWN, PAGE_UP].contains(&keys[2]), "{keys:?}");
+            }
+        }
+    }
+    assert!(elsewhere <= 6, "{elsewhere}");
+}
+
+/// The keys that move the focus do that at once, and the calculator learns where
+/// it went only after all keys of the round. So each key has to count where the
+/// ones before it have led, the ones that edit the line too.
+#[test]
+fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
+    let keys = [NEXT, PREVIOUS, BACKSPACE, LEFT, ONE, DOWN, UP];
+    // Any two of the keys come at any two of the three places.
+    let mut threes: Vec<[Press; 3]> = (0..keys.len().pow(2))
+        .map(|n| (n / keys.len(), n % keys.len()))
+        .map(|(a, b)| [a, b, (a + 2 * b) % keys.len()].map(|key| keys[key]))
+        .collect();
+    // A key that is put off comes before the ones after it.
+    threes.extend([
+        [DOWN, NEXT, ONE],
+        [DOWN, PREVIOUS, BACKSPACE],
+        [DOWN, NEXT, LEFT],
+        [DOWN, PAGE_DOWN, NEXT],
+    ]);
+    let alt = |key| (KeyMeaning::Named(key), ALT);
+    threes.extend([
+        [DOWN, alt(NamedKey::DOWN), DOWN],
+        [DOWN, alt(NamedKey::UP), LEFT],
+        [DOWN, alt(NamedKey::LEFT), DOWN],
+        [DOWN, alt(NamedKey::RIGHT), DOWN],
+    ]);
+    // The highest entry and the lowest one are next to the line.
+    let from_highest = [
+        [PREVIOUS, NEXT, DOWN],
+        [PREVIOUS, COPY, ONE],
+        [PREVIOUS, SELECT_ALL, CUT],
+    ];
+    let from_lowest = [
+        [NEXT, PREVIOUS, UP],
+        [NEXT, COPY, ONE],
+        [NEXT, SELECT_ALL, CUT],
+    ];
+    let mut window = Window::new(FontTier::Standard);
+    for case in &MIXED[..3] {
+        window.submit(*case);
+    }
+    // Every time from the start of the history, the same line, which has a digit on
+    // both sides of the cursor, and a copy of an entry.
+    let start = [ONE, SELECT_ALL, ONE, PAGE_UP];
+    let anew = [DOWN, COPY, ONE, SELECT_ALL, ONE, ONE, LEFT, PAGE_UP];
+    let starts: [(&[Press], &[[Press; 3]]); 4] = [
+        (&[], &threes),
+        (&[DOWN, DOWN], &threes),
+        (&[DOWN], &from_highest),
+        (&[DOWN, DOWN, DOWN], &from_lowest),
+    ];
+    for (from, threes) in starts {
+        for three in threes {
+            let [together, apart] = [true, false].map(|is_together| {
+                window.together(&start);
+                window.together(&anew);
+                window.together(from);
+                if is_together {
+                    window.together(three);
+                } else {
+                    three.iter().for_each(|key| window.press(*key));
+                }
+                (window.selected(), window.line(), window.clipboard())
+            });
+            assert_eq!(together, apart, "{from:?} {three:?}");
+        }
+    }
+    // The last three cut the line.
+    assert_eq!(window.clipboard(), "11");
+}
+
+#[test]
+fn the_selected_entry_stays_selected_while_the_window_is_not_focused() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in MIXED {
+        window.submit(case);
+    }
+    window.together(&[(KeyMeaning::Char('a'), CTRL), ONE]);
+    while window.selected() != Some(3) {
+        window.press(DOWN);
+    }
+    let (selected, line) = (window.selected(), window.line());
+    let in_view = window.last().in_view;
+    assert!(in_view[0].entry < 8, "{in_view:?}");
+    window.focus_out();
+    window.settle();
+    assert_eq!((window.selected(), window.line()), (selected, line.clone()));
+    window.focus_in();
+    window.settle();
+    assert_eq!((window.selected(), window.line()), (selected, line));
+    assert_eq!(window.last().in_view, in_view);
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(2));
+    // Also when the window gets the focus in the round of the next key.
+    window.focus_out();
+    window.settle();
+    window.focus_in();
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(1));
+    // And when it loses the focus and gets it back in the round of a key, which
+    // selects another entry.
+    window.key(UP);
+    window.focus_out();
+    window.focus_in();
+    window.settle();
+    assert_eq!(window.selected(), Some(2));
+    // Without a selection the input line has the focus as before.
+    window.press(PAGE_DOWN);
+    window.focus_out();
+    window.focus_in();
+    window.settle();
+    assert_eq!(window.selected(), None);
+}
+
+/// The name of a parameter is whatever the engine was given.
+#[test]
+fn characters_that_cannot_be_seen_are_escaped_in_the_error_of_an_entry() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit((
+        "x",
+        "error",
+        "ResourceLimit\t-\tParameter(\u{202e}\u{7ff})\t-\t10\tUsed(11)\t-",
+    ));
+    let (name, lines) = described(&window);
+    for text in [name, lines[1].1.clone()] {
+        assert!(text.contains(r"parameter \u{202e}\u{7ff}"), "{text:?}");
+    }
+}
+
+/// A value that is as deep as a formula can be has no room for the sign before
+/// it, and is a line of text with its condition below it.
+#[test]
+fn a_value_that_is_too_deep_for_its_sign_keeps_its_condition() {
+    let mut window = Window::new(FontTier::Standard);
+    let below = |levels: usize| {
+        let tower = vec!["x"; levels].join("^");
+        let fields = format!("function-value\t{tower}\tx != 0\tx: real");
+        window.submit(("x", "answer", fields.leak()));
+        described(&window).1.split_off(2)
+    };
+    let [fits, too_deep, text] = [511, 512, 513].map(below);
+    let conditions = "if x != 0 assuming x: real".to_string();
+    assert_eq!(fits, [(Role::Math, conditions)]);
+    assert_eq!(text, fits);
+    let [(_, condition), (_, assumption)] = &too_deep[..] else {
+        panic!("{too_deep:?}");
+    };
+    assert!(condition.ends_with(": x != 0"), "{condition}");
+    assert!(assumption.ends_with(": x: real"), "{assumption}");
+}

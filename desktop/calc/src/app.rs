@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 
 use kosmo_sdk::kosmo_controls::{
-    Button, CommandPalette, Dialog, Flex, Grid, GroupBox, Label, ListItem, Menu, MenuRow,
-    PaletteList, PaletteOption, ProgressIndicator, ScrollStep, ScrollView, Separator, Stack,
-    Submenu, TextEdit, TextInput,
+    Button, CommandPalette, Dialog, Flex, GroupBox, Label, Menu, MenuRow, PaletteList,
+    PaletteOption, ProgressIndicator, ScrollStep, ScrollView, Separator, Stack, Submenu, TextEdit,
+    TextInput,
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{
@@ -21,35 +21,35 @@ use kosmo_sdk::kosmo_math_model::{
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
 };
-use kosmo_sdk::kosmo_scratchpad::{GroupId, GroupRequest, Pending, Prepared, Scratchpad};
+use kosmo_sdk::kosmo_scratchpad::{Entry, GroupId, GroupRequest, Pending, Prepared, Scratchpad};
 use kosmo_sdk::kosmo_types::{Fx, MonoTime};
 use kosmo_sdk::kosmo_ui::{
     self, App, Appearance, Axis, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog,
     ClipboardOfferState, ColorToken, Command, CommandId, CommandPaletteModel, CommandState,
     ContrastMode, CopyError, DIALOG_ACTIVATE, DISMISS_OVERLAY, EVALUATE_SELECTION, EffectiveGen,
-    FontSize, HeightSpec, Key, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU, MENU_NEXT,
-    MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MOVE_DOWN, MOVE_UP,
-    MenuExecError, MenuItem, MenuModel, MenuNavOutcome, MenuTarget, MessageId,
-    OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome,
-    PasteError, REDO, Reading, ResultSlot, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP,
-    SCROLL_UP, Shown, Space, StoreClass, SurfaceId, TOGGLE_HIGH_CONTRAST, Tagged, TextModel,
-    TextSelection, TextVersion, Tokens, UNDO, View, commit_text_model_cut, negotiate_paste_type,
-    text_model_copy_snapshot,
+    FontSize, HeightSpec, Key, KeyMapProfile, ListPlace, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
+    MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MenuExecError,
+    MenuItem, MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE,
+    OPEN_CONTEXT_MENU, OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome, PasteError, REDO,
+    Reading, ResultSlot, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shown, Space,
+    StoreClass, SurfaceId, TOGGLE_HIGH_CONTRAST, Tagged, TextModel, TextSelection, TextVersion,
+    Tokens, UNDO, View, commit_text_model_cut, negotiate_paste_type, text_model_copy_snapshot,
 };
 
-use crate::entry::{shown_entries, shown_item};
+use crate::entry::{self, shown_item};
+use crate::history::{self, HistoryList, Selection, ShownEntry, history_move};
 use crate::part::Part;
 use crate::port::{JobReport, Jobs};
 use crate::{
-    BINDINGS, CLEAR_LINE, HISTORY_NAME, HISTORY_SCROLL_NAME, INPUT_NAME, NEXT_OMISSION, OP_DIFF,
-    OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, PROGRESS_NAME,
-    RESULT_NAME, RESULT_SCROLL_NAME, RESULT_SIDE_SCROLL_NAME, REUSE_INPUT, REUSE_RESULT,
-    SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP,
-    SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP, SHOW_LESS, SHOW_MORE, SWITCH_OPERATION,
+    BINDINGS, CLEAR_LINE, INPUT_NAME, NEXT_OMISSION, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR,
+    OP_FEXPR, OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, PROGRESS_NAME, RESULT_NAME, RESULT_SCROLL_NAME,
+    RESULT_SIDE_SCROLL_NAME, REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT,
+    SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP,
+    SHOW_LESS, SHOW_MORE, SWITCH_OPERATION,
 };
 
-/// Maximum queued relative scroll steps forwarded to the [`ScrollView`] of the
-/// history or of the result.
+/// Maximum queued relative scroll steps of the list of the history, or of a
+/// [`ScrollView`] of the result.
 const MAX_PENDING_SCROLL_STEPS: usize = 32;
 
 /// The number of jobs of every submission, for all of which there has to be a
@@ -65,6 +65,21 @@ pub enum ResultMove {
     Scroll(Axis, ScrollStep),
     /// Selects, opens or closes a place where parts of it are left out.
     Omission(OmissionStep),
+}
+
+/// How a key moves in the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HistoryMove {
+    /// Selects the next older entry, or the first one in view when none is
+    /// selected. A selected entry that is higher than the list first scrolls to
+    /// its end.
+    Older,
+    /// Selects the next newer entry, and goes back to the input line from the
+    /// newest one. A selected entry that is higher than the list first scrolls
+    /// to its start.
+    Newer,
+    /// Scrolls the history by one step, after which no entry is selected.
+    Scroll(ScrollStep),
 }
 
 /// What Execute submits the line for.
@@ -165,9 +180,16 @@ impl Operation {
             .find(|operation| operation.command() == id)
     }
 
-    /// The message that names the operation in the menus and the palette, with
-    /// its English text.
-    const fn label(self) -> (MessageId, &'static str) {
+    /// The operation of `entry`, if it is one of these.
+    pub(crate) fn of(entry: &Entry) -> Option<Operation> {
+        let request = (entry.operation(), entry.variable());
+        let mut all = Operation::ALL.into_iter();
+        all.find(|operation| operation.request() == request)
+    }
+
+    /// The message that names the operation in the menus, the palette and the
+    /// history, with its English text.
+    pub(crate) const fn label(self) -> (MessageId, &'static str) {
         match self {
             Operation::Eval => (MessageId::CmdEvaluate, "Evaluate"),
             Operation::DiffX => (MessageId::CmdDifferentiateX, "Differentiate x"),
@@ -199,14 +221,9 @@ pub enum Action {
     Redo,
     /// Focus left the window: close the active undo grouping window.
     FocusLost,
-    /// Scroll the history viewport upward by one line step.
-    ScrollHistoryUp,
-    /// Scroll the history viewport downward by one line step.
-    ScrollHistoryDown,
-    /// Scroll the history viewport upward by one page step.
-    ScrollHistoryPageUp,
-    /// Scroll the history viewport downward by one page step.
-    ScrollHistoryPageDown,
+    /// Move in the history, by a key that was pressed at an entry or, without
+    /// one, at the input line.
+    History(Option<GroupId>, HistoryMove),
     /// Move in the result.
     MoveInResult(ResultMove),
     /// Open the calculator's context menu on a popup surface.
@@ -243,7 +260,8 @@ pub enum Action {
     Cut,
     /// Paste negotiated clipboard content into the active editable control.
     Paste,
-    /// Select or clear the focused Scratchpad history entry for clipboard copy.
+    /// The focus came to a history entry, which is selected with it, or to the
+    /// input line.
     SelectHistoryEntry(Option<GroupId>),
 }
 
@@ -575,8 +593,8 @@ impl ActiveDialog {
 }
 
 /// The last scroll steps of a viewport, numbered in their order, at most
-/// [`MAX_PENDING_SCROLL_STEPS`]. Its [`ScrollView`] applies those that are new
-/// to it against its laid-out clamped offset and viewport extent.
+/// [`MAX_PENDING_SCROLL_STEPS`]. Its [`ScrollView`], or the [`HistoryList`],
+/// applies those that are new to it against where its last layout left it.
 #[derive(Debug, Default)]
 struct ScrollSteps {
     /// The number of the last step.
@@ -692,8 +710,10 @@ pub struct Calculator<B> {
     appearance: Appearance,
     /// Active UI localization locale used for externalized command labels.
     locale: Locale,
-    /// Focused Scratchpad history entry selected for clipboard copy, if any.
-    focused_history_entry: Option<GroupId>,
+    /// The selected entry of the history, if any.
+    selection: Selection,
+    /// What the window shows of the entries of the history, the newest first.
+    entries: Vec<ShownEntry>,
     /// Live mirror of advertised clipboard media types synced from the platform.
     clipboard_offer: ClipboardOfferState,
     /// Pending clipboard write awaiting `ClipboardPort::set_clipboard`.
@@ -749,7 +769,8 @@ impl<B: JobBackend> Calculator<B> {
             last_dialog_outcome: None,
             appearance: Appearance::STANDARD,
             locale: Locale::En,
-            focused_history_entry: None,
+            selection: Selection::default(),
+            entries: Vec::new(),
             clipboard_offer: ClipboardOfferState::new(),
             pending_clipboard_write: None,
             pending_clipboard_paste: None,
@@ -792,6 +813,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Sets the active UI locale used for externalized labels.
     pub fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
+        self.show_entries();
     }
 
     /// Takes any pending request to open the context menu popup surface.
@@ -874,7 +896,7 @@ impl<B: JobBackend> Calculator<B> {
         self.active_dialog = None;
         self.dialog_open_requested = false;
         self.dialog_close_request = None;
-        self.focused_history_entry = None;
+        self.selection.clear();
         self.clipboard_offer.clear();
         self.pending_clipboard_write = None;
         self.pending_clipboard_paste = None;
@@ -1097,7 +1119,7 @@ impl<B: JobBackend> Calculator<B> {
         target: MenuTarget,
         profile: KeyMapProfile,
     ) {
-        self.focused_history_entry = None;
+        self.selection.clear();
         self.observed_focus = Some((target.surface, target.effective_gen));
         self.last_palette_error = None;
         let open = OpenPalette::open(self.palette_model(profile), target);
@@ -1159,7 +1181,7 @@ impl<B: JobBackend> Calculator<B> {
         target: MenuTarget,
         profile: KeyMapProfile,
     ) {
-        self.focused_history_entry = None;
+        self.selection.clear();
         self.observed_focus = Some((target.surface, target.effective_gen));
         self.last_menu_error = None;
         let open = OpenMenu::open(self.popup_menu_model(profile), target);
@@ -1240,17 +1262,67 @@ impl<B: JobBackend> Calculator<B> {
         }
     }
 
-    /// Currently focused Scratchpad history entry for clipboard copy, if any.
+    /// The selected entry of the history, if any. It has the focus, and copying
+    /// takes from it.
     pub const fn focused_history_entry(&self) -> Option<GroupId> {
-        self.focused_history_entry
+        self.selection.entry()
     }
 
-    /// Sets or clears the focused Scratchpad history entry for clipboard copy.
-    ///
-    /// Ignores the identity of an unknown or evicted entry (clearing the
-    /// selection instead).
+    /// Selects the entry `entry` of the history, to which the focus came, or
+    /// none when it came to the input line. An entry that the history no longer
+    /// has is as none.
     pub fn set_focused_history_entry(&mut self, entry: Option<GroupId>) {
-        self.focused_history_entry = entry.filter(|id| self.pad.entry(*id).is_some());
+        let entry = entry.filter(|id| self.pad.entry(*id).is_some());
+        self.selection.focus_came(entry);
+    }
+
+    /// Learns that the focus is where the selection is, so that the next key
+    /// counts where it is pressed.
+    pub(crate) fn focus_followed(&mut self) {
+        self.selection.focus_followed();
+    }
+
+    /// Learns that the history was laid out at `place`, with the entry
+    /// `selected` in view.
+    pub(crate) fn history_laid_out(&mut self, place: &ListPlace, selected: Option<GroupId>) {
+        self.selection.laid_out(place, selected, self.pad.history());
+    }
+
+    /// Moves in the history after a key that was pressed at `place`.
+    fn move_in_history(&mut self, place: Option<GroupId>, to: HistoryMove) {
+        let at = self.selection.at(place);
+        let inside = at.and_then(|id| self.selection.step_inside(id, to));
+        if let Some(step) = inside {
+            self.history_scroll.push(step);
+            return;
+        }
+        let next = match (at, to) {
+            (_, HistoryMove::Scroll(step)) => {
+                self.history_scroll.push(step);
+                None
+            }
+            (None, HistoryMove::Older) => self.selection.first_in_view(self.pad.history()),
+            (None, HistoryMove::Newer) => None,
+            (Some(id), HistoryMove::Older) => self.pad.entry_before(id).or(at),
+            (Some(id), HistoryMove::Newer) => self.pad.entry_after(id),
+        };
+        self.selection.go(at, next);
+    }
+
+    /// Scrolls the history by `step`, chosen in a menu or the palette.
+    fn scroll_history(&mut self, step: ScrollStep) {
+        self.move_in_history(self.selection.entry(), HistoryMove::Scroll(step));
+    }
+
+    /// Makes what the window shows of the entries that are new, or that ended,
+    /// since the last time, and selects none when the selected one is gone.
+    fn show_entries(&mut self) {
+        let before = std::mem::take(&mut self.entries);
+        self.entries = history::shown_entries(self.pad.history(), self.locale, before);
+        let selected = self.selection.entry();
+        if selected.is_some_and(|id| self.pad.entry(id).is_none()) {
+            self.selection.clear();
+        }
     }
 
     /// Live mirror of advertised clipboard media types synced from the platform.
@@ -1395,7 +1467,7 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(palette) = self.active_palette.as_ref() {
             return !palette.query.is_empty();
         }
-        if let Some(id) = self.focused_history_entry
+        if let Some(id) = self.selection.entry()
             && self.pad.entry(id).is_some()
         {
             return self.history_entry_copy_payload(id).is_some();
@@ -1420,7 +1492,7 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(palette) = self.active_palette.as_ref() {
             return !palette.query.is_empty();
         }
-        if let Some(id) = self.focused_history_entry
+        if let Some(id) = self.selection.entry()
             && self.pad.entry(id).is_some()
         {
             return false;
@@ -1473,7 +1545,7 @@ impl<B: JobBackend> Calculator<B> {
                 time,
             });
         }
-        if let Some(id) = self.focused_history_entry
+        if let Some(id) = self.selection.entry()
             && self.pad.entry(id).is_some()
         {
             if cut {
@@ -2047,7 +2119,7 @@ impl<B: JobBackend> Calculator<B> {
     /// [crate documentation](crate) describes.
     pub fn record(&self) -> Vec<String> {
         let input = self.input();
-        let entries = shown_entries(self.pad.history());
+        let entries = self.pad.history();
         let mut lines = vec![
             format!("operation {}", self.operation.name()),
             format!(
@@ -2061,7 +2133,8 @@ impl<B: JobBackend> Calculator<B> {
         let shown = result.text().unwrap_or("-");
         lines.extend(shown.lines().map(|line| format!("result {line}")));
         lines.push(format!("history {}", entries.len()));
-        for (k, (_, text)) in (1..).zip(&entries) {
+        for (k, entry) in (1..).zip(entries.iter().rev()) {
+            let text = entry::text(entry);
             lines.extend(text.lines().map(|line| format!("entry {k} {line}")));
         }
         lines
@@ -2218,19 +2291,17 @@ impl<B: JobBackend> Calculator<B> {
             // a back-computation, has no entry, and its terminal state counts
             // toward the discard count.
             let _ = self.pad.accept(pending, answer);
-        }
-        if self
-            .focused_history_entry
-            .is_some_and(|id| self.pad.entry(id).is_none())
-        {
-            self.focused_history_entry = None;
+            self.show_entries();
         }
     }
 
     /// Takes a report of the execution port.
     fn report(&mut self, report: &JobReport) {
         match report {
-            JobReport::Ended(terminal) => self.deliver(terminal),
+            JobReport::Ended(terminal) => {
+                self.deliver(terminal);
+                self.show_entries();
+            }
             JobReport::Unreported(jobs) => self.pad.set_unreported(*jobs),
         }
     }
@@ -2309,8 +2380,13 @@ impl<B: JobBackend> App for Calculator<B> {
         }
         match message {
             kosmo_ui::Message::Own(Action::Edit(edit)) => {
-                self.focused_history_entry = None;
-                self.edit(edit, time);
+                // An earlier key of the round can have selected an entry, which
+                // leaves every key of the line but those that type.
+                let types = matches!(edit, Edit::TypeChar(_));
+                if types || self.selection.at(None).is_none() {
+                    self.selection.clear();
+                    self.edit(edit, time);
+                }
             }
             kosmo_ui::Message::Own(Action::SwitchOperation) => {
                 self.dispatch_menu_command(SWITCH_OPERATION, time, out);
@@ -2338,20 +2414,10 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(REDO, time, out);
             }
             kosmo_ui::Message::Own(Action::FocusLost) => {
-                self.focused_history_entry = None;
                 self.pad.close_undo_group();
             }
-            kosmo_ui::Message::Own(Action::ScrollHistoryUp) => {
-                self.history_scroll.push(ScrollStep::LineUp);
-            }
-            kosmo_ui::Message::Own(Action::ScrollHistoryDown) => {
-                self.history_scroll.push(ScrollStep::LineDown);
-            }
-            kosmo_ui::Message::Own(Action::ScrollHistoryPageUp) => {
-                self.history_scroll.push(ScrollStep::PageUp);
-            }
-            kosmo_ui::Message::Own(Action::ScrollHistoryPageDown) => {
-                self.history_scroll.push(ScrollStep::PageDown);
+            kosmo_ui::Message::Own(Action::History(place, to)) => {
+                self.move_in_history(place, to);
             }
             kosmo_ui::Message::Own(Action::MoveInResult(to)) => {
                 self.move_in_result(to);
@@ -2360,7 +2426,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(OPEN_CONTEXT_MENU, time, out);
             }
             kosmo_ui::Message::Own(Action::OpenCommandPalette) => {
-                self.focused_history_entry = None;
+                self.selection.clear();
                 if self.active_palette.is_none()
                     && self.active_menu.is_none()
                     && self.active_dialog.is_none()
@@ -2432,6 +2498,8 @@ impl<B: JobBackend> App for Calculator<B> {
                 let target = if self.active_palette.is_some() {
                     ClipboardTarget::PaletteQuery
                 } else {
+                    // What is pasted goes into the input line, as what is typed.
+                    self.selection.clear();
                     ClipboardTarget::Formula
                 };
                 if let Some(guard) = self.capture_clipboard_guard(target) {
@@ -2533,7 +2601,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::DialogActivate) => {
-                self.focused_history_entry = None;
+                self.selection.clear();
                 // `ButtonKind::Cancel` intercepts `DIALOG_ACTIVATE` and emits
                 // `DISMISS_OVERLAY`, so `DialogActivate` reaching the app
                 // unconditionally confirms the Clear action without relying on
@@ -2569,25 +2637,13 @@ impl<B: JobBackend> App for Calculator<B> {
     }
 
     fn view(&self) -> View<Part> {
-        let mut grid = View::new(
-            Key::new(0),
-            Part::History(
-                Grid::weighted(&[1])
-                    .with_name(HISTORY_NAME)
-                    .row_gap(Space::Xs),
-            ),
-        );
-        for (id, text) in shown_entries(self.pad.history()) {
-            grid.push(View::new(
-                Key::new(id.first().get()),
-                Part::Entry(id, ListItem::new(text)),
-            ));
+        let selected = self.selection.entry();
+        let list = HistoryList::new(selected, self.history_scroll.steps.iter().copied());
+        let mut history = View::new(Key::new(2), Part::History(list));
+        for (position, entry) in (1..).zip(&self.entries) {
+            let is_selected = selected == Some(entry.id());
+            history.push(entry.view(position, self.entries.len(), is_selected));
         }
-        let scroll = View::new(
-            Key::new(2),
-            Part::HistoryScroll(self.history_scroll.view(Axis::Y, HISTORY_SCROLL_NAME)),
-        )
-        .child(grid);
         // The input is as high as its formula, and beyond that follows its cursor,
         // so that three lines are left for what is below it. The result is as high
         // as it needs too, and beyond that scrolls, so that at least one line of
@@ -2607,7 +2663,7 @@ impl<B: JobBackend> App for Calculator<B> {
             size: FontSize::Body,
             count,
         };
-        let input = View::new(Key::new(0), Part::Input(self.input())).focused();
+        let input = View::new(Key::new(0), Part::Input(self.input(), selected.is_some())).focused();
         let mut children = vec![input];
         if let Some(text) = self.below_input() {
             children.push(View::new(Key::new(4), Part::Label(text)));
@@ -2622,7 +2678,7 @@ impl<B: JobBackend> App for Calculator<B> {
         }
         let mut weights = vec![0; children.len()];
         weights.push(1);
-        children.push(scroll);
+        children.push(history);
         let column = Flex::column()
             .weights(weights)
             .limit(0, lines(3))
@@ -2663,12 +2719,6 @@ impl<B: JobBackend> App for Calculator<B> {
             UNDO => Some(Action::Undo),
             REDO => Some(Action::Redo),
             SWITCH_OPERATION => Some(Action::SwitchOperation),
-            // The input line leaves the last two to the history when its cursor
-            // has no line above or below it.
-            SCROLL_UP | MOVE_UP => Some(Action::ScrollHistoryUp),
-            SCROLL_DOWN | MOVE_DOWN => Some(Action::ScrollHistoryDown),
-            SCROLL_PAGE_UP => Some(Action::ScrollHistoryPageUp),
-            SCROLL_PAGE_DOWN => Some(Action::ScrollHistoryPageDown),
             OPEN_CONTEXT_MENU => Some(Action::OpenContextMenu),
             OPEN_COMMAND_PALETTE => Some(Action::OpenCommandPalette),
             MENU_PREV => Some(Action::MenuPrev),
@@ -2684,8 +2734,11 @@ impl<B: JobBackend> App for Calculator<B> {
             COPY => Some(Action::Copy),
             CUT => Some(Action::Cut),
             PASTE => Some(Action::Paste),
-            id => result_move(id)
-                .map(Action::MoveInResult)
+            // The input line leaves `Up` and `Down` to the history when its cursor
+            // has no line above or below it.
+            id => history_move(command)
+                .map(|to| Action::History(None, to))
+                .or_else(|| result_move(id).map(Action::MoveInResult))
                 .or_else(|| Operation::selected_by(id).map(Action::SelectOperation)),
         }
     }
@@ -2723,7 +2776,7 @@ impl<B: JobBackend> Calculator<B> {
             cmd_id,
             EVALUATE_SELECTION | UNDO | REDO | CLEAR_LINE | OPEN_CONTEXT_MENU
         ) {
-            self.focused_history_entry = None;
+            self.selection.clear();
         }
         if self.blocked(cmd_id).is_some() {
             return;
@@ -2737,8 +2790,14 @@ impl<B: JobBackend> Calculator<B> {
             CANCEL_JOB => {
                 self.pad.cancel();
             }
-            UNDO => self.refusal = self.pad.undo().err(),
-            REDO => self.refusal = self.pad.redo().err(),
+            UNDO => {
+                self.refusal = self.pad.undo().err();
+                self.show_entries();
+            }
+            REDO => {
+                self.refusal = self.pad.redo().err();
+                self.show_entries();
+            }
             SWITCH_OPERATION => self.switch_to(self.operation.switched()),
             CLEAR_LINE => {
                 if self.active_dialog.is_none() {
@@ -2753,10 +2812,10 @@ impl<B: JobBackend> Calculator<B> {
                     self.menu_open_requested = true;
                 }
             }
-            SCROLL_UP => self.history_scroll.push(ScrollStep::LineUp),
-            SCROLL_DOWN => self.history_scroll.push(ScrollStep::LineDown),
-            SCROLL_PAGE_UP => self.history_scroll.push(ScrollStep::PageUp),
-            SCROLL_PAGE_DOWN => self.history_scroll.push(ScrollStep::PageDown),
+            SCROLL_UP => self.scroll_history(ScrollStep::LineUp),
+            SCROLL_DOWN => self.scroll_history(ScrollStep::LineDown),
+            SCROLL_PAGE_UP => self.scroll_history(ScrollStep::PageUp),
+            SCROLL_PAGE_DOWN => self.scroll_history(ScrollStep::PageDown),
             TOGGLE_HIGH_CONTRAST => {
                 self.toggle_high_contrast();
             }
@@ -3253,7 +3312,7 @@ fn value_copy(content: &Content) -> Option<(String, Vec<String>)> {
 
 /// The texts of the message catalog of `locale`, each with the English text
 /// that stands in when the catalog does not give it.
-fn texts(locale: Locale) -> impl Fn(MessageId, &str) -> String {
+pub(crate) fn texts(locale: Locale) -> impl Fn(MessageId, &str) -> String {
     let catalog = Catalog::builtin(locale);
     move |id: MessageId, english: &str| {
         catalog
