@@ -2146,6 +2146,7 @@ fn the_receipt_of_a_failing_deps_step_has_every_problem_and_the_observations() {
         clean: None,
     };
     let text = receipt::render(
+        None,
         &state,
         &state,
         &outcomes,

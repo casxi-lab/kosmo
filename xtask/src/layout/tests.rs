@@ -6335,6 +6335,27 @@ fn no_target_but_a_test_requires_call_probes() {
 }
 
 #[test]
+fn no_example_or_benchmark_has_tests() {
+    let found = problems_with(|files| {
+        with_probes(files);
+        append(
+            files,
+            "framework/x/Cargo.toml",
+            "\n[[bin]]\nname = \"dump\"\npath = \"src/bin/dump.rs\"\ntest = true\n\n[[example]]\nname = \"demo\"\ntest = true\n\n[[example]]\nname = \"plain\"\n\n[[bench]]\nname = \"speed\"\ntest = true\n\n[[bench]]\nname = \"size\"\ntest = false\n",
+        );
+    });
+    let message = |target: &str| {
+        format!(
+            "framework/x/Cargo.toml: {target}: test may not be true, since the parts of a split test command run no tests of an example or a benchmark"
+        )
+    };
+    assert_eq!(
+        found,
+        [message("[[bench]] speed"), message("[[example]] demo")]
+    );
+}
+
+#[test]
 fn a_narrowed_probe_pass_covers_no_test_without_call_probes() {
     let gated = |feature: &str| format!("#![cfg({feature})]\n#[test]\nfn t() {{}}\n");
     let mut files = valid();

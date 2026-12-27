@@ -126,6 +126,15 @@ impl Tree {
             .map(|(path, entry)| (path.as_str(), entry))
     }
 
+    /// All entries in path order, each with the content of a regular file, or
+    /// `None` for a symbolic link or a submodule.
+    pub fn contents(&self) -> impl Iterator<Item = (&str, Option<&[u8]>)> {
+        self.entries().map(|(path, entry)| match entry {
+            Entry::File(bytes) => (path, Some(bytes.as_slice())),
+            Entry::Symlink(_) | Entry::Submodule => (path, None),
+        })
+    }
+
     /// The paths of tracked regular files whose content is UTF-8, with the
     /// content.
     pub fn texts(&self) -> impl Iterator<Item = (&str, &str)> {

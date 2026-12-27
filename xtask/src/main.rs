@@ -8,6 +8,7 @@ mod deps;
 mod docs;
 mod fetch;
 mod golden;
+mod jobs;
 mod layout;
 mod receipt;
 mod repo;
@@ -28,7 +29,7 @@ struct Command {
 const COMMANDS: &[Command] = &[
     Command {
         name: "check",
-        about: "Run the layout, golden and font asset, fetch, dependency, format, Clippy, test, documentation, commit message and workflow checks; with --receipt <path>, also write a JSON receipt of the run",
+        about: "Run the layout, golden and font asset, fetch, dependency, format, Clippy, test, documentation, commit message and workflow checks; with --job <name>, run only the part that this job of CI has; with --receipt <path>, also write a JSON receipt of the run",
     },
     Command {
         name: "golden",
@@ -56,18 +57,37 @@ fn print_help() {
     }
 }
 
+/// The job and the path of the receipt that `args` give the command `check`,
+/// each at most once, or `None` when they are not that command.
+fn check_options<'a>(args: &[&'a str]) -> Option<(Option<&'a str>, Option<&'a str>)> {
+    let ["check", options @ ..] = args else {
+        return None;
+    };
+    let (mut job, mut receipt) = (None, None);
+    for option in options.chunks(2) {
+        let (given, value) = match option {
+            ["--job", name] => (&mut job, name),
+            ["--receipt", path] => (&mut receipt, path),
+            _ => return None,
+        };
+        if given.replace(*value).is_some() {
+            return None;
+        }
+    }
+    Some((job, receipt))
+}
+
 /// Whether `args` is a command that builds the product workspaces: the
 /// check, both forms of `golden`, and both forms of `trusted-assets`.
 fn builds(args: &[&str]) -> bool {
-    matches!(
-        args,
-        ["check"]
-            | ["check", "--receipt", _]
-            | ["golden"]
-            | ["golden", "--verify"]
-            | ["trusted-assets"]
-            | ["trusted-assets", "--verify"]
-    )
+    check_options(args).is_some()
+        || matches!(
+            args,
+            ["golden"]
+                | ["golden", "--verify"]
+                | ["trusted-assets"]
+                | ["trusted-assets", "--verify"]
+        )
 }
 
 /// Fails, saying why, when `var`, which reads the environment, finds
@@ -83,16 +103,17 @@ fn refuse_icu_data(var: impl Fn(&str) -> Option<OsString>) -> Result<(), String>
 
 fn dispatch_with(
     args: &[&str],
-    mut run_check: impl FnMut(Option<PathBuf>) -> ExitCode,
+    mut run_check: impl FnMut(Option<&str>, Option<PathBuf>) -> ExitCode,
     mut run_golden_update: impl FnMut() -> ExitCode,
     mut run_golden_verify: impl FnMut() -> ExitCode,
     mut run_trusted_update: impl FnMut() -> ExitCode,
     mut run_trusted_verify: impl FnMut() -> ExitCode,
     mut run_help: impl FnMut(),
 ) -> ExitCode {
+    if let Some((job, receipt)) = check_options(args) {
+        return run_check(job, receipt.map(PathBuf::from));
+    }
     match args {
-        ["check"] => run_check(None),
-        ["check", "--receipt", path] => run_check(Some(PathBuf::from(path))),
         ["golden"] => run_golden_update(),
         ["golden", "--verify"] => run_golden_verify(),
         ["trusted-assets"] => run_trusted_update(),
@@ -120,7 +141,7 @@ fn main() -> ExitCode {
     }
     dispatch_with(
         &args,
-        |receipt| check::run(repo::root(), receipt),
+        |job, receipt| check::run(repo::root(), job, receipt),
         || golden::update(&repo::root()),
         || golden::verify(&repo::root()),
         || trusted_assets::update(&repo::root()),
@@ -135,9 +156,11 @@ mod tests {
 
     #[test]
     fn check_and_golden_fail_first_when_icu_data_is_set() {
-        let commands: [&[&str]; 6] = [
+        let commands: [&[&str]; 8] = [
             &["check"],
             &["check", "--receipt", "receipt.json"],
+            &["check", "--job", "display"],
+            &["check", "--job", "display", "--receipt", "receipt.json"],
             &["golden"],
             &["golden", "--verify"],
             &["trusted-assets"],
@@ -156,12 +179,58 @@ mod tests {
     }
 
     #[test]
+    fn check_takes_a_job_and_a_receipt_each_once() {
+        let options = |args: &[&str]| {
+            let mut found = None;
+            let code = dispatch_with(
+                args,
+                |job, receipt| {
+                    found = Some((job.map(str::to_string), receipt));
+                    ExitCode::SUCCESS
+                },
+                || ExitCode::FAILURE,
+                || ExitCode::FAILURE,
+                || ExitCode::FAILURE,
+                || ExitCode::FAILURE,
+                || {},
+            );
+            assert_eq!(code == ExitCode::SUCCESS, found.is_some(), "{args:?}");
+            found
+        };
+        let job = || Some("display".to_string());
+        let receipt = || Some(PathBuf::from("r.json"));
+        assert_eq!(options(&["check"]), Some((None, None)));
+        assert_eq!(options(&["check", "--job", "display"]), Some((job(), None)));
+        assert_eq!(
+            options(&["check", "--receipt", "r.json"]),
+            Some((None, receipt()))
+        );
+        for args in [
+            ["check", "--job", "display", "--receipt", "r.json"],
+            ["check", "--receipt", "r.json", "--job", "display"],
+        ] {
+            assert_eq!(options(&args), Some((job(), receipt())));
+        }
+        for args in [
+            &["check", "display"] as &[&str],
+            &["check", "--job"],
+            &["check", "--receipt"],
+            &["check", "--job", "display", "--receipt"],
+            &["check", "--job", "display", "--job", "framework"],
+            &["check", "--jobs", "display"],
+            &["--job", "display"],
+        ] {
+            assert_eq!(options(args), None, "{args:?}");
+        }
+    }
+
+    #[test]
     fn golden_dispatch_routes_verify_and_update_separately() {
         let (mut check_calls, mut update_calls, mut verify_calls, mut help_calls) = (0, 0, 0, 0);
         let (mut trusted_update, mut trusted_verify) = (0, 0);
         let code = dispatch_with(
             &["golden", "--verify"],
-            |_| {
+            |_, _| {
                 check_calls += 1;
                 ExitCode::SUCCESS
             },
@@ -200,7 +269,7 @@ mod tests {
         let (mut trusted_update, mut trusted_verify) = (0, 0);
         let code = dispatch_with(
             &["golden"],
-            |_| {
+            |_, _| {
                 check_calls += 1;
                 ExitCode::SUCCESS
             },
@@ -238,7 +307,7 @@ mod tests {
         let (mut trusted_update, mut trusted_verify) = (0, 0);
         let code = dispatch_with(
             &["trusted-assets"],
-            |_| ExitCode::FAILURE,
+            |_, _| ExitCode::FAILURE,
             || ExitCode::FAILURE,
             || ExitCode::FAILURE,
             || {
@@ -257,7 +326,7 @@ mod tests {
         let (mut trusted_update, mut trusted_verify) = (0, 0);
         let code = dispatch_with(
             &["trusted-assets", "--verify"],
-            |_| ExitCode::FAILURE,
+            |_, _| ExitCode::FAILURE,
             || ExitCode::FAILURE,
             || ExitCode::FAILURE,
             || {
