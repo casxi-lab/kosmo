@@ -324,6 +324,9 @@ pub enum MessageId {
     ReasonResultState,
     /// Disabled reason: the line takes no result of this kind (`reason.result_kind`).
     ReasonResultKind,
+    /// Reason of a disabled command: the line takes no such part of a result, such as a
+    /// sign or a condition (`reason.part_kind`).
+    ReasonPartKind,
     /// Disabled reason: the history has no entry (`reason.history_empty`).
     ReasonHistoryEmpty,
     /// Why an edit changed nothing: the line does not take the character
@@ -393,7 +396,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 138] = [
+    pub const ALL: [MessageId; 139] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -509,6 +512,7 @@ impl MessageId {
         MessageId::ReasonResultError,
         MessageId::ReasonResultState,
         MessageId::ReasonResultKind,
+        MessageId::ReasonPartKind,
         MessageId::ReasonHistoryEmpty,
         MessageId::RefusedCharacter,
         MessageId::RefusedLineTooLong,
@@ -652,6 +656,7 @@ impl MessageId {
             MessageId::ReasonResultError => "reason.result_error",
             MessageId::ReasonResultState => "reason.result_state",
             MessageId::ReasonResultKind => "reason.result_kind",
+            MessageId::ReasonPartKind => "reason.part_kind",
             MessageId::ReasonHistoryEmpty => "reason.history_empty",
             MessageId::RefusedCharacter => "refused.character",
             MessageId::RefusedLineTooLong => "refused.line_too_long",
@@ -1414,7 +1419,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 121] = [
+        let simple_expected: [(MessageId, &str, &str); 122] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1716,6 +1721,11 @@ mod tests {
                 MessageId::ReasonResultKind,
                 "The line cannot take this result",
                 "Die Zeile kann dieses Ergebnis nicht aufnehmen",
+            ),
+            (
+                MessageId::ReasonPartKind,
+                "The line cannot take this part",
+                "Die Zeile kann diesen Teil nicht aufnehmen",
             ),
             (
                 MessageId::ReasonHistoryEmpty,

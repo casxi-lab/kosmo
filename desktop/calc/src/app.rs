@@ -10,15 +10,16 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{
-    Edit, Formula, OmissionStep, PanelAction, ResultReading, ResultView, argument_hint,
-    explanation_of, explanation_of_invalid, message_of_rejection,
+    Edit, Formula, OmissionStep, PanelAction, ReadingPlace, ResultReading, ResultView,
+    argument_hint, explanation_of, explanation_of_invalid, message_of_rejection,
 };
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start};
-use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, TextPlace};
+use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, TextPlace, ValueKind};
+use kosmo_sdk::kosmo_math_model::presentation::{Omission, ResultRange, ResultRole};
 use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
 use kosmo_sdk::kosmo_math_model::{
-    Fragment, Invalid, Items, Place, Position, Rejected, Snapshot, Start, Writing, linear_text,
-    parse,
+    Fragment, Invalid, Items, OpKind, Origin, Place, Position, Rejected, Snapshot, Start, Writing,
+    linear_text, parse,
 };
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
@@ -43,7 +44,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use crate::entry::{self, shown_item};
-use crate::history::{self, HistoryList, Selection, ShownEntry, history_move};
+use crate::history::{self, FocusPlace, HistoryList, Selection, ShownEntry, history_move};
 use crate::part::Part;
 use crate::port::{JobReport, Jobs};
 use panel::Panels;
@@ -236,7 +237,7 @@ pub enum Action {
     FocusLost,
     /// Move in the history, by a key that was pressed at an entry or, without
     /// one, at the input line.
-    History(Option<GroupId>, HistoryMove),
+    History(FocusPlace, HistoryMove),
     /// Run a command of an entry of the history, by a key that was pressed at
     /// this entry.
     AtEntry(GroupId, CommandId),
@@ -287,7 +288,11 @@ pub enum Action {
     Paste,
     /// The focus came to a history entry, which is selected with it, or to the
     /// input line.
-    SelectHistoryEntry(Option<GroupId>),
+    FocusCame(FocusPlace),
+    /// Select this part of the result, to which an arrow key went.
+    ReadResult(ReadingPlace),
+    /// Put the selected part of the result into the line at its cursor.
+    ReusePart,
 }
 
 /// Control participating in a calculator clipboard operation.
@@ -405,6 +410,8 @@ enum Blocked {
     ResultState,
     /// The line takes no result of its kind.
     ResultKind,
+    /// The line takes no such part of a result, such as a sign or a condition.
+    PartKind,
     /// The line does not take it, for example because it would be too long.
     Refused(Rejected),
     /// The history has no entry.
@@ -436,6 +443,7 @@ impl Blocked {
                 MessageId::ReasonResultKind,
                 "The line cannot take this result",
             ),
+            Blocked::PartKind => (MessageId::ReasonPartKind, "The line cannot take this part"),
             Blocked::Refused(rejected) => (
                 message_of_rejection(rejected),
                 "The line cannot be changed in this way",
@@ -470,6 +478,12 @@ enum Notice {
     /// The conditions of the value of this entry, which was put into the line
     /// without them, until the next key.
     LeftOut(GroupId),
+    /// The conditions of this result, of which a part was put into the line without
+    /// them, until the next key.
+    LeftOutOfResult(Box<DisplayItem>),
+    /// Why the key that puts a part of the result into the line did nothing, until the
+    /// next key.
+    Blocked(Blocked),
     /// The current operation, which came back with an input or was chosen in the
     /// panel of functions, as long as it stays and the line has this version.
     Operation(SourceVersion),
@@ -1441,6 +1455,19 @@ impl<B: JobBackend> Calculator<B> {
         }
     }
 
+    /// Where the user is: in the input line, in the result or at an entry of the
+    /// history. The focus is there, and copying takes from there.
+    pub const fn focused_place(&self) -> FocusPlace {
+        self.selection.place()
+    }
+
+    /// Whether the result has parts that can be selected. A state and an error have
+    /// none.
+    pub(crate) fn result_has_parts(&self) -> bool {
+        self.shown_result()
+            .is_some_and(|item| matches!(item.content, Content::Value(_) | Content::Answer(_)))
+    }
+
     /// The selected entry of the history, if any. It has the focus, and copying
     /// takes from it.
     pub const fn focused_history_entry(&self) -> Option<GroupId> {
@@ -1451,8 +1478,40 @@ impl<B: JobBackend> Calculator<B> {
     /// none when it came to the input line. An entry that the history no longer
     /// has is as none.
     pub fn set_focused_history_entry(&mut self, entry: Option<GroupId>) {
-        let entry = entry.filter(|id| self.pad.entry(*id).is_some());
-        self.selection.focus_came(entry);
+        self.focus_came(entry.map_or(FocusPlace::Line, FocusPlace::Entry));
+    }
+
+    /// Learns that the focus came to `place`. An entry that the history no longer
+    /// has is as the input line.
+    fn focus_came(&mut self, place: FocusPlace) {
+        let before = self.selection.place();
+        let place = match place {
+            FocusPlace::Entry(id) if self.pad.entry(id).is_none() => FocusPlace::Line,
+            place => place,
+        };
+        self.selection.focus_came(place);
+        self.follow_place(before);
+    }
+
+    /// Selects the whole value when the user is in the result and nothing of it is
+    /// selected, and nothing when they have left it, from the place `before`. A result
+    /// without parts sends them to the input line.
+    fn follow_place(&mut self, before: FocusPlace) {
+        if self.selection.place() != FocusPlace::Result {
+            if before == FocusPlace::Result {
+                self.result_reading.deselect();
+            }
+            return;
+        }
+        if self.result_reading.selected().is_none() {
+            let mut reading = self.result_reading.clone();
+            let shown = self.shown_result();
+            if shown.is_some_and(|item| reading.select_value(item)) {
+                self.result_reading = reading;
+            } else {
+                self.selection.clear();
+            }
+        }
     }
 
     /// Learns that the focus is where the selection is, so that the next key
@@ -1468,9 +1527,10 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Moves in the history after a key that was pressed at `place`.
-    fn move_in_history(&mut self, place: Option<GroupId>, to: HistoryMove) {
+    fn move_in_history(&mut self, place: FocusPlace, to: HistoryMove) {
         let at = self.selection.at(place);
-        let inside = at.and_then(|id| self.selection.step_inside(id, to));
+        let inside = at.entry();
+        let inside = inside.and_then(|id| self.selection.step_inside(id, to));
         if let Some(step) = inside {
             self.history_scroll.push(step);
             return;
@@ -1480,17 +1540,24 @@ impl<B: JobBackend> Calculator<B> {
                 self.history_scroll.push(step);
                 None
             }
-            (None, HistoryMove::Older) => self.selection.first_in_view(self.pad.history()),
-            (None, HistoryMove::Newer) => None,
-            (Some(id), HistoryMove::Older) => self.pad.entry_before(id).or(at),
-            (Some(id), HistoryMove::Newer) => self.pad.entry_after(id),
+            (FocusPlace::Line, HistoryMove::Older) => {
+                self.selection.first_in_view(self.pad.history())
+            }
+            (FocusPlace::Entry(id), HistoryMove::Older) => self.pad.entry_before(id).or(Some(id)),
+            (FocusPlace::Entry(id), HistoryMove::Newer) => self.pad.entry_after(id),
+            (FocusPlace::Line, HistoryMove::Newer) | (FocusPlace::Result, _) => None,
+        };
+        // The part of the result stays selected while the history scrolls.
+        let next = match at {
+            FocusPlace::Result => at,
+            _ => next.map_or(FocusPlace::Line, FocusPlace::Entry),
         };
         self.selection.go(at, next);
     }
 
     /// Scrolls the history by `step`, chosen in a menu or the palette.
     fn scroll_history(&mut self, step: ScrollStep) {
-        self.move_in_history(self.selection.entry(), HistoryMove::Scroll(step));
+        self.move_in_history(self.selection.place(), HistoryMove::Scroll(step));
     }
 
     /// Makes what the window shows of the entries that are new, or that ended,
@@ -1605,10 +1672,14 @@ impl<B: JobBackend> Calculator<B> {
         Ok(())
     }
 
-    /// The copy of the exact value that the `ResultView` shows. A line that was
-    /// changed after its result is copied itself, and the stale result only when the
-    /// line is empty.
+    /// The copy of the selected part when the user is in the result, and else of the
+    /// exact value that the `ResultView` shows. A line that was changed after its
+    /// result is copied itself then, and the stale result only when the line is empty.
     fn result_copy(&self) -> Option<Copied> {
+        if self.selection.place() == FocusPlace::Result {
+            let part = self.result_reading.selected()?;
+            return part_copy(self.shown_result()?, &self.result_reading, part);
+        }
         let item = match self
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref())
@@ -1648,6 +1719,9 @@ impl<B: JobBackend> Calculator<B> {
         {
             return self.history_entry_copy(id).is_some();
         }
+        if self.selection.place() == FocusPlace::Result {
+            return self.result_copy().is_some();
+        }
         if self
             .pad
             .line()
@@ -1671,6 +1745,9 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(id) = self.selection.entry()
             && self.pad.entry(id).is_some()
         {
+            return false;
+        }
+        if self.selection.place() == FocusPlace::Result {
             return false;
         }
         if self
@@ -1736,7 +1813,9 @@ impl<B: JobBackend> Calculator<B> {
                 time,
             });
         }
-        if let Some(sel) = self.pad.line().selection()
+        let is_in_result = self.selection.place() == FocusPlace::Result;
+        if !is_in_result
+            && let Some(sel) = self.pad.line().selection()
             && !sel.fragment().is_empty()
         {
             return self.line_write_request(sel.fragment(), self.start_at_cursor(), cut, time);
@@ -1990,9 +2069,11 @@ impl<B: JobBackend> Calculator<B> {
     /// A running job blocks no command while the job layer has a place left,
     /// because the line can be edited and submitted again while it runs. The
     /// commands of the clipboard have conditions of their own, which depend on
-    /// their source or target. The commands of a history entry are for `entry`.
-    fn blocked(&self, id: CommandId, entry: Option<GroupId>) -> Option<Blocked> {
+    /// their source or target. The commands of a history entry are for the one at
+    /// `place`.
+    fn blocked(&self, id: CommandId, place: FocusPlace) -> Option<Blocked> {
         let line = self.pad.line();
+        let entry = place.entry();
         match id {
             EVALUATE_SELECTION | CLEAR_LINE if line.items().is_empty() => Some(Blocked::LineEmpty),
             EVALUATE_SELECTION
@@ -2008,6 +2089,7 @@ impl<B: JobBackend> Calculator<B> {
             UNDO if !self.pad.can_undo() => Some(Blocked::NothingToUndo),
             REDO if !self.pad.can_redo() => Some(Blocked::NothingToRedo),
             CLEAR_HISTORY if self.pad.history().is_empty() => Some(Blocked::HistoryEmpty),
+            REUSE_RESULT if place == FocusPlace::Result => self.part_to_reuse().err(),
             REUSE_RESULT => entry.map_or(Some(Blocked::NoEntry), |entry| {
                 let refused = self.pad.can_reuse(entry, EntryPart::Result).err()?;
                 Some(Blocked::from_reuse(&refused))
@@ -2023,7 +2105,7 @@ impl<B: JobBackend> Calculator<B> {
     /// now. A running job does not prevent it, because several jobs can run at
     /// once, up to the places of the job layer.
     pub fn can_evaluate(&self) -> bool {
-        self.blocked(EVALUATE_SELECTION, None).is_none()
+        self.blocked(EVALUATE_SELECTION, FocusPlace::Line).is_none()
     }
 
     /// The number of jobs that were submitted and have no answer yet.
@@ -2034,13 +2116,13 @@ impl<B: JobBackend> Calculator<B> {
     /// Whether the user can go back to the calculation of the entry `id` of the
     /// history.
     pub fn can_reuse_input(&self, id: GroupId) -> bool {
-        self.blocked(REUSE_INPUT, Some(id)).is_none()
+        self.blocked(REUSE_INPUT, FocusPlace::Entry(id)).is_none()
     }
 
     /// Whether the line takes the result of the entry `id` of the history at its
     /// cursor now.
     pub fn can_reuse_result(&self, id: GroupId) -> bool {
-        self.blocked(REUSE_RESULT, Some(id)).is_none()
+        self.blocked(REUSE_RESULT, FocusPlace::Entry(id)).is_none()
     }
 
     /// Derives the live [`CommandState`] table of the calculator for `profile`
@@ -2053,15 +2135,11 @@ impl<B: JobBackend> Calculator<B> {
     /// [`Self::history_entry_menu_model`]. The commands of a history entry are for
     /// the selected one.
     pub fn command_states(&self, profile: KeyMapProfile) -> Vec<CommandState> {
-        self.command_states_at(self.selection.entry(), profile)
+        self.command_states_at(self.selection.place(), profile)
     }
 
-    /// The table with the commands of a history entry for `entry`.
-    fn command_states_at(
-        &self,
-        entry: Option<GroupId>,
-        profile: KeyMapProfile,
-    ) -> Vec<CommandState> {
+    /// The table with the commands of a history entry or of the result for `place`.
+    fn command_states_at(&self, place: FocusPlace, profile: KeyMapProfile) -> Vec<CommandState> {
         let text = |id, english: &str| self.text(id, english);
         let state = |id: CommandId, label: String| {
             let keys = match id {
@@ -2069,7 +2147,7 @@ impl<B: JobBackend> Calculator<B> {
                 _ => BINDINGS,
             };
             let state = CommandState::new(id, label).with_profile_shortcut(profile, keys);
-            match self.blocked(id, entry).map(Blocked::reason) {
+            match self.blocked(id, place).map(Blocked::reason) {
                 Some((message, english)) => state.disabled_because(text(message, english)),
                 None => state,
             }
@@ -2317,20 +2395,41 @@ impl<B: JobBackend> Calculator<B> {
         titled_menu(text(MessageId::CalcWindowTitle, "Calculator"), items)
     }
 
-    /// The menu that [`OPEN_CONTEXT_MENU`] opens now: that of the selected entry
-    /// of the history, or without one [`Self::popup_menu_model`].
+    /// The menu that [`OPEN_CONTEXT_MENU`] opens now: that of the result while a part
+    /// of it is selected, that of the selected entry of the history, or without either
+    /// [`Self::popup_menu_model`].
     pub fn context_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        self.selection.entry().map_or_else(
-            || self.popup_menu_model(profile),
-            |entry| self.history_entry_menu_model(entry, profile),
-        )
+        match self.selection.place() {
+            FocusPlace::Line => self.popup_menu_model(profile),
+            FocusPlace::Result => self.result_menu_model(profile),
+            FocusPlace::Entry(entry) => self.history_entry_menu_model(entry, profile),
+        }
+    }
+
+    /// Builds the context [`MenuModel`] of the result, with the states of
+    /// [`Self::command_states`] for the selected part of it.
+    fn result_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
+        let states = self.command_states_at(FocusPlace::Result, profile);
+        let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
+        let items = vec![
+            act(REUSE_RESULT),
+            MenuItem::Separator,
+            act(SHOW_MORE),
+            act(SHOW_LESS),
+            act(NEXT_OMISSION),
+            act(PREVIOUS_OMISSION),
+            MenuItem::Separator,
+            act(UNDO),
+            act(REDO),
+        ];
+        titled_menu(self.text(MessageId::CalcResultLabel, "Result"), items)
     }
 
     /// Builds the context [`MenuModel`] of the entry `entry_id` of the history,
     /// with the states of [`Self::command_states`] for this entry.
     pub fn history_entry_menu_model(&self, entry_id: GroupId, profile: KeyMapProfile) -> MenuModel {
         let text = |id, english: &str| self.text(id, english);
-        let states = self.command_states_at(Some(entry_id), profile);
+        let states = self.command_states_at(FocusPlace::Entry(entry_id), profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
             act(REUSE_RESULT),
@@ -2409,7 +2508,28 @@ impl<B: JobBackend> Calculator<B> {
         let selected = self.selection.entry();
         let selected = entries.iter().rev().position(|e| Some(e.id()) == selected);
         lines.extend(selected.map(|at| format!("selected {}", at.saturating_add(1))));
+        lines.extend(self.selected_part().map(|part| format!("selected {part}")));
         lines
+    }
+
+    /// The selected part while the user is in the result: what it is a part of, and
+    /// its text.
+    fn selected_part(&self) -> Option<String> {
+        if self.selection.place() != FocusPlace::Result {
+            return None;
+        }
+        let range = self.result_reading.selected()?;
+        let parts = self.shown_result()?.parts().ok()?;
+        let part = parts.iter().find(|part| part.role() == range.role)?;
+        let of = match range.role {
+            ResultRole::Value(_) => "value",
+            ResultRole::Condition => "condition",
+            ResultRole::Assumptions => "assumptions",
+            // A part that a later release adds.
+            _ => return None,
+        };
+        let text = part.block().text_of(range.fragment)?;
+        Some(format!("{of} {}", entry::escape(text)))
     }
 
     /// The start symbol from which what stands at the cursor is read: in a slot
@@ -2462,6 +2582,14 @@ impl<B: JobBackend> Calculator<B> {
                     ColorToken::Text,
                 )
             }
+            Notice::LeftOutOfResult(item) => {
+                let conditions = history::conditions_of(item, self.locale)?;
+                (
+                    with(MessageId::NoteLeftOut, "conditions", &conditions)?,
+                    ColorToken::Text,
+                )
+            }
+            Notice::Blocked(blocked) => (text(blocked.reason().0), ColorToken::Error),
             Notice::CopiedWhole => (text(MessageId::NoteCopiedWhole), ColorToken::Text),
             Notice::NotCopiedHole => (text(MessageId::NoteNotCopiedHole), ColorToken::Error),
             Notice::NotCopiedLong { bytes, limit } => {
@@ -2565,9 +2693,9 @@ impl<B: JobBackend> Calculator<B> {
                     .shown_result()
                     .is_some_and(|item| reading.step(item, step))
                 {
-                    // The focus is not in the result, where only a mark is
-                    // selected.
-                    if reading.omission().is_none() {
+                    // Only a mark is selected while the focus is not in the result.
+                    let is_in_result = self.selection.place() == FocusPlace::Result;
+                    if reading.omission().is_none() && !is_in_result {
                         reading.deselect();
                     }
                     self.result_reading = reading;
@@ -2633,13 +2761,74 @@ impl<B: JobBackend> Calculator<B> {
         }
     }
 
+    /// The selected part of the result as a line, and what of that line goes into
+    /// the input line, or why the input line does not take it.
+    fn part_to_reuse(&self) -> Result<(Snapshot, Fragment), Blocked> {
+        let item = self.shown_result().ok_or(Blocked::NoResult)?;
+        let kind = match &item.content {
+            Content::Value(_) => ValueKind::Term,
+            Content::Answer(answer) => answer.kind,
+            Content::Error { .. } | Content::ErrorAt { .. } => return Err(Blocked::ResultError),
+            Content::State(_) => return Err(Blocked::ResultState),
+            _ => return Err(Blocked::ResultKind),
+        };
+        if kind.start() != Some(Start::Input) {
+            return Err(Blocked::ResultKind);
+        }
+        let part = self.result_reading.selected().ok_or(Blocked::PartKind)?;
+        // The conditions stay behind, and are named below the line.
+        let mut value = item.clone();
+        if let Content::Answer(answer) = &mut value.content {
+            (answer.condition, answer.assumptions) = (None, None);
+        }
+        let copy = value.copied_part(part).ok_or(Blocked::PartKind)?;
+        if copy.start() != Some(Start::Input) {
+            return Err(Blocked::PartKind);
+        }
+        let line = Snapshot::read_templates(copy.text(), Start::Input);
+        let line = line.ok().flatten().ok_or(Blocked::PartKind)?;
+        // The line puts brackets around the part where it needs them.
+        let tree = parse(&line.content(), Start::Input);
+        let inside = match tree.kind(tree.root()) {
+            OpKind::Group => tree.children(tree.root()).first(),
+            _ => None,
+        };
+        let fragment = inside.and_then(|&node| tree.range(node));
+        let fragment = fragment.unwrap_or_else(|| line.line());
+        let mut trial = self.pad.line().clone();
+        let done = trial.insert_fragment(&line, fragment);
+        done.map_err(Blocked::Refused)?;
+        Ok((line, fragment))
+    }
+
+    /// Puts the selected part of the result into the line at its cursor and goes
+    /// there, or says why the line does not take it. The conditions of the result, which
+    /// are not in the line, are named.
+    fn reuse_part(&mut self, time: MonoTime) {
+        let (line, fragment) = match self.part_to_reuse() {
+            Ok(part) => part,
+            Err(blocked) => {
+                self.notice = Some(Notice::Blocked(blocked));
+                return;
+            }
+        };
+        let item = self.shown_result().cloned();
+        match self.pad.insert_fragment_at(&line, fragment, time) {
+            Ok(()) => {
+                self.notice = item.map(|item| Notice::LeftOutOfResult(Box::new(item)));
+                self.selection.go(FocusPlace::Result, FocusPlace::Line);
+            }
+            Err(rejected) => self.notice = Some(Notice::Refused(rejected)),
+        }
+    }
+
     /// Inserts the result of the entry `id` at the cursor, and names the
     /// conditions of the value, which are not in the line.
     fn reuse_result(&mut self, id: GroupId, time: MonoTime) {
         match self.pad.reuse_whole_at(id, EntryPart::Result, time) {
             Ok(()) => {
                 self.notice = Some(Notice::LeftOut(id));
-                self.selection.go(Some(id), None);
+                self.selection.go(FocusPlace::Entry(id), FocusPlace::Line);
             }
             Err(NotReused::Rejected(rejected)) => self.notice = Some(Notice::Refused(rejected)),
             Err(_) => {}
@@ -2653,7 +2842,7 @@ impl<B: JobBackend> Calculator<B> {
         let last = self.pad.next_undo_step();
         match self.pad.recall_at(id, time) {
             Ok(step) => {
-                self.selection.go(Some(id), None);
+                self.selection.go(FocusPlace::Entry(id), FocusPlace::Line);
                 let (before, after) = (self.operation, operation.unwrap_or(self.operation));
                 if before != after {
                     // What was undone cannot be made again after this step.
@@ -2711,7 +2900,8 @@ impl<B: JobBackend> Calculator<B> {
     fn delete_entry(&mut self, id: GroupId) {
         let next = self.pad.entry_before(id).or(self.pad.entry_after(id));
         if self.pad.delete_entry(id) {
-            self.selection.go(Some(id), next);
+            let next = next.map_or(FocusPlace::Line, FocusPlace::Entry);
+            self.selection.go(FocusPlace::Entry(id), next);
             self.show_entries();
         }
     }
@@ -2813,6 +3003,7 @@ impl<B: JobBackend> App for Calculator<B> {
 
     fn update(&mut self, message: kosmo_ui::Message<Self>, out: &mut Out<Self>) {
         let time = out.time();
+        let place_before = self.selection.place();
         if let kosmo_ui::Message::Own(action) = &message {
             // The window loses the focus without a key.
             let is_key = !matches!(action, Action::FocusLost);
@@ -2825,7 +3016,8 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::Edit(edit)) => {
                 // When an earlier key of the round selected an entry, only typing goes
                 // to the line.
-                if self.selection.at(None).is_none() || matches!(edit, Edit::TypeChar(_)) {
+                let is_in_line = self.selection.at(FocusPlace::Line) == FocusPlace::Line;
+                if is_in_line || matches!(edit, Edit::TypeChar(_)) {
                     self.selection.clear();
                     self.edit(edit, time);
                 }
@@ -2836,7 +3028,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.run_at_entry(command, place, time);
             }
             kosmo_ui::Message::Own(Action::ReuseInput) => {
-                if let Some(entry) = self.selection.at(None) {
+                if let Some(entry) = self.selection.at(FocusPlace::Line).entry() {
                     self.run_at_entry(REUSE_INPUT, entry, time);
                 }
             }
@@ -2846,10 +3038,13 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::SwitchOperation) => {
                 self.dispatch_menu_command(SWITCH_OPERATION, time, out);
             }
-            kosmo_ui::Message::Own(Action::Execute) => match self.selection.at(None) {
-                Some(entry) => self.run_at_entry(REUSE_RESULT, entry, time),
-                None => self.execute(time, out),
+            kosmo_ui::Message::Own(Action::Execute) => match self.selection.at(FocusPlace::Line) {
+                FocusPlace::Entry(entry) => self.run_at_entry(REUSE_RESULT, entry, time),
+                FocusPlace::Result => self.reuse_part(time),
+                FocusPlace::Line => self.execute(time, out),
             },
+            kosmo_ui::Message::Own(Action::ReusePart) => self.reuse_part(time),
+            kosmo_ui::Message::Own(Action::ReadResult(place)) => self.result_reading.select(place),
             kosmo_ui::Message::Own(Action::Cancel) => {
                 self.dispatch_menu_command(CANCEL_JOB, time, out);
             }
@@ -2907,9 +3102,7 @@ impl<B: JobBackend> App for Calculator<B> {
                     });
                 }
             }
-            kosmo_ui::Message::Own(Action::SelectHistoryEntry(entry)) => {
-                self.set_focused_history_entry(entry);
-            }
+            kosmo_ui::Message::Own(Action::FocusCame(place)) => self.focus_came(place),
             kosmo_ui::Message::Own(Action::MenuPrev) => {
                 if let Some(palette) = self.active_palette.as_mut() {
                     let _ = palette.open.handle_nav(MENU_PREV);
@@ -3031,6 +3224,7 @@ impl<B: JobBackend> App for Calculator<B> {
         for id in self.pad.take_cancels() {
             out.cancel(id);
         }
+        self.follow_place(place_before);
     }
 
     fn view(&self) -> View<Part> {
@@ -3049,19 +3243,21 @@ impl<B: JobBackend> App for Calculator<B> {
         // cannot be broken scrolls to the side.
         let side = &self.result_side_scroll;
         let side = side.view(Axis::X, RESULT_SIDE_SCROLL_NAME).wrapping();
-        let result = View::new(
-            Key::new(1),
-            Part::ResultScroll(self.result_scroll.view(Axis::Y, RESULT_SCROLL_NAME)),
-        )
-        .child(
-            View::new(Key::new(0), Part::ResultSideScroll(side))
-                .child(View::new(Key::new(0), Part::Result(self.result()))),
-        );
+        let is_in_result = self.selection.place() == FocusPlace::Result;
+        let result =
+            View::new(
+                Key::new(1),
+                Part::ResultScroll(self.result_scroll.view(Axis::Y, RESULT_SCROLL_NAME)),
+            )
+            .child(View::new(Key::new(0), Part::ResultSideScroll(side)).child(
+                View::new(Key::new(0), Part::Result(self.result(), is_in_result)),
+            ));
         let lines = |count| HeightSpec::Lines {
             size: FontSize::Body,
             count,
         };
-        let input = View::new(Key::new(0), Part::Input(self.input(), selected.is_some())).focused();
+        let is_elsewhere = self.selection.place() != FocusPlace::Line;
+        let input = View::new(Key::new(0), Part::Input(self.input(), is_elsewhere)).focused();
         let mut children = vec![input];
         if let Some(text) = self.below_input() {
             children.push(View::new(Key::new(4), Part::Label(text)));
@@ -3144,7 +3340,7 @@ impl<B: JobBackend> App for Calculator<B> {
             // The input line leaves `Up` and `Down` to the history when its cursor
             // has no line above or below it.
             id => history_move(command)
-                .map(|to| Action::History(None, to))
+                .map(|to| Action::History(FocusPlace::Line, to))
                 .or_else(|| result_move(id).map(Action::MoveInResult))
                 .or_else(|| Operation::selected_by(id).map(Action::SelectOperation)),
         }
@@ -3177,12 +3373,12 @@ impl<B: JobBackend> Calculator<B> {
     /// Runs `cmd_id`, chosen in a menu or the palette or by its key, unless it
     /// is [blocked](Calculator::blocked).
     fn dispatch_menu_command(&mut self, cmd_id: CommandId, time: MonoTime, out: &mut Out<Self>) {
-        let entry = self.selection.entry();
+        let place = self.selection.place();
         // These return the focus to the line, also when they cannot run.
         if matches!(cmd_id, EVALUATE_SELECTION | UNDO | REDO | CLEAR_LINE) {
             self.selection.clear();
         }
-        if self.blocked(cmd_id, entry).is_some() {
+        if self.blocked(cmd_id, place).is_some() {
             return;
         }
         match cmd_id {
@@ -3197,8 +3393,9 @@ impl<B: JobBackend> Calculator<B> {
             }
             UNDO => self.undo(),
             REDO => self.redo(),
+            REUSE_RESULT if place == FocusPlace::Result => self.reuse_part(time),
             REUSE_RESULT | REUSE_INPUT | DELETE_ENTRY => {
-                if let Some(entry) = entry {
+                if let Some(entry) = place.entry() {
                     self.run_at_entry(cmd_id, entry, time);
                 }
             }
@@ -3747,6 +3944,25 @@ fn value_copy(item: &DisplayItem, reading: &ResultReading) -> Option<Copied> {
         is_formula: copied.start().is_some(),
         text: copied.into_text(),
         is_shortened: !reading.omissions(item).is_empty(),
+    })
+}
+
+/// The copy of the part `part` of the result `item`, which is shown with what
+/// `reading` opened.
+fn part_copy(item: &DisplayItem, reading: &ResultReading, part: ResultRange) -> Option<Copied> {
+    let copied = item.copied_part(part)?;
+    let is_inside = |omission: &Omission| match omission.origin() {
+        Origin::Fragment(left_out) => {
+            let (own, all) = (left_out.range(), part.fragment.range());
+            all.start <= own.start && own.end <= all.end
+        }
+        _ => false,
+    };
+    let is_value = matches!(part.role, ResultRole::Value(_));
+    Some(Copied {
+        is_formula: copied.start().is_some(),
+        text: copied.into_text(),
+        is_shortened: is_value && reading.omissions(item).iter().any(is_inside),
     })
 }
 

@@ -329,6 +329,23 @@ impl CalcHarness {
         self.settle();
     }
 
+    /// Goes from the input line to the newest entry of the history with the key that
+    /// switches, which stops at the result on the way.
+    fn switch_to_history(&mut self) {
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Line);
+        self.press_char(self.main, ']', 0x01);
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Result);
+        self.press_char(self.main, ']', 0x01);
+    }
+
+    /// Goes back from the newest entry of the history to the input line.
+    fn switch_to_line(&mut self) {
+        self.press_char(self.main, '[', 0x01);
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Result);
+        self.press_char(self.main, '[', 0x01);
+        assert_eq!(self.shell.app().focused_place(), FocusPlace::Line);
+    }
+
     fn submit_and_deliver_value(&mut self, expr: &str, value_text: &str) -> GroupId {
         self.submit_and_deliver(expr, "value", value_text)
     }
@@ -564,8 +581,11 @@ fn a_copy_of_a_value_takes_its_condition_along() {
 
     // The entries of the history give the same copies, the newest first.
     h.shell.app_mut().pad.clear().unwrap();
-    for expected in ["sin(x)", factors, whole] {
-        h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
+    for (at, expected) in ["sin(x)", factors, whole].into_iter().enumerate() {
+        if at > 0 {
+            h.press_char(h.main, ']', 0x01);
+        }
         assert!(h.shell.app().focused_history_entry().is_some());
         h.press_char(h.main, 'c', 0x01);
         assert_eq!(copied(&mut h).1.as_deref(), Some(expected));
@@ -599,14 +619,14 @@ fn pair_05_history_entry_to_formula() {
     h.shell.app_mut().pad.clear().unwrap();
     h.type_text(h.main, "9+");
 
-    // Focusing a Scratchpad history row via real focus navigation (Ctrl+] = FOCUS_NEXT)
-    // disables Cut and preserves history_entry_menu_model.
+    // Focusing a Scratchpad history row via real focus navigation (Ctrl+] = FOCUS_NEXT,
+    // which stops at the result on the way) disables Cut and preserves history_entry_menu_model.
     let menu_before = h
         .shell
         .app()
         .history_entry_menu_model(job_id, KeyMapProfile::Host)
         .snapshot_text(KeyMapProfile::Host);
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     assert!(h.shell.app().can_copy());
     assert!(!h.shell.app().can_cut());
@@ -617,7 +637,7 @@ fn pair_05_history_entry_to_formula() {
     let history_before = h.shell.app().scratchpad().history().to_vec();
 
     // Return focus to the formula input via Ctrl+[ (FOCUS_PREV) -> clears focused_history_entry.
-    h.press_char(h.main, '[', 0x01);
+    h.switch_to_line();
     assert_eq!(h.shell.app().focused_history_entry(), None);
     h.press_char(h.main, 'v', 0x01);
     assert_eq!(h.shell.app().input().value(), "9+5");
@@ -640,13 +660,13 @@ fn pair_05_history_entry_to_formula() {
     assert_eq!(h.shell.app().input().value(), "9+\u{25a1}");
 
     // Undo while focused on a history row clears focused_history_entry and returns focus to input.
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.press_char(h.main, 'z', 0x01);
     assert_eq!(h.shell.app().focused_history_entry(), None);
 
     // So does pasting there, and what is typed next follows what was pasted.
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     let before = h.shell.app().input().value().to_owned();
     h.press_char(h.main, 'c', 0x01);
@@ -663,7 +683,7 @@ fn pair_05_history_entry_to_formula() {
 fn pair_06_history_entry_to_text_input() {
     let mut h = CalcHarness::new();
     let job_id = h.submit_and_deliver_value("4*5", "20");
-    h.press_char(h.main, ']', 0x01);
+    h.switch_to_history();
     assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.press_char(h.main, 'c', 0x01);
     let history_before = h.shell.app().scratchpad().history().to_vec();
@@ -1627,7 +1647,7 @@ fn a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() 
         h.submit_and_deliver_value("1+2", &more);
         assert_eq!(pressed(&mut h, 'c'), refused, "the result");
         assert_eq!(h.shell.app().last_copy_error(), error);
-        h.press_char(h.main, ']', 0x01);
+        h.switch_to_history();
         assert!(h.shell.app().focused_history_entry().is_some());
         assert_eq!(explained(&h), None);
         assert_eq!(pressed(&mut h, 'c'), refused, "an entry");
@@ -1639,8 +1659,7 @@ fn a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() 
         assert_eq!(pressed(&mut h, 'c').0, most);
         assert_eq!(h.shell.app().last_copy_error(), None);
         h.press_char(h.main, '[', 0x01);
-        h.press_char(h.main, '[', 0x01);
-        assert!(h.shell.app().focused_history_entry().is_none());
+        h.switch_to_line();
 
         // The whole line, then a selection.
         for selects in [false, true] {
@@ -1740,7 +1759,7 @@ fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
         }
         assert_eq!(pressed(&mut h, 'c'), (sum.clone(), None));
         // The entry of the history still leaves it out.
-        h.press_char(h.main, ']', 0x01);
+        h.switch_to_history();
         assert_eq!(pressed(&mut h, 'c'), whole);
         // Nothing is said about a copy that the platform refuses.
         h.press_char(h.main, 'c', 0x01);
@@ -1749,8 +1768,7 @@ fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
         h.press_char(h.main, 'c', 0x01);
         assert_eq!(explained(&h), None);
         // A short result says nothing.
-        h.press_char(h.main, '[', 0x01);
-        assert!(h.shell.app().focused_history_entry().is_none());
+        h.switch_to_line();
         h.submit_and_deliver_value("1+1", "2");
         assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
     }
@@ -1824,7 +1842,7 @@ fn enter_in_a_palette_that_has_just_opened_removes_nothing() {
             h.submit_and_deliver_value("1+2", "3");
             h.submit_and_deliver_value("4*5", "20");
             if selects {
-                h.press_char(h.main, ']', 0x01);
+                h.switch_to_history();
             }
             let selected = h.shell.app().focused_history_entry();
             assert_eq!(selected.is_some(), selects);

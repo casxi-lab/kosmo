@@ -136,7 +136,7 @@ pub use app::{
 pub use entry::{
     LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS,
 };
-pub use history::{HistoryEntry, HistoryList};
+pub use history::{FocusPlace, HistoryEntry, HistoryList};
 pub use part::Part;
 pub use port::{JobReport, Jobs};
 pub use run::{
@@ -148,7 +148,9 @@ pub use run::{
 };
 
 use kosmo_sdk::kosmo_types::NamedKey;
-use kosmo_sdk::kosmo_ui::{Binding, CommandId, MOVE_DOWN, MOVE_UP, Mods, Trigger};
+use kosmo_sdk::kosmo_ui::{
+    Binding, CommandId, MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, Mods, Trigger,
+};
 
 /// The name of the calculator's window, the column at the root of its
 /// view.
@@ -215,8 +217,8 @@ pub const SHOW_LESS: CommandId = CommandId::new("calc", "ShowLess", false);
 /// Goes back to the calculation of the selected entry of the history: its input
 /// replaces the line, and its operation is the current one again.
 pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
-/// Inserts the result of the selected entry of the history at the cursor of the
-/// line, if it is a value that the line takes.
+/// Inserts the selected part of the result, or the result of the selected entry of
+/// the history, at the cursor of the line, if it is a value that the line takes.
 pub const REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
 /// Deletes the selected entry of the history.
 pub const DELETE_ENTRY: CommandId = CommandId::new("calc", "DeleteEntry", false);
@@ -247,6 +249,37 @@ pub const HISTORY_ENTRY_BINDINGS: &[Binding] = &[
         trigger: Trigger::Named(NamedKey::DELETE),
         mods: Mods::NONE,
         command: DELETE_ENTRY,
+    },
+];
+
+/// The binding table of the result, which has the focus while a part of it is
+/// selected: `Down` goes to the first part inside, `Up` to the part around, `Left`
+/// and `Right` to the ones beside it, and `Enter` gives [`REUSE_RESULT`].
+pub const RESULT_BINDINGS: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Named(NamedKey::UP),
+        mods: Mods::NONE,
+        command: MOVE_UP,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DOWN),
+        mods: Mods::NONE,
+        command: MOVE_DOWN,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::LEFT),
+        mods: Mods::NONE,
+        command: MOVE_LEFT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::RIGHT),
+        mods: Mods::NONE,
+        command: MOVE_RIGHT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::EXECUTE),
+        mods: Mods::NONE,
+        command: REUSE_RESULT,
     },
 ];
 

@@ -24,6 +24,7 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use crate::app::{Calculator, ClipboardTarget, MenuHeights};
+use crate::history::FocusPlace;
 use crate::part::Part;
 use crate::port::Jobs;
 
@@ -871,18 +872,20 @@ fn panel_list<B: JobBackend>(
     })
 }
 
-/// The controls of the main surface that can have the focus: the input line and
-/// the entries of the history.
+/// The controls of the main surface that can have the focus: the input line, the
+/// result while it has parts to select, and the entries of the history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FocusPlaces {
     root: WidgetId,
     input: WidgetId,
+    result: Option<WidgetId>,
     list: WidgetId,
     entries: Vec<(WidgetId, GroupId)>,
 }
 
 impl FocusPlaces {
-    fn of<B: JobBackend>(tree: &Tree<Calculator<B>>) -> Option<FocusPlaces> {
+    /// The places in `tree`, with the result when it `has_parts`.
+    fn of<B: JobBackend>(tree: &Tree<Calculator<B>>, has_parts: bool) -> Option<FocusPlaces> {
         let root = tree.root()?;
         let children = tree.children(root);
         let is_list = |id: &WidgetId| matches!(tree.control(*id), Some(Part::History(_)));
@@ -892,9 +895,16 @@ impl FocusPlaces {
             Some(Part::Entry(entry)) => Some((id, entry.id())),
             _ => None,
         });
+        // The result is in its two scroll views.
+        let result = children.iter().find_map(|&id| {
+            let side = *tree.children(id).first()?;
+            let result = *tree.children(side).first()?;
+            matches!(tree.control(result), Some(Part::Result(..))).then_some(result)
+        });
         Some(FocusPlaces {
             root,
             input: *children.first()?,
+            result: result.filter(|_| has_parts),
             list,
             entries: entries.collect(),
         })
@@ -902,14 +912,23 @@ impl FocusPlaces {
 
     /// Whether the focus can be at the control `widget`.
     fn has(&self, widget: WidgetId) -> bool {
-        widget == self.input || self.entries.iter().any(|(entry, _)| *entry == widget)
+        widget == self.input
+            || Some(widget) == self.result
+            || self.entries.iter().any(|(entry, _)| *entry == widget)
     }
 
-    /// The control of the entry `selected`, or the input line.
-    fn of_selection(&self, selected: Option<GroupId>) -> WidgetId {
-        let mut entries = self.entries.iter();
-        let entry = entries.find(|(_, id)| Some(*id) == selected);
-        entry.map_or(self.input, |(widget, _)| *widget)
+    /// The control at `place`, or the input line when it is not there.
+    fn of_selection(&self, place: FocusPlace) -> WidgetId {
+        let control = match place {
+            FocusPlace::Line => None,
+            FocusPlace::Result => self.result,
+            FocusPlace::Entry(selected) => {
+                let mut entries = self.entries.iter();
+                let entry = entries.find(|(_, id)| *id == selected);
+                entry.map(|(widget, _)| *widget)
+            }
+        };
+        control.unwrap_or(self.input)
     }
 
     /// The focus tree with these places, all in `page`, `region` and `scope`.
@@ -921,6 +940,9 @@ impl FocusPlaces {
         let around = |node: FocusNode| node.with_focusable(false);
         tree.push(around(node(self.root, 0, None))).ok()?;
         tree.push(node(self.input, 0, Some(self.root))).ok()?;
+        if let Some(result) = self.result {
+            tree.push(node(result, 1, Some(self.root))).ok()?;
+        }
         tree.push(around(node(self.list, 2, Some(self.root))))
             .ok()?;
         for &(widget, id) in &self.entries {
@@ -940,7 +962,8 @@ fn follow_selection<B: JobBackend>(
     main_surface: SurfaceId,
 ) {
     let runtime = shell.runtime();
-    let Some(places) = FocusPlaces::of(runtime.tree()) else {
+    let has_parts = shell.app().result_has_parts();
+    let Some(places) = FocusPlaces::of(runtime.tree(), has_parts) else {
         return;
     };
     if let Some(Part::History(list)) = runtime.tree().control(places.list)
@@ -954,7 +977,7 @@ fn follow_selection<B: JobBackend>(
     };
     let manager = shell.runtime().focus_manager(main_surface);
     let is_attached = manager.is_some();
-    let wanted = places.of_selection(shell.app().focused_history_entry());
+    let wanted = places.of_selection(shell.app().focused_place());
     if manager
         .and_then(FocusManager::focused)
         .is_some_and(|focused| !places.has(focused))
@@ -969,8 +992,8 @@ fn follow_selection<B: JobBackend>(
         }
     }
     if aux.focus_places.as_ref() != Some(&places) || !is_attached {
-        // Without an entry the input line has the focus as it is.
-        if places.entries.is_empty() && !is_attached {
+        // Without another place the input line has the focus as it is.
+        if places.entries.is_empty() && places.result.is_none() && !is_attached {
             return;
         }
         let (page, scope, region) = (PageId::new(1), ScopeId::new(1), RegionId::new(1));

@@ -114,6 +114,7 @@ reason.no_result = Es gibt kein Ergebnis
 reason.result_error = Das Ergebnis ist ein Fehler
 reason.result_state = Das Ergebnis ist kein Wert
 reason.result_kind = Die Zeile kann dieses Ergebnis nicht aufnehmen
+reason.part_kind = Die Zeile kann diesen Teil nicht aufnehmen
 reason.history_empty = Der Verlauf ist leer
 refused.character = Dieses Zeichen kann hier nicht eingegeben werden
 refused.line_too_long = Die Zeile würde zu lang
