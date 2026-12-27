@@ -861,9 +861,10 @@ pub struct LaidText {
     /// The width of a paragraph is that of its longest line by the advances of its
     /// glyphs, and the last glyph can reach farther, like an `f` in most fonts. So
     /// a text leaf in which the text fits lets half an em behind that line through.
-    /// The layout reads no outline; no glyph of the interface fonts reaches
-    /// farther. It is zero for a text that does not fit, which is cut at the box,
-    /// and for the title of a frame, which has the padding beside it.
+    /// The layout reads no outline; no glyph of the interface fonts that has an
+    /// advance reaches farther. It is zero for a text that does not fit, which is
+    /// cut at the box, and for the title of a frame, which has the padding beside
+    /// it.
     pub(crate) overhang: Fx,
 }
 
@@ -945,25 +946,32 @@ impl LayoutTree {
     /// For each box, how far beyond its right edge what is in it is drawn: the
     /// [overhang](LaidText::overhang) of a text, and what of it reaches out of the
     /// boxes around the text that end where it ends, such as a scroll view of its
-    /// width. A box that ends before the box in it does cuts what is in that one.
+    /// width. A box that ends before a box in it does cuts all that is in it.
     pub(crate) fn overhangs(&self) -> Result<Vec<Fx>, LayoutError> {
         let own = |laid: &TreeBox| laid.text.as_ref().map_or(Fx::ZERO, |text| text.overhang);
-        let mut overhangs: Vec<Fx> = self.boxes.iter().map(own).collect();
+        // None for a box that ends before a box in it does.
+        let mut overhangs: Vec<Option<Fx>> =
+            self.boxes.iter().map(|laid| Some(own(laid))).collect();
         // The boxes in a box come after it.
         for (index, laid) in self.boxes.iter().enumerate().rev() {
-            let overhang = overhangs.get(index).copied().unwrap_or(Fx::ZERO);
-            let Some(parent) = laid.parent.filter(|_| overhang > Fx::ZERO) else {
+            let Some(parent) = laid.parent else {
                 continue;
             };
+            let overhang = overhangs.get(index).copied().flatten();
             let around = self.boxes.get(parent).ok_or(LayoutError::Order)?;
+            let width = around.size.width();
             let end = add(sub(laid.position.x, around.scroll.x)?, laid.size.width())?;
-            if let Some(outer) = overhangs.get_mut(parent)
-                && end <= around.size.width()
-            {
-                *outer = (*outer).max(less(add(end, overhang)?, around.size.width()));
+            let beyond = less(add(end, overhang.unwrap_or(Fx::ZERO))?, width);
+            if let Some(outer) = overhangs.get_mut(parent) {
+                *outer = outer
+                    .filter(|_| end <= width)
+                    .map(|outer| outer.max(beyond));
             }
         }
-        Ok(overhangs)
+        let overhangs = overhangs.into_iter();
+        Ok(overhangs
+            .map(|overhang| overhang.unwrap_or(Fx::ZERO))
+            .collect())
     }
 
     /// The layout result that hit testing and the drawing pass read: for

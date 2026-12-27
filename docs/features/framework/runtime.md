@@ -1000,8 +1000,9 @@ drawn in it. The boxes around the text that end before that let it through, such
 as a scroll view that is as wide as the text. The boxes stay as they are, so
 nothing is laid out, hit or read out differently, and what stands beside the text
 keeps its place. A text that does not fit is cut at its box, and a box that ends
-before the text does, such as a scroll view that is not at its end, cuts it. No
-glyph of the interface fonts that has an advance reaches half an em beyond it.
+before anything in it does, such as a scroll view that is not at its end or a row
+that is too narrow, cuts all that is in it. No glyph of the interface fonts that
+has an advance reaches half an em beyond it.
 
 `paint(tree, layout, damage, tokens)` returns the display list of a
 surface's controls for the damage region `damage` of the surface, with the
@@ -2098,5 +2099,10 @@ wall clock.
     `a_text_that_does_not_fit_is_cut_at_its_box`,
     `the_pixels_behind_the_box_are_drawn_again_alone`; `layout::tests::`
     `a_text_reaches_half_an_em_out_of_the_boxes_that_end_where_it_ends`,
-    `a_text_that_does_not_fit_or_is_not_in_view_is_cut`;
-    `paint::tests::the_end_of_a_text_is_drawn_when_only_what_is_behind_its_box_is_damaged`.
+    `a_text_that_does_not_fit_or_is_not_in_view_is_cut`,
+    `a_box_that_is_wider_than_its_text_reaches_out_by_less`,
+    `a_box_that_ends_before_a_box_in_it_does_lets_no_text_out`; `paint::tests::`
+    `the_end_of_a_text_is_drawn_when_only_what_is_behind_its_box_is_damaged`,
+    `a_text_that_starts_inside_a_pixel_is_drawn_up_to_a_whole_pixel`,
+    `a_text_that_is_scrolled_by_a_part_of_a_pixel_is_drawn_up_to_a_whole_pixel`,
+    `a_text_does_not_widen_what_the_box_around_it_draws_itself`.

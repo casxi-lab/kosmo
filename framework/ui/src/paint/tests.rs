@@ -4,7 +4,7 @@ use kosmo_types::{BufferDesc, PixelFormat};
 
 use super::*;
 use crate::app::{Message, Out};
-use crate::layout::{self, Column, Constraint, Font, Node, Row, Text};
+use crate::layout::{self, Axis, Column, Constraint, Flex, Font, Node, Row, Scroll, Text};
 use crate::testing::TestPort;
 use crate::tokens::{ColorToken, FontSize, Reduction, TOKENS};
 use crate::tree::{Key, Kind, View};
@@ -12,7 +12,7 @@ use crate::tree::{Key, Kind, View};
 /// A control that fills its box with the colour of a token, fills it a
 /// number of times, draws nothing, misuses groups, fills its box with a
 /// colour given as a value, draws a glyph run at a size or a line of text, or
-/// holds others.
+/// holds others, with a ground behind them or scrolled.
 #[derive(Clone, Debug, PartialEq)]
 enum Painter {
     Fill(ColorToken),
@@ -28,6 +28,10 @@ enum Painter {
     Holds,
     /// A row around other controls.
     HoldsBeside,
+    /// A flex container around other controls that fills its box behind them.
+    Backs(ColorToken),
+    /// Another control, scrolled to its right end.
+    ScrollsToEnd,
 }
 
 /// The colour of a line of text.
@@ -58,6 +62,8 @@ impl Control<Painting> for Painter {
         match self {
             Painter::Line(line) => Node::Text(Text::new(line, Font::Sans, FontSize::Body)),
             Painter::Holds => Node::Column(Column::new()),
+            Painter::Backs(_) => Node::Flex(Flex::column().painted()),
+            Painter::ScrollsToEnd => Node::Scroll(Scroll::new(Axis::X, px(1_000))),
             Painter::HoldsBeside => Node::Row(Row::new()),
             _ => Node::Empty,
         }
@@ -69,8 +75,8 @@ impl Control<Painting> for Painter {
                 let run = cx.text().unwrap().paragraph.run(Point::default(), INK);
                 cx.draw(run.unwrap());
             }
-            Painter::Holds | Painter::HoldsBeside => {}
-            Painter::Fill(token) => cx.draw(Command::FillRect {
+            Painter::Holds | Painter::HoldsBeside | Painter::ScrollsToEnd => {}
+            Painter::Fill(token) | Painter::Backs(token) => cx.draw(Command::FillRect {
                 rect: Rect::new(Point::default(), cx.size()),
                 color: cx.color(token),
             }),
@@ -310,6 +316,48 @@ fn a_text_that_starts_inside_a_pixel_is_drawn_up_to_a_whole_pixel() {
         let end = start.units() + clip.size().width().units();
         assert_eq!(end % Fx::UNITS_PER_PIXEL, 0);
     }
+}
+
+#[test]
+fn a_text_that_is_scrolled_by_a_part_of_a_pixel_is_drawn_up_to_a_whole_pixel() {
+    let line = View::new(Key::new(1), Painter::Line("WWWWWWWWWW"));
+    let view = View::new(Key::new(0), Painter::ScrollsToEnd).child(line);
+    let (tree, laid) = laid_out(&view);
+    let scrolled = laid.boxes()[0].scroll.x;
+    assert_ne!(scrolled.units() % Fx::UNITS_PER_PIXEL, 0);
+    let list = paint_tree(&tree, &laid, &damage(&[(0, 0, 100, 80)]), &TOKENS).unwrap();
+    // The view is as wide as the surface, and the text ends where it does.
+    let [
+        Command::PushClip { rect: around, .. },
+        Command::PushClip { rect: text, .. },
+        ..,
+    ] = list.commands()
+    else {
+        panic!("fewer than two clips");
+    };
+    assert_eq!(around.size().width(), px(108));
+    let end = text.size().width().checked_sub(scrolled).unwrap();
+    assert_eq!((text.origin().x, end), (Fx::ZERO, px(108)));
+}
+
+#[test]
+fn a_text_does_not_widen_what_the_box_around_it_draws_itself() {
+    let line = View::new(Key::new(1), Painter::Line("f"));
+    let view = View::new(Key::new(0), Painter::Backs(ColorToken::Accent)).child(line);
+    let (tree, laid) = laid_out(&view);
+    let width = laid.boxes()[0].size.width();
+    let list = paint_tree(&tree, &laid, &damage(&[(0, 0, 100, 80)]), &TOKENS).unwrap();
+    let clips = list.commands().iter().filter_map(|command| match command {
+        Command::PushClip { rect, .. } => Some(rect.size().width()),
+        _ => None,
+    });
+    // The ground, what is in the box, and the text.
+    let [ground, inside, text] = clips.collect::<Vec<Fx>>()[..] else {
+        panic!("not three clips");
+    };
+    assert_eq!(ground, width);
+    assert_eq!(inside, text);
+    assert!(inside > width);
 }
 
 #[test]

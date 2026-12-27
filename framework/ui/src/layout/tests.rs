@@ -839,6 +839,35 @@ fn a_text_reaches_half_an_em_out_of_the_boxes_that_end_where_it_ends() {
 }
 
 #[test]
+fn a_box_that_is_wider_than_its_text_reaches_out_by_less() {
+    let laid = |least| {
+        let spec = text("f", Font::Sans, FontSize::Body);
+        let constraint = constraint(least, 0, 300, 100);
+        let tree = lay_out(&Case { spec, constraint }, &mut fonts());
+        (tree.boxes()[0].size.width(), tree.overhangs().unwrap()[0])
+    };
+    let (natural, half_em) = laid(0);
+    assert_eq!(half_em, px(8));
+    let end = natural.checked_add(half_em).unwrap();
+    assert!(natural < px(10) && px(10) < end && end < px(20));
+    assert_eq!(laid(10), (px(10), end.checked_sub(px(10)).unwrap()));
+    assert_eq!(laid(20), (px(20), Fx::ZERO));
+}
+
+#[test]
+fn a_box_that_ends_before_a_box_in_it_does_lets_no_text_out() {
+    let body = |line: &str| text(line, Font::Sans, FontSize::Body);
+    // The first letter ends in the row, half an em behind it does not, and what
+    // stands beside it does not fit.
+    let beside = |other| row(Row::new(), vec![body("f"), other]);
+    assert_eq!(overhangs(beside(body("W")), 10), [0, 8, 8]);
+    assert_eq!(overhangs(beside(fixed(20, 10)), 10), [0, 8, 0]);
+    // The box around the row ends where the row does.
+    let held = column(Column::new(), vec![beside(body("W"))]);
+    assert_eq!(overhangs(held, 10), [0, 0, 8, 8]);
+}
+
+#[test]
 fn a_text_that_does_not_fit_or_is_not_in_view_is_cut() {
     let word = || text("WWWWWWWW", Font::Sans, FontSize::Body);
     assert_eq!(overhangs(word(), 300), [8]);

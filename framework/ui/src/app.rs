@@ -1167,9 +1167,9 @@ pub(crate) struct Canvas<'a> {
 }
 
 impl<'a> Canvas<'a> {
-    /// The canvas of the control `id` whose box is `rect` in the
-    /// coordinates of the group around it, checked against `tokens`
-    /// without their reduced sizes.
+    /// The canvas of the control `id`, whose commands are clipped to `rect` in
+    /// the coordinates of the group around it: its box, or for a text what is
+    /// drawn of it. They are checked against `tokens` without their reduced sizes.
     pub(crate) fn new(
         list: &'a mut ListBuilder,
         tokens: &'a Tokens,

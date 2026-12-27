@@ -236,7 +236,8 @@ fn no_glyph_reaches_half_an_em_beyond_its_advance() {
         let mut farthest = 0.0_f32;
         for glyph in (0..metrics.glyph_count()).map(GlyphId::new) {
             let advance = metrics.advance_width(glyph).unwrap();
-            // A mark without an advance stands over the glyph before it.
+            // A glyph without an advance is a mark over the glyph before it, or it
+            // is for private use.
             let bounds = metrics.bounds(glyph).filter(|_| advance > 0.0);
             let beyond = bounds.map_or(0.0, |bounds| bounds.x_max - advance);
             if beyond > farthest {
