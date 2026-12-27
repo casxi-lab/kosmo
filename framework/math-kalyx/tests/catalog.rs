@@ -149,13 +149,26 @@ fn differences<'a>(table: &[&'a str], index: &[&'a str]) -> (Vec<&'a str>, Vec<&
 #[test]
 fn the_operations_are_those_of_the_index_in_its_order() -> Checked {
     let table = OPERATIONS.map(|operation| operation.name);
-    let index: Vec<&str> = index()?.into_iter().map(|(name, _)| name).collect();
+    let rows = index()?;
+    let index: Vec<&str> = rows.iter().map(|&(name, _)| name).collect();
     let (surplus, missing) = differences(&table, &index);
     assert!(
         surplus.is_empty() && missing.is_empty(),
         "only in the table: {surplus:?}, only in the index: {missing:?}"
     );
     assert_eq!(table.as_slice(), index);
+
+    // The operands stand in the order in which the signature names them.
+    for (operation, (_, signature)) in OPERATIONS.iter().zip(rows) {
+        let roles: Vec<&str> = operation.operands.iter().map(|&(role, _)| role).collect();
+        let mut named: Vec<&str> = Vec::new();
+        for word in code(signature) {
+            if roles.contains(&word) && !named.contains(&word) {
+                named.push(word);
+            }
+        }
+        assert_eq!(roles, named, "{}", operation.name);
+    }
     Ok(())
 }
 

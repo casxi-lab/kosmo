@@ -62,6 +62,10 @@ mod tests {
         assert_eq!(function("sin").signature(), "sin(z)");
         assert_eq!(function("rootn").signature(), "rootn(x, n)");
         assert_eq!(
+            function("derivative").signature(),
+            "derivative(expression, variable, order)"
+        );
+        assert_eq!(
             function("substitute").signature(),
             "substitute(expression, name = value, ...)"
         );
@@ -94,16 +98,21 @@ mod tests {
         assert_eq!(keys.len(), 16 + 2 + 65);
         let mut expected: BTreeSet<String> = keys.iter().cloned().collect();
         assert_eq!(expected.len(), keys.len(), "a name is there twice");
+        let templates = [
+            "fraction",
+            "superscript",
+            "square_root",
+            "nth_root",
+            "absolute_value",
+            "piecewise",
+        ];
+        expected.extend(names("template", templates.into()));
         expected.extend(names("domain", FUNCTIONS.map(|row| row.domain).into()));
         expected.extend(names("domain", CONSTANTS.map(|row| row.domain).into()));
         expected.extend(names("domain", OPERATIONS.map(|row| row.domain).into()));
         for locale in [Locale::En, Locale::De] {
             let texts = Catalog::functions(locale).unwrap();
-            let found: BTreeSet<String> = texts
-                .keys()
-                .filter(|key| !key.starts_with("template."))
-                .map(str::to_owned)
-                .collect();
+            let found: BTreeSet<String> = texts.keys().map(str::to_owned).collect();
             assert_eq!(found, expected, "{locale:?}");
         }
     }

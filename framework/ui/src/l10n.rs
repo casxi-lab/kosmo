@@ -2329,6 +2329,8 @@ mod tests {
         let size = compiled_l10n_size();
         assert_eq!(size.en_catalog_bytes, EN_RAW.len());
         assert_eq!(size.de_catalog_bytes, DE_RAW.len());
+        let functions = EN_FUNCTIONS.len() + DE_FUNCTIONS.len();
+        assert_eq!(size.function_text_bytes, functions);
         assert!(size.locale_data_bytes > 0);
         assert_eq!(
             size.total_bytes,
