@@ -233,13 +233,18 @@ fn a_part_that_the_line_does_not_take_says_why_in_the_menu_and_to_the_key() {
     let kind = "The line cannot take this result";
     let part = "The line cannot take this part";
     let deep = "The formula is nested too deep";
-    let cases: [(Outcome<'_>, &str, &[NamedKey], &str); 5] = [
+    // The whole value is too deep to be read back, and so is its denominator.
+    let deeper = format!("{}x{}", "(1+".repeat(300), ")".repeat(300));
+    let unread = format!("y/{deeper}");
+    let cases: [(Outcome<'_>, &str, &[NamedKey], &str); 7] = [
         (answer("real-set\tIoi(1)\t-\t-"), "", &[], kind),
         // Its end is no operand of the line either.
         (answer("real-set\tIoi(1)\t-\t-"), "", &[DOWN], kind),
         // A sign, and a condition.
         (value("x+1"), "", &[DOWN, RIGHT], part),
         (answer("function-value\tx\tx != 0\t-"), "", &[RIGHT], part),
+        (value(&unread), "", &[], kind),
+        (value(&unread), "", &[DOWN, RIGHT], part),
         // A line that has no room for it.
         (value("1/(1/(1/(x+1)))"), &"1^".repeat(70), &[], deep),
     ];
@@ -287,9 +292,32 @@ fn the_conditions_that_do_not_go_into_the_line_are_named() {
         assert_eq!(window.line(), line);
         let note = "Not in the line: if x != -1 assuming x: real";
         assert_eq!(window.below().as_deref(), Some(note));
+        let color = window.app().notice().map(|(_, color)| color);
+        assert_eq!(color, Some(ColorToken::Text));
         window.typed("2");
         assert_eq!(window.below(), None);
+        // The record says of what a part is one.
+        window.go(&[RIGHT]);
+        assert_eq!(window.part().as_deref(), Some("condition x != -1"));
+        window.named(RIGHT);
+        assert_eq!(window.part().as_deref(), Some("assumptions x: real"));
     }
+}
+
+/// The display server takes the window with it, and the focus is in the line of the next
+/// one.
+#[test]
+fn the_result_is_left_when_the_display_server_is_lost() {
+    let mut window = window("5/6", value("5/6"), None);
+    window.go(&[DOWN, RIGHT]);
+    assert_eq!(window.part().as_deref(), Some("value 6"));
+    window.shell.app_mut().clear_all_aux_on_main_lost();
+    assert_eq!(window.app().focused_place(), FocusPlace::Line);
+    assert_eq!(window.app().result_reading().selected(), None);
+    window.shell.runtime_mut().mark_view_dirty();
+    window.settle();
+    window.go(&[]);
+    assert_eq!(window.part().as_deref(), Some("value 5/6"));
 }
 
 /// In another notation the whole number is selected where a part of it was, and a part
@@ -427,6 +455,14 @@ fn what_edits_the_line_leaves_the_result_and_a_list_of_commands_does_not() {
             window.key(KeyMeaning::Char(key), mods);
             let app = window.app();
             assert!(app.active_menu().is_some() || app.active_palette().is_some());
+            let menu = app.context_menu_model(profile);
+            let commands = menu.items().iter().filter_map(|item| match item {
+                MenuItem::Action(state) => Some(state.id),
+                _ => None,
+            });
+            let marks = [SHOW_MORE, SHOW_LESS, NEXT_OMISSION, PREVIOUS_OMISSION];
+            let all = [&[REUSE_RESULT][..], &marks, &[UNDO, REDO]].concat();
+            assert!(commands.eq(all), "{menu:?}");
             assert_eq!(window.part().as_deref(), selected);
             window.named(NamedKey::CANCEL);
             assert_eq!(window.app().focused_place(), FocusPlace::Result);

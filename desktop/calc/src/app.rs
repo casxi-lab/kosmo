@@ -237,8 +237,8 @@ pub enum Action {
     Redo,
     /// Focus left the window: close the active undo grouping window.
     FocusLost,
-    /// Move in the history, by a key that was pressed at an entry or, without
-    /// one, at the input line.
+    /// Move in the history, by a key that was pressed at an entry, in the result or
+    /// at the input line.
     History(FocusPlace, HistoryMove),
     /// Run a command of an entry of the history, by a key that was pressed at
     /// this entry.
@@ -290,8 +290,8 @@ pub enum Action {
     Cut,
     /// Paste negotiated clipboard content into the active editable control.
     Paste,
-    /// The focus came to a history entry, which is selected with it, or to the
-    /// input line.
+    /// The focus came to a history entry, which is selected with it, to the result, of
+    /// which the whole value is, or to the input line.
     FocusCame(FocusPlace),
     /// Select this part of the result, to which an arrow key went, or stay when there
     /// is none that way.
@@ -848,7 +848,8 @@ pub struct Calculator<B> {
     /// The texts about the functions, for the line about the argument at the
     /// cursor.
     functions: Option<Catalog>,
-    /// The selected entry of the history, if any.
+    /// Where the user is: at an entry of the history, which is selected then, in the
+    /// result or at the input line.
     selection: Selection,
     /// What the window shows of the entries of the history, the newest first.
     entries: Vec<ShownEntry>,
@@ -1069,7 +1070,9 @@ impl<B: JobBackend> Calculator<B> {
         self.active_dialog = None;
         self.dialog_open_requested = false;
         self.dialog_close_request = None;
+        let before = self.selection.place();
         self.selection.clear();
+        self.follow_place(before);
         self.clipboard_offer.clear();
         self.pending_clipboard_write = None;
         self.pending_clipboard_paste = None;
@@ -2867,11 +2870,17 @@ impl<B: JobBackend> Calculator<B> {
             (answer.condition, answer.assumptions) = (None, None);
         }
         let copy = value.copied_part(part).ok_or(Blocked::PartKind)?;
+        // The whole value is refused as that of an entry of the history is.
+        let whole = value.copied();
+        let refused = match whole.is_some_and(|whole| whole.text() == copy.text()) {
+            true => Blocked::ResultKind,
+            false => Blocked::PartKind,
+        };
         if copy.start() != Some(Start::Input) {
-            return Err(Blocked::PartKind);
+            return Err(refused);
         }
         let line = Snapshot::read_templates(copy.text(), Start::Input);
-        let line = line.ok().flatten().ok_or(Blocked::PartKind)?;
+        let line = line.ok().flatten().ok_or(refused)?;
         // The line puts brackets around the part where it needs them.
         let tree = parse(&line.content(), Start::Input);
         let inside = match tree.kind(tree.root()) {

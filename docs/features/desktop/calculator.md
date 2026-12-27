@@ -568,12 +568,17 @@ A result that is an error or a state has no parts, so these keys pass it by too.
 - `Alt+N`, `Alt+B`, `Alt+Enter` and `Alt+Shift+Enter` go through [what is left
   out](#long-results) in the result too, and with the focus in the line they select
   nothing else.
+- Delete, `Shift+Execute` and `Ctrl+X` do nothing in the result. `Alt+Left` and `Alt+Right`
+  are for places beside each other, which this window does not have. They go from the line
+  or the result to a place that reaches further to that side, if there is one, so
+  `Alt+Right` can leave the result, and `Alt+Left` does not go back.
 
 ### Copying
 
 A copy of the result, or of the selected entry of the history, takes the exact
-value with its condition, whatever the screen makes of it. A copy of a [part of the
-result](#the-parts-of-a-result) takes that part alone, with what is left out in it:
+value with its condition, whatever the screen makes of it. So does the copy of the
+result while its whole value is [selected](#the-parts-of-a-result). The copy of a part
+inside it, or of a condition, takes that alone, with what is left out in it:
 
 - The copied text is the display text of the value. When the value has a
   condition or assumptions, the lines `condition: ...` and `assumptions: ...`
@@ -739,7 +744,7 @@ copies its value.
     does not go into what opens: it acts in the window, or it is lost, because what
     opens takes the focus. `Up`, `Down`, `Ctrl+]` and `Ctrl+[` are lost with all keys
     behind them, and so is every key behind `Ctrl+M`, `Ctrl+P`, `Ctrl+T` or `Ctrl+F` at
-    a selected entry.
+    a selected entry and in the result.
   - When the window loses the focus at that very moment, the keys that have not
     acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.
@@ -899,13 +904,15 @@ the other. In the view of the result is one along `Axis::X`, which is
   [With `Alt`](#keys) the page keys scroll the result, `Alt+Shift+Up` and
   `Alt+Shift+Down` scroll it by a line step, and `Alt+Shift+Left` and
   `Alt+Shift+Right` scroll it to the side. The command palette has the [ten
-  commands](#keys) of the result too; the context menu does not.
+  commands](#keys) of the result too. Of the menus only the one of [the
+  result](#the-parts-of-a-result) has some, the four for what is left out.
 - The result of a new submission starts at its top, at the left. An edit, which
   makes the result stale, a change of the contrast, one of the text size and one of the
-  notation leave it where it is, as far as its new height allows. Only a selected mark
-  of what is [left out](#long-results) comes into view, when the number has another form
-  in the new notation in which a mark is still selected. So it is from a long fraction to
-  its decimal, but not back. The history stays at its start in another notation. Further
+  notation leave it where it is, as far as its new height allows. In another notation
+  only what is newly selected comes into view: the whole number in the place of a [part
+  of it](#the-parts-of-a-result), such as the `1` of `1/3`, or a mark of what is [left
+  out](#long-results), when the number has another form in which a mark is still
+  selected. So it is from a long fraction to its decimal, but not back. The history stays at its start in another notation. Further
   down the entry at its top stays there, or the next one comes there when that entry has
   become too low to reach into the view. When the entries from there to the last one no
   longer fill the view, the history shows its end, and the entries above come further
@@ -994,7 +1001,7 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | `Reuse Result` | The result is an error | `The result is an error` |
 | `Reuse Result` | The result is a state, such as `Undecided` | `The result is not a value` |
 | `Reuse Result` | The result is no formula, such as the roots or the solution of an inequality, or kosmo cannot read it back | `The line cannot take this result` |
-| `Reuse Result` | The selected [part of the result](#the-parts-of-a-result) is no operand, such as a sign or a condition | `The line cannot take this part` |
+| `Reuse Result` | The selected [part of the result](#the-parts-of-a-result) is no operand, such as a sign or a condition, or kosmo cannot read it back | `The line cannot take this part` |
 | `Reuse Result` | The line refuses it | The text of the [refused edit](#refused-edits) |
 | `Clear History` | The history has no entry | `The history is empty` |
 | `Show Exact and Approximate`, `Show Approximate Only`, `Show Polar Form`, `Use Degrees`, `Use Hexadecimal`, `Use Complex Domain` | Always, until a later release of kalyx [supports it](#how-numbers-are-shown) | `Not supported by this version of kalyx` |
@@ -1193,8 +1200,9 @@ records do not depend on the host that runs the check.
 - The input line is not broken into lines. No line of a result or of an entry ends
   within a fraction, a root or brackets.
 - One [part of the result](#the-parts-of-a-result) at a time can be selected, not
-  several beside each other, such as two of three terms. The parts of an entry of the
-  history cannot be selected, nor can what is left out of it be opened.
+  several beside each other, such as two of three terms. Assistive technology is not told
+  [which one it is](../framework/controls.md#the-selected-part). The parts of an entry of
+  the history cannot be selected, nor can what is left out of it be opened.
 - There is no pointer input: only keys move the cursor and select, and the result
   and the history [scroll](#scrolling) by keys and commands only.
 - `Ctrl+Left` and `Ctrl+Right`, and `Command+Left` and `Command+Right`, have not
@@ -1867,6 +1875,7 @@ subprocess startup and shutdown timeouts.
     `the_conditions_that_do_not_go_into_the_line_are_named`,
     `a_part_that_the_line_does_not_take_says_why_in_the_menu_and_to_the_key`,
     `a_result_without_parts_is_passed_by`,
+    `the_result_is_left_when_the_display_server_is_lost`,
     `a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line`,
     `a_mark_of_many_levels_goes_into_the_line_as_what_it_leaves_out`,
     `a_part_of_a_number_is_exact_in_every_notation`,

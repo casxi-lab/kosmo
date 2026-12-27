@@ -233,7 +233,8 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
             // lead to an entry of the history, where the focus is only after the
             // round, and where the key that deletes does another thing and does not
             // repeat. Or the focus came here in this round from the entry that is
-            // still selected: then only a character does the same already now. And a
+            // still selected, or from the result, which the user has not left yet:
+            // then only a character does the same already now. And a
             // submission has its entry only in the next round, for the key that
             // clears the history and those that show what can be done with it.
             let waits = match command.id {

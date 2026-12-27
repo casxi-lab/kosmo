@@ -88,7 +88,9 @@
 //! - `history <count>` with the number of entries of the history, and then
 //!   for each of them, from the newest, `entry <k> <text>` with its place in
 //!   the list from 1 for each line of its text;
-//! - `selected <k>` with the place of the selected entry, if there is one.
+//! - `selected <k>` with the place of the selected entry, if there is one, or
+//!   `selected value <text>`, `selected condition <text>` or `selected assumptions
+//!   <text>` with the selected part of the result while the focus is there.
 //!
 //! No line holds a line feed, a tab or another control character.
 //!

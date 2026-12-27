@@ -711,7 +711,8 @@ fn the_history_stays_where_it_is_when_the_notation_changes() {
 }
 
 /// So does the result, but a mark that is selected in it comes into view when one is
-/// still selected in another formula of the number.
+/// still selected in another formula of the number, and so does the whole number in the
+/// place of a part of it.
 #[test]
 fn the_result_stays_where_it_is_when_the_notation_changes_but_for_a_mark() {
     // A number of which digits are left out, and a condition of twelve lines.
@@ -756,6 +757,18 @@ fn the_result_stays_where_it_is_when_the_notation_changes_but_for_a_mark() {
         window.run(NOTATION_SCIENTIFIC);
         assert_eq!(window.app().result_reading().selected(), None);
         assert_eq!(window.result_offset(), below, "{tier:?}");
+        // The numerator gives way to the number, which stays selected then.
+        window.run(NOTATION_FRACTION);
+        window.press(KeyMeaning::Char(']'), CTRL);
+        window.press(KeyMeaning::Named(NamedKey::DOWN), 0);
+        let below = down(&mut window);
+        window.run(NOTATION_SCIENTIFIC);
+        assert!(window.result_offset() < below, "{tier:?}");
+        let below = down(&mut window);
+        for id in [NOTATION_FRACTION, NOTATION_SCIENTIFIC] {
+            window.run(id);
+            assert_eq!(window.result_offset(), below, "{tier:?}: {id}");
+        }
     }
 }
 

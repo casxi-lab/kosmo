@@ -562,6 +562,17 @@ fn a_copy_of_a_value_takes_its_condition_along() {
     // The text with its condition is no expression, so it is not offered as
     // mathematics.
     assert_eq!(copied(&mut h), (None, Some(whole.to_string())));
+    // So it is while the whole value is selected, and a part of it goes alone.
+    h.press_char(h.main, ']', 0x01);
+    for (key, copy) in [
+        (NamedKey::UP, (None, Some(whole.to_string()))),
+        (NamedKey::DOWN, (None, Some("log".to_string()))),
+    ] {
+        h.press_named(h.main, key, 0);
+        h.press_char(h.main, 'c', 0x01);
+        assert_eq!(copied(&mut h), copy);
+    }
+    h.press_char(h.main, '[', 0x01);
 
     // The value of a kind that is no input is copied as text alone, also
     // when its text is an expression.
