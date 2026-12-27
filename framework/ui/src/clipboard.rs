@@ -113,6 +113,9 @@ pub fn negotiate_paste_type<'a>(offered: &'a [String], preferred: &[&'a str]) ->
 pub enum CopyError {
     /// Active source control has no selected or non-empty content to copy.
     NothingToCopy,
+    /// What would be copied has a place where something is missing. The text of a copy
+    /// has nothing to say so.
+    HasHole,
     /// Cut was attempted on a read-only source (such as a result or history row).
     ReadOnly,
     /// The application refuses the operation while one of its jobs runs.
@@ -135,6 +138,7 @@ impl fmt::Display for CopyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CopyError::NothingToCopy => f.write_str("nothing to copy"),
+            CopyError::HasHole => f.write_str("something is missing in what would be copied"),
             CopyError::ReadOnly => f.write_str("cannot cut from a read-only control"),
             CopyError::Busy => f.write_str("clipboard write unavailable while a job is running"),
             CopyError::TooLarge { bytes, limit } => {

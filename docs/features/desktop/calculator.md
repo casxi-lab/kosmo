@@ -171,7 +171,7 @@ text below the input, which are named by their text:
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#its-accessibility-node), after the [error](#errors-in-the-line) that is marked if there is one |
-| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again) or the operation that was chosen in the panel of functions, what is [wrong with the line](#errors-in-the-line), or else the [argument at the cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor) | `Role::Label` | Its text | None |
+| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again) or [a copy](#copying), the operation that was chosen in the panel of functions, what is [wrong with the line](#errors-in-the-line), or else the [argument at the cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor) | `Role::Label` | Its text | None |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
@@ -218,7 +218,7 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+Shift+Delete` | `calc.ClearHistory`, `CLEAR_HISTORY` | [Deletes every entry](#deleting-entries) of the history |
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line, and when it has none left, [the latest deletion](#deleting-entries) in the history |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Makes again what was undone last |
-| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected entry of the history, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
+| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected entry of the history, Formula selection, current exact `ResultView` value, whole Formula line, or while the line is empty a stale `ResultView` value) as an eager sealed clipboard snapshot. [Some copies are refused](#copying) |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
 | `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula in two dimensions](#operations), or into the `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
@@ -488,21 +488,6 @@ describes, and so does the history, there after the word `if`. Below an error of
 a kind with an explanation, the result view explains it in the language of the
 interface.
 
-A copy of the result, or of the selected entry of the history,
-takes the value with its condition:
-
-- The copied text is the display text of the value. When the value has a
-  condition or assumptions, the lines `condition: ...` and `assumptions: ...`
-  follow it.
-- A value without either is offered as mathematics and as plain text when its
-  kind and its text [read back into a
-  line](../math/formula-conversion.md#reading-back). Any other copy is offered
-  as plain text only, so a condition is never lost in a formula line.
-- An entry without a value gives its input, and so does one whose value, of
-  the kind `term`, does not read back, such as a very long one.
-- A text longer than 4,096 bytes is not copied: the clipboard keeps what it
-  holds.
-
 ### Long results
 
 A long result is a formula like a short one. The result view leaves parts of it
@@ -523,7 +508,43 @@ page](../framework/controls.md#long-results) describes:
   result is set one step smaller. When it does not fit then either, the result is
   scrolled to the side with `Alt+Shift+Left` and `Alt+Shift+Right`.
 - Nothing of this submits a job or changes the text of the result, which is
-  copied and read out as a whole.
+  [copied](#copying) and read out as a whole.
+
+### Copying
+
+A copy of the result, or of the selected entry of the history, takes the exact
+value with its condition, whatever the screen makes of it:
+
+- The copied text is the display text of the value. When the value has a
+  condition or assumptions, the lines `condition: ...` and `assumptions: ...`
+  follow it.
+- A value without either is offered as mathematics and as plain text when it is
+  [of a kind that is read back](../math/formula-conversion.md#value-kinds) and a
+  line can hold its text. Any other copy is offered as plain text only, so a
+  condition is never lost in a formula line.
+- Where the screen [leaves parts of the result out](#long-results), the copy has
+  them all the same. The line of text below the input then says `Copied in full,
+  with what is left out here`. An entry of the history [has less
+  room](#the-largest-frame) than the result, so it can say this of a value that the
+  result shows whole.
+- Once the line has changed after its result, the line is copied, and the stale
+  result only while the line is empty.
+- An entry without a value gives its input.
+
+In two cases nothing is copied or cut. The clipboard and the line stay as they
+are, and the line of text below the input says why, in the language of the
+interface and until the next key that does something in the calculator:
+
+| What is not copied | Text in English |
+| --- | --- |
+| A text of more than 4,096 bytes: a part of the line or all of it, a result, or an entry of the history. It is never cut short, and an entry does not give its input for a value that is too long | `Not copied: the text has 4097 bytes, and the clipboard takes 4096`, with the number of its bytes |
+| A part of the line, or all of it, with a hole that the line has there, such as `1/` without a denominator or `x 1/2` without the sign between the two. The text of a copy has nothing that shows a hole, and can read as another formula, here as the call `x (1/2)` | `Not copied: something is missing in the formula` |
+
+A part that only ends beside a hole misses nothing itself, such as the `2` of
+`2x`, where a sign is missing, or the `+1` of an inequality `x+1` that has no
+comparison yet. All of that inequality is copied too, because it is an expression. A
+part that is no formula for another reason, such as the `x+` of `x+1`, is copied as
+plain text.
 
 ## The history list
 
@@ -594,7 +615,8 @@ copies its value.
     its selection has changed since the `Cut` or the `Paste`, that one changes
     neither the clipboard nor the line.
     So a `Paste` right behind a `Cut` does nothing, because the cut has changed the
-    line.
+    line. The note that the copy of an entry is whole comes then too: it stays until the
+    next key, and in the place of what a key behind the `Copy` has said.
   - `Ctrl+,` and `Ctrl+.` behind a key that changes the operation. They look for the
     holes that the line has for the operation of before.
   - What comes behind the key that opens a menu, the command palette or a panel. It
@@ -639,9 +661,10 @@ option, which Enter runs, only when no other command matches.
 
 There is one line of text below the input. It is a label in the language of the
 interface, a new one takes the place of the one before, and leaving the window
-does not remove it. A [refused edit](#refused-edits) and the conditions stay until
-the next key that does something in the calculator, and the operation until the
-line or the operation changes, or until Execute submits the line or finds it wrong.
+does not remove it. A [refused edit](#refused-edits), what is said about [a
+copy](#copying) and the conditions stay until the next key that does something in
+the calculator, and the operation until the line or the operation changes, or until
+Execute submits the line or finds it wrong.
 Without any of these it says what is [wrong with the line](#errors-in-the-line), or
 else which [argument](../math/templates-and-catalog.md#the-argument-at-the-cursor)
 is being written.
@@ -840,8 +863,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | `Clear History` | The history has no entry | `The history is empty` |
 
 - `Copy`, `Cut` and `Paste`, which depend on what they would copy or on the
-  clipboard, show no reason when they are disabled. No other command is ever
-  disabled.
+  clipboard, show no reason when they are disabled. `Copy` and `Cut` stay enabled for
+  a text that is too long or has a hole, and [say so](#copying) when they are used. No
+  other command is ever disabled.
 - A running job by itself disables no command: the line can be edited, and
   submitted again, while it runs. Only when every one of the 8 places of the job
   layer is taken can the line not be evaluated, until a job has ended. A job
@@ -1305,7 +1329,8 @@ subprocess startup and shutdown timeouts.
     `desktop/kosmo/tests/clipboard_call_relations.rs`.
 23. In nine states of the line and its jobs, a command runs by its key, from
     the context menu and from the command palette exactly when they show it
-    enabled, and one running job disables none and changes no list; each reason
+    enabled, but `Copy` and `Cut` of a line with a hole are enabled and refused; one
+    running job disables none and changes no list; each reason
     of a disabled command shows in both lists, where choosing the command is
     refused; and in the pseudo-locale every name of a command, title of a menu
     and reason comes from the message catalog. Tests: `tests/palette.rs`:
@@ -1645,3 +1670,23 @@ subprocess startup and shutdown timeouts.
     `a_cleared_history_and_a_deleted_entry_come_back`.
 51. The panels of templates and functions and the text about the argument at the cursor
     do what [their page](../math/templates-and-catalog.md#requirements) says.
+52. A text of 4,096 bytes is copied, and of one with 4,097 bytes nothing is: neither of
+    the line, of a selection in it, of the result nor of an entry of the history, which
+    does not give its input instead. Nothing is copied of a formula with a hole either,
+    also when its text is that of another formula, while a part beside a hole is copied.
+    The clipboard and the line stay as they were, also with `Cut`, and a label says why
+    until the next key. A result or an entry that is shown in part is copied in full, and
+    a label says that too, but not when the clipboard refuses the copy; the name of the
+    current operation stays there. Each text is there in English and in German. A stale
+    result is copied while the line is empty, and a value of each kind that is read back
+    as mathematics too. Tests in `app::clipboard_tests`:
+    `a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so`,
+    `a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so`,
+    `a_formula_with_a_hole_is_not_copied_when_its_text_is_another_formula`,
+    `a_part_beside_the_hole_of_the_line_is_copied_and_cut`,
+    `a_query_that_is_too_long_says_nothing_below_the_input`,
+    `a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so`,
+    `a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so`,
+    `a_copy_leaves_the_name_of_the_operation_below_the_line`,
+    `a_stale_result_is_copied_when_the_line_is_empty`,
+    `a_value_of_each_kind_that_is_read_back_is_offered_as_mathematics`.
