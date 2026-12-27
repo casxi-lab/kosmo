@@ -22,7 +22,7 @@ fn characters_that_cannot_be_seen_are_escaped_in_every_line_of_a_value() {
         .iter()
         .map(|line| match line {
             Line::Formula(formula) => formula.name(),
-            Line::Text(text, _) => text,
+            Line::Text(text, ..) => text,
         })
         .collect();
     assert_eq!(

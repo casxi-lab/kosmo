@@ -1,7 +1,7 @@
 //! What a copy of a result, or of a part of it, has. Each value is one that
-//! kalyx 0.2.0 computes. What is offered as a formula is read by kalyx alone,
-//! and in its brackets it goes back to where it was, which gives the value
-//! again.
+//! kalyx 0.2.0 computes. What is offered as a formula is read by kalyx alone.
+//! In a value that is read as a line of input is, it also goes back to where it
+//! was, in brackets, which gives the value again.
 
 mod support;
 

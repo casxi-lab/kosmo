@@ -97,7 +97,8 @@ impl DisplayItem {
     /// they are one operand of the value, with or without the brackets around it, and
     /// a line can hold them: not a sign, the name of a function, the brackets with its
     /// arguments, some digits of a number or some terms of a sum. A condition and
-    /// what is in it are text, and so are assumptions.
+    /// what is in it are text, and so are assumptions and a part of a value of which
+    /// [the block has only the beginning](super::ResultPart::cut_from).
     pub fn copied_part(&self, range: ResultRange) -> Option<CopiedText> {
         let parts = self.parts().ok()?;
         let part = parts.iter().find(|part| part.role() == range.role)?;
@@ -114,7 +115,8 @@ impl DisplayItem {
             };
         }
         let start = match range.role {
-            ResultRole::Value(kind) => kind
+            // The block can end in the middle of an operand.
+            ResultRole::Value(kind) if part.cut_from().is_none() => kind
                 .start()
                 .and_then(|start| operand_start(block, start, range.fragment)),
             _ => None,

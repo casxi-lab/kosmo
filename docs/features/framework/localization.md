@@ -41,8 +41,9 @@ edits](../desktop/calculator.md#refused-edits) describes. The messages `wrong.*`
 say what is wrong with a line that cannot be submitted, as [errors in the
 line](../desktop/calculator.md#errors-in-the-line) describes, and `note.*` what an
 entry of the history left out or brought back, as [using an entry
-again](../desktop/calculator.md#using-an-entry-again) describes, or which operation
-was chosen in the panel of functions. The messages `panel.*` are the words of the
+again](../desktop/calculator.md#using-an-entry-again) describes, which operation was
+chosen in the panel of functions, or [that a copy is whole or why nothing was
+copied](../desktop/calculator.md#copying). The messages `panel.*` are the words of the
 [panels of templates and
 functions](controls.md#the-panels-of-templates-and-functions), and `hint.*` is the
 text about the [argument at the

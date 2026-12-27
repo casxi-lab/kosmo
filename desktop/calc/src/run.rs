@@ -10,6 +10,7 @@ use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_client::ClientTransport;
 use kosmo_sdk::kosmo_controls::PaletteList;
 use kosmo_sdk::kosmo_jobs::JobBackend;
+use kosmo_sdk::kosmo_math_controls::MathView;
 use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformCaps, PlatformError, ResourceId, SurfaceId, SurfaceRequest,
     SurfaceRole, WaitEnd,
@@ -491,13 +492,21 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
             _ => main_surface,
         };
         let res = platform.set_clipboard(target_surface, write_req.snapshot);
-        if shell.app_mut().commit_clipboard_write(
+        let is_taken = res.is_ok();
+        let mut is_changed = shell.app_mut().commit_clipboard_write(
             write_req.target,
             write_req.guard,
             res,
             write_req.cut_on_success,
             write_req.time,
-        ) {
+        );
+        if let ClipboardTarget::HistoryEntry(id) = write_req.target
+            && is_taken
+        {
+            let laid = shortened_lines(shell, main_surface, id);
+            is_changed |= shell.app_mut().history_entry_was_copied(id, &laid);
+        }
+        if is_changed {
             shell.runtime_mut().mark_view_dirty();
             progress = true;
         }
@@ -1017,6 +1026,23 @@ fn follow_selection<B: JobBackend>(
     }
     shell.app_mut().focus_followed();
     before.is_some_and(|before| before != wanted)
+}
+
+/// For each line of the entry `id` of the history whether `surface` shows the formula
+/// in it [in part](MathView::is_shortened).
+fn shortened_lines<B: JobBackend>(
+    shell: &Shell<Calculator<B>>,
+    surface: SurfaceId,
+    id: GroupId,
+) -> Vec<Option<bool>> {
+    let runtime = shell.runtime();
+    let places = FocusPlaces::of(runtime.tree(), false);
+    let entry = places.map(|places| places.of_selection(FocusPlace::Entry(id)));
+    let lines = entry.map_or(&[][..], |entry| runtime.tree().children(entry));
+    let boxes = runtime.layout(surface).map_or(&[][..], LayoutTree::boxes);
+    let laid = |line: &WidgetId| boxes.iter().find(|laid| laid.widget == *line);
+    let lines = lines.iter().map(|line| MathView::is_shortened(laid(line)?));
+    lines.collect()
 }
 
 /// Compares the child `row` of the control of the kind `list` with the layout

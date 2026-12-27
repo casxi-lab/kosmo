@@ -34,7 +34,7 @@ source = "crates.io"
 license = "Apache-2.0 OR MIT"
 build-script = false
 features = []
-crates = ["kosmo-math-kalyx", "kosmo-render"]
+crates = ["kosmo-math-kalyx", "kosmo-math-model", "kosmo-render"]
 
 [[package]]
 name = "bitflags"
@@ -370,7 +370,7 @@ source = "crates.io"
 license = "MIT"
 build-script = true
 features = ["arch", "default"]
-crates = ["kosmo-math-kalyx", "kosmo-render", "kosmo-text"]
+crates = ["kosmo-math-kalyx", "kosmo-math-model", "kosmo-render", "kosmo-text"]
 
 [[package]]
 name = "linebender_resource_handle"
@@ -406,7 +406,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = ["default", "std"]
-crates = ["kosmo-math-kalyx"]
+crates = ["kosmo-math-kalyx", "kosmo-math-model"]
 
 [[package]]
 name = "num-integer"
@@ -415,7 +415,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = ["i128", "std"]
-crates = ["kosmo-math-kalyx"]
+crates = ["kosmo-math-kalyx", "kosmo-math-model"]
 
 [[package]]
 name = "num-rational"
@@ -433,7 +433,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
 features = ["default", "i128", "libm", "std"]
-crates = ["kosmo-math-kalyx", "kosmo-render"]
+crates = ["kosmo-math-kalyx", "kosmo-math-model", "kosmo-render"]
 
 [[package]]
 name = "once_cell"

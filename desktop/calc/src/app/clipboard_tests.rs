@@ -1748,9 +1748,16 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
         }
     }
     // A part behind the start of the line, with a hole in its own block and with one
-    // in a slot.
-    for (text, items) in [("y*(x+)", 4), ("y+1/", 1)] {
+    // in a slot, a space where an operand is missing, and a condition without its
+    // comparison among others.
+    for (operation, text, items) in [
+        (Operation::Eval, "y*(x+)", 4),
+        (Operation::Eval, "y+1/", 1),
+        (Operation::Eval, "y+ ", 1),
+        (Operation::IneqX, "and(x,y>0)", 10),
+    ] {
         let mut h = CalcHarness::new();
+        h.shell.app_mut().operation = operation;
         h.type_text(h.main, text);
         let pad = &mut h.shell.app_mut().pad;
         pad.move_to_end();
@@ -1777,6 +1784,138 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
     assert_eq!(pressed(&mut h, 'c').0, "keep");
 }
 
+/// A sign is missing between a name and what stands behind it, and the text of both is
+/// that of a call.
+#[test]
+fn a_formula_with_a_hole_is_not_copied_when_its_text_is_another_formula() {
+    let typed = |h: &mut CalcHarness| h.type_text(h.main, "x 1/2");
+    let inserted = |h: &mut CalcHarness| {
+        h.type_text(h.main, "x");
+        insert_templates(h, "sqrt(3)");
+    };
+    for (write, text) in [
+        (&typed as &dyn Fn(&mut CalcHarness), "x \u{25a1}(1/2)"),
+        (&inserted, "x\u{25a1}(sqrt(3))"),
+    ] {
+        let mut h = CalcHarness::new();
+        write(&mut h);
+        let line = h.shell.app().pad.line().snapshot();
+        assert_eq!(h.shell.app().input().value(), text);
+        for is_selected in [false, true] {
+            if is_selected {
+                let pad = &mut h.shell.app_mut().pad;
+                pad.move_to_start();
+                for _ in 0..line.items().len() {
+                    pad.extend_right();
+                }
+            }
+            for key in ['c', 'x'] {
+                assert_eq!(pressed(&mut h, key).0, "keep", "{text} {key}");
+                assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
+                assert_eq!(h.shell.app().pad.line().snapshot(), line);
+            }
+        }
+    }
+}
+
+/// The hole beside a part is not one of the part, also when the part misses something
+/// else at the same place.
+#[test]
+fn a_part_beside_the_hole_of_the_line_is_copied_and_cut() {
+    for (operation, line, [before, selected], part, rest) in [
+        // The comparison of the line is missing behind the part.
+        (Operation::IneqX, "x+1", [1, 2], "+1", "x\u{25a1}"),
+        (Operation::Eval, "x+1", [1, 2], "+1", "x"),
+        // The part misses its right bracket, and the line a sign.
+        (Operation::Eval, "(2x)", [0, 2], "(2", "x)"),
+    ] {
+        for key in ['c', 'x'] {
+            let mut h = CalcHarness::new();
+            h.shell.app_mut().operation = operation;
+            h.type_text(h.main, line);
+            let pad = &mut h.shell.app_mut().pad;
+            pad.move_to_start();
+            for _ in 0..before {
+                pad.move_right();
+            }
+            for _ in 0..selected {
+                pad.extend_right();
+            }
+            assert_eq!(pressed(&mut h, key), (part.to_string(), None), "{line}");
+            assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
+            if key == 'x' {
+                assert_eq!(h.shell.app().input().value(), rest);
+            }
+        }
+    }
+}
+
+/// An entry of the history has less room than the result, so it leaves out more.
+#[test]
+fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
+    let note = Some("Copied in full, with what is left out here".to_string());
+    let joined = |part: &str, count| vec![part; count].join(" + ");
+    // Many characters, many fraction bars, and a value that is no formula of two dimensions.
+    let numbers = joined("12345678901234", 20);
+    let fractions = joined("x/(1 + y/z)", 18);
+    let relation = format!("x < {}", "1234567890".repeat(30));
+    let answer = format!("relation\t{relation}\ttrue\t-");
+    // The condition is short, and the value is not.
+    let conditioned = format!("function-value\t{numbers}\tx != 0\t-");
+    let with_condition = format!("{numbers}\ncondition: x != 0");
+    for (head, fields, value) in [
+        ("value", &numbers, &numbers),
+        ("value", &fractions, &fractions),
+        ("answer", &answer, &relation),
+        ("answer", &conditioned, &with_condition),
+    ] {
+        let mut h = CalcHarness::new();
+        h.submit_and_deliver("1+1", head, fields);
+        assert_eq!(pressed(&mut h, 'c'), (value.clone(), None), "the result");
+        h.switch_to_history();
+        assert_eq!(pressed(&mut h, 'c'), (value.clone(), note.clone()));
+    }
+    // Without a value the entry gives its formula.
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().pad.insert_text(&numbers).unwrap();
+    submit_without_end(&mut h);
+    for key in [']', 'c'] {
+        h.inject_char(h.main, key, 0x01);
+        // The calculator is not idle while the job runs.
+        for _ in 0..3 {
+            h.step_once();
+        }
+    }
+    let data = h.platform.get_clipboard(h.main, MIME_TEXT_PLAIN);
+    assert_eq!(data.unwrap().unwrap().bytes, numbers.as_bytes());
+    assert_eq!(explained(&h), note.as_deref());
+    // What is not copied is not spoken of: the formula of an entry with a value.
+    let mut h = CalcHarness::new();
+    h.submit_and_deliver_value(&numbers, "2");
+    h.switch_to_history();
+    assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
+    // An entry that is not in view leaves out what a new result does.
+    for (value, is_shortened) in [("2", false), (joined("x", 41).as_str(), true)] {
+        let id = h.submit_and_deliver_value("1+1", value);
+        let app = h.shell.app_mut();
+        assert_eq!(app.history_entry_was_copied(id, &[]), is_shortened);
+    }
+}
+
+#[test]
+fn a_copy_leaves_the_name_of_the_operation_below_the_line() {
+    let name = Some("Current operation: Factor in x");
+    let mut h = CalcHarness::new();
+    h.type_text(h.main, "1+1");
+    h.shell.app_mut().come_back_with(Operation::FactorX);
+    let own = name.map(str::to_string);
+    assert_eq!(pressed(&mut h, 'c'), ("1+1".to_string(), own));
+    h.platform.fail_next_set = Some(PlatformError::Exhausted);
+    h.press_char(h.main, 'c', 0x01);
+    assert!(h.shell.app().last_copy_error().is_some());
+    assert_eq!(explained(&h), name);
+}
+
 #[test]
 fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
     let sum = ["x"; 41].join(" + ");
@@ -1789,6 +1928,8 @@ fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
         h.shell.app_mut().set_locale(locale);
         h.submit_and_deliver_value("1+1", &sum);
         assert_eq!(pressed(&mut h, 'c'), whole);
+        let color = h.shell.app().notice().map(|(_, color)| color);
+        assert_eq!(color, Some(ColorToken::Text));
         // Nothing is left out once the place is opened twice.
         for _ in 0..2 {
             assert_eq!(pressed(&mut h, 'c'), whole);
@@ -1835,6 +1976,8 @@ fn a_value_of_each_kind_that_is_read_back_is_offered_as_mathematics() {
     let both = [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN];
     for (kind, text, types) in [
         ("real-set", "Icc(0, 1)", &both[..]),
+        ("real-algebraic", "root(-2 + x^2, 1)", &both),
+        ("complex-algebraic", "croot(1 + x^2, 0)", &both),
         ("number-field", "field(1 + x^2, 1)", &both),
         (
             "field-element",

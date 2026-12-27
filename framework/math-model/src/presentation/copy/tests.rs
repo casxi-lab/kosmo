@@ -60,6 +60,7 @@ fn an_operand_is_a_formula_with_and_without_its_brackets() {
         "x +",
         "f",
         "(x, y)",
+        "x, y",
         "f(x, y) - x^(-2)",
         "- x^(-2)",
         "(x",
@@ -93,6 +94,13 @@ fn a_part_is_read_from_the_start_symbol_of_its_place() {
         Some(Start::NumberField)
     );
     assert_eq!(start(kind, line, "-a"), Some(Start::Input));
+    let line = "derivative(y + sin(x), x, 2)";
+    let at = line.find(", x").unwrap() + 2;
+    let fragment = Fragment::new(NodeId::ROOT, at..at + 1).unwrap();
+    let role = ResultRole::Value(ValueKind::Term);
+    let item = answer(ValueKind::Term, line, None, None);
+    let copy = item.copied_part(ResultRange { role, fragment }).unwrap();
+    assert_eq!((copy.text(), copy.start()), ("x", Some(Start::Input)));
     // Without a kind that is read back nothing is a formula.
     assert_eq!(start(ValueKind::Relation, "x < 1", "1"), None);
 }
@@ -176,6 +184,13 @@ fn a_text_that_is_cut_on_the_screen_is_copied_whole() {
         let copy = item.copied_part(ResultRange { role, fragment }).unwrap();
         assert_eq!((copy.text(), copy.start()), (&*text, None));
     }
+    // The last number that is shown is not the one of the value.
+    let long = "x + ".repeat(16_383) + "1234567";
+    let role = ResultRole::Value(ValueKind::Term);
+    let item = answer(ValueKind::Term, &long, None, None);
+    let fragment = Fragment::new(NodeId::ROOT, 65_532..65_536).unwrap();
+    let copy = item.copied_part(ResultRange { role, fragment }).unwrap();
+    assert_eq!((copy.text(), copy.start()), ("1234", None));
 }
 
 #[test]
@@ -185,4 +200,7 @@ fn a_formula_that_no_line_can_hold_is_text() {
     let item = answer(ValueKind::Term, &deep, None, None);
     let copy = item.copied().unwrap();
     assert_eq!((copy.text(), copy.start()), (&*deep, None));
+    // Nor is one that is not finished.
+    let item = answer(ValueKind::Term, "x+", None, None);
+    assert_eq!(item.copied().unwrap().start(), None);
 }

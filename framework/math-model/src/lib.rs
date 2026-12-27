@@ -5,9 +5,11 @@
 //! current, and the [`display`] module the display model of exact results,
 //! which renders each result as lines of text against the versions it was
 //! computed from, with the condition under which it holds. The
-//! [`presentation`] module holds the tree of a formula in two dimensions,
-//! which a layout engine sets, leaves out parts of a long one, and draws it in
-//! rows of characters.
+//! [`number_format`] module writes an exact number as a decimal or in scientific
+//! or engineering notation, for an application that offers them. The
+//! [`presentation`] module holds the tree of a formula in two dimensions, which a
+//! layout engine sets, leaves out parts of a long one, and draws it in rows of
+//! characters.
 //!
 //! An [`EditBuffer`] holds one line as a root block of characters and
 //! two-dimensional templates, such as fractions, whose slots are blocks of
@@ -63,6 +65,7 @@ mod call;
 pub mod display;
 mod linear_text;
 mod navigation;
+pub mod number_format;
 mod parse;
 pub mod presentation;
 mod structure;
