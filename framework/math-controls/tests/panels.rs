@@ -494,7 +494,7 @@ fn no_text_is_cut_off_across() -> Checked {
                 assert!(laid.boxes().iter().all(|b| !b.skipped));
                 let (_, list, _) = output.frames.last().ok_or("no frame")?;
                 most.0 = most.0.max(list.commands().len());
-                most.1 = most.1.max(list.items().len());
+                most.1 = most.1.max(list.items());
             }
         }
     }
