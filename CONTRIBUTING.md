@@ -181,8 +181,9 @@ its status, duration and the values it observed (for the `fmt`, `clippy` and
 `<workspace>_without_<member>_ms`, of each feature pass, as
 `<package>_<feature>_ms`, of each probe pass, as
 `<workspace>_call-probes_ms`, and of the four parts of a split test command, as
-its name with `_build`, `_first`, `_second` and `_doc` before `_ms`; for the `fetch` step and the `cargo metadata`
-commands of the `deps` step, the duration of each command as
+its name with `_build`, `_first`, `_second` and `_doc` before `_ms`; for the
+`fetch` step and the `cargo metadata` commands of the `deps` step, the duration
+of each command as
 `<workspace>_<target>_ms`; for the `deps` step also the observations that its
 section lists; for the `layout` step, the number of integration tests of each
 product workspace, as `integration_tests`, and the number of paths of `std`
@@ -327,7 +328,8 @@ differ, so each job is judged by itself, from its first Clippy command. Most of
 its time goes to the external packages, so it grows slowly; after a change of
 those, of the toolchain or of a build profile, compare the limits with new
 receipts. A new job needs a line in this table, and one without a Clippy command
-another command to judge it by. A job counts as slow when that command takes at least:
+another command to judge it by. A job counts as slow when that command takes at
+least:
 
 | Job | Command | Slow from |
 | --- | --- | --- |
