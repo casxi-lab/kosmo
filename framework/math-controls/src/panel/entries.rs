@@ -63,6 +63,16 @@ impl Searched {
             begins_a_word(&self.explanation, word).then_some(4)
         }
     }
+
+    /// How well `query`, in lower case, matches, if it does. Each word has to
+    /// match, and the one that matches worst counts. A query of several words can
+    /// also be the name or a part of it.
+    fn rank_all(&self, query: &str) -> Option<u8> {
+        let ranks: Option<Vec<u8>> = query.split_whitespace().map(|w| self.rank(w)).collect();
+        let worst = ranks?.into_iter().max().unwrap_or(0);
+        let whole = self.rank(query.trim());
+        Some(whole.map_or(worst, |whole| whole.min(worst)))
+    }
 }
 
 /// Whether `word` stands in `text` where a word begins.
@@ -99,18 +109,11 @@ impl PanelEntry {
 }
 
 /// The numbers of the `entries` that match `query`, the best ones first.
-///
-/// Each word has to match, and the one that matches worst counts.
 pub(super) fn matching(entries: &[PanelEntry], query: &str) -> Vec<usize> {
     let query = query.to_lowercase();
-    let rank = |entry: &PanelEntry| {
-        let words = query.split_whitespace();
-        let ranks: Option<Vec<u8>> = words.map(|word| entry.searched.rank(word)).collect();
-        Some(ranks?.into_iter().max().unwrap_or(0))
-    };
     let ranked = entries.iter().enumerate();
     let mut found: Vec<(u8, usize)> = ranked
-        .filter_map(|(number, entry)| Some((rank(entry)?, number)))
+        .filter_map(|(number, entry)| Some((entry.searched.rank_all(&query)?, number)))
         .collect();
     found.sort_unstable();
     found.into_iter().map(|(_, number)| number).collect()
@@ -264,4 +267,27 @@ pub(super) fn functions(
         });
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Searched;
+
+    #[test]
+    fn a_query_is_compared_by_its_words_and_as_a_whole() {
+        let searched = Searched::new("Square root", "sqrt(x)", "The principal root");
+        for (query, rank) in [
+            ("square root", Some(0)),
+            (" square root ", Some(0)),
+            ("square r", Some(1)),
+            ("quare root", Some(2)),
+            ("root square", Some(2)),
+            ("root sqrt", Some(3)),
+            ("root principal", Some(4)),
+            ("root cube", None),
+            (" ", Some(0)),
+        ] {
+            assert_eq!(searched.rank_all(query), rank, "{query:?}");
+        }
+    }
 }
