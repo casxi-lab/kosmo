@@ -645,7 +645,7 @@ copies its value.
     steps add up beyond an end that was not in view before them.
   - What comes together with the Execute before it, because the submission is
     accepted only after these keys. `Ctrl+]` and `Ctrl+[` go round the entries
-    without the new one, `Undo` still takes back an edit that was submitted, and
+    without the new one, unless they stop at the result first, `Undo` still takes back an edit that was submitted, and
     what is typed cannot be undone later. `Cancel` does not find the new
     calculation: it cancels an older one that still runs, or nothing. `Down`, the
     menus and `Clear History` wait for the new entry.
