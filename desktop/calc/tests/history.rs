@@ -24,8 +24,8 @@ use kosmo_sdk::kosmo_jobs::{
 };
 use kosmo_sdk::kosmo_platform::accesskit::{Node, Role};
 use kosmo_sdk::kosmo_platform::{
-    Capabilities, ClipboardPort, PlatformCaps, PlatformEvent, PlatformTestHooks, SurfacePort,
-    WaitEnd,
+    Capabilities, ClipboardPort, PixelSize, PlatformCaps, PlatformEvent, PlatformTestHooks,
+    SurfacePort, SurfaceRequest, WaitEnd,
 };
 use kosmo_sdk::kosmo_render::{Color, Command as Drawn, DisplayList};
 use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
@@ -134,7 +134,18 @@ struct Window {
 }
 
 impl Window {
+    /// A window whose frames are display lists. Its buffer has one pixel, because
+    /// drawing all of them takes longer than everything else.
     fn new(tier: FontTier) -> Window {
+        Window::with_buffer(tier, PixelSize::new(1, 1).unwrap())
+    }
+
+    /// A window that is drawn.
+    fn with_pixels(tier: FontTier) -> Window {
+        Window::with_buffer(tier, main_surface().unwrap().size)
+    }
+
+    fn with_buffer(tier: FontTier, buffer: PixelSize) -> Window {
         let layer = JobLayer::new(ControllableBackend::new(), Box::new(Still));
         let jobs = Jobs::new(layer).unwrap();
         let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
@@ -143,7 +154,20 @@ impl Window {
         let output = headless_backend().unwrap().caps().output();
         let caps = PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output);
         let mut backend = HeadlessBackend::new(caps, resources());
-        let main = backend.create_surface(main_surface().unwrap()).unwrap();
+        let request = main_surface().unwrap();
+        let (size, small) = (
+            request.size,
+            SurfaceRequest {
+                size: buffer,
+                ..request
+            },
+        );
+        let main = backend.create_surface(small).unwrap();
+        let event = PlatformEvent::Configure {
+            surface: main,
+            size,
+        };
+        backend.inject(event).unwrap();
         let mut window = Window {
             shell,
             backend,
@@ -411,10 +435,9 @@ impl Window {
 
     /// Types what [`submit_gated`](Window::submit_gated) submits.
     fn enter(&mut self, (line, head, rest): Case, gate: Option<Gate>) {
-        self.press((KeyMeaning::Char('a'), CTRL));
-        for char in line.chars() {
-            self.press((KeyMeaning::Char(char), 0));
-        }
+        let mut keys = vec![(KeyMeaning::Char('a'), CTRL)];
+        keys.extend(line.chars().map(|char| (KeyMeaning::Char(char), 0)));
+        self.together(&keys);
         let source = self.shell.app().scratchpad().versions().source.get();
         let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
         let report = RequestReport::new(
@@ -549,7 +572,7 @@ fn come_into_view(before: &Seen, now: &Seen) -> usize {
 
 #[test]
 fn every_entry_can_be_selected_and_up_goes_back_to_the_line_as_it_was() {
-    let mut window = Window::new(FontTier::Standard);
+    let mut window = Window::with_pixels(FontTier::Standard);
     let count = u64::try_from(MAX_HISTORY_ENTRIES).unwrap();
     for case in MIXED.iter().cycle().take(MAX_HISTORY_ENTRIES) {
         window.submit(*case);
@@ -998,6 +1021,44 @@ fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
     assert_eq!(window.line(), line);
 }
 
+/// Two windows with the same history. One is given the keys of a step in one round,
+/// and the other in rounds of their own, and both go on from there.
+struct Twins([Window; 2]);
+
+impl Twins {
+    fn new() -> Twins {
+        Twins([(); 2].map(|()| Window::new(FontTier::Standard)))
+    }
+
+    /// Submits `cases` when the history has fewer than `least` entries.
+    fn fill(&mut self, least: usize, cases: &[Case]) {
+        for window in &mut self.0 {
+            if window.shell.app().scratchpad().history().len() < least {
+                cases.iter().for_each(|case| window.submit(*case));
+            }
+        }
+    }
+
+    /// Gives both windows the keys `keys` in one round.
+    fn both(&mut self, keys: &[Press]) {
+        self.0.iter_mut().for_each(|window| window.together(keys));
+    }
+
+    /// Gives both windows the keys `start` in one round and then `keys`, and
+    /// compares everything that the calculator says of itself.
+    fn step(&mut self, start: &[Press], keys: &[Press]) {
+        self.both(start);
+        let [together, apart] = &mut self.0;
+        together.together(keys);
+        keys.iter().for_each(|key| apart.press(*key));
+        let [together, apart] = self.0.each_ref().map(|window| {
+            let calculator = window.shell.app();
+            (window.selected(), calculator.record(), window.notes())
+        });
+        assert_eq!(together, apart, "{start:?} {keys:?}");
+    }
+}
+
 /// Every way to press three of these keys, `PageUp` only as the last.
 fn threes() -> impl Iterator<Item = [Press; 3]> {
     let keys = [DOWN, UP, ONE, PAGE_DOWN, PAGE_UP];
@@ -1086,10 +1147,7 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
         [NEXT, COPY, ONE],
         [NEXT, SELECT_ALL, CUT],
     ];
-    let mut window = Window::new(FontTier::Standard);
-    for case in &MIXED[..3] {
-        window.submit(*case);
-    }
+    let mut twins = Twins::new();
     // Every time from the start of the history, the same line, which has a digit on
     // both sides of the cursor, and a copy of an entry.
     let start = [ONE, SELECT_ALL, ONE, PAGE_UP];
@@ -1102,22 +1160,17 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
     ];
     for (from, threes) in starts {
         for three in threes {
-            let [together, apart] = [true, false].map(|is_together| {
-                window.together(&start);
-                window.together(&anew);
-                window.together(from);
-                if is_together {
-                    window.together(three);
-                } else {
-                    three.iter().for_each(|key| window.press(*key));
-                }
-                (window.selected(), window.line(), window.clipboard())
-            });
+            // Backspace deletes an entry.
+            twins.fill(3, &MIXED[..3]);
+            twins.both(&start);
+            twins.both(&anew);
+            twins.step(from, three);
+            let [together, apart] = twins.0.each_mut().map(Window::clipboard);
             assert_eq!(together, apart, "{from:?} {three:?}");
         }
     }
     // The last three cut the line.
-    assert_eq!(window.clipboard(), "11");
+    assert_eq!(twins.0[0].clipboard(), "11");
 }
 
 #[test]
@@ -1209,31 +1262,24 @@ const OF_ENTRIES: [Press; 6] = [DOWN, UP, EXECUTE, SHIFT_EXECUTE, BACKSPACE, ONE
 #[test]
 fn keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own() {
     let ways = (0..216).map(|n| [n / 36, n / 6 % 6, n % 6].map(|key| OF_ENTRIES[key]));
-    let mut differ = Vec::new();
+    let mut twins = Twins::new();
     for from in [&[][..], &[DOWN, DOWN]] {
-        for keys in ways.clone() {
-            let [together, apart] = [true, false].map(|is_together| {
-                let mut window = Window::new(FontTier::Standard);
-                window.submit(MIXED[1]);
-                window.command(OP_DIFF);
-                window.submit(("x^2", "value", "2*x"));
-                window.command(OP_EVAL);
-                window.submit(MIXED[0]);
-                window.together(from);
-                if is_together {
-                    window.together(&keys);
-                } else {
-                    keys.iter().for_each(|key| window.press(*key));
+        for (n, keys) in ways.clone().enumerate() {
+            for window in &mut twins.0 {
+                let calculator = window.shell.app();
+                if n % 6 == 0 || calculator.scratchpad().history().len() < 3 {
+                    // The two newest entries are of different operations.
+                    window.submit(MIXED[1]);
+                    window.command(OP_DIFF);
+                    window.submit(("x^2", "value", "2*x"));
+                    window.command(OP_EVAL);
+                    window.submit(MIXED[0]);
+                } else if calculator.record()[0] != "operation eval" {
+                    window.command(OP_EVAL);
                 }
-                (window.shell.app().record(), window.notes())
-            });
-            if together != apart {
-                differ.push((from.len(), keys, together, apart));
             }
+            let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE];
+            twins.step(&[&anew, from].concat(), &keys);
         }
     }
-    for d in &differ {
-        println!("{:?}\n  {:?}\n  {:?}\n  {:?}", (d.0, d.1), 0, d.2, d.3);
-    }
-    assert_eq!(differ.len(), 0);
 }
