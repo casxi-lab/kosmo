@@ -13,7 +13,7 @@ use kosmo_sdk::kosmo_types::{KeyMeaning, NamedKey};
 use kosmo_sdk::kosmo_ui::{FontTier, Runtime, UndoOutcome};
 
 use super::tests::{
-    Calc, calculator, deliver, first_round, largest_frame, press, submit_line, type_keys,
+    Calc, calculator, deliver, first_round, largest_frame, press, submit_line, type_keys, value,
 };
 use super::*;
 use crate::LARGEST_PARTS;
@@ -246,6 +246,47 @@ fn after_a_correction_the_next_thing_that_is_wrong_is_marked() {
     assert_eq!(part(&app), None);
     press(&mut app, execute);
     assert_eq!(part(&app).as_deref(), Some(")"));
+}
+
+/// A calculation with a result comes back from the history. While one sign of it is
+/// another one it is wrong, and with the right one it has its result again.
+#[test]
+fn a_line_with_a_result_is_marked_while_a_change_makes_it_wrong() {
+    let (mut app, mut jobs) = calculator();
+    type_keys(&mut app, "piecewise(x > 0,x,-x");
+    let entry = submit_line(&mut app, &mut jobs, value("x"), None);
+    deliver(&mut app, &mut jobs);
+    app.pad.clear().unwrap();
+    app.run_at_entry(REUSE_INPUT, entry, MonoTime::ZERO);
+    let line = app.input().value().to_owned();
+    // The cursor goes from behind the formula to behind the sign in the condition.
+    let mut steps = 0..20;
+    while app.pad.line().cursor_path() != "0.condition.3" {
+        assert!(steps.next().is_some(), "{}", app.pad.line().cursor_path());
+        app.edit(Edit::MoveLeft, MonoTime::ZERO);
+    }
+    app.edit(Edit::DeleteBackward, MonoTime::ZERO);
+    type_keys(&mut app, "=");
+    press(&mut app, KeyMeaning::Named(NamedKey::EXECUTE));
+    let what = "An = cannot stand here; == compares two values";
+    assert_eq!(marked(&app), Some(("=".to_owned(), what.to_owned())));
+    assert_eq!(app.pad.history().len(), 1);
+
+    app.edit(Edit::DeleteBackward, MonoTime::ZERO);
+    type_keys(&mut app, ">");
+    assert_eq!((marked(&app), told(&mut app).0), (None, None));
+    assert_eq!(app.input().value(), line);
+    submit_line(&mut app, &mut jobs, value("x"), None);
+    deliver(&mut app, &mut jobs);
+    assert_eq!(app.pad.history().len(), 2);
+    assert_eq!((marked(&app), told(&mut app).0), (None, None));
+    let shown = app.record();
+    let result = shown.iter().find(|line| line.starts_with("result "));
+    let result = result.unwrap();
+    assert!(
+        !result.contains("stale") && result.ends_with(": x"),
+        "{result}"
+    );
 }
 
 /// The error of kalyx is still that of the current line after a change of the

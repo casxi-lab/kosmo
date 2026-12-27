@@ -69,8 +69,9 @@ enum Note {
     Asked,
     /// A control received a focus change or a timer.
     Told,
-    /// Whether the line was told that its boxes may be out of date.
-    Outdated(bool),
+    /// Whether the line was told that its boxes may be out of date, and how many
+    /// messages it was told of.
+    Outdated(bool, usize),
 }
 
 /// The message of a line that saw `words` and their edges.
@@ -93,7 +94,7 @@ enum Way {
     /// timer.
     Telling,
     /// The line outputs for `DeleteBackward` whether its boxes may be out of
-    /// date.
+    /// date, and how many messages the round has.
     Wondering,
 }
 
@@ -148,7 +149,8 @@ impl Control<Pad> for Part {
             Part::Line { way, .. } => match (command.id, command.text) {
                 (INSERT_TEXT, Some(character)) => cx.message(Note::Typed(character)),
                 (DELETE_BACKWARD, _) if *way == Way::Wondering => {
-                    cx.message(Note::Outdated(cx.is_outdated()));
+                    let earlier = cx.messages().count();
+                    cx.message(Note::Outdated(cx.is_outdated(), earlier));
                 }
                 (DELETE_BACKWARD, _) => cx.message(Note::Erased),
                 (MOVE_LEFT, _) if *way == Way::Passing => {
@@ -825,8 +827,10 @@ fn a_handler_learns_whether_the_boxes_may_be_out_of_date() {
     desk.round(20, vec![ask()]);
     desk.runtime.mark_view_dirty();
     desk.round(30, vec![ask()]);
-    let answers = [false, true, false, true];
-    assert_eq!(desk.app.log, answers.map(Note::Outdated));
+    // The messages are those of the round alone, also when the view is rebuilt.
+    let answers = [(false, 0), (true, 1), (false, 0), (true, 0)];
+    let told = answers.map(|(outdated, earlier)| Note::Outdated(outdated, earlier));
+    assert_eq!(desk.app.log, told);
 }
 
 /// The messages of focus changes and timers do not make a key of the same

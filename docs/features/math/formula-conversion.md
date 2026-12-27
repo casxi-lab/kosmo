@@ -547,23 +547,29 @@ are in `xtask/src/layout/tests.rs`.
     `the_kalyx_adapter_may_declare_kalyx_in_any_table`,
     `crates_may_reach_kalyx_through_the_adapter`.
 12. An old input keeps its result on the locked kalyx: of the 479 inputs of
-    the corpus frozen with kalyx 0.1.0, each that read as a term reads as the
-    same term, each old value reads back as before, and each output line is
+    the corpus frozen with kalyx 0.1.0 and the 602 of the corpus frozen with
+    kalyx 0.2.0, each that read as a term, a condition or a set reads as the
+    same one, each old value reads back as before, and each output line is
     the frozen one, byte for byte, or is listed with the new line and the
     place in kalyx's contract that states the change. Under kosmo's default
-    limits every old value but one comes out again, byte for byte. The operations
-    of the corpus, `eval`, `expand` and `diff`, write only value and error
-    lines. Each typed line still converts to the text that kalyx read. The
-    corpus is the frozen file, by its SHA-256. Tests: `tests/replay.rs`:
-    `the_corpus_is_the_frozen_file`,
+    limits every old value of the first corpus but one comes out again, byte
+    for byte. Its operations, `eval`, `expand` and `diff`, write only value and
+    error lines. The second corpus has every operation of kalyx 0.2.0, with
+    every kind of output line, of value and of an error that a request can
+    give, and inputs on both sides of each limit. Each typed line still converts
+    to the text that kalyx read, and the lines of a request to its operands.
+    Each corpus is the frozen file, by its SHA-256. Tests: `tests/replay.rs`:
+    `each_corpus_is_the_frozen_file`,
+    `the_first_corpus_holds_values_errors_and_the_reserved_names`,
+    `the_second_corpus_holds_every_kind_of_line_value_and_error`,
     `each_typed_line_converts_to_the_text_of_its_row`,
     `each_input_gives_the_frozen_output_or_a_listed_difference`,
-    `the_default_limits_of_kosmo_keep_every_old_value_but_one`,
-    `the_corpus_writes_only_values_and_errors`,
+    `the_default_limits_of_kosmo_keep_every_value_of_the_first_corpus_but_one`,
+    `the_first_corpus_writes_only_values_and_errors`,
     `the_comparison_finds_each_kind_of_problem`. Typing the text of each of
     them gives the same line, holes and invalid part as before, except for
-    the five that hold a comparison sign or a comma and could not be typed
-    then. Test: `tests/replay.rs`:
+    the five of the first corpus that hold a comparison sign or a comma and
+    could not be typed then. Test: `tests/replay.rs`:
     `typing_each_text_gives_the_same_line_as_before_or_a_listed_one`.
 13. No line that kosmo submits is a syntax error for kalyx 0.2.0, except for a
     call of a name that kosmo does not know, whose range is that of the first

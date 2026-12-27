@@ -13,19 +13,19 @@
 )]
 
 use kosmo_calc::{
-    CalcAuxSurfaces, Calculator, HISTORY_NAME, Jobs, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR,
-    OP_FEXPR, OP_INEQ, OP_ROOTS, SURFACE_FORMAT, headless_backend, main_surface, resources,
-    step_aux_surfaces,
+    CLEAR_HISTORY, CalcAuxSurfaces, Calculator, DELETE_ENTRY, HISTORY_NAME, Jobs, OP_DIFF, OP_EVAL,
+    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT, SURFACE_FORMAT,
+    headless_backend, main_surface, resources, step_aux_surfaces,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
 };
-use kosmo_sdk::kosmo_platform::accesskit::Role;
+use kosmo_sdk::kosmo_platform::accesskit::{Node, Role};
 use kosmo_sdk::kosmo_platform::{
-    Capabilities, ClipboardPort, PlatformCaps, PlatformEvent, PlatformTestHooks, SurfacePort,
-    WaitEnd,
+    Capabilities, ClipboardPort, PixelSize, PlatformCaps, PlatformEvent, PlatformTestHooks,
+    SurfacePort, SurfaceRequest, WaitEnd,
 };
 use kosmo_sdk::kosmo_render::{Color, Command as Drawn, DisplayList};
 use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
@@ -35,9 +35,10 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat, Rect,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, ColorToken, Command, CommandId, ContrastMode, FontTier, Locale, RoundEnd,
-    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Space, Stamp, SurfaceId,
-    Tokens,
+    Appearance, ColorToken, Command, CommandId, CommandState, ContrastMode, FontTier,
+    KeyMapProfile, Locale, MENU_ACTIVATE, MENU_NEXT, MENU_OPEN_SUBMENU, MenuItem,
+    OPEN_CONTEXT_MENU, REDO, RoundEnd, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP,
+    Shell, Space, Stamp, SurfaceId, Tokens, UNDO,
 };
 
 /// A clock that always reads 0.
@@ -60,6 +61,9 @@ const PIXEL: i32 = 64;
 const CTRL: u16 = 0x01;
 const ALT: u16 = 0x04;
 
+/// Shift, in the modifiers of a key.
+const SHIFT: u16 = 0x02;
+
 /// A key with its modifiers.
 type Press = (KeyMeaning, u16);
 
@@ -74,8 +78,13 @@ const LEFT: Press = (KeyMeaning::Named(NamedKey::LEFT), 0);
 const BACKSPACE: Press = (KeyMeaning::Named(NamedKey::DELETE), 0);
 const ONE: Press = (KeyMeaning::Char('1'), 0);
 const SELECT_ALL: Press = (KeyMeaning::Char('a'), CTRL);
+const SWITCH: Press = (KeyMeaning::Char('d'), CTRL);
+const MENU: Press = (KeyMeaning::Char('m'), CTRL);
+const PALETTE: Press = (KeyMeaning::Char('p'), CTRL);
+const CANCEL: Press = (KeyMeaning::Named(NamedKey::CANCEL), 0);
 const COPY: Press = (KeyMeaning::Char('c'), CTRL);
 const CUT: Press = (KeyMeaning::Char('x'), CTRL);
+const SHIFT_EXECUTE: Press = (KeyMeaning::Named(NamedKey::EXECUTE), SHIFT);
 
 /// An entry in view: its number, that of the first job of its group, and its top
 /// and its height in the list, in 1/64 pixel.
@@ -130,7 +139,19 @@ struct Window {
 }
 
 impl Window {
+    /// A window whose frames are display lists. Its buffer has only the pixels in
+    /// the corner where a menu opens, because drawing all of them takes longer than
+    /// everything else.
     fn new(tier: FontTier) -> Window {
+        Window::with_buffer(tier, PixelSize::new(88, 16).unwrap())
+    }
+
+    /// A window that is drawn.
+    fn with_pixels(tier: FontTier) -> Window {
+        Window::with_buffer(tier, main_surface().unwrap().size)
+    }
+
+    fn with_buffer(tier: FontTier, buffer: PixelSize) -> Window {
         let layer = JobLayer::new(ControllableBackend::new(), Box::new(Still));
         let jobs = Jobs::new(layer).unwrap();
         let mut shell = Shell::new(Calculator::new(jobs.session()), jobs);
@@ -139,7 +160,20 @@ impl Window {
         let output = headless_backend().unwrap().caps().output();
         let caps = PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output);
         let mut backend = HeadlessBackend::new(caps, resources());
-        let main = backend.create_surface(main_surface().unwrap()).unwrap();
+        let request = main_surface().unwrap();
+        let (size, small) = (
+            request.size,
+            SurfaceRequest {
+                size: buffer,
+                ..request
+            },
+        );
+        let main = backend.create_surface(small).unwrap();
+        let event = PlatformEvent::Configure {
+            surface: main,
+            size,
+        };
+        backend.inject(event).unwrap();
         let mut window = Window {
             shell,
             backend,
@@ -351,18 +385,34 @@ impl Window {
 
     /// Gives the calculator all of `keys` in one round.
     fn together(&mut self, keys: &[Press]) {
-        keys.iter().for_each(|key| self.key(*key));
+        keys.iter().for_each(|key| self.key(*key, KeyAction::Press));
         self.settle();
     }
 
-    /// Queues the press of a key for the next round.
-    fn key(&mut self, (meaning, mods): Press) {
+    /// Presses `key` and holds it for `times` repeats, each in a round of its own.
+    fn hold(&mut self, key: Press, times: usize) {
+        self.press(key);
+        for _ in 0..times {
+            self.key(key, KeyAction::Repeat);
+            self.settle();
+        }
+        self.key(key, KeyAction::Release);
+        self.settle();
+    }
+
+    /// Queues the event `action` of a key for the next round.
+    fn key(&mut self, (meaning, mods): Press, action: KeyAction) {
         self.time += 1_000_000;
+        // Backspace is another key than those before it, and can be held alone.
+        let usage = match meaning {
+            KeyMeaning::Named(NamedKey::DELETE) => 0x2a,
+            _ => 0x51,
+        };
         let event = KeyEvent {
-            usage: HidUsage::new(0x07, 0x51),
+            usage: HidUsage::new(0x07, usage),
             meaning,
             mods: ModSet::from_bits(mods),
-            action: KeyAction::Press,
+            action,
             time: MonoTime::from_nanos(self.time),
             synthetic: false,
         };
@@ -393,6 +443,31 @@ impl Window {
         self.settle();
     }
 
+    /// Opens the context menu and chooses the command `id` in it. The selected
+    /// entry stays selected as long as the menu is open.
+    fn choose(&mut self, id: CommandId) {
+        let is_it = |item: &MenuItem| matches!(item, MenuItem::Action(state) if state.id == id);
+        let has_it = |item: &MenuItem| match item {
+            MenuItem::Submenu { items, .. } => items.iter().any(is_it),
+            item => is_it(item),
+        };
+        let selected = self.selected();
+        self.command(OPEN_CONTEXT_MENU);
+        let menu = self.shell.app().active_menu().unwrap().open().model();
+        let rows = menu.items().iter().filter(|item| !item.is_separator());
+        let rows: Vec<_> = rows.cloned().collect();
+        let row = rows.iter().position(has_it).unwrap();
+        (0..row).for_each(|_| self.command(MENU_NEXT));
+        if let MenuItem::Submenu { items, .. } = &rows[row] {
+            self.command(MENU_OPEN_SUBMENU);
+            let row = items.iter().position(is_it).unwrap();
+            (0..row).for_each(|_| self.command(MENU_NEXT));
+        }
+        assert_eq!(self.selected(), selected);
+        self.command(MENU_ACTIVATE);
+        assert!(self.shell.app().active_menu().is_none(), "{id}");
+    }
+
     /// Submits `line` in the place of the line before. Its job reports the
     /// output line of kind `head` with the fields `rest`.
     fn submit(&mut self, (line, head, rest): Case) {
@@ -407,10 +482,9 @@ impl Window {
 
     /// Types what [`submit_gated`](Window::submit_gated) submits.
     fn enter(&mut self, (line, head, rest): Case, gate: Option<Gate>) {
-        self.press((KeyMeaning::Char('a'), CTRL));
-        for char in line.chars() {
-            self.press((KeyMeaning::Char(char), 0));
-        }
+        let mut keys = vec![(KeyMeaning::Char('a'), CTRL)];
+        keys.extend(line.chars().map(|char| (KeyMeaning::Char(char), 0)));
+        self.together(&keys);
         let source = self.shell.app().scratchpad().versions().source.get();
         let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
         let report = RequestReport::new(
@@ -488,10 +562,72 @@ impl Window {
         self.seen.last().unwrap().clone()
     }
 
+    /// What the window says below the input line, in the order of the window.
+    fn notes(&self) -> Vec<String> {
+        let tree = self.backend.a11y_tree(self.main).unwrap().unwrap();
+        let window = tree.node(tree.root()).unwrap();
+        let children = window.children().iter().filter_map(|id| tree.node(*id));
+        let labels = children.filter(|node| node.role() == Role::Label);
+        let text = |node: &Node| node.label().or(node.value()).unwrap().to_string();
+        labels.map(text).collect()
+    }
+
+    /// The operation and the text that the input line holds.
+    fn calculation(&self) -> [String; 2] {
+        let [operation, line] = &self.shell.app().record()[..2] else {
+            panic!("a record has two lines");
+        };
+        let (line, _) = line.split_once(" cursor ").unwrap();
+        [operation.clone(), line.to_string()]
+    }
+
+    /// Shows the window in the language `locale`.
+    fn speak(&mut self, locale: Locale) {
+        self.shell.app_mut().set_locale(locale);
+        self.shell.runtime_mut().mark_view_dirty();
+        self.settle();
+    }
+
+    /// The numbers of the entries, the newest first.
+    fn entries(&self) -> Vec<u64> {
+        let history = self.shell.app().scratchpad().history();
+        history
+            .iter()
+            .rev()
+            .map(|entry| entry.id().first().get())
+            .collect()
+    }
+
+    /// The items of the menu that a key opens now, without its submenus.
+    fn menu(&self) -> Vec<CommandState> {
+        let menu = self.shell.app().context_menu_model(KeyMapProfile::Host);
+        actions(menu.items()).collect()
+    }
+
+    /// The name of the command `id` in that menu, or why it cannot run.
+    fn item(&self, id: CommandId) -> String {
+        let menu = self.menu();
+        let state = menu.iter().find(|state| state.id == id).unwrap();
+        let reason = state.reason.clone().unwrap_or_default();
+        if state.enabled {
+            state.label.clone()
+        } else {
+            reason
+        }
+    }
+
     /// The text that the input line holds, with its cursor.
     fn line(&self) -> String {
         self.shell.app().record()[1].clone()
     }
+}
+
+/// The states of the commands among `items`, without those of submenus.
+fn actions(items: &[MenuItem]) -> impl Iterator<Item = CommandState> {
+    items.iter().filter_map(|item| match item {
+        MenuItem::Action(state) => Some(state.clone()),
+        _ => None,
+    })
 }
 
 /// A line, and the kind and the fields of the output line that its job reports.
@@ -535,7 +671,7 @@ fn come_into_view(before: &Seen, now: &Seen) -> usize {
 
 #[test]
 fn every_entry_can_be_selected_and_up_goes_back_to_the_line_as_it_was() {
-    let mut window = Window::new(FontTier::Standard);
+    let mut window = Window::with_pixels(FontTier::Standard);
     let count = u64::try_from(MAX_HISTORY_ENTRIES).unwrap();
     for case in MIXED.iter().cycle().take(MAX_HISTORY_ENTRIES) {
         window.submit(*case);
@@ -918,9 +1054,7 @@ fn what_an_entry_shows_follows_the_selection_and_the_language() {
 
     window.submit(MIXED[2]);
     for (locale, condition) in [(Locale::De, "wenn x != 0"), (Locale::En, "if x != 0")] {
-        window.shell.app_mut().set_locale(locale);
-        window.shell.runtime_mut().mark_view_dirty();
-        window.settle();
+        window.speak(locale);
         let (_, lines) = described(&window);
         assert_eq!(lines.last().unwrap().1, condition);
     }
@@ -982,6 +1116,44 @@ fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
     // It is one more edit of the line, which one step takes back.
     window.press((KeyMeaning::Char('z'), CTRL));
     assert_eq!(window.line(), line);
+}
+
+/// Two windows with the same history. One is given the keys of a step in one round,
+/// and the other in rounds of their own, and both go on from there.
+struct Twins([Window; 2]);
+
+impl Twins {
+    fn new() -> Twins {
+        Twins([(); 2].map(|()| Window::new(FontTier::Standard)))
+    }
+
+    /// Submits `cases` when the history has fewer than `least` entries.
+    fn fill(&mut self, least: usize, cases: &[Case]) {
+        for window in &mut self.0 {
+            if window.shell.app().scratchpad().history().len() < least {
+                cases.iter().for_each(|case| window.submit(*case));
+            }
+        }
+    }
+
+    /// Gives both windows the keys `keys` in one round.
+    fn both(&mut self, keys: &[Press]) {
+        self.0.iter_mut().for_each(|window| window.together(keys));
+    }
+
+    /// Gives both windows the keys `start` in one round and then `keys`, and
+    /// compares everything that the calculator says of itself.
+    fn step(&mut self, start: &[Press], keys: &[Press]) {
+        self.both(start);
+        let [together, apart] = &mut self.0;
+        together.together(keys);
+        keys.iter().for_each(|key| apart.press(*key));
+        let [together, apart] = self.0.each_ref().map(|window| {
+            let calculator = window.shell.app();
+            (window.selected(), calculator.record(), window.notes())
+        });
+        assert_eq!(together, apart, "{start:?} {keys:?}");
+    }
 }
 
 /// Every way to press three of these keys, `PageUp` only as the last.
@@ -1072,10 +1244,7 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
         [NEXT, COPY, ONE],
         [NEXT, SELECT_ALL, CUT],
     ];
-    let mut window = Window::new(FontTier::Standard);
-    for case in &MIXED[..3] {
-        window.submit(*case);
-    }
+    let mut twins = Twins::new();
     // Every time from the start of the history, the same line, which has a digit on
     // both sides of the cursor, and a copy of an entry.
     let start = [ONE, SELECT_ALL, ONE, PAGE_UP];
@@ -1088,22 +1257,17 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
     ];
     for (from, threes) in starts {
         for three in threes {
-            let [together, apart] = [true, false].map(|is_together| {
-                window.together(&start);
-                window.together(&anew);
-                window.together(from);
-                if is_together {
-                    window.together(three);
-                } else {
-                    three.iter().for_each(|key| window.press(*key));
-                }
-                (window.selected(), window.line(), window.clipboard())
-            });
+            // Backspace deletes an entry.
+            twins.fill(3, &MIXED[..3]);
+            twins.both(&start);
+            twins.both(&anew);
+            twins.step(from, three);
+            let [together, apart] = twins.0.each_mut().map(Window::clipboard);
             assert_eq!(together, apart, "{from:?} {three:?}");
         }
     }
     // The last three cut the line.
-    assert_eq!(window.clipboard(), "11");
+    assert_eq!(twins.0[0].clipboard(), "11");
 }
 
 #[test]
@@ -1136,7 +1300,7 @@ fn the_selected_entry_stays_selected_while_the_window_is_not_focused() {
     assert_eq!(window.selected(), Some(1));
     // And when it loses the focus and gets it back in the round of a key, which
     // selects another entry.
-    window.key(UP);
+    window.key(UP, KeyAction::Press);
     window.focus_out();
     window.focus_in();
     window.settle();
@@ -1184,4 +1348,629 @@ fn a_value_that_is_too_deep_for_its_sign_keeps_its_condition() {
     };
     assert!(condition.ends_with(": x != 0"), "{condition}");
     assert!(assumption.ends_with(": x: real"), "{assumption}");
+}
+
+const UNDO_KEY: Press = (KeyMeaning::Char('z'), CTRL);
+const REDO_KEY: Press = (KeyMeaning::Char('y'), CTRL);
+const CLEAR_ALL: Press = (KeyMeaning::Named(NamedKey::DELETE), CTRL | SHIFT);
+
+/// Three entries, the newest first: `7` evaluated, `x^2` differentiated and `1/2`
+/// evaluated. The line is the newest one, and no edit of it can be undone.
+fn three_entries() -> Window {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(MIXED[1]);
+    window.command(OP_DIFF);
+    window.submit(("x^2", "value", "2*x"));
+    window.command(OP_EVAL);
+    window.submit(MIXED[0]);
+    assert_eq!(window.calculation(), ["operation eval", "input 7"]);
+    assert_eq!(window.entries(), [3, 2, 1]);
+    window
+}
+
+/// The same entries, and the line `3*□`.
+fn three_entries_and_a_new_line() -> Window {
+    let mut window = three_entries();
+    window.together(&[
+        SELECT_ALL,
+        (KeyMeaning::Char('3'), 0),
+        (KeyMeaning::Char('*'), 0),
+    ]);
+    assert_eq!(window.calculation(), ["operation eval", "input 3*□"]);
+    window
+}
+
+/// Runs the command `id` by `key` or by the menu.
+fn run(window: &mut Window, key: Option<Press>, id: CommandId) {
+    match key {
+        Some(key) => window.press(key),
+        None => window.choose(id),
+    }
+}
+
+#[test]
+fn a_result_goes_into_the_line_at_its_cursor_and_the_operation_stays() {
+    for key in [Some(EXECUTE), None] {
+        let mut window = three_entries_and_a_new_line();
+        window.together(&[DOWN, DOWN, DOWN]);
+        assert_eq!(window.selected(), Some(1));
+        run(&mut window, key, REUSE_RESULT);
+        assert_eq!(window.calculation(), ["operation eval", "input 3*(1/2)"]);
+        assert_eq!((window.selected(), window.notes()), (None, vec![]));
+        // The focus is in the line again, behind what came in, and one step takes it
+        // back.
+        window.press((KeyMeaning::Char('+'), 0));
+        assert_eq!(window.calculation()[1], "input 3*(1/2)+□");
+        window.press(UNDO_KEY);
+        window.press(UNDO_KEY);
+        assert_eq!(window.calculation(), ["operation eval", "input 3*□"]);
+        assert_eq!(window.entries(), [3, 2, 1]);
+    }
+}
+
+#[test]
+fn an_input_comes_back_with_its_operation_and_undo_takes_both_back() {
+    let note = vec!["Current operation: Differentiate x".to_string()];
+    let back = ["operation diff x", "input x^2"];
+    let before = ["operation eval", "input 3*□"];
+    for key in [Some(SHIFT_EXECUTE), None] {
+        let mut window = three_entries_and_a_new_line();
+        // Without a selected entry the key does nothing, and the menu has no item.
+        if let Some(key) = key {
+            window.press(key);
+            assert_eq!(window.calculation(), before);
+        }
+        window.together(&[DOWN, DOWN]);
+        run(&mut window, key, REUSE_INPUT);
+        assert_eq!(window.calculation(), back);
+        assert_eq!((window.selected(), window.notes()), (None, note.clone()));
+        // The note stays while neither the line nor the operation changes.
+        window.press(LEFT);
+        assert_eq!(window.notes(), note);
+        window.press(UNDO_KEY);
+        assert_eq!(
+            (window.calculation(), window.notes()),
+            (before.map(String::from), vec![])
+        );
+        window.press(REDO_KEY);
+        assert_eq!(window.calculation(), back);
+        assert_eq!(window.notes(), note);
+        // The line that came back can be submitted as it is.
+        window.press(EXECUTE);
+        assert_eq!(
+            (window.entries(), window.notes()),
+            (vec![4, 3, 2, 1], vec![])
+        );
+        let record = window.shell.app().record();
+        assert!(
+            record
+                .iter()
+                .any(|line| line.starts_with("entry 1 job 4: diff x x^2"))
+        );
+        // The steps after that are others, which leave the operation alone.
+        window.press(ONE);
+        window.press(UNDO_KEY);
+        assert_eq!(window.calculation(), back);
+    }
+}
+
+/// After a submission the line still holds its input, so the same input often comes
+/// back with another operation.
+#[test]
+fn an_input_that_the_line_holds_already_comes_back_in_a_step_of_its_own() {
+    // Without a step of the line before it, and with two.
+    for typed in [&[][..], &[ONE, BACKSPACE]] {
+        let mut window = three_entries();
+        window.command(OP_DIFF);
+        window.together(typed);
+        window.together(&[DOWN, SHIFT_EXECUTE]);
+        assert_eq!(window.calculation(), ["operation eval", "input 7"]);
+        assert_eq!(window.notes(), ["Current operation: Evaluate"]);
+        // What is typed at once after it is another step.
+        window.press(ONE);
+        assert_eq!(window.calculation()[1], "input 71");
+        window.press(UNDO_KEY);
+        assert_eq!(window.calculation(), ["operation eval", "input 7"]);
+        window.press(UNDO_KEY);
+        assert_eq!(window.calculation(), ["operation diff x", "input 7"]);
+        assert_eq!(window.notes(), Vec::<String>::new());
+    }
+    // One input with two operations: each comes and goes with its own.
+    let mut window = Window::new(FontTier::Standard);
+    for operation in [OP_DIFF, OP_FACTOR] {
+        window.command(operation);
+        window.submit(("x+1", "value", "1"));
+    }
+    window.command(OP_EVAL);
+    window.together(&[SELECT_ALL, ONE]);
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    window.together(&[DOWN, SHIFT_EXECUTE]);
+    let steps = [
+        ["operation factor x", "input x+1"],
+        ["operation diff x", "input x+1"],
+        ["operation eval", "input 1"],
+    ];
+    assert_eq!(window.calculation(), steps[0]);
+    for (key, at) in [(UNDO_KEY, 1), (UNDO_KEY, 2), (REDO_KEY, 1), (REDO_KEY, 0)] {
+        window.press(key);
+        assert_eq!(window.calculation(), steps[at]);
+    }
+}
+
+/// The operation that an input brings back can be the one that the line is right
+/// for, whichever way it changes.
+#[test]
+fn an_operation_that_comes_back_takes_the_mark_of_the_line_away() {
+    let mut window = Window::new(FontTier::Standard);
+    window.command(OP_INEQ);
+    window.submit(("x>0", "value", "1"));
+    let is_marked = |window: &mut Window| {
+        window.press(EXECUTE);
+        window.notes() == ["A condition cannot be used as a value"]
+    };
+    window.command(OP_EVAL);
+    assert!(is_marked(&mut window));
+    window.together(&[DOWN, SHIFT_EXECUTE]);
+    let note = ["Current operation: Solve Inequality in x"];
+    assert_eq!(window.notes(), note);
+    window.press(UNDO_KEY);
+    assert_eq!(window.notes(), Vec::<String>::new());
+    assert!(is_marked(&mut window));
+    window.press(REDO_KEY);
+    assert_eq!(window.notes(), note);
+    // The line is submitted, and nothing is wrong with it.
+    assert!(!is_marked(&mut window));
+    assert_eq!((window.entries(), window.notes()), (vec![2, 1], vec![]));
+}
+
+#[test]
+fn undo_changes_the_operation_only_with_the_step_that_brought_an_input_back() {
+    let mut window = three_entries_and_a_new_line();
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    // The note goes with the first change of the line. The operation goes back with
+    // the line that came with it, and not with the digit.
+    window.press(ONE);
+    assert_eq!(window.notes(), Vec::<String>::new());
+    window.press(UNDO_KEY);
+    assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
+    window.press(UNDO_KEY);
+    assert_eq!(window.calculation(), ["operation eval", "input 3*□"]);
+    // One that the user has chosen since stays. Redo leaves an entry, as undo does.
+    window.press(DOWN);
+    window.press(REDO_KEY);
+    assert_eq!(window.selected(), None);
+    window.command(OP_FACTOR);
+    assert_eq!(window.notes(), Vec::<String>::new());
+    window.press(UNDO_KEY);
+    assert_eq!(window.calculation(), ["operation factor x", "input 3*□"]);
+    // An entry of the operation that is the current one brings no note.
+    window.command(OP_DIFF);
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
+    assert_eq!(window.notes(), Vec::<String>::new());
+    // The same line comes back with another operation, which is a step too.
+    window.command(OP_EVAL);
+    assert_eq!(window.calculation(), ["operation eval", "input x^2"]);
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
+    assert_eq!(window.notes(), ["Current operation: Differentiate x"]);
+    window.press(UNDO_KEY);
+    assert_eq!(window.calculation(), ["operation eval", "input x^2"]);
+    // The user knows the operation that the user chose.
+    window.press(REDO_KEY);
+    assert_eq!(window.notes(), ["Current operation: Differentiate x"]);
+    window.together(&[SWITCH, SWITCH]);
+    assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
+    assert_eq!(window.notes(), Vec::<String>::new());
+}
+
+#[test]
+fn each_input_that_comes_back_takes_its_own_operation_away_again() {
+    let mut window = three_entries();
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    window.together(&[DOWN, DOWN, DOWN, SHIFT_EXECUTE]);
+    let steps = [
+        ["operation eval", "input 1/2"],
+        ["operation diff x", "input x^2"],
+        ["operation eval", "input 7"],
+    ];
+    assert_eq!(window.calculation(), steps[0]);
+    for (key, at) in [(UNDO_KEY, 1), (UNDO_KEY, 2), (REDO_KEY, 1), (REDO_KEY, 0)] {
+        window.press(key);
+        assert_eq!(window.calculation(), steps[at]);
+    }
+}
+
+#[test]
+fn a_deletion_that_is_made_again_leaves_the_operation_alone() {
+    let mut window = three_entries();
+    let before = window.calculation();
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    let back = window.calculation();
+    assert_eq!(back, ["operation diff x", "input x^2"]);
+    window.together(&[DOWN, BACKSPACE]);
+    assert_eq!(window.entries().len(), 2);
+    // Undo takes back the line first, and redo makes the deletion again first.
+    window.press(UNDO_KEY);
+    window.press(UNDO_KEY);
+    assert_eq!(
+        (window.entries().len(), window.calculation()),
+        (3, before.clone())
+    );
+    window.press(REDO_KEY);
+    assert_eq!((window.entries().len(), window.calculation()), (2, before));
+    window.press(REDO_KEY);
+    assert_eq!((window.entries().len(), window.calculation()), (2, back));
+}
+
+#[test]
+fn a_deleted_entry_gives_the_selection_to_the_one_below_it() {
+    for key in [Some(BACKSPACE), None] {
+        let mut window = three_entries();
+        let delete = |window: &mut Window| run(window, key, DELETE_ENTRY);
+        window.together(&[DOWN, DOWN]);
+        delete(&mut window);
+        assert_eq!((window.entries(), window.selected()), (vec![3, 1], Some(1)));
+        // Below the oldest one there is none, so the one above it is next.
+        delete(&mut window);
+        assert_eq!((window.entries(), window.selected()), (vec![3], Some(3)));
+        delete(&mut window);
+        assert_eq!((window.entries(), window.selected()), (vec![], None));
+        // Each step of undo brings one back and selects none.
+        for entries in [vec![3], vec![3, 1], vec![3, 2, 1]] {
+            window.press(UNDO_KEY);
+            assert_eq!((window.entries(), window.selected()), (entries, None));
+        }
+        assert_eq!(window.calculation(), ["operation eval", "input 7"]);
+    }
+}
+
+#[test]
+fn a_held_backspace_deletes_one_entry_and_nothing_in_the_line() {
+    let mut window = three_entries();
+    window.together(&[ONE, DOWN]);
+    window.hold(BACKSPACE, 5);
+    assert_eq!(window.entries(), [2, 1]);
+    window.hold(BACKSPACE, 5);
+    window.hold(BACKSPACE, 5);
+    // The focus is in the line since the press.
+    assert_eq!((window.entries(), window.selected()), (vec![], None));
+    assert_eq!(window.calculation()[1], "input 71");
+    // The next press counts there, and so do its repeats.
+    window.hold(BACKSPACE, 1);
+    assert_eq!(window.calculation()[1], "input □");
+}
+
+/// The key that selects the entry and the held Backspace come in one round.
+#[test]
+fn a_backspace_right_behind_the_key_that_selects_an_entry_deletes_only_that_one() {
+    // The only entry, and the key is held on when it is gone.
+    let mut window = Window::new(FontTier::Standard);
+    window.submit(MIXED[0]);
+    window.press(ONE);
+    window.key(DOWN, KeyAction::Press);
+    window.hold(BACKSPACE, 5);
+    assert_eq!((window.entries(), window.selected()), (vec![], None));
+    assert_eq!(window.calculation()[1], "input 71");
+    // One of several, and the repeats come in the same round too.
+    let mut window = three_entries();
+    let held = [KeyAction::Press, KeyAction::Repeat, KeyAction::Repeat];
+    window.key(DOWN, KeyAction::Press);
+    held.into_iter()
+        .for_each(|action| window.key(BACKSPACE, action));
+    window.settle();
+    assert_eq!((window.entries(), window.selected()), (vec![2, 1], Some(2)));
+    assert_eq!(window.calculation()[1], "input 7");
+    // Behind characters each of them deletes one.
+    let mut window = three_entries();
+    [ONE; 3]
+        .into_iter()
+        .for_each(|key| window.key(key, KeyAction::Press));
+    held.into_iter()
+        .for_each(|action| window.key(BACKSPACE, action));
+    window.settle();
+    assert_eq!(window.calculation()[1], "input 7");
+    assert_eq!(window.entries(), [3, 2, 1]);
+}
+
+#[test]
+fn the_whole_history_is_deleted_at_once_and_comes_back_at_once() {
+    for (key, start) in [
+        (Some(CLEAR_ALL), &[][..]),
+        (Some(CLEAR_ALL), &[DOWN]),
+        (None, &[DOWN]),
+    ] {
+        let mut window = three_entries();
+        let record = window.shell.app().record();
+        window.together(start);
+        run(&mut window, key, CLEAR_HISTORY);
+        // Without a question, because undo brings it back.
+        assert!(!window.shell.app_mut().take_dialog_open_request());
+        assert_eq!((window.entries(), window.selected()), (vec![], None));
+        assert_eq!(window.calculation(), ["operation eval", "input 7"]);
+        window.press(UNDO_KEY);
+        assert_eq!(window.shell.app().record(), record);
+        window.press(REDO_KEY);
+        assert_eq!(window.entries(), Vec::<u64>::new());
+    }
+}
+
+/// A submission has its entry only in the round after its key.
+#[test]
+fn keys_right_behind_execute_find_the_history_with_its_entry() {
+    let mut window = three_entries();
+    window.together(&[EXECUTE, CLEAR_ALL]);
+    assert_eq!(window.entries(), Vec::<u64>::new());
+    window.press(UNDO_KEY);
+    assert_eq!(window.entries(), [4, 3, 2, 1]);
+    // The menu and the palette name what undo changes when it is chosen.
+    for key in [MENU, PALETTE] {
+        let mut window = three_entries();
+        window.together(&[DOWN, BACKSPACE]);
+        window.together(&[UP, ONE, EXECUTE, key]);
+        assert_eq!(window.entries(), [4, 2, 1]);
+        let app = window.shell.app();
+        let states: Vec<_> = match app.active_palette() {
+            Some(palette) => {
+                let matches = palette.open().matches().iter();
+                matches.map(|found| found.state.clone()).collect()
+            }
+            None => {
+                let menu = app.active_menu().unwrap().open().model();
+                actions(menu.items()).collect()
+            }
+        };
+        let undo = states.iter().find(|state| state.id == UNDO).unwrap();
+        assert_eq!(undo.label, "Undo Delete Entry");
+    }
+    // The keys that go round the entries know it only after the round, and the line
+    // forgets its steps after them.
+    let mut window = three_entries();
+    window.together(&[EXECUTE, NEXT]);
+    assert_eq!((window.entries()[0], window.selected()), (4, Some(3)));
+    window.together(&[UP, UP, EXECUTE, ONE]);
+    assert_eq!(window.item(UNDO), "Nothing to undo");
+    window.together(&[ONE, EXECUTE, UNDO_KEY]);
+    assert_eq!(
+        (window.line().as_str(), window.entries()[0]),
+        ("input 71 cursor 2", 6)
+    );
+}
+
+#[test]
+fn undo_and_redo_say_what_they_change() {
+    let mut window = three_entries();
+    let steps: [(&[Press], [&str; 2]); 9] = [
+        (&[], ["Nothing to undo", "Nothing to redo"]),
+        (&[ONE], ["Undo Edit", "Nothing to redo"]),
+        (&[UNDO_KEY], ["Nothing to undo", "Redo Edit"]),
+        (&[DOWN, BACKSPACE], ["Undo Delete Entry", "Nothing to redo"]),
+        (&[CLEAR_ALL], ["Undo Clear History", "Nothing to redo"]),
+        (&[UNDO_KEY], ["Undo Delete Entry", "Redo Clear History"]),
+        (&[UNDO_KEY], ["Nothing to undo", "Redo Delete Entry"]),
+        // The edits of the line come before the deletions, also before an older one.
+        (&[REDO_KEY, ONE], ["Undo Edit", "Nothing to redo"]),
+        (&[UNDO_KEY], ["Undo Delete Entry", "Redo Edit"]),
+    ];
+    for (at, (keys, names)) in steps.into_iter().enumerate() {
+        window.together(keys);
+        assert_eq!([UNDO, REDO].map(|id| window.item(id)), names, "step {at}");
+    }
+}
+
+#[test]
+fn a_command_of_an_entry_says_why_it_cannot_run() {
+    let mut window = three_entries();
+    let items = |window: &Window| {
+        let app = window.shell.app();
+        let states = app.command_states(KeyMapProfile::Host);
+        [REUSE_RESULT, REUSE_INPUT, DELETE_ENTRY, CLEAR_HISTORY].map(|id| {
+            let state = states.iter().find(|state| state.id == id).unwrap();
+            assert_eq!(state.enabled, state.reason.is_none(), "{state:?}");
+            state.reason.clone().unwrap_or_default()
+        })
+    };
+    let none = "No entry is selected";
+    assert_eq!(items(&window), [none, none, none, ""]);
+    window.press(DOWN);
+    assert_eq!(items(&window), ["", "", "", ""]);
+    let expected: [(Case, &str); 7] = [
+        (
+            ("1/0", "error", "DivisionByZero\t0..3\t-\t-\t-\t-\tm"),
+            "The result is an error",
+        ),
+        (
+            ("sin(1)", "state", "Undecided"),
+            "The result is not a value",
+        ),
+        (
+            ("x-1", "answer", "roots\t{x = -1, x = 1}\t-\t-"),
+            "The line cannot take this result",
+        ),
+        (("x", "value", "x+"), "The line cannot take this result"),
+        (("x", "value", ""), "The line cannot take this result"),
+        (("x", "value", "x"), ""),
+        (("log(x)", "answer", "function-value\tlog(x)\tx > 0\t-"), ""),
+    ];
+    for (case, reason) in expected {
+        window.submit(case);
+        window.press(DOWN);
+        assert_eq!(items(&window), [reason, "", "", ""], "{case:?}");
+        // A key does nothing then.
+        if !reason.is_empty() {
+            let record = window.shell.app().record();
+            window.press(EXECUTE);
+            assert_eq!(window.shell.app().record(), record, "{case:?}");
+        }
+        window.press(UP);
+    }
+    // One whose job still runs and the same one cancelled.
+    window.submit_gated(MIXED[1], Some(Gate::Finished));
+    window.press(DOWN);
+    assert_eq!(items(&window), ["There is no result", "", "", ""]);
+    window.press(CANCEL);
+    window.release(expected.len() + 3, Gate::Finished);
+    let is_cancelled = |line: &String| line.ends_with("the job was cancelled");
+    assert!(window.shell.app().record().iter().any(is_cancelled));
+    assert_eq!(items(&window), ["There is no result", "", "", ""]);
+    // A line that has no room for the result, which the key says below it.
+    window.submit(MIXED[1]);
+    let deep = [ONE, (KeyMeaning::Char('^'), 0)].repeat(70);
+    window.together(&deep);
+    window.press(NEXT);
+    let reason = "The formula is nested too deep";
+    assert_eq!(items(&window), [reason, "", "", ""]);
+    let line = window.line();
+    window.press(EXECUTE);
+    assert_eq!((window.line(), window.notes()), (line, vec![reason.into()]));
+    // None at all.
+    window.press(CLEAR_ALL);
+    assert_eq!(items(&window), [none, none, none, "The history is empty"]);
+}
+
+#[test]
+fn a_value_that_is_reused_without_its_conditions_names_them() {
+    let mut window = Window::new(FontTier::Standard);
+    let cases: [(Case, &str); 4] = [
+        (
+            ("log(x-1)*0", "answer", "function-value\t0\tx > 1\t-"),
+            "Not in the line: if x > 1",
+        ),
+        (
+            (
+                "x",
+                "answer",
+                "function-value\tx\tand(x != 0, y != 0)\tx: real",
+            ),
+            "Not in the line: if x != 0 and y != 0 assuming x: real",
+        ),
+        (
+            (
+                "x",
+                "answer",
+                "function-value\tx\tx + 1111111111 + 2222222222 != 0\t-",
+            ),
+            "Not in the line: if x + 1111111111 + 2222222222 != 0",
+        ),
+        // Of a longer text the beginning.
+        (
+            (
+                "x",
+                "answer",
+                "function-value\tx\tx + 1111111111 + 2222222222 + 33333 != 0\t-",
+            ),
+            "Not in the line: if x + 1111111111 + 2222222222 + 333 ...",
+        ),
+    ];
+    for (case, note) in cases {
+        window.submit(case);
+        window.together(&[SELECT_ALL, DOWN, EXECUTE]);
+        assert_eq!(window.notes(), [note]);
+        window.focus_out();
+        window.settle();
+        window.focus_in();
+        window.settle();
+        assert_eq!(window.notes(), [note]);
+        // It goes with the next key, and one step takes the value back.
+        window.press(NEXT);
+        assert_eq!(window.notes(), Vec::<String>::new());
+        window.press(UNDO_KEY);
+        assert_eq!(window.notes(), Vec::<String>::new());
+        assert_eq!(window.calculation()[1], format!("input {}", case.0));
+    }
+}
+
+#[test]
+fn what_an_entry_leaves_below_the_line_follows_the_language() {
+    let mut window = three_entries();
+    window.submit(("log(x-1)*0", "answer", "function-value\t0\tx > 1\t-"));
+    let texts = [
+        (
+            &[SELECT_ALL, DOWN, EXECUTE][..],
+            "Nicht in der Zeile: wenn x > 1",
+            "Not in the line: if x > 1",
+        ),
+        (
+            &[DOWN, DOWN, DOWN, SHIFT_EXECUTE],
+            "Aktuelle Operation: Nach x ableiten",
+            "Current operation: Differentiate x",
+        ),
+    ];
+    for (keys, german, english) in texts {
+        window.together(keys);
+        assert_eq!(window.notes(), [english]);
+        window.speak(Locale::De);
+        assert_eq!(window.notes(), [german]);
+        window.speak(Locale::En);
+    }
+}
+
+#[test]
+fn the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it() {
+    let mut window = three_entries();
+    let ids = |window: &Window| {
+        window
+            .menu()
+            .iter()
+            .map(|state| state.id)
+            .collect::<Vec<_>>()
+    };
+    let without = ids(&window);
+    assert_eq!(without.last(), Some(&CLEAR_HISTORY));
+    assert!(!without.contains(&DELETE_ENTRY));
+    window.press(DOWN);
+    let of_entry = [
+        REUSE_RESULT,
+        REUSE_INPUT,
+        DELETE_ENTRY,
+        CLEAR_HISTORY,
+        UNDO,
+        REDO,
+    ];
+    assert_eq!(ids(&window), of_entry);
+    let scroll = [SCROLL_UP, SCROLL_DOWN, SCROLL_PAGE_UP, SCROLL_PAGE_DOWN];
+    // The keys Up and Down select an entry, so no item names them.
+    let states = window.shell.app().command_states(KeyMapProfile::Host);
+    let keys = scroll.map(|id| {
+        let state = states.iter().find(|state| state.id == id).unwrap();
+        state.shortcut.as_deref()
+    });
+    assert_eq!(keys, [None, None, Some("PageUp"), Some("PageDown")]);
+    for id in scroll {
+        window.together(&[UP, DOWN]);
+        assert!(window.selected().is_some());
+        window.choose(id);
+        assert_eq!(window.selected(), None, "{id}");
+    }
+}
+
+/// The keys that do one thing at the input line and another at an entry, or that
+/// move between them.
+const OF_ENTRIES: [Press; 6] = [DOWN, UP, EXECUTE, SHIFT_EXECUTE, BACKSPACE, ONE];
+
+/// Three keys do the same in one round as in rounds of their own, also when one of
+/// them changes the line, the history or the operation.
+#[test]
+fn keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own() {
+    let ways = (0..216).map(|n| [n / 36, n / 6 % 6, n % 6].map(|key| OF_ENTRIES[key]));
+    let mut twins = Twins::new();
+    for from in [&[][..], &[DOWN, DOWN]] {
+        for (n, keys) in ways.clone().enumerate() {
+            for window in &mut twins.0 {
+                let calculator = window.shell.app();
+                if n % 6 == 0 || calculator.scratchpad().history().len() < 3 {
+                    // The two newest entries are of different operations.
+                    window.submit(MIXED[1]);
+                    window.command(OP_DIFF);
+                    window.submit(("x^2", "value", "2*x"));
+                    window.command(OP_EVAL);
+                    window.submit(MIXED[0]);
+                } else if calculator.record()[0] != "operation eval" {
+                    window.command(OP_EVAL);
+                }
+            }
+            let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE];
+            twins.step(&[&anew, from].concat(), &keys);
+        }
+    }
 }

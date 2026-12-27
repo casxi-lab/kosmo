@@ -1287,6 +1287,18 @@ impl<A: App> Runtime<A> {
         Ok(Some(transition))
     }
 
+    /// Ends the keys that are held on `surface`, as a focus change to another
+    /// region does: the repeats of each do nothing until it is pressed again.
+    ///
+    /// It is for an application that moves the focus away from a control that is
+    /// gone, so that a key that is held there does not go on at another one. The
+    /// presses that wait for the next round stay.
+    pub fn end_held_keys(&mut self, surface: SurfaceId) {
+        let ended = self.focus.clear_held_keys(surface).into_iter();
+        self.pending_synthetic_releases
+            .extend(ended.map(|usage| (surface, usage)));
+    }
+
     /// Advances `surface`'s intra-surface [`RegionGen`] by 1, returning `None`
     /// without wrapping if it is already at `u64::MAX`.
     #[cfg(test)]
