@@ -978,7 +978,7 @@ impl<B: JobBackend> Calculator<B> {
         self.settings = settings;
         let mut reading = self.result_reading.clone();
         reading.set_format(self.shown_result(), settings.numbers());
-        self.keep_reading(reading);
+        self.go_on_with(reading);
         self.show_entries();
     }
 
@@ -2774,7 +2774,7 @@ impl<B: JobBackend> Calculator<B> {
                     .shown_result()
                     .is_some_and(|item| reading.step(item, step))
                 {
-                    self.keep_reading(reading);
+                    self.go_on_with(reading);
                 }
             }
         }
@@ -2782,7 +2782,7 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Goes on with `reading`, of which only a mark stays selected while the focus is not
     /// in the result.
-    fn keep_reading(&mut self, mut reading: ResultReading) {
+    fn go_on_with(&mut self, mut reading: ResultReading) {
         if reading.omission().is_none() && self.selection.place() != FocusPlace::Result {
             reading.deselect();
         }
