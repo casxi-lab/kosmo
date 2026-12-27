@@ -898,6 +898,7 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `layout::tests::limited_children_get_their_lengths_in_the_order_of_the_limits`,
     `layout::tests::a_child_that_does_not_fit_as_a_whole_takes_no_room`,
     `layout::tests::a_child_that_is_not_shown_has_a_box_without_a_place`,
+    `layout::tests::a_child_without_a_size_is_not_taken_for_one_that_is_not_shown`,
     `layout::tests::what_is_too_long_already_gets_no_room_from_a_child_that_is_not_shown`,
     `layout::tests::a_child_is_shown_and_hidden_again_as_in_a_layout_of_everything`,
     `layout::tests::a_flex_container_draws_only_when_it_is_painted`;

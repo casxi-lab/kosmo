@@ -1514,7 +1514,10 @@ clock.
     `another_notation_closes_the_places_and_keeps_what_is_selected_in_sight`,
     `the_format_is_kept_when_there_is_no_number_to_write`,
     `settings_that_do_not_fit_on_the_line_are_missing_as_a_whole_from_the_last`,
-    `the_line_says_what_is_chosen`, `the_text_of_the_line_is_as_high_as_a_line`.
+    `the_line_says_what_is_chosen`, `the_text_of_the_line_is_as_high_as_a_line`;
+    `reading::tests::`
+    `another_notation_is_another_turn_only_for_another_part_or_a_mark`,
+    `another_notation_of_a_number_that_is_shown_as_text_selects_the_whole_of_it`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `ResultReading`, `DisplaySettings`, `SettingsLine`, `item_in`,
