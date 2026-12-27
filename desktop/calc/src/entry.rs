@@ -60,8 +60,8 @@ pub const LARGEST_PARTS: [[usize; 2]; 4] = [
         MAX_HISTORY_ENTRIES * MAX_ENTRY_ITEMS,
         MAX_HISTORY_ENTRIES * MAX_ENTRY_COMMANDS,
     ],
-    // The reason of a refused edit or what is wrong with the line, the progress
-    // bar, what marks the selected place of the result, and all other groups.
+    // The line of text below the input, the progress bar, what marks the selected
+    // place of the result, and all other groups.
     [REST, REST],
 ];
 

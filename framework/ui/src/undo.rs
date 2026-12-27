@@ -254,7 +254,10 @@ impl<S> UndoStack<S> {
     /// new entry is pushed, evicting the oldest entry if the stack is already
     /// at capacity. Either way the oldest entries go while the states count
     /// more than the byte limit, except the newest entry.
-    pub fn record(&mut self, before: S, after: S, kind: EditKind, time: MonoTime) {
+    ///
+    /// It returns the number of the step that the edit is in, as
+    /// [`next_undo_step`](UndoStack::next_undo_step) gives it afterwards.
+    pub fn record(&mut self, before: S, after: S, kind: EditKind, time: MonoTime) -> u64 {
         self.redo.clear();
         let count = self.byte_limit.as_ref().map(|limit| limit.count);
         let bytes = |state: &S| count.map_or(0, |count| count(state));
@@ -270,23 +273,26 @@ impl<S> UndoStack<S> {
             last.bytes = bytes(&last.before) + bytes(&after);
             last.after = after;
             last.time = time;
+            let number = last.number;
             self.evict_beyond_the_byte_limit();
-            return;
+            return number;
         }
         if self.undo.len() >= self.capacity {
             let _ = self.undo.pop_front();
         }
+        let number = self.next;
         self.undo.push_back(UndoEntry {
             bytes: bytes(&before) + bytes(&after),
             before,
             after,
             kind,
             time,
-            number: self.next,
+            number,
         });
         self.next = self.next.saturating_add(1);
         self.group_open = kind != EditKind::Atomic;
         self.evict_beyond_the_byte_limit();
+        number
     }
 
     fn evict_beyond_the_byte_limit(&mut self) {
@@ -400,8 +406,9 @@ mod tests {
             (None, None)
         );
         let record = |stack: &mut UndoStack<u8>, state: u8, kind| {
-            stack.record(state, state + 1, kind, ms(0));
-            stack.next_undo_step().unwrap()
+            let number = stack.record(state, state + 1, kind, ms(0));
+            assert_eq!(stack.next_undo_step(), Some(number));
+            number
         };
         let first = record(&mut stack, 0, EditKind::InsertChar);
         // An edit that merges into the step is no step of its own.
@@ -421,8 +428,13 @@ mod tests {
         stack.redo(apply).unwrap();
         assert_eq!(stack.next_undo_step(), Some(second));
         // What cannot be made again any more leaves its number unused.
-        assert!(record(&mut stack, 9, EditKind::Atomic) > third);
+        let fourth = record(&mut stack, 9, EditKind::Atomic);
+        assert!(fourth > third);
         assert_eq!(stack.next_redo_step(), None);
+        // Nor does a submission, after which the steps count on.
+        stack.commit();
+        assert_eq!(stack.next_undo_step(), None);
+        assert!(record(&mut stack, 0, EditKind::Atomic) > fourth);
     }
 
     #[test]

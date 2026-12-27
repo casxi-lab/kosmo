@@ -491,7 +491,9 @@ result of an entry, or its input with all its templates.
 history. Both insert at the cursor or in the place of the selection, as `reuse`
 does, and keep the rest of the line. `recall_at(id, time)` puts a copy of the
 input in the place of the whole line instead, in one step for undo, which brings
-back the line with its cursor and its selection.
+back the line with its cursor and its selection. It returns the number of that step
+and makes one also when the line has the same formula already, for an application
+that changes something of its own with it, such as the operation.
 
 `can_reuse(id, part)` says beforehand whether the whole input or the whole result
 of an entry can be reused now. It changes nothing, and its reason is the one that
@@ -858,11 +860,12 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     its templates, comes into the line at the cursor or in the place of the
     selection, in brackets where the line needs them, and one undo takes it out
     again. An input also takes the place of the whole line, in one step that keeps
-    its number. Whether an entry can be reused is known before, with the reason
+    its number, also when the line stays the same by it. Whether an entry can be reused is known before, with the reason
     that the reuse then gives. Tests: `tests/reuse.rs`:
     `the_last_result_and_that_of_an_older_entry_are_reused_whole`,
     `a_whole_input_comes_back_with_its_templates`,
-    `a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor`.
+    `a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor`,
+    `an_input_that_the_line_has_already_comes_back_as_a_step_too`.
 26. Deleting an entry and clearing the history change neither the line nor the
     versions nor the latest submission, and what was deleted comes back to its
     place, equal to what it was, the latest deletion first. Results that arrive

@@ -219,9 +219,10 @@ pub enum Action {
     /// Cancel: cancel the latest submission while its job runs, or else the
     /// newest of the older ones that still run.
     Cancel,
-    /// Undo: revert the most recent local edit group on the input line.
+    /// Undo: take back the last edit of the input line, with the operation when an
+    /// input came back with one, or the last deletion of entries.
     Undo,
-    /// Redo: reapply the most recently undone local edit group on the input line.
+    /// Redo: make again what was undone last.
     Redo,
     /// Focus left the window: close the active undo grouping window.
     FocusLost,
@@ -453,12 +454,12 @@ impl Blocked {
 enum Notice {
     /// Why the line rejected the last edit, until the next key.
     Refused(Rejected),
-    /// The conditions of the value that was put into the line without them, until
-    /// the next key.
-    LeftOut(String),
-    /// The operation that an input came back with, as long as the line and the
-    /// operation are the same.
-    Operation(Operation, SourceVersion),
+    /// The conditions of the value of this entry, which was put into the line
+    /// without them, until the next key.
+    LeftOut(GroupId),
+    /// The current operation, which came back with an input, as long as it stays
+    /// and the line has this version.
+    Operation(SourceVersion),
 }
 
 /// An input that came back with its operation: the step of the line that undo
@@ -708,9 +709,10 @@ impl ScrollSteps {
 ///   method of the same operation with the round's injected clock time; a
 ///   rejected edit changes nothing, and a line below the input says why until
 ///   the next key;
-/// - Undo and Redo step the Scratchpad's local undo/redo stack for the
-///   input line, leaving submitted history entries untouched; losing focus
-///   closes the active undo grouping window;
+/// - Undo and Redo step through the edits of the input line and the deletions of
+///   history entries, as the Scratchpad orders them, and change the operation with
+///   the step that brought an input back; losing focus closes the active undo
+///   grouping window;
 /// - Execute prepares the line with the operation, kosmo's default limits and
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
@@ -2299,15 +2301,19 @@ impl<B: JobBackend> Calculator<B> {
         let with = |id, name, value: &str| catalog.format(id, &[(name, value)]).ok();
         Some(match self.notice.as_ref()? {
             Notice::Refused(rejected) => (text(refusal_message(*rejected)), ColorToken::Error),
-            Notice::LeftOut(conditions) => (
-                with(MessageId::NoteLeftOut, "conditions", conditions)?,
-                ColorToken::Text,
-            ),
-            Notice::Operation(operation, version) => {
-                if (*operation, *version) != (self.operation, self.pad.line().version()) {
+            Notice::LeftOut(entry) => {
+                let item = shown_item(self.pad.kept_entry(*entry)?)?;
+                let conditions = history::conditions_of(&item, self.locale)?;
+                (
+                    with(MessageId::NoteLeftOut, "conditions", &conditions)?,
+                    ColorToken::Text,
+                )
+            }
+            Notice::Operation(version) => {
+                if *version != self.pad.line().version() {
                     return None;
                 }
-                let (message, english) = operation.label();
+                let (message, english) = self.operation.label();
                 (
                     with(
                         MessageId::NoteOperation,
@@ -2460,9 +2466,7 @@ impl<B: JobBackend> Calculator<B> {
     fn reuse_result(&mut self, id: GroupId, time: MonoTime) {
         match self.pad.reuse_whole_at(id, EntryPart::Result, time) {
             Ok(()) => {
-                let item = self.pad.entry(id).and_then(shown_item);
-                let left_out = item.and_then(|item| history::conditions_of(&item, self.locale));
-                self.notice = left_out.map(Notice::LeftOut);
+                self.notice = Some(Notice::LeftOut(id));
                 self.selection.go(Some(id), None);
             }
             Err(NotReused::Rejected(rejected)) => self.notice = Some(Notice::Refused(rejected)),
@@ -2475,10 +2479,10 @@ impl<B: JobBackend> Calculator<B> {
     fn recall(&mut self, id: GroupId, time: MonoTime) {
         let operation = self.pad.entry(id).and_then(Operation::of);
         match self.pad.recall_at(id, time) {
-            Ok(()) => {
+            Ok(step) => {
                 self.selection.go(Some(id), None);
                 let (before, after) = (self.operation, operation.unwrap_or(self.operation));
-                if let Some(step) = self.pad.next_undo_step().filter(|_| before != after) {
+                if before != after {
                     if self.recalls.len() >= self.pad.undo_capacity() {
                         self.recalls.pop_front();
                     }
@@ -2498,8 +2502,8 @@ impl<B: JobBackend> Calculator<B> {
     /// Makes `operation` the current one, with the line that is there now, and
     /// names it, because nothing else in the window does.
     fn come_back_with(&mut self, operation: Operation) {
-        self.operation = operation;
-        self.notice = Some(Notice::Operation(operation, self.pad.line().version()));
+        self.change_operation(operation);
+        self.notice = Some(Notice::Operation(self.pad.line().version()));
     }
 
     /// Undoes the last change of the line or of the history, and the change of the
@@ -2509,7 +2513,7 @@ impl<B: JobBackend> Calculator<B> {
         let done = self.pad.undo();
         let recall = self.recalls.iter().find(|recall| Some(recall.step) == step);
         if let Some(before) = recall.filter(|_| done.is_ok()).map(|recall| recall.before) {
-            self.operation = before;
+            self.change_operation(before);
         }
         self.show_refusal(done);
         self.show_entries();
@@ -2643,26 +2647,22 @@ impl<B: JobBackend> App for Calculator<B> {
     fn update(&mut self, message: kosmo_ui::Message<Self>, out: &mut Out<Self>) {
         let time = out.time();
         if let kosmo_ui::Message::Own(action) = &message {
-            // The focus can come and go without a key.
-            let is_key = !matches!(action, Action::FocusLost | Action::SelectHistoryEntry(_));
-            let stays = matches!(self.notice, Some(Notice::Operation(..)));
+            // The window loses the focus without a key.
+            let is_key = !matches!(action, Action::FocusLost);
+            let stays = matches!(self.notice, Some(Notice::Operation(_)));
             if is_key && !stays {
                 self.notice = None;
             }
         }
         match message {
-            kosmo_ui::Message::Own(Action::Edit(edit)) => match (self.selection.at(None), edit) {
-                // An earlier key of the round selected an entry, where Backspace
-                // deletes it and only typing goes to the line.
-                (Some(entry), Edit::DeleteBackward) => {
-                    self.run_at_entry(DELETE_ENTRY, entry, time);
-                }
-                (None, _) | (Some(_), Edit::TypeChar(_)) => {
+            kosmo_ui::Message::Own(Action::Edit(edit)) => {
+                // When an earlier key of the round selected an entry, only typing goes
+                // to the line.
+                if self.selection.at(None).is_none() || matches!(edit, Edit::TypeChar(_)) {
                     self.selection.clear();
                     self.edit(edit, time);
                 }
-                (Some(_), _) => {}
-            },
+            }
             kosmo_ui::Message::Own(Action::AtEntry(place, command)) => {
                 // No earlier key of the round has led away from the entry, because
                 // it puts off a key that comes after another one.
@@ -3117,12 +3117,21 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Makes `operation`, which the user chose, the current one. Undo leaves it as
-    /// it is, and what was wrong with the line for another can be right for it.
+    /// it is.
     fn switch_to(&mut self, operation: Operation) {
         if self.operation != operation {
             self.recalls.clear();
-            self.operation = operation;
-            self.wrong = None;
+            self.change_operation(operation);
+        }
+    }
+
+    /// Makes `operation`, which is another one, the current one. What was wrong with
+    /// the line for the one before can be right for it, and nothing names it yet.
+    fn change_operation(&mut self, operation: Operation) {
+        self.operation = operation;
+        self.wrong = None;
+        if matches!(self.notice, Some(Notice::Operation(_))) {
+            self.notice = None;
         }
     }
 }

@@ -9,14 +9,14 @@ use kosmo_sdk::kosmo_math_controls::{Formula, MathView, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
-    Binding, Command, CommandId, Context, Control, DrawContext, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NEXT,
-    FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, Handling, INSERT_TEXT, Kind, ListPlace, Node, Phase,
-    TextRunA11y, TimerLabel,
+    Binding, Command, CommandId, Context, Control, DELETE_BACKWARD, DrawContext, FOCUS_DOWN,
+    FOCUS_LEFT, FOCUS_NEXT, FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, Handling, INSERT_TEXT, Kind,
+    ListPlace, Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, Phase, TextRunA11y, TimerLabel,
 };
 
-use crate::WINDOW_NAME;
 use crate::app::{Action, Calculator};
 use crate::history::{HistoryEntry, HistoryList};
+use crate::{CLEAR_HISTORY, WINDOW_NAME};
 
 /// A control of the calculator's view: one of the basic controls of
 /// `kosmo-controls`, the math controls of `kosmo-math-controls` or one of its
@@ -116,14 +116,21 @@ macro_rules! each {
     };
 }
 
-/// The commands that move the focus, which they do at once.
-const FOCUS_MOVES: [CommandId; 6] = [
+/// The commands that wait at the input line until the earlier keys of the round
+/// have done what they do: those that move the focus, because they do it at once,
+/// and those that need the history with the entry of a line that was submitted just
+/// before them, which it has only in the next round. One clears it, and two show
+/// what can be done with it.
+const AFTER_THE_OTHERS: [CommandId; 9] = [
     FOCUS_NEXT,
     FOCUS_PREV,
     FOCUS_UP,
     FOCUS_DOWN,
     FOCUS_LEFT,
     FOCUS_RIGHT,
+    CLEAR_HISTORY,
+    OPEN_CONTEXT_MENU,
+    OPEN_COMMAND_PALETTE,
 ];
 
 impl<B: JobBackend> Control<Calculator<B>> for Part {
@@ -153,12 +160,13 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         if let Part::Input(_, is_selected) = self {
             // A key goes on from where the earlier keys of the round lead. They can
             // lead to an entry of the history, where the focus is only after the
-            // round. Or the focus came here in this round from the entry that is
+            // round, and where the key that deletes does another thing and does not
+            // repeat. Or the focus came here in this round from the entry that is
             // still selected: then only a character does the same already now.
-            let waits = if *is_selected {
-                command.id != INSERT_TEXT
-            } else {
-                FOCUS_MOVES.contains(&command.id) && cx.is_outdated()
+            let waits = match command.id {
+                id if *is_selected => id != INSERT_TEXT,
+                DELETE_BACKWARD => cx.messages().any(|key| matches!(key, Action::History(..))),
+                id => AFTER_THE_OTHERS.contains(&id) && cx.is_outdated(),
             };
             if waits {
                 cx.defer();

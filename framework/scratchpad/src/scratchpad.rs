@@ -693,24 +693,29 @@ impl Scratchpad {
     /// Replaces the whole line by a copy of the input of the entry of the group
     /// `id`, templates included, and puts the cursor behind it.
     ///
-    /// It is one edit and one step for undo, which brings back the line with its
-    /// cursor and its selection. When the entry is not there, the reason says why
-    /// and nothing changes.
+    /// It is always one step for undo, also when the line has the same formula
+    /// already, so that a caller can change something of its own with it. It
+    /// returns the number of the step, which
+    /// [`next_undo_step`](Scratchpad::next_undo_step) and
+    /// [`next_redo_step`](Scratchpad::next_redo_step) give when it is next. Undo
+    /// brings back the line with its cursor and its selection. When the entry is
+    /// not there, the reason says why and nothing changes.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
-    /// each call records the call probe `kosmo-scratchpad::reuse` of
+    /// each call records the call probe `kosmo-scratchpad::recall` of
     /// `kosmo-testkit`; without it no probe code is compiled.
-    pub fn recall_at(&mut self, id: GroupId, time: MonoTime) -> Result<(), NotReused> {
+    pub fn recall_at(&mut self, id: GroupId, time: MonoTime) -> Result<u64, NotReused> {
         #[cfg(feature = "call-probes")]
-        kosmo_testkit::probe!("kosmo-scratchpad::reuse");
+        kosmo_testkit::probe!("kosmo-scratchpad::recall");
         let input = self.source(id, Part::Input)?;
-        self.record_edit(EditKind::Atomic, time, |line| {
-            let mut whole = line.clone();
-            whole.select_all();
-            insert(&mut whole, &input, None)?;
-            *line = whole;
-            Ok(())
-        })
+        let mut whole = self.line.clone();
+        whole.select_all();
+        insert(&mut whole, &input, None)?;
+        let before = self.line.state();
+        self.line = whole;
+        self.removed.drop_redo();
+        let after = self.line.state();
+        Ok(self.undo.record(before, after, EditKind::Atomic, time))
     }
 
     /// Whether the whole input or the whole result of the entry of the group `id`

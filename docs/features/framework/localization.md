@@ -39,7 +39,9 @@ control](controls.md#its-accessibility-node) describes, and `refused.*` say why
 an edit of the line changed nothing, as [refused
 edits](../desktop/calculator.md#refused-edits) describes. The messages `wrong.*`
 say what is wrong with a line that cannot be submitted, as [errors in the
-line](../desktop/calculator.md#errors-in-the-line) describes:
+line](../desktop/calculator.md#errors-in-the-line) describes, and `note.*` what an
+entry of the history left out or brought back, as [using an entry
+again](../desktop/calculator.md#using-an-entry-again) describes:
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
 | --- | --- | --- | --- | --- |
@@ -51,6 +53,9 @@ line](../desktop/calculator.md#errors-in-the-line) describes:
 | `CalcHistoryCount` | `calc.history_count` | `count` (plural) | `{count\|one:1 entry\|other:{count} entries}` | `{count\|one:1 Eintrag\|other:{count} Einträge}` |
 | `CalcStatusRunning` | `calc.status_running` | — | `Running` | `Wird ausgeführt` |
 | `CalcStatusCancelled` | `calc.status_cancelled` | — | `Cancelled` | `Abgebrochen` |
+| `CalcConditionIf` | `calc.condition_if` | — | `if` | `wenn` |
+| `CalcConditionAnd` | `calc.condition_and` | — | `and` | `und` |
+| `CalcAssuming` | `calc.assuming` | — | `assuming` | `unter der Annahme` |
 | `CmdEvaluate` | `cmd.evaluate` | — | `Evaluate` | `Berechnen` |
 | `CmdCancel` | `cmd.cancel` | — | `Cancel` | `Abbrechen` |
 | `CmdCopy` | `cmd.copy` | — | `Copy` | `Kopieren` |
