@@ -93,9 +93,12 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
   text says how the function is written: `sin(z): The sine of an angle in radians`.
 - The text is one line high. When the window is too narrow for it, its end is not
   shown; the accessibility node has the whole text.
-- The reason of a [refused edit](../desktop/calculator.md#refused-edits) and what is
-  [wrong with the line](../desktop/calculator.md#errors-in-the-line) are shown in its
-  place while there is one.
+- The line shows one text at a time, and these come first: the reason of a [refused
+  edit](../desktop/calculator.md#refused-edits), what is [wrong with the
+  line](../desktop/calculator.md#errors-in-the-line), what [an entry of the history
+  left out](../desktop/calculator.md#using-an-entry-again), and which operation was
+  just chosen here or came back with an entry. The last one stays until the line or
+  the operation changes or the line is submitted.
 
 ## Limits
 
@@ -108,6 +111,9 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
   `2 □pi`, where the hole is the missing operator.
 - The operations take their other operands, such as the width of `refine`, only in the
   terminal.
+- A key that comes together with the one that opens a panel does not go into the panel:
+  it [acts in the window or is lost](../desktop/calculator.md#selecting-an-entry), so a
+  character goes into the line.
 - Keys other than characters that come together with the `Enter` or `Escape` that
   closes a panel, such as `Backspace`, an arrow key or the one that pastes, are lost.
 - The entries are those of the kalyx version that kosmo is built with. A function that
@@ -133,22 +139,26 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
    `the_keys_go_through_an_entry_that_is_higher_than_the_list`; in `framework/ui`,
    `tests/key_map.rs`.
 2. What is chosen goes in at the cursor or around the selection, as one step of
-   undoing. Test: `app::panel::tests::what_is_chosen_goes_to_the_cursor_as_one_step_of_undo`.
+   undoing. When the line has changed so that it does not go in any more, the line stays
+   and the window says why. Tests: `app::panel::tests`:
+   `what_is_chosen_goes_to_the_cursor_as_one_step_of_undo`,
+   `what_the_line_rejects_after_all_leaves_it_alone_and_says_why`.
    What each entry inserts, the filter and the disabled entries are requirement 32 of
    [the controls](../framework/controls.md#requirements), and how the line takes it is
    requirement 17 of [one-line editing](one-line-editing.md#requirements).
-3. The clipboard works in the query of a panel. Test:
-   `app::panel::tests::the_clipboard_works_in_the_query_of_a_panel`.
+3. The clipboard works in the query of a panel, and a panel is in the language of the
+   calculator. Tests: `app::panel::tests`: `the_clipboard_works_in_the_query_of_a_panel`,
+   `a_panel_speaks_the_language_of_the_calculator`.
 4. Seven operations can be chosen in the calculator and become the current one; 5 are
    disabled as those of the terminal and 53 as those that cannot run. What an entry says
    is typed in the terminal is the command of that operation, and no other operation has
    a command. Tests: `app::panel::tests::an_operation_that_the_calculator_has_becomes_the_current_one`;
    in `desktop/kosmo`, `command::tests::the_panel_of_functions_shows_the_commands_of_the_terminal`.
 5. The line below the input explains the argument at the cursor, of the innermost call,
-   also of an incomplete one and in the slots of a template, and there is no such line
-   outside a call or while there is an error to show. It is one line high at each font
-   size and in each language, begins with the name of the function and the number of the
-   argument, and draws little. Tests: `app::panel::tests`:
+   also of an incomplete one and in the slots of a template, and there is no such text
+   outside a call or while the line has something else to show. It is one line high at
+   each font size and in each language, begins with the name of the function and the
+   number of the argument, and draws little. Tests: `app::panel::tests`:
    `the_argument_at_the_cursor_is_explained_below_the_input`,
    `the_text_about_an_argument_is_one_line_high_and_starts_with_what_matters`,
    `the_text_about_an_argument_draws_little`; in `framework/math-controls`,

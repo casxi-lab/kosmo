@@ -171,7 +171,7 @@ text below the input, which are named by their text:
 | --- | --- | --- | --- |
 | The flex column, the window | `Role::Window` | `Calculator`, `WINDOW_NAME` | None |
 | The input line, a formula editing control | `Role::TextInput` | `Input`, `INPUT_NAME` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` for each hole. The description says [where the cursor is](../framework/controls.md#its-accessibility-node), after the [error](#errors-in-the-line) that is marked if there is one |
-| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again), what is [wrong with the line](#errors-in-the-line), or else the [argument at the cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor) | `Role::Label` | Its text | None |
+| The reason of an [edit that was refused](#refused-edits), until the next key, a note about [an entry that was used again](#using-an-entry-again) or the operation that was chosen in the panel of functions, what is [wrong with the line](#errors-in-the-line), or else the [argument at the cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor) | `Role::Label` | Its text | None |
 | The result scroll viewport | `Role::ScrollView` | `Result scroll`, `RESULT_SCROLL_NAME` | None |
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
@@ -597,9 +597,9 @@ copies its value.
     line.
   - `Ctrl+,` and `Ctrl+.` behind a key that changes the operation. They look for the
     holes that the line has for the operation of before.
-  - What comes behind the key that opens a menu or the command palette. It does not
-    go into what opens: it acts in the window, or it is lost, because what opens
-    takes the focus. `Up`, `Down`, `Ctrl+]` and `Ctrl+[` are lost with all keys
+  - What comes behind the key that opens a menu, the command palette or a panel. It
+    does not go into what opens: it acts in the window, or it is lost, because what
+    opens takes the focus. `Up`, `Down`, `Ctrl+]` and `Ctrl+[` are lost with all keys
     behind them, and so is every key behind `Ctrl+M` or `Ctrl+P` at a selected
     entry.
   - When the window loses the focus at that very moment, the keys that have not
@@ -642,7 +642,9 @@ interface, a new one takes the place of the one before, and leaving the window
 does not remove it. A [refused edit](#refused-edits) and the conditions stay until
 the next key that does something in the calculator, and the operation until the
 line or the operation changes or the line is submitted. Without any of these it
-says what is [wrong with the line](#errors-in-the-line).
+says what is [wrong with the line](#errors-in-the-line), or else which
+[argument](../math/templates-and-catalog.md#the-argument-at-the-cursor) is being
+written.
 
 ### Deleting entries
 

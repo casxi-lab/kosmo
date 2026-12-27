@@ -55,6 +55,17 @@ fn a_formula_typed_in_two_dimensions_reaches_the_engine_and_its_questions() {
         );
     }
 
+    // The calculator asks about the argument at the cursor for each of its views, and
+    // typing opens no panel and inserts nothing from one.
+    for (entry, is_reached) in [
+        ("kosmo-math-controls::argument_hint", true),
+        ("kosmo-math-controls::insert_panel", false),
+        ("kosmo-math-model::insert", false),
+    ] {
+        let found = recorded.contains(&entry);
+        assert_eq!(found, is_reached, "{entry}: {recorded:?}");
+    }
+
     let script = fs::read_to_string(file("scripts", "two-dimensional-input", "script")).unwrap();
     execute(&script);
     probes::check(&ENTRIES).unwrap();

@@ -8,8 +8,8 @@ use crate::structure::{Content, Item, Position};
 pub struct CallAtCursor {
     /// The name of the function.
     pub function: &'static str,
-    /// The number of the argument, counted from 0. It can be one more than the
-    /// function takes.
+    /// The number of the argument, counted from 0. It can be beyond the arguments
+    /// that the function takes.
     pub argument: usize,
 }
 
@@ -124,6 +124,7 @@ mod tests {
             // Other names.
             ("xsin(", None),
             ("x2sin(", None),
+            ("a_sin(", None),
             ("f(x, ", None),
             ("(1, ", None),
         ] {

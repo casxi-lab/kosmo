@@ -1,8 +1,9 @@
 //! Call relations of the panels that insert templates and functions, and of the
 //! line about the argument at the cursor: the two scripts that open a panel reach
 //! the public entries that show the panel, insert into the line and say which
-//! argument is written. A script that only types reaches no panel and inserts
-//! nothing, but the calculator asks about the argument for each of its views.
+//! argument is written. That a script which only types reaches the last one and none
+//! of the others is checked in `two_dimensional_input_call_relations.rs`, which runs
+//! such a script.
 //!
 //! Because probe records are process-wide, this test owns its test binary:
 //! it is the only test in this file.
@@ -25,27 +26,18 @@ use std::fs;
 use kosmo_sdk::kosmo_testkit::probes;
 use shell_support::script::{execute, file};
 
-/// The public entry that says which argument is written, by its probe.
-const HINT: &str = "kosmo-math-controls::argument_hint";
-
-/// The public entries that show a panel and insert what is chosen there, by their
-/// probes.
-const INSERTED: [&str; 2] = [
+/// The public entries that say which argument is written, show a panel and insert
+/// what is chosen there, by their probes.
+const ENTRIES: [&str; 3] = [
+    "kosmo-math-controls::argument_hint",
     "kosmo-math-controls::insert_panel",
     "kosmo-math-model::insert",
 ];
 
 #[test]
 fn the_scripts_of_the_panels_reach_their_public_entries() {
-    execute("type 1\n");
-    let recorded = probes::recorded();
-    assert!(recorded.contains(&HINT), "{recorded:?}");
-    for entry in INSERTED {
-        assert!(!recorded.contains(&entry), "{entry}: {recorded:?}");
-    }
-
     for stem in ["insert-template", "insert-function"] {
         execute(&fs::read_to_string(file("scripts", stem, "script")).unwrap());
     }
-    probes::check(&[&[HINT][..], &INSERTED[..]].concat()).unwrap();
+    probes::check(&ENTRIES).unwrap();
 }

@@ -124,6 +124,12 @@ impl Window {
         text.chars().for_each(|c| self.key(KeyMeaning::Char(c), 0));
     }
 
+    /// Presses `keys` so that they come in one round.
+    fn together(&mut self, keys: impl IntoIterator<Item = KeyMeaning>) {
+        keys.into_iter().for_each(|key| self.press(key, 0));
+        self.settle();
+    }
+
     /// The line and its cursor, as the record shows them.
     fn line(&self) -> String {
         let record = self.app().record();
@@ -217,7 +223,7 @@ fn an_operation_that_the_calculator_has_becomes_the_current_one() {
     let before = window.app().pad.line().state();
     for operation in Operation::ALL.into_iter().rev() {
         window.key(KeyMeaning::Char('f'), CTRL);
-        window.typed(operation.request().0.name());
+        window.together(operation.request().0.name().chars().map(KeyMeaning::Char));
         window.named(NamedKey::EXECUTE);
         assert_eq!(window.app().operation(), operation);
         assert_eq!(window.app().pad.line().state(), before);
@@ -320,9 +326,7 @@ fn the_context_menu_and_the_command_palette_open_the_panels() {
                     .iter();
                 matches.position(|matched| matched.state.id == id)
             };
-            for _ in 0..row.unwrap() {
-                window.named(NamedKey::DOWN);
-            }
+            window.together(vec![KeyMeaning::Named(NamedKey::DOWN); row.unwrap()]);
             window.named(NamedKey::EXECUTE);
             assert_eq!(window.titles().first(), Some(&first), "{opener} {id}");
             assert_eq!(window.aux.popup_surface(), None);
@@ -334,6 +338,40 @@ fn the_context_menu_and_the_command_palette_open_the_panels() {
             assert!(!window.app().pad.line().items().is_empty());
         }
     }
+}
+
+/// The line can change between the key that opens a panel and the panel. When what is
+/// chosen does not go in any more, the window says why, as for a key.
+#[test]
+fn what_the_line_rejects_after_all_leaves_it_alone_and_says_why() {
+    let mut window = Window::new();
+    window.key(KeyMeaning::Char('t'), CTRL);
+    let full = "1".repeat(4096);
+    window.shell.app_mut().pad.insert_text(&full).unwrap();
+    let before = window.app().pad.line().state();
+    let panel = window.app().active_panel().unwrap().panel();
+    assert_eq!(panel.selected().unwrap().reason(), None);
+    window.named(NamedKey::EXECUTE);
+    assert!(window.app().active_panel().is_none());
+    assert_eq!(window.app().pad.line().state(), before);
+    assert_eq!(
+        window.below().as_deref(),
+        Some("The line would be too long")
+    );
+}
+
+/// The panels are in the language of the calculator.
+#[test]
+fn a_panel_speaks_the_language_of_the_calculator() {
+    let mut window = Window::new();
+    window.shell.app_mut().set_locale(Locale::De);
+    window.key(KeyMeaning::Char('t'), CTRL);
+    assert_eq!(window.titles().first(), Some(&"Bruch"));
+    window.named(NamedKey::CANCEL);
+    window.key(KeyMeaning::Char('f'), CTRL);
+    let panel = window.app().active_panel().unwrap().panel();
+    let mut reasons = panel.matches().filter_map(|entry| entry.reason());
+    assert!(reasons.any(|reason| reason == "Das läuft nur im Terminal"));
 }
 
 /// Only one of the panels, the palette and the menu is open at a time, also when
@@ -484,6 +522,14 @@ fn a_panel_goes_with_its_surface_and_with_the_window() {
         let app = window.shell.app_mut();
         assert!(!app.take_panel_close_request(surface), "{case}");
     }
+    // The calculator destroys the surface when it ends.
+    let mut window = Window::new();
+    window.key(KeyMeaning::Char('t'), CTRL);
+    let surface = window.aux.panel_surface().unwrap();
+    let (shell, backend) = (&mut window.shell, &mut window.backend);
+    window.aux.destroy_all(shell, backend);
+    assert_eq!(window.aux.panel_surface(), None);
+    assert!(backend.destroy_surface(surface).is_err());
 }
 
 /// The line below the input says which argument is written, in the language of the
@@ -538,6 +584,17 @@ fn the_argument_at_the_cursor_is_explained_below_the_input() {
         Some("This character cannot be read")
     );
     window.typed("x");
+    assert!(window.below().unwrap().starts_with("sin, argument 1 (z): "));
+
+    // So does the operation that was chosen in a panel.
+    let mut window = Window::new();
+    window.typed("sin(x");
+    window.key(KeyMeaning::Char('f'), CTRL);
+    window.typed("fexpr");
+    window.named(NamedKey::EXECUTE);
+    let note = "Current operation: Show Condition";
+    assert_eq!(window.below().as_deref(), Some(note));
+    window.typed("+");
     assert!(window.below().unwrap().starts_with("sin, argument 1 (z): "));
 }
 
@@ -596,28 +653,40 @@ fn each_argument() -> impl Iterator<Item = (&'static str, usize, String)> {
 #[test]
 fn the_text_about_an_argument_is_one_line_high_and_starts_with_what_matters() {
     let mut window = Window::new();
+    // Each argument in English, and the longest texts in the other languages.
+    let words = [
+        (Locale::En, "", "argument"),
+        (Locale::De, "", "Argument"),
+        (Locale::QpsPloc, "[", "\u{e1}rg\u{fb}m\u{e9}\u{f1}t"),
+    ];
     for tier in FontTier::ALL {
         let appearance = Appearance::new(ContrastMode::Standard, tier);
         let line_height = Tokens::for_appearance(appearance).line_height(FontSize::Body);
-        for (name, number, line) in each_argument() {
-            let app = window.shell.app_mut();
-            app.set_appearance(appearance);
-            app.pad.clear().unwrap();
-            app.pad.insert_text(&line).unwrap();
-            window.shell.runtime_mut().mark_view_dirty();
-            window.settle();
-            let hint = window.below().unwrap();
-            let layout = window.shell.runtime().layout(window.main).unwrap();
-            let is_hint =
-                |shown: &&TreeBox| shown.kind.name() == "label" && shown.parent == Some(0);
-            let shown = layout.boxes().iter().find(is_hint).unwrap();
-            let [first] = shown.text.as_ref().unwrap().paragraph.lines() else {
-                panic!("{hint}: not one line");
+        for (locale, opens, word) in words {
+            let is_asked = |(name, number, _): &(&str, usize, String)| {
+                locale == Locale::En || matches!((*name, *number), ("croot", 1) | ("substitute", 2))
             };
-            assert_eq!(Some(shown.size.height()), line_height, "{hint}");
-            let shown = &hint[first.text()];
-            let least = format!("{name}, argument {number}");
-            assert!(shown.starts_with(&least), "{tier:?}: {shown} of {hint}");
+            for (name, number, line) in each_argument().filter(is_asked) {
+                let app = window.shell.app_mut();
+                app.set_locale(locale);
+                app.set_appearance(appearance);
+                app.pad.clear().unwrap();
+                app.pad.insert_text(&line).unwrap();
+                window.shell.runtime_mut().mark_view_dirty();
+                window.settle();
+                let hint = window.below().unwrap();
+                let layout = window.shell.runtime().layout(window.main).unwrap();
+                let is_hint =
+                    |shown: &&TreeBox| shown.kind.name() == "label" && shown.parent == Some(0);
+                let shown = layout.boxes().iter().find(is_hint).unwrap();
+                let [first] = shown.text.as_ref().unwrap().paragraph.lines() else {
+                    panic!("{hint}: not one line");
+                };
+                assert_eq!(Some(shown.size.height()), line_height, "{hint}");
+                let shown = &hint[first.text()];
+                let least = format!("{opens}{name}, {word} {number}");
+                assert!(shown.starts_with(&least), "{tier:?}: {shown} of {hint}");
+            }
         }
     }
 }

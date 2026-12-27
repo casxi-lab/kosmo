@@ -398,6 +398,15 @@ fn the_steps_of_the_line_and_of_the_query_of_the_palette_are_counted_together() 
     assert_eq!(undo(&app), both);
     app.close_command_palette();
     assert_eq!(undo(&app), line);
+    // The query of a panel counts as that of the palette does.
+    let panel = app.new_panel(PanelKind::Templates).unwrap();
+    app.attach_panel(SurfaceId::new(2), target, panel);
+    assert_eq!(undo(&app), line);
+    let typed = app.edit_open_query(|query| query.insert("root", MonoTime::ZERO));
+    assert!(typed.is_some());
+    assert_eq!(undo(&app), both);
+    app.close_panel();
+    assert_eq!(undo(&app), line);
 }
 
 #[test]

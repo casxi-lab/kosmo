@@ -223,11 +223,11 @@ pub enum MessageId {
     ErrorContradictoryAssumptions,
     /// Explanation of the error `InvalidBinding` (`error.invalid_binding`).
     ErrorInvalidBinding,
-    /// Which argument of a function is being written, how the function is
-    /// written and what it does (`hint.argument`).
+    /// The function and which of its arguments is being written, and what the
+    /// function does (`hint.argument`).
     HintArgument,
-    /// The same without the argument, which the function does not take
-    /// (`hint.call`).
+    /// How the function is written and what it does, for an argument that it does
+    /// not take (`hint.call`).
     HintCall,
     /// How many digits of a formula are left out because no more of them fit,
     /// with cardinal pluralization (`math.full_digits`).
@@ -373,7 +373,8 @@ pub enum MessageId {
     WrongToken,
     /// Note below the line: the conditions of a value that was reused are not in the line (`note.left_out`).
     NoteLeftOut,
-    /// Note below the line: the operation that a recalled input came with (`note.operation`).
+    /// Note below the line: the operation that a recalled input came with or that was
+    /// chosen in the panel of functions (`note.operation`).
     NoteOperation,
     /// Shell stop action label (`shell.stop`).
     ShellStop,
