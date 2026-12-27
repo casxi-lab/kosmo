@@ -1451,6 +1451,7 @@ subprocess startup and shutdown timeouts.
     `an_error_of_kalyx_is_marked_on_its_part_of_the_formula`,
     `a_line_that_is_wrong_is_not_submitted_and_shows_its_first_error`,
     `after_a_correction_the_next_thing_that_is_wrong_is_marked`,
+    `a_line_with_a_result_is_marked_while_a_change_makes_it_wrong`,
     `what_is_wrong_with_the_line_is_marked_before_the_error_of_a_result`,
     `an_edit_removes_the_mark_and_undoing_it_does_not_bring_it_back`,
     `an_error_is_marked_only_for_the_versions_and_the_submission_that_it_is_of`,

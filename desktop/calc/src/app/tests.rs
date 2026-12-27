@@ -91,7 +91,7 @@ pub(super) fn submit_line(
 }
 
 /// A value line with the text `value`.
-fn value(text: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
+pub(super) fn value(text: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
     (OutcomeKind::Value, ErrorClass::NoError, "value", text)
 }
 
