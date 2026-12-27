@@ -13,9 +13,9 @@
 )]
 
 use kosmo_calc::{
-    CLEAR_HISTORY, CLEAR_LINE, CalcAuxSurfaces, Calculator, DELETE_ENTRY, HISTORY_NAME, Jobs,
-    OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT,
-    SURFACE_FORMAT, headless_backend, main_surface, resources, step_aux_surfaces,
+    CLEAR_HISTORY, CLEAR_LINE, CalcAuxSurfaces, Calculator, DELETE_ENTRY, FocusPlace, HISTORY_NAME,
+    Jobs, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT,
+    REUSE_RESULT, SURFACE_FORMAT, headless_backend, main_surface, resources, step_aux_surfaces,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
@@ -76,6 +76,7 @@ const NEXT: Press = (KeyMeaning::Char(']'), CTRL);
 const PREVIOUS: Press = (KeyMeaning::Char('['), CTRL);
 const EXECUTE: Press = (KeyMeaning::Named(NamedKey::EXECUTE), 0);
 const LEFT: Press = (KeyMeaning::Named(NamedKey::LEFT), 0);
+const RIGHT: Press = (KeyMeaning::Named(NamedKey::RIGHT), 0);
 const BACKSPACE: Press = (KeyMeaning::Named(NamedKey::DELETE), 0);
 const ONE: Press = (KeyMeaning::Char('1'), 0);
 const SELECT_ALL: Press = (KeyMeaning::Char('a'), CTRL);
@@ -236,13 +237,18 @@ impl Window {
             .nodes()
             .filter(|(_, node)| node.is_selected() == Some(true));
         let selected: Vec<_> = selected.map(|(id, _)| id).collect();
+        let role = match self.shell.app().focused_place() {
+            FocusPlace::Entry(_) => Role::ListItem,
+            FocusPlace::Result => Role::Status,
+            _ => Role::TextInput,
+        };
+        assert_eq!(focused.role(), role);
         if let Some(entry) = self.selected() {
-            assert_eq!(focused.role(), Role::ListItem);
             assert_eq!(selected, [tree.focus()]);
             let name = focused.label().unwrap();
             assert!(name.starts_with(&format!("job {entry}: ")), "{name}");
         } else {
-            assert_eq!((focused.role(), selected.len()), (Role::TextInput, 0));
+            assert_eq!(selected, []);
         }
         // It learns the place of every entry too, whether it is in view or not: the
         // list has their number, and each entry its place from 0.
@@ -1363,7 +1369,7 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
         [DOWN, alt(NamedKey::LEFT), DOWN],
         [DOWN, alt(NamedKey::RIGHT), DOWN],
     ]);
-    // The highest entry and the lowest one are next to the line.
+    // The highest entry is next to the result, and the lowest one to the line.
     let from_highest = [
         [PREVIOUS, NEXT, DOWN],
         [PREVIOUS, COPY, ONE],
@@ -1383,7 +1389,7 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
         (&[], &threes),
         (&[DOWN, DOWN], &threes),
         (&[DOWN], &from_highest),
-        (&[DOWN, DOWN, DOWN], &from_lowest),
+        (&[PREVIOUS], &from_lowest),
     ];
     for (from, threes) in starts {
         for three in threes {
@@ -1398,6 +1404,68 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
     }
     // The last three cut the line.
     assert_eq!(twins.0[0].clipboard(), "11");
+}
+
+/// The keys that go through the result, that put a part of it into the line and that
+/// lead away from it do the same in one round as in rounds of their own.
+#[test]
+fn keys_of_the_result_do_the_same_in_one_round_as_in_rounds_of_their_own() {
+    let alt = |key| (KeyMeaning::Named(key), ALT);
+    let keys = [
+        DOWN,
+        UP,
+        RIGHT,
+        LEFT,
+        EXECUTE,
+        ONE,
+        COPY,
+        NEXT,
+        PREVIOUS,
+        PAGE_DOWN,
+        UNDO_KEY,
+        BACKSPACE,
+        (KeyMeaning::Char('n'), ALT),
+        alt(NamedKey::EXECUTE),
+        alt(NamedKey::DOWN),
+    ];
+    // A sum of 21 terms, of which the window shows ten.
+    let long: Case = ("x", "value", ["x"; 21].join(" + ").leak());
+    let shows_mark = |window: &Window| {
+        let app = window.shell.app();
+        let shown = app.shown_result();
+        shown.is_some_and(|item| !app.result_reading().omissions(item).is_empty())
+    };
+    let mut twins = Twins::new();
+    // Every time from the start of the history, the same line and the same copy.
+    let start = [ONE, SELECT_ALL, ONE, PAGE_UP, PAGE_UP, PAGE_UP, PAGE_UP];
+    let anew = [COPY, NEXT];
+    let mut reached = Vec::new();
+    // Any two of the keys come one behind the other, from the whole value or from a
+    // part of it.
+    for a in 0..keys.len() {
+        for b in 0..keys.len() {
+            let three = [keys[a], keys[b], keys[(a + 2 * b) % keys.len()]];
+            let from = [&[][..], &[DOWN, RIGHT]][(a + b) % 2];
+            twins.end_jobs();
+            twins.fill(3, &MIXED[..3]);
+            for window in &mut twins.0 {
+                if !shows_mark(window) {
+                    window.submit(long);
+                }
+            }
+            twins.both(&start);
+            twins.step(&[&anew, from].concat(), &three);
+            let [together, apart] = twins.0.each_mut().map(Window::clipboard);
+            assert_eq!(together, apart, "{from:?} {three:?}");
+            let place = twins.0[0].shell.app().focused_place();
+            let place = core::mem::discriminant(&place);
+            if !reached.contains(&place) {
+                reached.push(place);
+            }
+        }
+    }
+    // They end in the line, in the result and at an entry.
+    assert_eq!(reached.len(), 3);
 }
 
 #[test]
@@ -1853,11 +1921,11 @@ fn keys_right_behind_execute_find_the_history_with_its_entry() {
         let undo = states.iter().find(|state| state.id == UNDO).unwrap();
         assert_eq!(undo.label, "Undo Delete Entry");
     }
-    // The keys that go round the entries know it only after the round, and the line
-    // forgets its steps after them.
+    // The keys that go round the entries stop at the result first, and the line forgets
+    // its steps after them.
     let mut window = three_entries();
-    window.together(&[EXECUTE, NEXT]);
-    assert_eq!((window.entries()[0], window.selected()), (4, Some(3)));
+    window.together(&[EXECUTE, NEXT, NEXT]);
+    assert_eq!((window.entries()[0], window.selected()), (4, Some(4)));
     window.together(&[UP, UP, EXECUTE, ONE]);
     assert_eq!(window.item(UNDO), "Nothing to undo");
     window.together(&[ONE, EXECUTE, UNDO_KEY]);
@@ -1947,7 +2015,7 @@ fn a_command_of_an_entry_says_why_it_cannot_run() {
     window.submit(MIXED[1]);
     let deep = [ONE, (KeyMeaning::Char('^'), 0)].repeat(70);
     window.together(&deep);
-    window.press(NEXT);
+    window.together(&[NEXT, NEXT]);
     let reason = "The formula is nested too deep";
     assert_eq!(items(&window), [reason, "", "", ""]);
     let line = window.line();
@@ -2145,10 +2213,11 @@ fn keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own() {
     for from in [from_line, &[DOWN, DOWN]] {
         cases.extend(ways.clone().map(|keys| (from, keys)));
     }
-    // Enter acts where the keys that move the focus have led too: at the highest
-    // entry, at the line behind it, and at the entry below the second one.
+    // Enter acts where the keys that move the focus have led too: in the result, from
+    // both sides, at the highest entry, and at the entry below the second one.
     cases.extend([
         (from_line, [NEXT, EXECUTE, ONE]),
+        (from_line, [NEXT, NEXT, EXECUTE]),
         (&[DOWN], [PREVIOUS, EXECUTE, ONE]),
         (&[DOWN, DOWN], [NEXT, EXECUTE, ONE]),
     ]);
