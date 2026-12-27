@@ -383,13 +383,20 @@ fn at(
 /// The display list of the swatch and the label on `surface`: the group of
 /// the row's children, the swatch's group with its fill in the accent, and
 /// the label's group with the glyph run of the paragraph that the layout
-/// pass laid out with the round's font set, in the colour of text.
+/// pass laid out with the round's font set, in the colour of text. That group
+/// reaches half an em behind the text, on the next whole pixel.
 fn expected(runtime: &Runtime<Scene>, surface: SurfaceId) -> Vec<Command> {
     let laid = runtime.layout(surface).unwrap();
     let boxes = laid.boxes();
     let place = |index: usize| Rect::new(boxes[index].position, boxes[index].size);
     let text = boxes[2].text.as_ref().unwrap();
-    assert_eq!(text.paragraph.style().size(), TOKENS.font_body);
+    let em = text.paragraph.style().size();
+    assert_eq!(em, TOKENS.font_body);
+    let label = place(2);
+    let start = label.origin().x.units();
+    let end = start + text.paragraph.width().units() + em.units() / 2;
+    let end = end + (-end).rem_euclid(Fx::UNITS_PER_PIXEL);
+    let reach = Size::new(Fx::from_units(end - start), label.size().height()).unwrap();
     vec![
         Command::PushClip {
             rect: place(0),
@@ -405,8 +412,8 @@ fn expected(runtime: &Runtime<Scene>, surface: SurfaceId) -> Vec<Command> {
         },
         Command::PopClip,
         Command::PushClip {
-            rect: place(2),
-            offset: place(2).origin(),
+            rect: Rect::new(label.origin(), reach),
+            offset: label.origin(),
         },
         text.paragraph.run(Point::default(), TOKENS.text).unwrap(),
         Command::PopClip,
