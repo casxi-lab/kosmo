@@ -35,26 +35,36 @@ impl JobClock for Still {
     }
 }
 
-type Calc = Calculator<ControllableBackend>;
+pub(super) type Calc = Calculator<ControllableBackend>;
 
-fn calculator() -> (Calc, Jobs<ControllableBackend>) {
+pub(super) fn calculator() -> (Calc, Jobs<ControllableBackend>) {
     let jobs = Jobs::new(JobLayer::new(ControllableBackend::new(), Box::new(Still))).unwrap();
     (Calculator::new(jobs.session()), jobs)
 }
 
-/// Types `text` into an empty line, submits it with the calculator's
-/// operation and accepts it; its job reports the output line of kind
-/// `head` with the echoed versions of the submission and the fields
-/// `rest`, then waits at `gate` if there is one, until it is released.
+/// Types `text` into an empty line and submits it as [`submit_line`] does.
 fn submit(
     app: &mut Calc,
     jobs: &mut Jobs<ControllableBackend>,
     text: &str,
-    (kind, class, head, rest): (OutcomeKind, ErrorClass, &str, &str),
+    outcome: (OutcomeKind, ErrorClass, &str, &str),
     gate: Option<Gate>,
 ) -> GroupId {
     app.pad.clear().unwrap();
     app.pad.insert_text(text).unwrap();
+    submit_line(app, jobs, outcome, gate)
+}
+
+/// Submits the line with the calculator's operation and accepts it; its job
+/// reports the output line of kind `head` with the echoed versions of the
+/// submission and the fields `rest`, then waits at `gate` if there is one,
+/// until it is released.
+pub(super) fn submit_line(
+    app: &mut Calc,
+    jobs: &mut Jobs<ControllableBackend>,
+    (kind, class, head, rest): (OutcomeKind, ErrorClass, &str, &str),
+    gate: Option<Gate>,
+) -> GroupId {
     let submission = app.submission().unwrap();
     let versions = submission.versions();
     let (source, context, settings) = (
@@ -92,7 +102,7 @@ fn answer(fields: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
 }
 
 /// Takes the reports of `jobs` and delivers them to `app`.
-fn deliver(app: &mut Calc, jobs: &mut Jobs<ControllableBackend>) {
+pub(super) fn deliver(app: &mut Calc, jobs: &mut Jobs<ControllableBackend>) {
     let mut reports = Vec::new();
     jobs.take_reports(&mut reports);
     for report in &reports {
@@ -592,7 +602,7 @@ fn an_error_is_explained_below_the_result_in_the_language_of_the_interface() {
 /// The items and the commands of the one frame of `app` on the largest
 /// surface: the widest buffer, of four bytes per pixel, as high as the
 /// buffer limits allow, 8,192 by 2,048.
-fn largest_frame(app: &mut Calc) -> (usize, usize) {
+pub(super) fn largest_frame(app: &mut Calc) -> (usize, usize) {
     frame_of(app, MAX_BUFFER_SIDE)
 }
 
@@ -629,7 +639,7 @@ fn empty_fractions(doublings: u32) -> EditBuffer {
 
 /// The first round of `app` on the window of the calculator with the font
 /// sizes of `tier`: its runtime, and what it draws.
-fn first_round(app: &mut Calc, tier: FontTier) -> (Runtime<Calc>, Output) {
+pub(super) fn first_round(app: &mut Calc, tier: FontTier) -> (Runtime<Calc>, Output) {
     let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES).unwrap();
     let window = PixelSize::new(crate::SURFACE_WIDTH, crate::SURFACE_HEIGHT).unwrap();
     let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
@@ -642,7 +652,7 @@ fn first_round(app: &mut Calc, tier: FontTier) -> (Runtime<Calc>, Output) {
 }
 
 /// Presses the key `meaning` in the window of `app`.
-fn press(app: &mut Calc, meaning: KeyMeaning) {
+pub(super) fn press(app: &mut Calc, meaning: KeyMeaning) {
     let (mut runtime, _) = first_round(app, FontTier::Standard);
     let surface = SurfaceId::new(1);
     let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
@@ -716,7 +726,7 @@ fn cursor_and_its_room(output: &Output) -> ([i32; 4], [i32; 4]) {
 }
 
 /// Types `keys`, where `←` and `→` move the cursor.
-fn type_keys(app: &mut Calc, keys: &str) {
+pub(super) fn type_keys(app: &mut Calc, keys: &str) {
     for key in keys.chars() {
         let edit = match key {
             '←' => Edit::MoveLeft,

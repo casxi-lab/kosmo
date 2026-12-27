@@ -6,9 +6,9 @@
 use core::ops::Range;
 
 use kosmo_controls::State;
-use kosmo_math_layout::MathBoxes;
+use kosmo_math_layout::{Ink, MathBoxes};
 use kosmo_math_model::presentation::PresentationTree;
-use kosmo_math_model::{Fragment, HoleKind, LinearText, PartKind, Position};
+use kosmo_math_model::{Fragment, HoleKind, LinearText, PartKind, Place, Position};
 use kosmo_render::{Command, Glyph};
 use kosmo_text::{MONO, Paragraph, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size, round};
@@ -71,13 +71,16 @@ const PLACE: char = '\u{25a1}';
 /// starts somewhere else then.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Content {
+    /// The formula with the part marked that an error is about.
+    marked: Option<PresentationTree>,
     /// `None` for a formula that nests too deep for a tree.
     tree: Option<PresentationTree>,
     /// The cells of the line of text, each with its character.
     cells: Vec<(Cell, char)>,
 }
 
-/// The cursor and the selection of a formula and of its line of text.
+/// The cursor and the selection of a formula and of its line of text, and the
+/// error in the latter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Marks {
     cursor: Position,
@@ -86,15 +89,19 @@ pub(super) struct Marks {
     cell: usize,
     /// The cells that are selected.
     cells: Range<usize>,
+    /// The cells that show what an error is about.
+    wrong: Range<usize>,
 }
 
 impl Content {
-    /// The formula `tree`, whose linear text is `written`, and its marks.
+    /// The formula `tree`, whose linear text is `written`, and its marks, with
+    /// what `error` is about marked.
     pub(super) fn new(
         tree: Option<PresentationTree>,
         written: &LinearText,
         cursor: Position,
         selection: Option<Fragment>,
+        error: Option<Place>,
     ) -> (Content, Marks) {
         let mut cells = Vec::with_capacity(written.text().len());
         let mut starts = Vec::with_capacity(written.text().len());
@@ -124,6 +131,7 @@ impl Content {
             };
             at(fragment.start())..at(fragment.end())
         });
+        let wrong = error.map_or(cell..cell, |place| cells_of(written, place));
         let window = window(cell, cells.len());
         let inside = |cell: usize| cell.clamp(window.start, window.end) - window.start;
         let marks = Marks {
@@ -131,14 +139,24 @@ impl Content {
             selection,
             cell: inside(cell),
             cells: inside(selected.start)..inside(selected.end),
+            wrong: inside(wrong.start)..inside(wrong.end),
         };
         let cells = cells.get(window).unwrap_or_default().to_vec();
-        (Content { tree, cells }, marks)
+        let marked = error.and_then(|place| tree.as_ref()?.marked(place));
+        let content = Content {
+            marked,
+            tree,
+            cells,
+        };
+        (content, marks)
     }
 
-    /// The formula in two dimensions, or `None` when it is beyond a bound.
-    fn formula(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Laid> {
-        let tree = self.tree.as_ref()?;
+    /// The formula `tree` in two dimensions, or `None` when it is beyond a bound.
+    fn formula(
+        tree: &PresentationTree,
+        size: FontSize,
+        cx: &mut MeasureContext<'_>,
+    ) -> Option<Laid> {
         if tree.root().count() > MAX_INPUT_NODES {
             return None;
         }
@@ -193,6 +211,39 @@ impl Content {
             },
         })
     }
+}
+
+/// The cells of the linear text `written` that `place` is about. Each character
+/// has one.
+fn cells_of(written: &LinearText, place: Place) -> Range<usize> {
+    let all = 0..written.text().chars().count();
+    let mut cells = written.characters(place).unwrap_or(all.clone());
+    let mut end = 0;
+    let parts = written.parts().iter().map(|part| {
+        let text = written.text().get(part.bytes.clone()).unwrap_or_default();
+        let start = end;
+        end += text.chars().count();
+        (part.items, start..end)
+    });
+    if cells.is_empty() {
+        // A position marks the part after it, or before it at the end.
+        let mut parts = parts.map(|(_, part)| part);
+        let after = parts.find(|part| part.contains(&cells.start) || part.end == all.end);
+        return after.unwrap_or(all);
+    }
+    if let Place::Fragment(fragment) = place {
+        // A hole at the start of the items is before them and none of them.
+        let start = (fragment.block(), fragment.start());
+        for (items, part) in parts {
+            if items.is_empty()
+                && (items.block(), items.start()) == start
+                && part.start == cells.start
+            {
+                cells.start = part.end;
+            }
+        }
+    }
+    cells
 }
 
 /// The cells that are laid out of a line of `length` cells with the cursor at
@@ -272,7 +323,11 @@ impl Measure for Content {
     type Boxes = Option<Laid>;
 
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Option<Laid>> {
-        let laid = self.formula(size, cx).or_else(|| self.line(size, cx));
+        let trees = self.marked.iter().chain(&self.tree);
+        let laid = trees
+            .into_iter()
+            .find_map(|tree| Content::formula(tree, size, cx))
+            .or_else(|| self.line(size, cx));
         Measured {
             size: laid.as_ref().map_or(Size::ZERO, |laid| laid.size),
             baseline: laid.as_ref().map_or(Fx::ZERO, |laid| laid.baseline),
@@ -311,9 +366,15 @@ impl Laid {
         for rect in self.selected(marks) {
             cx.fill_rect(rect, ColorToken::Selection);
         }
+        // `Error` has too little contrast on the selection, so the characters of
+        // an error are not in it then. The line below them is.
+        let error = match marks.selection {
+            Some(_) => ColorToken::Text,
+            None => ColorToken::Error,
+        };
         match &self.shown {
-            Shown::Formula { drawing, .. } => drawing.draw(ColorToken::Text, cx),
-            Shown::Line { line, cells } => self.draw_line(line, cells, cx),
+            Shown::Formula { drawing, .. } => drawing.draw(ColorToken::Text, error, cx),
+            Shown::Line { line, cells } => self.draw_line(line, cells, &marks.wrong, error, cx),
         }
         if let Some(caret) = caret {
             // Only the inks of the formula are on the selection.
@@ -415,24 +476,40 @@ impl Laid {
         )
     }
 
-    /// Draws `line`, a glyph or a mark for each of its `cells`.
-    fn draw_line(&self, line: &Paragraph, cells: &[Cell], cx: &mut DrawContext<'_, State>) {
-        for (kind, ink) in [
-            (Cell::Char, ColorToken::Text),
-            (Cell::Bracket, ColorToken::TextSecondary),
+    /// Draws `line`, a glyph or a mark for each of its `cells`, those of `wrong`
+    /// with a line below them and their characters in `error`.
+    fn draw_line(
+        &self,
+        line: &Paragraph,
+        cells: &[Cell],
+        wrong: &Range<usize>,
+        error: ColorToken,
+        cx: &mut DrawContext<'_, State>,
+    ) {
+        let ink_of = |index, cell| match cell {
+            Cell::Char if wrong.contains(&index) => Some(Ink::Error),
+            Cell::Char => Some(Ink::Text),
+            Cell::Bracket => Some(Ink::Secondary),
+            Cell::Bar | Cell::Frame => None,
+        };
+        for (ink, token) in [
+            (Ink::Text, ColorToken::Text),
+            (Ink::Error, error),
+            (Ink::Secondary, ColorToken::TextSecondary),
         ] {
             let Ok(Command::Glyphs {
                 font,
                 size,
                 color,
                 glyphs,
-            }) = line.run(self.origin, cx.color(ink))
+            }) = line.run(self.origin, cx.color(token))
             else {
                 return;
             };
-            let glyphs = glyphs.into_iter().zip(cells);
+            let glyphs = glyphs.into_iter().zip(cells).enumerate();
             let glyphs: Vec<Glyph> = glyphs
-                .filter_map(|(glyph, cell)| (*cell == kind).then_some(glyph))
+                .filter(|&(index, (_, cell))| ink_of(index, *cell) == Some(ink))
+                .map(|(_, (glyph, _))| glyph)
                 .collect();
             if !glyphs.is_empty() {
                 cx.draw(Command::Glyphs {
@@ -444,6 +521,19 @@ impl Laid {
             }
         }
         let border = cx.size_token(SizeToken::BorderWidth);
+        if !wrong.is_empty() {
+            // At the lower edge of a cursor, which is below every letter.
+            let room = room_of(line, wrong.clone()).and_then(|room| self.on_pixels(room));
+            let below = room.and_then(|room| {
+                let (corner, size) = (room.origin(), room.size());
+                let bottom = corner.y.checked_add(size.height())?;
+                let corner = Point::new(corner.x, bottom.checked_sub(border)?);
+                Some(Rect::new(corner, Size::new(size.width(), border)?))
+            });
+            if let Some(below) = below {
+                cx.fill_rect(below, ColorToken::Error);
+            }
+        }
         for (index, cell) in cells.iter().enumerate() {
             let is_bar = match cell {
                 Cell::Char | Cell::Bracket => continue,

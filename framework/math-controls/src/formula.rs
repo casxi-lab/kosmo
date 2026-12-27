@@ -6,10 +6,10 @@ use kosmo_controls::{Goal, State};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::SourceVersion;
 use kosmo_math_model::{
-    EditBuffer, LinearText, PartKind, Position, Rejected, Selection, SlotRole, Start, Writing,
-    linear_text,
+    EditBuffer, Fragment, InvalidKind, LinearText, PartKind, Place, Position, Rejected, Selection,
+    SlotRole, Start, Writing, linear_text,
 };
-use kosmo_platform::accesskit::{self, Role};
+use kosmo_platform::accesskit::{self, Invalid, Role};
 use kosmo_types::Fx;
 use kosmo_ui::{
     App, Binding, CURSOR_LINE_BINDINGS, Context, Control, DELETE_BACKWARD, DrawContext,
@@ -155,6 +155,9 @@ impl Edit {
 /// - The selection is a rectangle in `ColorToken::Selection` behind the
 ///   formula. The cursor is at the end of it that moves, in
 ///   `ColorToken::Text`, which can be told from the selection.
+/// - The part that an error is about, once [`with_error`](Formula::with_error)
+///   has given it, is in `ColorToken::Error` with a line below it. Nothing
+///   moves for it.
 /// - The box is at least as high as a line of text, so the first characters
 ///   move nothing that is below.
 /// - In a box that is smaller than the formula everything is moved by whole
@@ -164,7 +167,8 @@ impl Edit {
 ///   commands or [`MAX_INPUT_ITEMS`] items of a display list, or one that nests
 ///   too deep, is drawn as its linear text instead, in Fira Mono on one line that is never
 ///   broken, with the same cursor, selection and marks. At most 4,096
-///   characters around the cursor are laid out.
+///   characters around the cursor are laid out. A formula that only the mark of
+///   an error takes beyond a bound is drawn in two dimensions without it.
 ///
 /// # Keys
 ///
@@ -194,7 +198,8 @@ impl Edit {
 /// Its accessibility node is a `Role::TextInput` named by its name, whose
 /// value is the linear text of the line with U+25A1 for each hole. Its
 /// description says where the cursor is, once [`described`](Formula::described)
-/// has given the text.
+/// has given the text. With an error the node is invalid, and the description
+/// starts with what the error is.
 ///
 /// ```
 /// use kosmo_math_controls::{Edit, Formula};
@@ -218,7 +223,7 @@ impl Edit {
 /// ```
 pub struct Formula<M> {
     name: String,
-    value: String,
+    source: Box<Source>,
     /// The message that says where the cursor is.
     place: MessageId,
     description: Option<String>,
@@ -228,6 +233,18 @@ pub struct Formula<M> {
     cursor: Position,
     version: SourceVersion,
     message: fn(Edit) -> M,
+}
+
+/// What the content and the description of a control are made of.
+#[derive(Clone)]
+struct Source {
+    written: LinearText,
+    tree: Option<PresentationTree>,
+    selection: Option<Fragment>,
+    /// The text that says where the cursor is.
+    place: Option<String>,
+    /// What the error is that a part of the formula is marked for.
+    error: Option<String>,
 }
 
 impl<M> Formula<M> {
@@ -247,7 +264,7 @@ impl<M> Formula<M> {
         let tree = PresentationTree::of_structure(&items, start);
         let selection = line.selection().map(Selection::fragment);
         let cursor = line.cursor();
-        let (content, marks) = Content::new(tree, &written, cursor, selection);
+        let (content, marks) = Content::new(tree.clone(), &written, cursor, selection, None);
         Formula {
             name: name.into(),
             place: place_of(line, &written),
@@ -257,7 +274,13 @@ impl<M> Formula<M> {
             start,
             cursor,
             version: line.version(),
-            value: written.into_text(),
+            source: Box::new(Source {
+                written,
+                tree,
+                selection,
+                place: None,
+                error: None,
+            }),
             message,
         }
     }
@@ -283,8 +306,50 @@ impl<M> Formula<M> {
     /// # Ok::<(), kosmo_ui::L10nError>(())
     /// ```
     pub fn described(mut self, text: impl FnOnce(MessageId) -> String) -> Formula<M> {
-        self.description = Some(text(self.place));
+        self.source.place = Some(text(self.place));
+        self.describe();
         self
+    }
+
+    /// The control with the part of the formula marked that an error is about,
+    /// as [`PresentationTree::marked`] finds it. The text says what the error is,
+    /// for whoever cannot see the mark.
+    ///
+    /// The place has to be of the very line that the control is over: a mark of
+    /// an older one is the application's to leave out.
+    ///
+    /// ```
+    /// use kosmo_math_controls::{Edit, Formula};
+    /// use kosmo_math_model::{EditBuffer, Fragment, Place, Start};
+    ///
+    /// let mut line = EditBuffer::new();
+    /// line.insert_text("sin(1,2)")?;
+    /// let comma = Fragment::new(line.cursor().block, 5..6).unwrap();
+    /// let control = Formula::new("Input", &line, Start::Input, |edit: Edit| edit)
+    ///     .with_error(Place::Fragment(comma), "This comma is one too many");
+    /// assert_eq!(control.description(), Some("This comma is one too many"));
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    pub fn with_error(mut self, place: Place, text: impl Into<String>) -> Formula<M> {
+        let source = &self.source;
+        let (content, marks) = Content::new(
+            source.tree.clone(),
+            &source.written,
+            self.cursor,
+            source.selection,
+            Some(place),
+        );
+        (self.leaf, self.marks) = (Leaf::new(content), marks);
+        self.source.error = Some(text.into());
+        self.describe();
+        self
+    }
+
+    /// The error comes first: it is what is new.
+    fn describe(&mut self) {
+        let parts = [&self.source.error, &self.source.place];
+        let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
+        self.description = (!parts.is_empty()).then(|| parts.join("\n"));
     }
 
     /// The control's name, the name of its accessibility node.
@@ -295,11 +360,11 @@ impl<M> Formula<M> {
     /// The value of its accessibility node: the linear text of the line with
     /// U+25A1 for each hole.
     pub fn value(&self) -> &str {
-        &self.value
+        self.source.written.text()
     }
 
-    /// The description of its accessibility node, which says where the cursor
-    /// is.
+    /// The description of its accessibility node, which says what the error is
+    /// and, on a line of its own, where the cursor is.
     pub fn description(&self) -> Option<&str> {
         self.description.as_deref()
     }
@@ -345,6 +410,23 @@ impl<M> Formula<M> {
     }
 }
 
+/// The message that says what is wrong with a part of a line that is invalid
+/// for the reason `kind`.
+pub const fn explanation_of_invalid(kind: InvalidKind) -> MessageId {
+    match kind {
+        InvalidKind::MalformedNumber => MessageId::WrongNumber,
+        InvalidKind::SurplusRightBracket => MessageId::WrongBracket,
+        InvalidKind::SurplusComma => MessageId::WrongComma,
+        InvalidKind::MisplacedCondition => MessageId::WrongCondition,
+        InvalidKind::MisplacedEquals => MessageId::WrongEquals,
+        InvalidKind::NotAName => MessageId::WrongName,
+        InvalidKind::RepeatedName => MessageId::WrongRepeatedName,
+        InvalidKind::UnreadableCharacter => MessageId::WrongCharacter,
+        // An unexpected token, and a kind that a later release adds.
+        _ => MessageId::WrongToken,
+    }
+}
+
 /// The message that says where the cursor of `line` is, whose linear text is
 /// `written`.
 fn place_of(line: &EditBuffer, written: &LinearText) -> MessageId {
@@ -375,7 +457,7 @@ impl<M> Clone for Formula<M> {
     fn clone(&self) -> Formula<M> {
         Formula {
             name: self.name.clone(),
-            value: self.value.clone(),
+            source: self.source.clone(),
             place: self.place,
             description: self.description.clone(),
             leaf: self.leaf.clone(),
@@ -392,8 +474,9 @@ impl<M> fmt::Debug for Formula<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Formula")
             .field("name", &self.name)
-            .field("value", &self.value)
+            .field("value", &self.value())
             .field("place", &self.place)
+            .field("error", &self.source.error)
             .field("leaf", &self.leaf)
             .field("marks", &self.marks)
             .finish_non_exhaustive()
@@ -443,7 +526,10 @@ impl<A: App> Control<A> for Formula<A::Message> {
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
         node.set_role(Role::TextInput);
         node.set_label(self.name.as_str());
-        node.set_value(self.value.as_str());
+        node.set_value(self.value());
+        if self.source.error.is_some() {
+            node.set_invalid(Invalid::True);
+        }
         if let Some(description) = self.description() {
             node.set_description(description);
         }

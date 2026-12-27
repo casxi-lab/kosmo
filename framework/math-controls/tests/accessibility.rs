@@ -1,7 +1,7 @@
 //! The accessibility node of the formula editing control in a round's
 //! accessibility pass: a text input named by the name that the view gives
 //! it, whose value is the text of the line with U+25A1 for each hole and whose
-//! description says where the cursor is; that
+//! description says what is wrong and where the cursor is; that
 //! of the result view, a status whose value is the lines of the result; and
 //! that of the read-only formula control, a formula named by its text.
 
@@ -10,8 +10,8 @@ mod support;
 use kosmo_math_model::display::Content;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::Versions;
-use kosmo_math_model::{Snapshot, Start};
-use kosmo_platform::accesskit::{NodeId, Role};
+use kosmo_math_model::{Place, Snapshot, Start};
+use kosmo_platform::accesskit::{Invalid, NodeId, Role};
 use kosmo_render::Command;
 use kosmo_text::MATH;
 use kosmo_types::Point;
@@ -164,6 +164,33 @@ fn the_description_says_where_the_cursor_is() -> Checked {
         let (_, node) = node.ok_or("no node of the control")?;
         assert_eq!(node.description(), Some(place), "{keys}");
         assert_eq!(node.role(), Role::TextInput);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_error_makes_the_node_invalid_and_comes_first_in_its_description() -> Checked {
+    let mut fonts = font_set()?;
+    for (error, invalid, description) in [
+        (None, None, "cursor.in_denominator"),
+        (
+            Some((Place::Line, "DivisionByZero")),
+            Some(Invalid::True),
+            "DivisionByZero\ncursor.in_denominator",
+        ),
+    ] {
+        let app = Calc {
+            error,
+            ..Calc::over(keyed("1/0")?)
+        };
+        let (ran, output) = Ran::first(app, &mut fonts)?;
+        let id = NodeId(ran.formula()?.to_bits());
+        let updates = output.accessibility.iter();
+        let mut nodes = updates.flat_map(|(_, update)| &update.nodes);
+        let (_, node) = nodes.find(|(node, _)| *node == id).ok_or("no node")?;
+        assert_eq!(node.invalid(), invalid);
+        assert_eq!(node.description(), Some(description));
+        assert_eq!(node.value(), Some("1/0"));
     }
     Ok(())
 }

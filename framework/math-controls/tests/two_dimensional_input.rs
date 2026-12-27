@@ -3,7 +3,8 @@
 //! the cursor at every position, as high as the characters there, and always
 //! on the surface, however long the formula is; a line that is as high empty
 //! as with one digit in it; and one line of text for a formula beyond a bound,
-//! with the same marks. And how its keys move the cursor there: up and down by
+//! with the same marks; and the part that an error is about, in its colour with
+//! a line below. And how its keys move the cursor there: up and down by
 //! what is above and below, from hole to hole, and out of a slot only when a
 //! key asks for it.
 
@@ -12,7 +13,8 @@ mod support;
 use kosmo_math_controls::{Edit, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::{
-    EditBuffer, MAX_PARSE_DEPTH, Snapshot, Start, TemplateKind, Writing, linear_text,
+    EditBuffer, Fragment, MAX_PARSE_DEPTH, Place, Position, Snapshot, Start, TemplateKind, Writing,
+    linear_text,
 };
 use kosmo_render::{Command, PathElement};
 use kosmo_text::{FontSet, MATH, MONO};
@@ -21,7 +23,9 @@ use kosmo_ui::{
     Appearance, ColorToken, CommandId, ContrastMode, Event, FontSize, FontTier, MOVE_DOWN, MOVE_UP,
     Output, Space, TOKENS, Tokens,
 };
-use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, press, text_of};
+use support::{
+    Calc, Checked, Ran, SURFACE, Shows, failed, font_set, key, keyed, place_of, press, text_of,
+};
 
 /// The font sizes of a table of design tokens.
 const TIERS: [FontTier; 4] = [
@@ -782,6 +786,267 @@ fn only_a_key_that_moves_the_cursor_leaves_the_denominator() -> Checked {
         let line = ran.app.line.snapshot();
         let text = linear_text(&line.content(), Start::Input, Writing::Shown);
         assert_eq!(text.text(), expected, "{keys}");
+    }
+    Ok(())
+}
+
+/// What the first frame over the line that is `text` draws in the design tokens
+/// of `tier`, without an error and with one at the last `part` of the text.
+fn drawn_with_error(
+    text: &str,
+    part: &str,
+    tier: FontTier,
+    fonts: &mut FontSet,
+) -> Checked<[Drawn; 2]> {
+    let read = Snapshot::read_templates(text, Start::Input).map_err(failed)?;
+    let read = read.ok_or("the text is complete")?;
+    let mut line = EditBuffer::new();
+    line.insert_fragment(&read, read.line()).map_err(failed)?;
+    let place = place_of(&line, part)?;
+    let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
+    let mut draw = |error| {
+        let app = Calc {
+            error,
+            ..Calc::over(line.clone())
+        };
+        let (_, output) = Ran::first_with_tokens(app, 400, 200, tokens, fonts)?;
+        Drawn::of(&output)
+    };
+    Ok([draw(None)?, draw(Some((place, "wrong")))?])
+}
+
+/// Where `rect` is on the surface: its left, top, right and bottom end in 1/64
+/// pixel.
+fn ends(rect: Rect) -> [i32; 4] {
+    let (corner, size) = (rect.origin(), rect.size());
+    let (left, top) = (corner.x.units(), corner.y.units());
+    let (width, height) = (size.width().units(), size.height().units());
+    [left, top, left + width, top + height]
+}
+
+#[test]
+fn an_error_is_drawn_in_its_colour_with_a_line_below_it_and_moves_nothing() -> Checked {
+    let mut fonts = font_set()?;
+    // The text, its wrong part, and how many glyphs and lines that has.
+    for (text, part, glyphs, rules) in [
+        ("x/(1/0)", "1/0", 2, 1),
+        ("x/(1/0)", "0", 1, 0),
+        ("sqrt(1/0)", "1/0", 2, 1),
+        ("2+rootn(8, 0)", "rootn(8, 0)", 3, 1),
+        ("piecewise(1/0 > 1, 1, 2)", "1/0", 2, 1),
+        ("1+2*x", "2*x", 3, 0),
+        ("1+2*x", "1+2*x", 5, 0),
+    ] {
+        let [plain, marked] = drawn_with_error(text, part, FontTier::Standard, &mut fonts)?;
+        let error = marked.glyphs(ColorToken::Error);
+        assert_eq!(error.len(), glyphs, "{text}: {part}");
+        // Every glyph and every line is where it is without the error.
+        let sorted = |drawn: &Drawn| {
+            let mut glyphs = drawn.glyphs(ColorToken::Text);
+            glyphs.extend(drawn.glyphs(ColorToken::Error));
+            glyphs.sort_unstable();
+            glyphs
+        };
+        assert_eq!(sorted(&marked), sorted(&plain), "{text}: {part}");
+        assert_eq!(marked.cursor()?, plain.cursor()?, "{text}: {part}");
+        let lines = |drawn: &Drawn, token| -> Vec<[i32; 4]> {
+            drawn.filled(token).into_iter().map(ends).collect()
+        };
+        let still = lines(&marked, ColorToken::Text);
+        let red = lines(&marked, ColorToken::Error);
+        let (kept, new): (Vec<_>, Vec<_>) = red
+            .into_iter()
+            .partition(|line| lines(&plain, ColorToken::Text).contains(line));
+        assert_eq!(kept.len(), rules, "{text}: {part}");
+        assert_eq!(still.len() + rules, lines(&plain, ColorToken::Text).len());
+        // The new line is below the glyphs and at least from the first of them
+        // to the last.
+        let [[left, top, right, _]] = new[..] else {
+            return Err(format!("{text}: {part}: not one line: {new:?}"));
+        };
+        for [x, y] in error {
+            assert!(left <= x + 32 && x < right && y < top, "{text}: {part}");
+        }
+    }
+    Ok(())
+}
+
+/// The colour of an error has too little contrast on that of a selection.
+#[test]
+fn an_error_under_a_selection_keeps_its_line_and_not_its_colour() -> Checked {
+    let mut fonts = font_set()?;
+    // The root is so high that its sign is put together of parts.
+    let mut root = keyed("sqrt(1/2/3/4/5/6/7/8/9/0")?;
+    let mut text = keyed("1+")?;
+    let fractions = empty_fractions(2_049)?.snapshot();
+    text.insert_fragment(&fractions, fractions.line())
+        .map_err(failed)?;
+    for (line, is_text) in [(&mut root, false), (&mut text, true)] {
+        let mut draw = |line: &EditBuffer| {
+            let app = Calc {
+                error: Some((Place::Line, "wrong")),
+                ..Calc::over(line.clone())
+            };
+            let (_, output) = Ran::first_on(app, 400, 200, &mut fonts)?;
+            Drawn::of(&output)
+        };
+        let plain = draw(line)?;
+        assert_eq!(plain.is_a_line_of_text(), is_text);
+        line.select_all();
+        let selected = draw(line)?;
+        assert!(!plain.glyphs(ColorToken::Error).is_empty());
+        assert!(selected.glyphs(ColorToken::Error).is_empty());
+        assert_eq!(
+            selected.glyphs(ColorToken::Text),
+            plain.glyphs(ColorToken::Error)
+        );
+        let signs = |drawn: &Drawn, token| {
+            let sign = |command: &&Command| matches!(command, Command::FillPath { color, .. } if *color == TOKENS.color(token));
+            drawn.commands.iter().filter(sign).count()
+        };
+        assert_eq!(signs(&plain, ColorToken::Error), usize::from(!is_text));
+        assert_eq!(signs(&selected, ColorToken::Text), usize::from(!is_text));
+        assert_eq!(signs(&selected, ColorToken::Error), 0);
+        let lines = |drawn: &Drawn| drawn.filled(ColorToken::Error).len();
+        assert!(lines(&selected) > 0);
+        assert_eq!(lines(&selected), lines(&plain));
+    }
+    Ok(())
+}
+
+/// The line below a letter that goes below the baseline is close to the fraction
+/// line in a small fraction, but each has a row of pixels that is more its own
+/// than of the other.
+#[test]
+fn a_line_below_a_small_numerator_is_told_from_the_fraction_line() -> Checked {
+    let mut fonts = font_set()?;
+    /// How much of the row `row` of pixels is between the top and the bottom
+    /// end of `line`, in 1/64.
+    fn covered([_, top, _, bottom]: [i32; 4], row: i32) -> i32 {
+        (bottom.min(64 * row + 64) - top.max(64 * row)).max(0)
+    }
+    for tier in TIERS {
+        for letter in ["g", "j", "p", "q", "y"] {
+            for text in [
+                format!("piecewise(x > 0, {letter}/2, 1)"),
+                format!("piecewise(x > 0, 1, {letter}/2)"),
+            ] {
+                let [_, marked] = drawn_with_error(&text, letter, tier, &mut fonts)?;
+                let [below] = marked.filled(ColorToken::Error)[..] else {
+                    return Err(format!("{text}: not one line below the letter"));
+                };
+                let below = ends(below);
+                let [fraction] = marked.filled(ColorToken::Text)[..] else {
+                    return Err(format!("{text}: not one fraction line"));
+                };
+                let fraction = ends(fraction);
+                for (own, other) in [(below, fraction), (fraction, below)] {
+                    let mut rows = own[1].div_euclid(64)..=own[3].div_euclid(64);
+                    assert!(
+                        rows.any(|row| covered(own, row) > 32 && covered(other, row) < 32),
+                        "{text} at {tier:?}: {below:?} {fraction:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_formula_as_a_line_of_text_shows_an_error_in_the_characters_of_its_part() -> Checked {
+    const WIDE: (u32, u32) = (400, 24);
+    let mut fonts = font_set()?;
+    let mut line = keyed("12")?;
+    let fractions = empty_fractions(2_049)?.snapshot();
+    line.insert_fragment(&fractions, fractions.line())
+        .map_err(failed)?;
+    let root = line.root();
+    let at_the_end = line.clone();
+    line.move_to_start();
+    let mut draw = |line: &EditBuffer, error| {
+        let app = Calc {
+            error,
+            ..Calc::over(line.clone())
+        };
+        let (_, output) = Ran::first_on(app, WIDE.0, WIDE.1, &mut fonts)?;
+        Drawn::of(&output)
+    };
+    let plain = draw(&line, None)?;
+    assert!(plain.is_a_line_of_text());
+    assert!(plain.filled(ColorToken::Error).is_empty());
+    let digits = Fragment::new(root, 0..2).ok_or("a forward range")?;
+    let digits = Place::Fragment(digits);
+    let nothing = |index| Place::Position(Position { block: root, index });
+    let [_, _, _, foot] = edges(plain.cursor()?)?;
+    // The place of the error, and the cells that it is in.
+    for (place, cells) in [
+        (digits, 0..2),
+        // A position is about what comes after it.
+        (nothing(0), 0..2),
+        // The missing sign after the digits, and the bracket around the first
+        // fraction.
+        (nothing(2), 2..3),
+    ] {
+        let marked = draw(&line, Some((place, "wrong")))?;
+        assert!(marked.is_a_line_of_text());
+        let mut glyphs = marked.glyphs(ColorToken::Error);
+        glyphs.extend(marked.glyphs(ColorToken::Text));
+        glyphs.sort_unstable();
+        assert_eq!(glyphs, plain.glyphs(ColorToken::Text), "{place:?}");
+        let [below] = marked.filled(ColorToken::Error)[..] else {
+            return Err(format!("{place:?}: not one line below"));
+        };
+        let [left, top, right, bottom] = edges(below)?;
+        // The text begins a pixel from the left, and each character is 0.6 em
+        // wide, 9.6 pixels.
+        let expected = [cells.start, cells.end].map(|cell| 1 + (cell * 96 + 5) / 10);
+        assert_eq!([left, right], expected, "{place:?}");
+        // It is the last row of pixels of the cursor, below every letter.
+        assert_eq!([top, bottom], [foot - 1, foot], "{place:?}");
+        assert!(top * 64 > glyphs[0][1], "{place:?}");
+    }
+    // Everything, and a part that is not among the characters that are laid out.
+    let whole = draw(&line, Some((Place::Line, "wrong")))?;
+    assert!(whole.glyphs(ColorToken::Text).is_empty());
+    assert_eq!(
+        whole.glyphs(ColorToken::Error).len(),
+        plain.glyphs(ColorToken::Text).len()
+    );
+    // At the end of the line nothing comes after the position, so the last part
+    // is marked: the empty denominator, which is one cell.
+    let end = Place::Position(at_the_end.cursor());
+    let last = draw(&at_the_end, Some((end, "wrong")))?;
+    let [below] = last.filled(ColorToken::Error)[..] else {
+        return Err("not one line below the last part".to_string());
+    };
+    let [left, _, right, _] = edges(below)?;
+    assert!((9..=10).contains(&(right - left)), "{left}..{right}");
+    let far = draw(&at_the_end, Some((digits, "wrong")))?;
+    assert!(far.glyphs(ColorToken::Error).is_empty());
+    assert!(far.filled(ColorToken::Error).is_empty());
+    Ok(())
+}
+
+/// The mark of an error adds nodes and a line. A formula that is as large as can
+/// be without them is still drawn in two dimensions.
+#[test]
+fn a_formula_that_only_the_mark_takes_beyond_a_bound_is_drawn_without_it() -> Checked {
+    let mut fonts = font_set()?;
+    for (count, marks) in [(2_047, 1), (2_048, 0)] {
+        let line = empty_fractions(count)?;
+        let app = Calc {
+            error: Some((Place::Line, "wrong")),
+            ..Calc::over(line)
+        };
+        let (_, output) = Ran::first_on(app, ROOM.0, ROOM.1, &mut fonts)?;
+        let drawn = Drawn::of(&output)?;
+        assert!(!drawn.is_a_line_of_text(), "{count}");
+        assert!(drawn.items() <= MAX_INPUT_ITEMS, "{count}");
+        // The fraction lines and the bars for the missing signs between them are
+        // in the colour of an error too then.
+        let lines = drawn.filled(ColorToken::Error).len();
+        assert_eq!(lines, marks * 2 * count, "{count}");
     }
     Ok(())
 }

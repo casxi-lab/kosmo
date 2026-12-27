@@ -858,7 +858,7 @@ fn is_same(one: &Node, other: &Node) -> bool {
 
 /// `node` with the children `children` in reading order, and the node itself
 /// when these are its own. `None` when it would have too many levels.
-fn with_children(node: &Node, children: Vec<Node>) -> Option<Node> {
+pub(super) fn with_children(node: &Node, children: Vec<Node>) -> Option<Node> {
     let is_own = node.children().count() == children.len()
         && node
             .children()

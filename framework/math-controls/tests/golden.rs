@@ -87,6 +87,26 @@ fn a_formula_that_is_larger_than_its_surface_matches_its_golden() -> Checked {
 }
 
 #[test]
+fn an_error_in_a_denominator_matches_its_golden() -> Checked {
+    matches_golden("formula-error-denominator")
+}
+
+#[test]
+fn an_error_under_a_root_in_high_contrast_matches_its_golden() -> Checked {
+    matches_golden("formula-error-root")
+}
+
+#[test]
+fn an_error_in_a_small_numerator_matches_its_golden() -> Checked {
+    matches_golden("formula-error-small-numerator")
+}
+
+#[test]
+fn a_comma_that_is_one_too_many_matches_its_golden() -> Checked {
+    matches_golden("formula-error-comma")
+}
+
+#[test]
 fn a_current_value_matches_its_golden() -> Checked {
     matches_golden("result-value")
 }

@@ -29,13 +29,15 @@ use std::fs;
 use shell_support::script::{Ran, execute, file};
 
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 10] = [
+const SCRIPTS: [&str; 12] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
     "structured-error",
     "two-dimensional-eval",
     "two-dimensional-conditions",
+    "two-dimensional-root",
+    "two-dimensional-error",
     "solve-inequality",
     "long-expand",
     "long-scroll",
@@ -220,6 +222,50 @@ fn functions_are_shown_with_the_conditions_that_they_have() {
         [
             "function-value (source 59, settings 0): log(x) + log(y) + log(z)",
             "condition (source 59, settings 0): and(x != 0, y != 0, z != 0)",
+        ]
+    );
+}
+
+/// Only keys that write the formula are pressed: the first bracket that is one
+/// too many in the denominator leaves it and the root.
+#[test]
+fn a_root_with_a_fraction_is_typed_and_evaluated() {
+    let ran = check("two-dimensional-root");
+    let place = |label| shown_at(&ran, label)[1].to_owned();
+    assert_eq!(
+        place("denominator"),
+        "input sqrt((1+2)/4) cursor 0.radicand.0.denominator.1"
+    );
+    assert_eq!(place("typed"), "input sqrt((1+2)/4) cursor 1");
+    assert_eq!(
+        result_at(&ran, "value"),
+        ["value (source 13, settings 0): sqrt(3/4)"]
+    );
+}
+
+#[test]
+fn a_wrong_condition_is_marked_until_it_is_corrected_and_then_there_is_a_result() {
+    let ran = check("two-dimensional-error");
+    let marked = "marked An = cannot stand here; == compares two values";
+    for (label, is_marked) in [
+        ("wrong", true),
+        ("found", true),
+        ("removed", false),
+        ("corrected", false),
+        ("value", false),
+    ] {
+        let shown = shown_at(&ran, label);
+        assert!(shown.contains(&"operation fexpr"), "{shown:?}");
+        assert_eq!(shown.contains(&marked), is_marked, "{label}: {shown:?}");
+        let any = shown.iter().any(|line| line.starts_with("marked "));
+        assert_eq!(any, is_marked, "{label}: {shown:?}");
+    }
+    assert_eq!(result_at(&ran, "corrected"), ["-"]);
+    assert_eq!(
+        result_at(&ran, "value"),
+        [
+            "function-value (source 23, settings 0): piecewise(x > 0, x, -x)",
+            "condition (source 23, settings 0): or(x > 0, not(x > 0))",
         ]
     );
 }

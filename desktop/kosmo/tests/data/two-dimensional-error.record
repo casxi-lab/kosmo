@@ -1,0 +1,30 @@
+checkpoint wrong
+calculator operation fexpr
+calculator input piecewise(x = 0□, x, -x) cursor 1
+calculator result -
+calculator history 0
+marked An = cannot stand here; == compares two values
+checkpoint found
+calculator operation fexpr
+calculator input piecewise(x = 0□, x, -x) cursor 0.condition.3
+calculator result -
+calculator history 0
+marked An = cannot stand here; == compares two values
+checkpoint removed
+calculator operation fexpr
+calculator input piecewise(x  □0□, x, -x) cursor 0.condition.2
+calculator result -
+calculator history 0
+checkpoint corrected
+calculator operation fexpr
+calculator input piecewise(x > 0, x, -x) cursor 0.condition.3
+calculator result -
+calculator history 0
+checkpoint value
+calculator operation fexpr
+calculator input piecewise(x > 0, x, -x) cursor 0.condition.3
+calculator result function-value (source 23, settings 0): piecewise(x > 0, x, -x)
+calculator result condition (source 23, settings 0): or(x > 0, not(x > 0))
+calculator history 1
+calculator entry 1 job 1: fexpr piecewise(x > 0, x, -x) => function-value (source 23, settings 0): piecewise(x > 0, x, -x)
+calculator entry 1 condition (source 23, settings 0): or(x > 0, not(x > 0))

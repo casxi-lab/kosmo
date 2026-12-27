@@ -1,0 +1,21 @@
+# A function by cases whose condition is wrong: Execute marks the = and submits
+# nothing. A comparison in its place takes the mark away, and then the function
+# comes with its condition.
+key ctrl+m
+key down 5
+key right
+key down 5
+key enter
+type piecewise(x = 0, x, -x)
+key enter
+submitted 0
+checkpoint wrong
+key left 7
+checkpoint found
+key backspace
+checkpoint removed
+submits fexpr piecewise(x > 0, x, -x)
+type >
+checkpoint corrected
+key enter
+checkpoint value

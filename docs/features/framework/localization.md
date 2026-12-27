@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 96
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 105
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -37,7 +37,9 @@ formula](../math/presentation-tree.md#long-formulas) is left out, and
 screen reader where the cursor of a formula is, as [the formula editing
 control](controls.md#its-accessibility-node) describes, and `refused.*` say why
 an edit of the line changed nothing, as [refused
-edits](../desktop/calculator.md#refused-edits) describes:
+edits](../desktop/calculator.md#refused-edits) describes. The messages `wrong.*`
+say what is wrong with a line that cannot be submitted, as [errors in the
+line](../desktop/calculator.md#errors-in-the-line) describes:
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
 | --- | --- | --- | --- | --- |
@@ -134,6 +136,15 @@ edits](../desktop/calculator.md#refused-edits) describes:
 | `RefusedUnpairedBracket` | `refused.unpaired_bracket` | — | `Bracket without a partner: add one or delete it first` | `Klammer ohne Gegenstück: erst ergänzen oder löschen` |
 | `ShellStop` | `shell.stop` | — | `Stop` | `Stopp` |
 | `ShellSwitch` | `shell.switch` | — | `Switch` | `Wechseln` |
+| `WrongBracket` | `wrong.bracket` | — | `This bracket closes nothing` | `Diese Klammer schließt nichts` |
+| `WrongCharacter` | `wrong.character` | — | `This character cannot be read` | `Dieses Zeichen ist nicht lesbar` |
+| `WrongComma` | `wrong.comma` | — | `This comma is one too many` | `Dieses Komma ist zu viel` |
+| `WrongCondition` | `wrong.condition` | — | `A condition cannot be used as a value` | `Eine Bedingung ist kein Wert` |
+| `WrongEquals` | `wrong.equals` | — | `An = cannot stand here; == compares two values` | `Ein = passt hier nicht; == vergleicht zwei Werte` |
+| `WrongName` | `wrong.name` | — | `Only a name can stand here` | `Hier kann nur ein Name stehen` |
+| `WrongNumber` | `wrong.number` | — | `This is not a number` | `Das ist keine Zahl` |
+| `WrongRepeatedName` | `wrong.repeated_name` | — | `This name already has a value` | `Dieser Name hat schon einen Wert` |
+| `WrongToken` | `wrong.token` | — | `This cannot stand here` | `Das kann hier nicht stehen` |
 
 ## Parsing, validation and formatting
 
@@ -172,7 +183,7 @@ edits](../desktop/calculator.md#refused-edits) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-96 pseudo-localized messages inside a `640 × 360` viewport across all four font
+105 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -206,12 +217,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `4,045` bytes |
-| `framework/ui/assets/l10n/de.msg` | `4,389` bytes |
+| `framework/ui/assets/l10n/en.msg` | `4,461` bytes |
+| `framework/ui/assets/l10n/de.msg` | `4,809` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `8,449` bytes |
+| Architecture-independent raw asset + string payload | `9,285` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `8,641` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `9,477` bytes |
 
 ## Requirements
 
@@ -219,7 +230,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 96 messages (including cardinal plural counts `0`,
+   other, and format all 105 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -233,9 +244,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 96 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 105 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 96 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 105 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;
