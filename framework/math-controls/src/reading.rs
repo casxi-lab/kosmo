@@ -39,13 +39,6 @@ pub struct ReadingPlace {
     omission: Option<OmissionId>,
 }
 
-impl ReadingPlace {
-    /// What is selected there.
-    pub const fn range(self) -> ResultRange {
-        self.range
-    }
-}
-
 /// How a reader sees one result: which part of it is selected, and which places
 /// in its long formulas they opened.
 ///
@@ -172,23 +165,36 @@ impl ResultReading {
         let mark = value.omissions().iter().find(|own| Some(own.id()) == named);
         let mark = mark.and_then(|own| Some((range(own.origin())?, own.id())));
         let is_opening = matches!(step, OmissionStep::More | OmissionStep::Less);
-        let kept = match mark {
-            Some((mark, id)) if part.is_none() || !is_opening => (Some(mark), Some(id)),
-            _ => {
-                let around = self.selected.and_then(|own| {
-                    if own.role != role {
-                        return Some(own);
-                    }
-                    range(value.tree().part_around(own.fragment)?)
-                });
-                let shown = value.omissions().iter();
-                let mark = shown.filter(|own| around.is_some() && range(own.origin()) == around);
-                let mark = mark.map(Omission::id).next();
-                (around, mark)
-            }
-        };
-        self.set(kept.0, kept.1);
+        match mark {
+            Some((mark, id)) if part.is_none() || !is_opening => self.set(Some(mark), Some(id)),
+            // The view draws a mark at a place that has no more to open.
+            None if named.is_some() => self.set(self.selected, named),
+            _ => self.settle(role, value.tree(), value.omissions()),
+        }
         true
+    }
+
+    /// Goes on with the smallest part around what is selected that `tree` shows, after
+    /// the part of the role `role` was given another tree for the same text. The marks
+    /// in it are those of `omissions`. A part of another role stays selected. The views
+    /// around the result do not scroll to a part that stays.
+    ///
+    /// The earlier tree does not bring back what was selected in it.
+    fn settle(&mut self, role: ResultRole, tree: &PresentationTree, omissions: &[Omission]) {
+        let around = self.selected.and_then(|own| {
+            if own.role != role {
+                return Some(own);
+            }
+            range_of(role, tree.part_around(own.fragment)?)
+        });
+        let mut shown = omissions.iter();
+        let mark = shown.find(|own| around.is_some() && range_of(role, own.origin()) == around);
+        let mark = mark.map(Omission::id);
+        if mark.is_some() || around != self.selected {
+            self.set(around, mark);
+        } else {
+            self.omissions.select(None);
+        }
     }
 
     /// The places that are opened.
@@ -455,7 +461,8 @@ impl LaidParts {
             let own = match &part.shown {
                 // The nodes of the tree are those of the boxes.
                 ShownPart::Formula { marks, boxes, .. } => {
-                    boxes.bytes() + marks.len() * size_of::<(Origin, OmissionId)>()
+                    let marks = marks.len() * size_of::<(Origin, OmissionId)>();
+                    size_of::<MathBoxes>() + boxes.bytes() + marks
                 }
                 ShownPart::Text { .. } => 0,
             };

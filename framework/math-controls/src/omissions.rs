@@ -19,12 +19,15 @@ pub enum OmissionStep {
     /// when none is selected.
     Previous,
     /// Shows more at the selected place, or at the first when none is selected.
-    /// The place stays selected; when nothing is left out there any more, the
-    /// next one after it is. A place where [no more fits] stays as it is.
+    /// The place stays selected. When nothing is left out there any more, the
+    /// next one after it is, and behind the last one the smallest part around what
+    /// it left out. A selected part that is no place stays selected while it is
+    /// shown. A place where [no more fits] stays as it is.
     ///
     /// [no more fits]: Omission::is_full
     More,
-    /// Takes the last [`OmissionStep::More`] back and selects its place.
+    /// Takes the last [`OmissionStep::More`] back and selects its place, unless a
+    /// part that is no place is selected.
     Less,
 }
 
@@ -85,6 +88,11 @@ impl Omissions {
                 Some(*id)
             }
             OmissionStep::More => {
+                // The place is open as far as this knows, but the view, which has
+                // no room for that, still draws its mark. No more fits there.
+                if self.selected.is_some() && selected.is_none() {
+                    return true;
+                }
                 let at = selected.unwrap_or(0);
                 let Some(place) = places.get(at) else {
                     return false;

@@ -383,7 +383,9 @@ with kalyx 0.2.0.
     `every_item_of_a_formula_can_be_marked`,
     `a_mark_that_makes_a_tree_too_deep_is_not_made`.
 24. Going from the outermost parts of a formula into each part and back comes once
-    to every source that its nodes have, also where several nodes show the same. A
+    to every source that its nodes have, also where several nodes show the same. (In a
+    line that is still being typed, such as `sin(`, the missing operand and the missing
+    bracket have one source and are not beside each other, so it comes there twice.) A
     range has the smallest part that shows all of it, and a part that is left out is
     in that of its mark. Tests in `places::tests`:
     `the_parts_of_a_formula_are_what_its_nodes_show`,
