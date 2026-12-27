@@ -3,7 +3,7 @@
 
 use kosmo_sdk::kosmo_controls::{PaletteList, TextEdit};
 use kosmo_sdk::kosmo_jobs::JobBackend;
-use kosmo_sdk::kosmo_math_controls::{InsertPanel, PanelAction, PanelChoice, PanelOutcome};
+use kosmo_sdk::kosmo_math_controls::{Edit, InsertPanel, PanelAction, PanelChoice, PanelOutcome};
 use kosmo_sdk::kosmo_types::MonoTime;
 use kosmo_sdk::kosmo_ui::{EffectiveGen, ListPlace, MenuTarget, SurfaceId, TextModel};
 
@@ -162,6 +162,11 @@ impl<B: JobBackend> Calculator<B> {
             return;
         }
         let Some(active) = self.panels.active.as_mut() else {
+            // An earlier key of the round closed the panel, and the focus follows only
+            // after the round. Typing goes on in the line.
+            if let PanelAction::Query(TextEdit::InsertChar(typed)) = action {
+                self.edit(Edit::TypeChar(typed), time);
+            }
             return;
         };
         let Some(outcome) = active.panel.apply(action, time) else {

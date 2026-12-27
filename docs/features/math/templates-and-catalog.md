@@ -117,15 +117,18 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal root of degree n`
    palette, and `Escape` closes it and leaves the line, the cursor and the selection
    alone. Opened over a selected entry of the history it goes back to the line. It
    closes without a choice when the focus or its surface goes, and opens alone when keys
-   come together. The keys go through an entry that is higher than the list. Tests: in
+   come together. The keys go through an entry that is higher than the list. What is
+   typed right behind `Enter` or `Escape` goes into the line. Tests: in
    `desktop/calc`, `app::panel::tests`:
    `a_key_of_each_profile_opens_each_panel_and_escape_leaves_the_line_alone`,
    `a_panel_that_opens_over_a_selected_entry_goes_back_to_the_line`,
    `the_context_menu_and_the_command_palette_open_the_panels`,
    `a_panel_closes_without_a_choice_when_the_focus_or_its_surface_goes`,
    `a_panel_goes_with_its_surface_and_with_the_window`,
+   `a_character_that_comes_with_the_key_that_closes_a_panel_is_not_lost`,
    `a_panel_opens_alone_and_over_the_line`,
-   `the_keys_go_through_an_entry_that_is_higher_than_the_list`; in `framework/ui`, `tests/key_map.rs`.
+   `the_keys_go_through_an_entry_that_is_higher_than_the_list`; in `framework/ui`,
+   `tests/key_map.rs`.
 2. What is chosen goes in at the cursor or around the selection, as one step of
    undoing. Test: `app::panel::tests::what_is_chosen_goes_to_the_cursor_as_one_step_of_undo`.
    What each entry inserts, the filter and the disabled entries are requirement 32 of
