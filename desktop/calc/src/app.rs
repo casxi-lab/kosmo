@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
-use std::sync::OnceLock;
 
 use kosmo_sdk::kosmo_controls::{
     Button, CommandPalette, Dialog, Flex, GroupBox, Label, Menu, MenuRow, PaletteList,
@@ -789,6 +788,8 @@ pub struct Calculator<B> {
     appearance: Appearance,
     /// Active UI localization locale used for externalized command labels.
     locale: Locale,
+    /// The messages of the locale, because every view asks for many of them.
+    messages: Option<Catalog>,
     /// The selected entry of the history, if any.
     selection: Selection,
     /// What the window shows of the entries of the history, the newest first.
@@ -851,6 +852,7 @@ impl<B: JobBackend> Calculator<B> {
             last_dialog_outcome: None,
             appearance: Appearance::STANDARD,
             locale: Locale::En,
+            messages: Catalog::builtin(Locale::En).ok(),
             selection: Selection::default(),
             entries: Vec::new(),
             clipboard_offer: ClipboardOfferState::new(),
@@ -896,7 +898,13 @@ impl<B: JobBackend> Calculator<B> {
     /// Sets the active UI locale used for externalized labels.
     pub fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
+        self.messages = Catalog::builtin(locale).ok();
         self.show_entries();
+    }
+
+    /// The text of the message `id`, or `english` when the catalog does not give it.
+    fn text(&self, id: MessageId, english: &str) -> String {
+        text_of(self.messages.as_ref(), id, english)
     }
 
     /// Takes any pending request to open the context menu popup surface.
@@ -1931,7 +1939,7 @@ impl<B: JobBackend> Calculator<B> {
         entry: Option<GroupId>,
         profile: KeyMapProfile,
     ) -> Vec<CommandState> {
-        let text = texts(self.locale);
+        let text = |id, english: &str| self.text(id, english);
         let state = |id: CommandId, label: String| {
             let keys = match id {
                 REUSE_RESULT | DELETE_ENTRY => HISTORY_ENTRY_BINDINGS,
@@ -2066,14 +2074,14 @@ impl<B: JobBackend> Calculator<B> {
     /// Builds the calculator's [`CommandPaletteModel`] for `profile` with the
     /// localized palette title from the active [`Locale`].
     pub fn palette_model(&self, profile: KeyMapProfile) -> CommandPaletteModel {
-        let title = texts(self.locale)(MessageId::PaletteTitle, "Command Palette");
+        let title = self.text(MessageId::PaletteTitle, "Command Palette");
         CommandPaletteModel::new(title, self.palette_commands(profile))
     }
 
     /// Builds the primary context [`MenuModel`] directly from
     /// [`Self::command_states`] for `profile`.
     pub fn menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let text = texts(self.locale);
+        let text = |id, english: &str| self.text(id, english);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
@@ -2098,7 +2106,7 @@ impl<B: JobBackend> Calculator<B> {
     /// `Context Menu` action with `Clear Line` (which opens the modal
     /// `"Clear Input"` dialog).
     pub fn popup_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let text = texts(self.locale);
+        let text = |id, english: &str| self.text(id, english);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
@@ -2121,7 +2129,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Builds the clipboard [`MenuModel`] (`Copy`, `Cut`, `Paste`) directly
     /// from [`Self::command_states`] for `profile`.
     pub fn clipboard_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let text = texts(self.locale);
+        let text = |id, english: &str| self.text(id, english);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         titled_menu(
@@ -2133,7 +2141,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Builds the edit [`MenuModel`] (Evaluate, Cancel, Undo, Redo, Clear Line)
     /// directly from [`Self::command_states`] for `profile`.
     pub fn edit_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let text = texts(self.locale);
+        let text = |id, english: &str| self.text(id, english);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
@@ -2149,7 +2157,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Builds the operation-selector [`MenuModel`] directly from
     /// [`Self::command_states`] for `profile`.
     pub fn operation_menu_model(&self, profile: KeyMapProfile) -> MenuModel {
-        let text = texts(self.locale);
+        let text = |id, english: &str| self.text(id, english);
         let states = self.command_states(profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
@@ -2172,7 +2180,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Builds the context [`MenuModel`] of the entry `entry_id` of the history,
     /// with the states of [`Self::command_states`] for this entry.
     pub fn history_entry_menu_model(&self, entry_id: GroupId, profile: KeyMapProfile) -> MenuModel {
-        let text = texts(self.locale);
+        let text = |id, english: &str| self.text(id, english);
         let states = self.command_states_at(Some(entry_id), profile);
         let act = |id: CommandId| MenuItem::action(take_command_state(&states, id));
         let items = vec![
@@ -2266,7 +2274,7 @@ impl<B: JobBackend> Calculator<B> {
     fn input(&self) -> Formula<Action> {
         let start = self.operation.start();
         let input = Formula::new(INPUT_NAME, self.pad.line(), start, Action::Edit)
-            .described(|id| texts(self.locale)(id, ""));
+            .described(|id| self.text(id, ""));
         match self.error_in_line() {
             Some((place, text)) => input.with_error(place, text),
             None => input,
@@ -2278,7 +2286,7 @@ impl<B: JobBackend> Calculator<B> {
     fn below_input(&self) -> Option<Label> {
         let wrong = || {
             let wrong = explanation_of_invalid(self.wrong()?.kind);
-            Some((texts(self.locale)(wrong, ""), ColorToken::Error))
+            Some((self.text(wrong, ""), ColorToken::Error))
         };
         let (text, color) = self.notice().or_else(wrong)?;
         Some(Label::new(text).color(color))
@@ -2286,11 +2294,11 @@ impl<B: JobBackend> Calculator<B> {
 
     /// The text of the latest notice, if it still holds, and its color.
     fn notice(&self) -> Option<(String, ColorToken)> {
-        let text = texts(self.locale);
-        let catalog = messages(self.locale)?;
+        let text = |id| self.text(id, "");
+        let catalog = self.messages.as_ref()?;
         let with = |id, name, value: &str| catalog.format(id, &[(name, value)]).ok();
         Some(match self.notice.as_ref()? {
-            Notice::Refused(rejected) => (text(refusal_message(*rejected), ""), ColorToken::Error),
+            Notice::Refused(rejected) => (text(refusal_message(*rejected)), ColorToken::Error),
             Notice::LeftOut(conditions) => (
                 with(MessageId::NoteLeftOut, "conditions", conditions)?,
                 ColorToken::Text,
@@ -2304,7 +2312,7 @@ impl<B: JobBackend> Calculator<B> {
                     with(
                         MessageId::NoteOperation,
                         "operation",
-                        &text(message, english),
+                        &self.text(message, english),
                     )?,
                     ColorToken::Text,
                 )
@@ -2329,7 +2337,7 @@ impl<B: JobBackend> Calculator<B> {
     /// The error that the input marks, by its place in the line and its text: what
     /// is wrong with the line, or else the error that is the current result.
     fn error_in_line(&self) -> Option<(Place, String)> {
-        let text = |id| texts(self.locale)(id, "");
+        let text = |id| self.text(id, "");
         if let Some(Invalid { kind, fragment }) = self.wrong() {
             return Some((
                 Place::Fragment(fragment),
@@ -2356,7 +2364,7 @@ impl<B: JobBackend> Calculator<B> {
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref());
         ResultView::reading(RESULT_NAME, shown, &self.omissions, self.locale)
-            .explained(|id| texts(self.locale)(id, ""))
+            .explained(|id| self.text(id, ""))
     }
 
     /// What the user opened in the result that is shown, and the place in it
@@ -3629,30 +3637,18 @@ fn value_copy(content: &Content) -> Option<(String, Vec<String>)> {
     Some((text.into_owned(), types))
 }
 
-/// The message catalog of `locale`. It is parsed once, because every view asks for
-/// many of its texts.
-fn messages(locale: Locale) -> Option<&'static Catalog> {
-    static EN: OnceLock<Option<Catalog>> = OnceLock::new();
-    static DE: OnceLock<Option<Catalog>> = OnceLock::new();
-    static PSEUDO: OnceLock<Option<Catalog>> = OnceLock::new();
-    let parsed = match locale {
-        Locale::En => &EN,
-        Locale::De => &DE,
-        Locale::QpsPloc => &PSEUDO,
-    };
-    let catalog = parsed.get_or_init(|| Catalog::builtin(locale).ok());
-    catalog.as_ref()
-}
-
 /// The texts of the message catalog of `locale`, each with the English text
 /// that stands in when the catalog does not give it.
 pub(crate) fn texts(locale: Locale) -> impl Fn(MessageId, &str) -> String {
-    let catalog = messages(locale);
-    move |id: MessageId, english: &str| {
-        catalog
-            .and_then(|catalog| catalog.format(id, &[]).ok())
-            .unwrap_or_else(|| english.to_owned())
-    }
+    let catalog = Catalog::builtin(locale).ok();
+    move |id: MessageId, english: &str| text_of(catalog.as_ref(), id, english)
+}
+
+/// The text of the message `id` in `catalog`, or else `english`.
+fn text_of(catalog: Option<&Catalog>, id: MessageId, english: &str) -> String {
+    catalog
+        .and_then(|catalog| catalog.format(id, &[]).ok())
+        .unwrap_or_else(|| english.to_owned())
 }
 
 /// The menu of `items`, or an empty one of the same title when a submenu
