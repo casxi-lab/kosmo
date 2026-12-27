@@ -351,25 +351,28 @@ impl Window {
 
     /// Gives the calculator all of `keys` in one round.
     fn together(&mut self, keys: &[Press]) {
-        for &(meaning, mods) in keys {
-            self.time += 1_000_000;
-            let event = KeyEvent {
-                usage: HidUsage::new(0x07, 0x51),
-                meaning,
-                mods: ModSet::from_bits(mods),
-                action: KeyAction::Press,
-                time: MonoTime::from_nanos(self.time),
-                synthetic: false,
-            };
-            self.backend.advance_to(event.time).unwrap();
-            let key = PlatformEvent::Key {
-                surface: self.main,
-                stamp: self.stamp(),
-                event,
-            };
-            self.backend.inject(key).unwrap();
-        }
+        keys.iter().for_each(|key| self.key(*key));
         self.settle();
+    }
+
+    /// Queues the press of a key for the next round.
+    fn key(&mut self, (meaning, mods): Press) {
+        self.time += 1_000_000;
+        let event = KeyEvent {
+            usage: HidUsage::new(0x07, 0x51),
+            meaning,
+            mods: ModSet::from_bits(mods),
+            action: KeyAction::Press,
+            time: MonoTime::from_nanos(self.time),
+            synthetic: false,
+        };
+        self.backend.advance_to(event.time).unwrap();
+        let key = PlatformEvent::Key {
+            surface: self.main,
+            stamp: self.stamp(),
+            event,
+        };
+        self.backend.inject(key).unwrap();
     }
 
     /// The text in the clipboard.
@@ -1131,6 +1134,13 @@ fn the_selected_entry_stays_selected_while_the_window_is_not_focused() {
     window.focus_in();
     window.press(DOWN);
     assert_eq!(window.selected(), Some(1));
+    // And when it loses the focus and gets it back in the round of a key, which
+    // selects another entry.
+    window.key(UP);
+    window.focus_out();
+    window.focus_in();
+    window.settle();
+    assert_eq!(window.selected(), Some(2));
     // Without a selection the input line has the focus as before.
     window.press(PAGE_DOWN);
     window.focus_out();
