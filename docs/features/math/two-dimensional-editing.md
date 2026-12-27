@@ -285,7 +285,8 @@ is for:
 Every state has a text, an unfinished and an invalid one too, and the one for the
 screen shows the holes of an invalid line as well: `1)+` is shown as `1)+□`. The
 calculator [does not copy](../desktop/calculator.md#copying) a line with holes, since
-the text for the clipboard shows none.
+the text for the clipboard shows none, unless it is an expression without them, such as
+an inequality that has no comparison yet.
 
 Brackets are added in two places, judged on the operation tree from the
 innermost template outwards:

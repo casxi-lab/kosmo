@@ -80,7 +80,7 @@ impl DisplayItem {
     /// that [is read back](crate::display::ValueKind::start), is a formula. `None` for
     /// an item that is no value.
     pub fn copied(&self) -> Option<CopiedText> {
-        let text = self.content.copied_text().filter(|text| !text.is_empty())?;
+        let text = self.content.copied_text()?;
         let start = match &self.content {
             Content::Value(_) => Some(Start::Input),
             // The lines of a condition and of the assumptions are in no formula.

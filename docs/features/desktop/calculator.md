@@ -666,7 +666,8 @@ copies its value.
     its selection has changed since the `Cut` or the `Paste`, that one changes
     neither the clipboard nor the line.
     So a `Paste` right behind a `Cut` does nothing, because the cut has changed the
-    line.
+    line. The note that the copy of an entry is whole comes then too: it stays until the
+    next key, and in the place of what a key behind the `Copy` has said.
   - `Ctrl+,` and `Ctrl+.` behind a key that changes the operation. They look for the
     holes that the line has for the operation of before.
   - What comes behind the key that opens a menu, the command palette or a panel. It
