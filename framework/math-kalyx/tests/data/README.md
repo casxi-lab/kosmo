@@ -97,7 +97,7 @@ tail -n +2 replay-0.1.0.tsv | cut -f3-6 | kalyx | cmp - expected
 rm expected
 ```
 
-`replay-0.2.0.tsv` has 615 inputs. It has the same columns and two more,
+`replay-0.2.0.tsv` has 602 inputs. It has the same columns and two more,
 `operands` and `typed`, and three of them hold more:
 
 | Column | Holds |
@@ -113,12 +113,12 @@ rm expected
 | --- | --- |
 | `kinds/`, 59 | Values of all 23 kinds, and more than one of a kind where its text has several forms, as an empty list of roots |
 | `operations/`, 65 | Each operation that no row above has, and others with more operands or another form of answer |
-| `errors/`, 53 | Requests that end in an error: in the input, in an operand or in a step inside the request, with a range or without |
+| `errors/`, 50 | Requests that end in an error: in the input, in an operand or in a step inside the request, with a range or without |
 | `states/`, 2 | A polynomial whose factors kalyx does not find, with a `max_work` that is large enough for it to say so, and with that of kosmo |
 | `functions/`, 75 | The functions and constants, their special values, exact arithmetic and the canonical form |
 | `conditions/`, 32 | Answers of the operations on functions with their conditions and assumptions |
 | `cancelled/`, 62 | Parts of an expression that are multiplied by 0, raised to the power 0 or subtracted from themselves, among them a `piecewise`, a `substitute` and a `derivative` with a negative power inside, whose results a later version may correct |
-| `names/`, 26 | Symbols without a value as operands, names that a later version may read in another way, and writings that kalyx 0.2.0 does not read, such as `[1, 2]` |
+| `names/`, 16 | Symbols without a value as operands, and names that a later version may read in another way |
 | `limits/`, 80 | Requests on both sides of a limit: of `max_work` as kosmo and as kalyx set it, of the work that a value and that its line need, and of each other limit |
 | `typed/`, 31 | Lines as a user types them, with numbers that conversion rewrites |
 | `random/`, 130 | The first lines of the generator in `tests/typed_lines.rs`, from its seed: 90 values that hold more than a number or a name, 30 conditions and 10 bindings |

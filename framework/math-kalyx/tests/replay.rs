@@ -73,16 +73,16 @@ const FIRST: Corpus = Corpus {
 /// each source are.
 const SECOND: Corpus = Corpus {
     text: include_str!("data/replay-0.2.0.tsv"),
-    sha256: "933044758f545a33e5461c2bae0f010c25c336c21527da96b183a21b7455faba",
+    sha256: "0012fbcc09bbe2fdae7c4eca37c12612444dd5c97e43243385f23f0ee590d99c",
     sources: &[
         ("kinds/", 59),
         ("operations/", 65),
-        ("errors/", 53),
+        ("errors/", 50),
         ("states/", 2),
         ("functions/", 75),
         ("conditions/", 32),
         ("cancelled/", 62),
-        ("names/", 26),
+        ("names/", 16),
         ("limits/", 80),
         ("typed/", 31),
         ("random/", 130),

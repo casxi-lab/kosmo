@@ -547,7 +547,7 @@ are in `xtask/src/layout/tests.rs`.
     `the_kalyx_adapter_may_declare_kalyx_in_any_table`,
     `crates_may_reach_kalyx_through_the_adapter`.
 12. An old input keeps its result on the locked kalyx: of the 479 inputs of
-    the corpus frozen with kalyx 0.1.0 and the 615 of the corpus frozen with
+    the corpus frozen with kalyx 0.1.0 and the 602 of the corpus frozen with
     kalyx 0.2.0, each that read as a term, a condition or a set reads as the
     same one, each old value reads back as before, and each output line is
     the frozen one, byte for byte, or is listed with the new line and the
