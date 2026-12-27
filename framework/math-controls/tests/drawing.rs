@@ -7,7 +7,9 @@
 
 mod support;
 
-use kosmo_math_controls::{DrawBounds, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES};
+use kosmo_math_controls::{
+    DrawBounds, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView,
+};
 use kosmo_math_model::presentation::{Node, NodeKind, PresentationTree, Symbol};
 use kosmo_math_model::{HoleKind, Origin};
 use kosmo_render::{Command, DisplayList, Path, PathElement};
@@ -18,7 +20,7 @@ use kosmo_ui::{
 };
 use support::formulas::{self, FORMULAS};
 use support::golden::{self, HEADER, tall_fraction, tree};
-use support::{Calc, Checked, Ran, Shows, failed, font_set};
+use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set};
 
 /// The one frame of `output`.
 fn frame(output: &Output) -> Checked<&DisplayList> {
@@ -750,6 +752,39 @@ fn a_formula_that_is_one_of_many_is_broken_text_when_too_little_can_be_left_out(
             .map_err(failed)?;
         let drawn = one_of_many(formula, most, width, &mut fonts)?;
         assert_eq!(drawn, [expected], "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_view_knows_whether_it_shows_its_formula_in_part() -> Checked {
+    let mut fonts = font_set()?;
+    let bounds = |commands, items| Some(DrawBounds { commands, items });
+    let seven = formulas::number("7", Origin::Frame);
+    let bar = formulas::fraction(seven.clone(), seven.clone(), Origin::Frame);
+    let list = |count| {
+        let conditions = vec![seven.clone(); count];
+        Node::new(NodeKind::ConditionList(conditions), Origin::Frame).map_err(failed)
+    };
+    for (formula, most, expected) in [
+        (sum_of(20, &seven), bounds(32, 280), false),
+        // More terms than a result shows, which a formula of its own has all the same.
+        (sum_of(21, &seven), bounds(32, 280), true),
+        (sum_of(21, &seven), None, false),
+        // More fraction bars or more glyphs than one of many may draw.
+        (sum_of(20, &bar), bounds(32, 280), false),
+        (sum_of(20, &bar), bounds(20, 280), true),
+        (sum_of(20, &seven), bounds(32, 38), true),
+        // A line of text, whole and cut.
+        (list(4)?, bounds(0, 280), false),
+        (list(400)?, bounds(32, 280), true),
+    ] {
+        let mut app = Calc::with_math(PresentationTree::new(formula), at(512, 512));
+        (app.most, app.shows) = (most, Shows::MathInColumn);
+        let (ran, _) = Ran::first_on(app, ROOM.0, ROOM.1, &mut fonts)?;
+        let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+        let views = laid.boxes().iter().filter_map(MathView::is_shortened);
+        assert_eq!(views.collect::<Vec<_>>(), [expected], "{most:?}");
     }
     Ok(())
 }
