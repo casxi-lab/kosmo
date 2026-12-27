@@ -6,8 +6,8 @@ use kosmo_controls::{Goal, State};
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::SourceVersion;
 use kosmo_math_model::{
-    EditBuffer, Fragment, Insertion, InvalidKind, LinearText, PartKind, Place, Position, Rejected, Selection,
-    SlotRole, Start, Writing, linear_text,
+    EditBuffer, Fragment, Insertion, InvalidKind, LinearText, PartKind, Place, Position, Rejected,
+    Selection, SlotRole, Start, Writing, linear_text,
 };
 use kosmo_platform::accesskit::{self, Invalid, Role};
 use kosmo_types::Fx;

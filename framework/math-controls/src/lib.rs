@@ -19,7 +19,12 @@
 //! explanation in the language of the interface. It takes only that value, so
 //! it reads neither the line nor the region's versions. The read-only formula
 //! control shows a presentation tree. [`note_of`] says how many terms,
-//! factors, digits or levels a long formula leaves out. Like the basic
+//! factors, digits or levels a long formula leaves out.
+//!
+//! An [`InsertPanel`] offers the templates, or the functions, the constants and
+//! the operations of kalyx from the static tables [`FUNCTIONS`], [`CONSTANTS`]
+//! and [`OPERATIONS`]. It filters them as a query is typed and says what of them
+//! is chosen; [`Edit::Insert`] then puts it into the line. Like the basic
 //! controls of `kosmo-controls`, all of them implement `kosmo_ui::Control`
 //! for every application with the presentation state `kosmo_controls::State`,
 //! so an application puts them and the basic controls into one control enum,
@@ -164,15 +169,22 @@
 
 #![forbid(unsafe_code)]
 
+mod catalog;
 mod formula;
 mod math_view;
 mod metrics;
 mod omissions;
+mod panel;
 mod result;
 
+pub use catalog::{CONSTANTS, Constant, FUNCTIONS, Function, OPERATIONS, Operation, Presence};
 pub use formula::{
     Edit, Formula, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES, explanation_of_invalid,
 };
 pub use math_view::{DrawBounds, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
 pub use omissions::{OmissionStep, Omissions, note_of};
+pub use panel::{
+    InsertPanel, PanelAction, PanelChoice, PanelEntry, PanelOutcome, PanelPart,
+    message_of_rejection,
+};
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

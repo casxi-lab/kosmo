@@ -476,6 +476,36 @@ pub const PALETTE_NAV_BINDINGS: &[Binding] = &[
     ),
 ];
 
+/// The table of a command palette whose list scrolls: that of
+/// [`PALETTE_NAV_BINDINGS`], and `PageUp` and `PageDown` for several entries at a
+/// time, which are also `Shift+Up` and `Shift+Down` for a keyboard without them.
+pub const PALETTE_PAGE_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, MENU_PREV),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, MENU_NEXT),
+    bind(
+        Trigger::Named(NamedKey::PAGE_UP),
+        Mods::NONE,
+        SCROLL_PAGE_UP,
+    ),
+    bind(
+        Trigger::Named(NamedKey::PAGE_DOWN),
+        Mods::NONE,
+        SCROLL_PAGE_DOWN,
+    ),
+    bind(Trigger::Named(NamedKey::UP), Mods::SHIFT, SCROLL_PAGE_UP),
+    bind(
+        Trigger::Named(NamedKey::DOWN),
+        Mods::SHIFT,
+        SCROLL_PAGE_DOWN,
+    ),
+    bind(Trigger::Named(NamedKey::EXECUTE), Mods::NONE, MENU_ACTIVATE),
+    bind(
+        Trigger::Named(NamedKey::CANCEL),
+        Mods::NONE,
+        DISMISS_OVERLAY,
+    ),
+];
+
 /// Host-profile text-editing binding subset for focused single-line text
 /// inputs (`Left`, `Right`, `Delete`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`,
 /// `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, and unmodified character input).

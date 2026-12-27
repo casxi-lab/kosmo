@@ -2,13 +2,14 @@
 //! controls.
 
 use kosmo_platform::accesskit::{self, Role, Toggled};
-use kosmo_types::{Point, Rect};
+use kosmo_types::{Fx, Point, Rect};
 use kosmo_ui::{
-    App, Binding, ColorToken, Column, CommandState, Control, DrawContext, Font, FontSize, Frame,
-    Kind, Node, PALETTE_NAV_BINDINGS, SizeToken, Space, Text,
+    App, Binding, ColorToken, Column, CommandState, Control, DrawContext, Flex, Font, FontSize,
+    Frame, Key, Kind, ListAnchor, ListPlace, Node, PALETTE_NAV_BINDINGS, PALETTE_PAGE_BINDINGS,
+    ScrollList, SizeToken, Space, Text,
 };
 
-use crate::{Label, State, reason_label, shown_reason};
+use crate::{Label, ListState, State, reason_label, shown_reason};
 
 /// A token-driven command palette dialog container hosting a query
 /// [`TextInput`](crate::TextInput) and a [`PaletteList`] of [`PaletteOption`]
@@ -18,11 +19,15 @@ use crate::{Label, State, reason_label, shown_reason};
 /// horizontal caret motion and editing keys to the query input), isolates
 /// background commands while open, and exposes AccessKit `Role::Dialog` with
 /// `set_modal()`.
+///
+/// It is as high as its children. With a [scrolling](CommandPalette::scrolling)
+/// list it keeps to the height that it gets, and only the list moves.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CommandPalette {
     title: String,
     padding: Space,
     spacing: Space,
+    scrolling: bool,
 }
 
 impl CommandPalette {
@@ -33,6 +38,18 @@ impl CommandPalette {
             title: title.into(),
             padding: Space::S,
             spacing: Space::Xs,
+            scrolling: false,
+        }
+    }
+
+    /// The palette whose list scrolls below the query. Its children are the
+    /// [label of its title](CommandPalette::title_label), the query and a
+    /// [scrolling](PaletteList::scrolling) list, which takes the height that the
+    /// others leave. It mounts [`PALETTE_PAGE_BINDINGS`].
+    pub fn scrolling(self) -> CommandPalette {
+        CommandPalette {
+            scrolling: true,
+            ..self
         }
     }
 
@@ -50,6 +67,14 @@ impl CommandPalette {
     pub fn title(&self) -> &str {
         &self.title
     }
+
+    /// The title as the first child of a palette whose list scrolls, which does
+    /// not draw it itself.
+    pub fn title_label(&self) -> Label {
+        Label::new(self.title.as_str())
+            .size(FontSize::Small)
+            .color(ColorToken::TextSecondary)
+    }
 }
 
 impl<A: App> Control<A> for CommandPalette {
@@ -60,7 +85,11 @@ impl<A: App> Control<A> for CommandPalette {
     }
 
     fn bindings(&self) -> &'static [Binding] {
-        PALETTE_NAV_BINDINGS
+        if self.scrolling {
+            PALETTE_PAGE_BINDINGS
+        } else {
+            PALETTE_NAV_BINDINGS
+        }
     }
 
     fn isolates_background_commands(&self) -> bool {
@@ -68,6 +97,10 @@ impl<A: App> Control<A> for CommandPalette {
     }
 
     fn layout(&self, _: &State) -> Node<'_> {
+        if self.scrolling {
+            let flex = Flex::column().weights(&[0, 0, 1]).painted();
+            return Node::Flex(flex.padding(self.padding).spacing(self.spacing));
+        }
         let title =
             Text::new(&self.title, Font::Sans, FontSize::Small).color(ColorToken::TextSecondary);
         Node::Frame(
@@ -111,6 +144,17 @@ impl<A: App> Control<A> for CommandPalette {
 pub struct PaletteList {
     name: String,
     spacing: Space,
+    scrolling: Option<Scrolling>,
+}
+
+/// What a scrolling list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Scrolling {
+    /// The key of the option that is in view.
+    shown: Option<Key>,
+    /// How far the top of this option is below that of the list, or `None` for
+    /// where the list is.
+    top: Option<Fx>,
 }
 
 impl PaletteList {
@@ -119,6 +163,21 @@ impl PaletteList {
         PaletteList {
             name: name.into(),
             spacing: Space::Xs,
+            scrolling: None,
+        }
+    }
+
+    /// The list as a [scroll list](kosmo_ui::ScrollList), which lays out only
+    /// the options in view and brings the one with the key `shown` into view.
+    /// That option starts `top` below the top of the list, or above it, which a
+    /// view gives to scroll through an option that is higher than the list;
+    /// without `top` the list moves no further than it has to.
+    ///
+    /// The place of the list is in its presentation state, `State::list`.
+    pub fn scrolling(self, shown: Option<Key>, top: Option<Fx>) -> PaletteList {
+        PaletteList {
+            scrolling: Some(Scrolling { shown, top }),
+            ..self
         }
     }
 
@@ -140,8 +199,26 @@ impl<A: App> Control<A> for PaletteList {
         Kind::new("palette-list")
     }
 
-    fn layout(&self, _: &State) -> Node<'_> {
-        Node::Column(Column::new().spacing(self.spacing))
+    fn layout(&self, state: &State) -> Node<'_> {
+        let Some(Scrolling { shown, top }) = self.scrolling else {
+            return Node::Column(Column::new().spacing(self.spacing));
+        };
+        let mut anchor = state.list().place.anchor;
+        if let (Some(_), Some(offset)) = (shown, top) {
+            anchor = ListAnchor {
+                key: shown,
+                offset,
+                ..anchor
+            };
+        }
+        Node::ScrollList(ScrollList::new(anchor).spacing(self.spacing).reveal(shown))
+    }
+
+    fn listed(&self, place: ListPlace, state: &mut State) {
+        state.set_list(ListState {
+            place,
+            ..state.list()
+        });
     }
 
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
@@ -160,9 +237,17 @@ impl<A: App> Control<A> for PaletteList {
 /// command cannot execute: its view puts [`PaletteOption::reason_label`] on a
 /// line under the title and the shortcut, and its accessibility node, still
 /// named by the label alone, has the reason as its description.
+///
+/// An option can have [details](PaletteOption::details), such as an explanation,
+/// whether it is disabled or not. Its view puts
+/// [`PaletteOption::detail_labels`] between the title and the reason, and they
+/// come before the reason in the description.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PaletteOption {
     label: String,
+    font: Font,
+    details: Vec<String>,
+    place: Option<(usize, usize)>,
     disabled: bool,
     checked: Option<bool>,
     shortcut: Option<String>,
@@ -175,6 +260,9 @@ impl PaletteOption {
     pub fn new(label: impl Into<String>) -> PaletteOption {
         PaletteOption {
             label: label.into(),
+            font: Font::Sans,
+            details: Vec::new(),
+            place: None,
             disabled: false,
             checked: None,
             shortcut: None,
@@ -186,12 +274,30 @@ impl PaletteOption {
     /// Builds a [`PaletteOption`] directly from a [`CommandState`].
     pub fn from_command_state(state: &CommandState) -> PaletteOption {
         PaletteOption {
-            label: state.label.clone(),
             disabled: !state.enabled,
             checked: state.checked,
             shortcut: state.shortcut.clone(),
             reason: state.reason.clone(),
-            highlighted: false,
+            ..PaletteOption::new(state.label.as_str())
+        }
+    }
+
+    /// Sets the font of the title.
+    pub fn font(self, font: Font) -> PaletteOption {
+        PaletteOption { font, ..self }
+    }
+
+    /// Sets the texts below the title, each on lines of its own. An option with
+    /// details is as wide as its list.
+    pub fn details(self, details: Vec<String>) -> PaletteOption {
+        PaletteOption { details, ..self }
+    }
+
+    /// Sets which option it is, from 1, and how many the list has.
+    pub fn place(self, position: usize, count: usize) -> PaletteOption {
+        PaletteOption {
+            place: Some((position, count)),
+            ..self
         }
     }
 
@@ -254,7 +360,18 @@ impl PaletteOption {
         } else {
             ColorToken::Text
         };
-        Label::new(text).color(color)
+        Label::new(text).font(self.font).color(color)
+    }
+
+    /// The labels of the details, at `FontSize::Small`.
+    pub fn detail_labels(&self) -> impl Iterator<Item = Label> {
+        let color = if self.highlighted && !self.disabled {
+            ColorToken::AccentText
+        } else {
+            ColorToken::TextSecondary
+        };
+        let label = move |text: &String| Label::new(text).size(FontSize::Small).color(color);
+        self.details.iter().map(label)
     }
 
     /// Secondary child label for the shortcut hint (`ColorToken::TextSecondary`
@@ -288,7 +405,12 @@ impl<A: App> Control<A> for PaletteOption {
     }
 
     fn layout(&self, _: &State) -> Node<'_> {
-        Node::Frame(Frame::new().padding(Space::Xs))
+        let frame = Frame::new().padding(Space::Xs);
+        Node::Frame(if self.details.is_empty() {
+            frame
+        } else {
+            frame.fill_width()
+        })
     }
 
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
@@ -298,8 +420,19 @@ impl<A: App> Control<A> for PaletteOption {
         if self.disabled {
             node.set_disabled();
         }
-        if let Some(reason) = shown_reason(self.disabled, self.reason.as_deref()) {
-            node.set_description(reason);
+        let reason = shown_reason(self.disabled, self.reason.as_deref());
+        let description: Vec<&str> = self
+            .details
+            .iter()
+            .map(String::as_str)
+            .chain(reason)
+            .collect();
+        if !description.is_empty() {
+            node.set_description(description.join(". "));
+        }
+        if let Some((position, count)) = self.place {
+            node.set_position_in_set(position);
+            node.set_size_of_set(count);
         }
         if let Some(checked) = self.checked {
             node.set_toggled(Toggled::from(checked));
