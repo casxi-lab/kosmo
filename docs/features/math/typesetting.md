@@ -47,7 +47,9 @@ entries of its history.
 - `caret`, `hit`, `vertical`, `selection`, `boxes_of` and `origin_at` answer the
   questions of an editor, in the positions and origins of the source. [Cursors,
   selections and points](../../architecture.md#cursors-selections-and-points)
-  states what each answers.
+  states what each answers. The [result
+  view](../framework/controls.md#the-selected-part) uses the last two for the ground
+  of what is selected and for the step to the part beside it.
 - `text` writes everything as text with integers alone, for goldens.
 
 `fit` does the same for the formulas of a result in a width, such as a value and

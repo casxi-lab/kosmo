@@ -1,7 +1,8 @@
 //! The receipt of `cargo xtask check --receipt <path>`: a JSON record of one
 //! run, written whether the check passes or fails.
 //!
-//! The receipt holds the format version, the command, the commit checked out
+//! The receipt holds the format version, the command, the job of the check
+//! that the run was for, `null` for the whole check, the commit checked out
 //! when the run started, whether the working tree was clean before and after
 //! the run, the result, each step with its name, status, duration, failure
 //! detail and facts, the version of rustc, the runner image and the GitHub
@@ -27,8 +28,9 @@ use serde_json::{Map, Value, json};
 use crate::check::{Outcome, Status};
 use crate::repo;
 
-/// The version of the receipt format.
-pub const FORMAT: u32 = 1;
+/// The version of the receipt format. Since version 2, a receipt may hold the
+/// steps of one job, which `job` names.
+pub const FORMAT: u32 = 2;
 
 /// The variables that name the runner image. GitHub-hosted runners set them
 /// in `/etc/environment`, which is read when the process environment lacks
@@ -196,8 +198,10 @@ fn step(outcome: &Outcome) -> Value {
     step
 }
 
-/// The receipt of a run, as JSON text ending in a newline.
+/// The receipt of a run of the whole check or of `job`, as JSON text ending in
+/// a newline.
 pub fn render(
+    job: Option<&str>,
     before: &GitState,
     after: &GitState,
     outcomes: &[Outcome],
@@ -210,7 +214,10 @@ pub fn render(
     let steps: Vec<Value> = outcomes.iter().map(step).collect();
     let receipt = json!({
         "format": FORMAT,
-        "command": "cargo xtask check",
+        "command": job.map_or("cargo xtask check".to_string(), |job| {
+            format!("cargo xtask check --job {job}")
+        }),
+        "job": job,
         "commit": before.commit,
         "clean_before": before.clean,
         "clean_after": after.clean,
@@ -330,8 +337,9 @@ mod tests {
             Some("ImageOS=ubuntu24-arm64\n"),
         );
         let expected = r#"{
-  "format": 1,
+  "format": 2,
   "command": "cargo xtask check",
+  "job": null,
   "commit": "0123abc",
   "clean_before": true,
   "clean_after": null,
@@ -377,7 +385,7 @@ mod tests {
 }
 "#;
         assert_eq!(
-            render(&before, &after, &outcomes, &tools, &environment),
+            render(None, &before, &after, &outcomes, &tools, &environment),
             expected
         );
     }
@@ -396,12 +404,38 @@ mod tests {
         }];
         let tools = Tools { rustc: None };
         let environment = Environment::from_sources(|_| None, None);
-        let text = render(&state, &state, &outcomes, &tools, &environment);
+        let text = render(None, &state, &state, &outcomes, &tools, &environment);
         assert!(text.contains("\n  \"commit\": null,\n"), "{text}");
         assert!(text.contains("\n  \"clean_before\": false,\n"), "{text}");
         assert!(text.contains("\n  \"result\": \"passed\",\n"), "{text}");
         assert!(text.contains("\n    \"rustc\": null\n"), "{text}");
-        assert!(render(&state, &state, &[], &tools, &environment).contains("\n  \"steps\": [],\n"));
+        assert!(
+            render(None, &state, &state, &[], &tools, &environment)
+                .contains("\n  \"steps\": [],\n")
+        );
+    }
+
+    #[test]
+    fn the_receipt_of_a_job_names_the_job() {
+        let state = GitState {
+            commit: Some("0123abc".to_string()),
+            clean: Some(true),
+        };
+        let environment = Environment::from_sources(|name| Some(format!("value of {name}")), None);
+        let text = render(
+            Some("display"),
+            &state,
+            &state,
+            &[],
+            &Tools { rustc: None },
+            &environment,
+        );
+        let receipt: Value = serde_json::from_str(&text).expect("the receipt is JSON");
+        assert_eq!(receipt["command"], "cargo xtask check --job display");
+        assert_eq!(receipt["job"], "display");
+        // Each receipt says which commit and which run it is of.
+        assert_eq!(receipt["commit"], "0123abc");
+        assert_eq!(receipt["github"]["GITHUB_RUN_ID"], "value of GITHUB_RUN_ID");
     }
 
     #[test]
@@ -430,7 +464,7 @@ mod tests {
             commit: None,
             clean: None,
         };
-        let rendered = render(&state, &after, &outcomes, &tools, &environment);
+        let rendered = render(None, &state, &after, &outcomes, &tools, &environment);
         // U+0008 and U+000C take their short escapes, and U+007F is written
         // as it is.
         assert!(

@@ -18,7 +18,6 @@
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
 
-#[path = "../../../math-layout/tests/support/formulas.rs"]
 pub mod formulas;
 pub mod golden;
 pub mod results;
@@ -29,24 +28,26 @@ use kosmo_controls::{
     TextInput,
 };
 use kosmo_math_controls::{
-    DrawBounds, Edit, Formula, InsertPanel, MathView, Omissions, PanelAction, PanelChoice,
-    PanelOutcome, PanelPart, ResultView,
+    DrawBounds, Edit, Exact, Formula, InsertPanel, MathView, PanelAction, PanelChoice,
+    PanelOutcome, PanelPart, ReadingPlace, ReadingStep, ResultReading, ResultView,
 };
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
 use kosmo_math_model::{EditBuffer, Place, Rejected, Start, TemplateKind, Writing, linear_text};
 use kosmo_platform::{PixelSize, accesskit};
+use kosmo_render::Command as Drawn;
 use kosmo_text::FontSet;
 use kosmo_types::{
-    Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, Point, Size,
+    Epoch, FocusGen, Fx, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, Point, Rect,
+    Size,
 };
 use kosmo_ui::{
-    App, Axis, Binding, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext,
-    EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort, Key, Kind, LayoutInput,
-    ListPlace, Locale, MOVE_DOWN, MOVE_UP, Message, Node, OPEN_FUNCTIONS, OPEN_TEMPLATES, Out,
-    Output, Phase, ResultSlot, Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, TextRunA11y,
-    TimerLabel, Tokens, TreeBox, View, WidgetId,
+    App, Axis, Binding, CANCEL_JOB, CURSOR_LINE_BINDINGS, ColorToken, Command, CommandId, Context,
+    Control, DrawContext, EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort, Key, Kind,
+    LayoutInput, ListPlace, Locale, MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, Message, Node,
+    OPEN_FUNCTIONS, OPEN_TEMPLATES, Out, Output, Phase, ResultSlot, Runtime, Shown, Space, Stamp,
+    SurfaceId, TOKENS, Tagged, TextRunA11y, TimerLabel, Tokens, TreeBox, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -92,10 +93,12 @@ pub const SMALLER: Fx =
 pub const OPERATIONS_HERE: [&str; 2] = ["eval", "diff"];
 
 /// A message of the application: an edit that the formula editing control
-/// output, an action in the open panel, or a command that no control handled.
+/// output, a part of the result to select, an action in the open panel, or a command
+/// that no control handled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Msg {
     Edit(Edit),
+    Read(ReadingPlace),
     Panel(PanelAction),
     Command(CommandId),
 }
@@ -178,6 +181,9 @@ impl Control<Calc> for Part {
     }
 
     fn bindings(&self) -> &'static [Binding] {
+        if let Part::Result(_) = self {
+            return CURSOR_LINE_BINDINGS;
+        }
         each!(self, control => Control::<Calc>::bindings(control))
     }
 
@@ -199,6 +205,20 @@ impl Control<Calc> for Part {
                 return Handling::Unhandled;
             }
             cx.message(Msg::Panel(action));
+            return Handling::Handled;
+        }
+        // The arrow keys go through the parts of a focused result.
+        if let Part::Result(result) = self
+            && phase == Phase::Target
+            && let Some(step) = reading_step(command.id)
+        {
+            if cx.is_outdated() {
+                cx.defer();
+                return Handling::Unhandled;
+            }
+            if let Some(place) = result.step(step, cx) {
+                cx.message(Msg::Read(place));
+            }
             return Handling::Handled;
         }
         each!(self, control => Control::<Calc>::handle(control, phase, command, cx))
@@ -257,6 +277,17 @@ impl Control<Calc> for Part {
     fn draw(&self, cx: &mut DrawContext<'_, State>) {
         each!(self, control => Control::<Calc>::draw(control, cx))
     }
+}
+
+/// Where the command `id` goes in a focused result.
+fn reading_step(id: CommandId) -> Option<ReadingStep> {
+    Some(match id {
+        MOVE_DOWN => ReadingStep::Inner,
+        MOVE_UP => ReadingStep::Outer,
+        MOVE_RIGHT => ReadingStep::Next,
+        MOVE_LEFT => ReadingStep::Previous,
+        _ => return None,
+    })
 }
 
 /// A port that takes no request: the application submits no job.
@@ -363,8 +394,14 @@ pub struct Calc {
     pub most: Option<DrawBounds>,
     pub shows: Shows,
     pub names: Names,
-    /// What the reader opened in the result.
-    pub omissions: Omissions,
+    /// What the reader selected and opened in the result.
+    pub reading: ResultReading,
+    /// Whether the result has the focus, in scroll views.
+    pub reads: bool,
+    /// The approximate result below the one of the slot.
+    pub approximate: Option<DisplayItem>,
+    /// Whether the exact result is not there yet.
+    pub waits: bool,
     /// The language of the notes in the result.
     pub locale: Locale,
     /// The scroll steps of the view up and down and of the one to the side.
@@ -480,6 +517,7 @@ impl App for Calc {
                 let outcome = edit.apply(&mut self.line);
                 self.edits.push((edit, outcome));
             }
+            Message::Own(Msg::Read(place)) => self.reading.select(place),
             Message::Own(Msg::Panel(action)) => self.act(action),
             Message::Own(Msg::Command(id @ (OPEN_TEMPLATES | OPEN_FUNCTIONS))) => self.open(id),
             Message::Own(Msg::Command(id)) => self.commands.push(id),
@@ -505,8 +543,20 @@ impl App for Calc {
         let result = || {
             let shown = self.results.shown(self.current, self.latest.as_ref());
             let name = self.names.result;
-            let view = ResultView::reading(name, shown, &self.omissions, self.locale);
-            View::new(Key::new(1), Part::Result(view))
+            let view = match (&self.approximate, self.waits) {
+                (None, false) => ResultView::reading(name, shown, &self.reading, self.locale),
+                (None, true) => ResultView::waiting(name, self.current),
+                (Some(near), waits) => {
+                    let exact = match waits {
+                        true => Exact::Waiting(self.current),
+                        false => Exact::Shown(shown),
+                    };
+                    let near = Shown::Current(near);
+                    ResultView::with_approximate(name, exact, near, &self.reading, self.locale)
+                }
+            };
+            let view = View::new(Key::new(1), Part::Result(view));
+            if self.reads { view.focused() } else { view }
         };
         match self.shows {
             Shows::Formula => formula().region(),
@@ -635,6 +685,33 @@ pub fn keyed(keys: &str) -> Checked<EditBuffer> {
         }
     }
     Ok(line)
+}
+
+/// The rectangles behind what is selected in the frame of `output`, moved by the
+/// clips around them, in the order in which they are drawn.
+pub fn grounds(output: &Output, tokens: &Tokens) -> Checked<Vec<Rect>> {
+    let [(_, list, _)] = output.frames.as_slice() else {
+        return Err(format!("{} frames", output.frames.len()));
+    };
+    let mut at = vec![Point::default()];
+    let mut grounds = Vec::new();
+    for command in list.commands() {
+        let last = at.last().copied().unwrap_or_default();
+        match command {
+            Drawn::PushClip { offset, .. } => {
+                at.push(last.translated(offset.x, offset.y).ok_or("an offset")?);
+            }
+            Drawn::PopClip => {
+                at.pop();
+            }
+            Drawn::FillRect { rect, color } if *color == tokens.color(ColorToken::Selection) => {
+                let origin = rect.origin().translated(last.x, last.y).ok_or("a place")?;
+                grounds.push(Rect::new(origin, rect.size()));
+            }
+            _ => {}
+        }
+    }
+    Ok(grounds)
 }
 
 /// The place in `line` of the last `part` of its linear text.

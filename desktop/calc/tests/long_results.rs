@@ -206,7 +206,7 @@ impl Window {
     /// What is left out of the result that is shown.
     fn omissions(&self) -> Vec<Omission> {
         let app = self.shell.app();
-        app.omissions().of(app.shown_result().unwrap())
+        app.result_reading().omissions(app.shown_result().unwrap())
     }
 
     fn counts(&self) -> Vec<usize> {
@@ -336,12 +336,12 @@ fn another_result_forgets_what_was_opened_and_an_edit_does_not() {
     assert_eq!(window.counts(), [21]);
     window.submit(&value("1/2"));
     assert!(window.counts().is_empty());
-    let cleared = window.shell.app().omissions().clone();
-    assert_eq!(cleared.selected(), None);
+    let cleared = window.shell.app().result_reading().clone();
+    assert_eq!(cleared.omission(), None);
     // With nothing left out the keys do nothing.
     for key in [NEXT, MORE, LESS] {
         window.press(key);
-        assert_eq!(window.shell.app().omissions(), &cleared);
+        assert_eq!(window.shell.app().result_reading(), &cleared);
     }
     window.submit(&whole);
     window.press(MORE);
@@ -428,7 +428,7 @@ fn the_selected_place_comes_into_view() {
     assert!(window.offset(RESULT) < offsets[12]);
     assert_eq!(window.offset(HISTORY), 0);
     // The one before the first is the last.
-    let selected = |window: &Window| window.shell.app().omissions().selected();
+    let selected = |window: &Window| window.shell.app().result_reading().omission();
     let places = window.omissions();
     assert_eq!(selected(&window), Some(places[0].id()));
     window.press(PREVIOUS);

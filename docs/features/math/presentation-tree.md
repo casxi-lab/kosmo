@@ -141,6 +141,24 @@ it fits. In 44 columns the sum above, with nothing opened and a note, is
   + 780*x   + 40*x   + x
 ```
 
+### The parts of a formula
+
+A reader who selects something in a formula goes through its parts. A part is what
+one source names, which is a node, or a few nodes that show the same, such as a mark
+with the note beside it. A node without a source is no part, and what is in it counts
+for the part around it.
+
+| Method of `PresentationTree` | What it gives for `(x + 1)/abs(y)` |
+| --- | --- |
+| `outermost_parts` | The whole formula |
+| `parts_inside` | For the whole formula `(x + 1)` and `abs(y)`; for `abs(y)` the `y`, since the bars have no source; for `y` nothing |
+| `part_outside` | For `y` the part `abs(y)` |
+| `part_around` | For the characters `x +` the part `(x + 1)`, the smallest that shows both |
+
+`ResultRange` names a part of a result: the value, the condition or the assumptions,
+and the characters in it. The [result
+view](../framework/controls.md#the-selected-part) uses these methods for its steps.
+
 ## Limits
 
 - Numbers have 3 to 30 significant digits. Repeating decimals have no notation of
@@ -372,7 +390,19 @@ with kalyx 0.2.0.
     `the_whole_line_and_a_place_that_is_not_there_mark_everything`,
     `every_item_of_a_formula_can_be_marked`,
     `a_mark_that_makes_a_tree_too_deep_is_not_made`.
-24. A number in another notation has the digits of a long division, rounded to
+24. Going from the outermost parts of a formula into each part and back comes once
+    to every source that its nodes have, also where several nodes show the same. (In a
+    line that is still being typed, such as `sin(`, the missing operand and the missing
+    bracket have one source and are not beside each other, so it comes there twice.) A
+    range has the smallest part that shows all of it, and a part that is left out is
+    in that of its mark. Tests in `places::tests`:
+    `the_parts_of_a_formula_are_what_its_nodes_show`,
+    `a_piecewise_value_has_its_cells_as_parts_row_by_row`,
+    `nodes_that_show_the_same_are_one_part`, `a_frame_around_a_formula_is_no_part`,
+    `a_range_has_the_innermost_part_that_shows_it`,
+    `a_mark_is_the_part_around_what_it_leaves_out`,
+    `every_part_of_many_formulas_is_reached_once`.
+25. A number in another notation has the digits of a long division, rounded to
     nearest with ties to even, for each of the 12,232 fractions up to 1 with a
     denominator up to 200 with 3, 6 and 10 digits, for numbers from 10⁻¹¹ to
     10¹² of both signs and for integers of 4,096 bits and of 4,096 decimal
@@ -389,11 +419,11 @@ with kalyx 0.2.0.
     `zero_is_zero_in_every_notation`, `an_integer_is_whole_in_a_decimal`,
     `all_digits_before_the_point_are_written_in_a_decimal`,
     `a_small_number_has_a_power_of_ten_in_a_decimal`, `the_longest_numbers`.
-25. A rounded number stands after ≈ and one that fits its digits does not. Tests:
+26. A rounded number stands after ≈ and one that fits its digits does not. Tests:
     `number_format::tests::a_number_that_fits_the_digits_is_exact`,
     `number_format::tests::any_other_number_is_rounded_and_keeps_its_zeros`,
     `presentation::number::tests::a_rounded_number_stands_after_its_sign`.
-26. Only a value that is a number is written in another notation, one node of it
+27. Only a value that is a number is written in another notation, one node of it
     has the origin of the exact text, and the text of the block stays. Tests in
     `presentation::number::tests`:
     `only_a_value_that_is_a_number_is_written_in_another_notation`,

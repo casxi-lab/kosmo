@@ -15,6 +15,9 @@
 //! result, with its condition and its assumptions, in the colour token of its
 //! kind. It sets them in two dimensions behind the heads of their lines, and
 //! what it cannot set is text, bounded by [`MAX_VIEW_BYTES`] and escaped.
+//! One part of a result can be selected, such as a denominator: a
+//! [`ResultReading`] holds which one, and [`ResultView::step`] says where a key
+//! goes from there.
 //! Below an error that [`explanation_of`] explains it can show the
 //! explanation in the language of the interface. It takes only that value, so
 //! it reads neither the line nor the region's versions. The read-only formula
@@ -179,6 +182,7 @@ mod math_view;
 mod metrics;
 mod omissions;
 mod panel;
+mod reading;
 mod result;
 
 pub use catalog::{CONSTANTS, Constant, FUNCTIONS, Function, OPERATIONS, Operation, Presence};
@@ -187,9 +191,10 @@ pub use formula::{
 };
 pub use hint::argument_hint;
 pub use math_view::{DrawBounds, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
-pub use omissions::{OmissionStep, Omissions, note_of};
+pub use omissions::{OmissionStep, note_of};
 pub use panel::{
     InsertPanel, PanelAction, PanelChoice, PanelEntry, PanelOutcome, PanelPart,
     message_of_rejection,
 };
-pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};
+pub use reading::{ReadingPlace, ReadingStep, ResultReading};
+pub use result::{Exact, MAX_VIEW_BYTES, ResultView, explanation_of};

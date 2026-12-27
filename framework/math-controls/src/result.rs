@@ -1,26 +1,31 @@
 //! The result view: the display value of a result slot, a value as a leaf that
 //! sets its formulas in two dimensions and anything else as a text leaf.
 
+use core::ops::Range;
 use std::fmt::Write as _;
 
 use kosmo_controls::State;
 use kosmo_math_layout::MathBoxes;
+use kosmo_math_model::Origin;
 use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
 use kosmo_math_model::presentation::{
-    NodeKind, Opened, PresentationTree, ResultPart, ResultRole, Shortened, shorten_value,
+    NodeKind, OmissionId, Opened, PresentationTree, ResultPart, Shortened, shorten_value,
 };
+use kosmo_math_model::version::Versions;
 use kosmo_platform::accesskit::{self, Role};
-use kosmo_text::{Paragraph, SANS, TextStyle};
+use kosmo_text::{Line, Paragraph, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size};
 use kosmo_ui::{
-    App, ColorToken, Control, DrawContext, Font, FontSize, Kind, Leaf, Locale, Measure,
+    App, ColorToken, Context, Control, DrawContext, Font, FontSize, Kind, Leaf, Locale, Measure,
     MeasureContext, Measured, MessageId, Node, Reveal, Shown, Text,
 };
 
 use crate::math_view::{
     Drawing, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, Overhang, noted, typeset, width_of,
 };
-use crate::omissions::Omissions;
+use crate::reading::{
+    LaidPart, LaidParts, ReadingPlace, ReadingStep, ResultReading, ShownPart, is_value,
+};
 
 /// The most bytes that the result view shows of the texts of a result: of
 /// its value, its condition and its assumptions together, each after the
@@ -36,6 +41,10 @@ use crate::omissions::Omissions;
 /// items that a display list holds.
 pub const MAX_VIEW_BYTES: usize = 4_096;
 
+/// The most bytes that the view shows of the text of an approximate result. The
+/// glyphs of both results fit in what a result draws.
+const MAX_APPROXIMATE_BYTES: usize = 256;
+
 /// The result view: the display value that a result slot gives, empty,
 /// current or stale, at `FontSize::Body`.
 ///
@@ -48,11 +57,18 @@ pub const MAX_VIEW_BYTES: usize = 4_096;
 ///
 /// Parts of a long value are left out: many terms, factors or digits between
 /// those at both ends, and the inner ones of many levels. A mark stands in
-/// their place, with the number of them beside it. What the reader opened, and
-/// which place is selected, is in the [`Omissions`] that the application gives
-/// with [`ResultView::reading`]; the selected mark has a ground in
-/// `ColorToken::Selection`, and the scroll views around the control show it
-/// once after each step. A condition and assumptions are always whole.
+/// their place, with the number of them beside it. A condition and assumptions
+/// are always whole.
+///
+/// One part of the result can be selected: the whole value, its condition or its
+/// assumptions, or a part of a formula, down to a single number, name or sign, or
+/// the mark that stands for parts that are left out. A part that is a line of text
+/// is selected as a whole. What is selected, and what the reader opened, is in the
+/// [`ResultReading`] that the application gives with [`ResultView::reading`], and
+/// [`ResultView::step`] says where an arrow key goes from there. The selected part
+/// has a ground in `ColorToken::Selection`, a rectangle on each line that it is on,
+/// but one behind all lines in the middle when there are more than 32. The scroll
+/// views around the control show it once after each step.
 ///
 /// A formula that is wider than the view is broken into lines, and when a line
 /// is too wide even then, all formulas of the result are set one step smaller.
@@ -81,16 +97,20 @@ pub const MAX_VIEW_BYTES: usize = 4_096;
 /// in `ColorToken::Text`, a current error or an output line that could not
 /// be read in `ColorToken::Error`, and any stale result in
 /// `ColorToken::TextSecondary`. An empty slot gives an empty leaf, which
-/// draws nothing and takes no room. The place of an error is shown only as
-/// the text of the rendering, such as ` at items 3..6`, and never marked on
-/// the line being edited.
+/// draws nothing and takes no room. A result that is not there yet is the line
+/// `pending (source S, settings T)` in `ColorToken::TextSecondary`, for when
+/// there is no older result to show: see [`ResultView::waiting`]. The place of
+/// an error is shown only as the text of the rendering, such as
+/// ` at items 3..6`, and never marked on the line being edited.
 ///
 /// Its accessibility node is a `Role::Status` named by its name, whose
 /// value is the text of the view, whether or not it is drawn in two
 /// dimensions and whatever is left out, and which has no value for an empty
 /// slot. The view has no presentation state of its own and handles no
-/// command; it shares `kosmo_controls::State` with the basic controls so
-/// that one control enum of an application holds both.
+/// command, so the control enum of an application that wants keys to go
+/// through a result handles them itself. It shares `kosmo_controls::State`
+/// with the basic controls so that one control enum of an application holds
+/// both.
 ///
 /// ```
 /// use kosmo_math_controls::ResultView;
@@ -127,11 +147,25 @@ pub struct ResultView {
     explanation: Option<MessageId>,
 }
 
+/// The exact result of a request, which can have an approximate one below it: see
+/// [`ResultView::with_approximate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exact<'a> {
+    /// It is not there yet, and no older one is. The versions are those of the
+    /// request.
+    Waiting(Versions),
+    /// It is what the result slot gives.
+    Shown(Shown<'a, DisplayItem>),
+}
+
 /// The lines of a result.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Lines {
-    /// The lines as text, separated by line feeds.
+    /// The lines as text, separated by line feeds, those of an approximate result
+    /// last.
     text: String,
+    /// Where the lines of the exact result end in it.
+    end: usize,
     color: ColorToken,
     /// The leaf that sets the lines of a value, `None` for a result that is no
     /// value, which is drawn as `text`.
@@ -142,15 +176,15 @@ impl ResultView {
     /// The view named `name` of the display value `shown` of a result
     /// slot, with nothing opened and the numbers beside the marks in English.
     pub fn new(name: impl Into<String>, shown: Shown<'_, DisplayItem>) -> ResultView {
-        ResultView::reading(name, shown, &Omissions::new(), Locale::En)
+        ResultView::reading(name, shown, &ResultReading::new(), Locale::En)
     }
 
-    /// The view named `name` of the display value `shown` of a result slot, as
-    /// a reader sees it who did the steps of `omissions`, with the numbers
-    /// beside the marks in the language `locale`.
+    /// The view named `name` of the display value `shown` of a result slot, with
+    /// what `reading` opened and selected in it, and the numbers beside the marks in
+    /// the language `locale`.
     ///
     /// ```
-    /// use kosmo_math_controls::{OmissionStep, Omissions, ResultView};
+    /// use kosmo_math_controls::{OmissionStep, ResultReading, ResultView};
     /// use kosmo_math_model::display::{Content, DisplayItem};
     /// use kosmo_math_model::version::Versions;
     /// use kosmo_ui::{Locale, Shown};
@@ -160,53 +194,176 @@ impl ResultView {
     ///     versions: Versions::default(),
     ///     content: Content::Value(sum.clone()),
     /// };
-    /// let mut omissions = Omissions::new();
-    /// omissions.step(&item, OmissionStep::More);
+    /// let mut reading = ResultReading::new();
+    /// reading.step(&item, OmissionStep::More);
     /// let shown = Shown::Current(&item);
-    /// let view = ResultView::reading("Result", shown, &omissions, Locale::De);
+    /// let view = ResultView::reading("Result", shown, &reading, Locale::De);
     /// // What is left out is not drawn, but the text has all of it.
     /// assert_eq!(view.text(), Some(&*format!("value (source 0, settings 0): {sum}")));
     /// ```
     pub fn reading(
         name: impl Into<String>,
         shown: Shown<'_, DisplayItem>,
-        omissions: &Omissions,
+        reading: &ResultReading,
         locale: Locale,
     ) -> ResultView {
-        let (item, freshness) = match shown {
-            Shown::Empty => (None, Freshness::Current),
-            Shown::Current(item) => (Some(item), Freshness::Current),
-            Shown::Stale(item) => (Some(item), Freshness::Stale),
+        ResultView::of(
+            name.into(),
+            Exact::Shown(shown),
+            Shown::Empty,
+            reading,
+            locale,
+        )
+    }
+
+    /// The view named `name` of a result that is not there yet, with the versions
+    /// `versions` of its request. Nothing in it can be selected. While an older
+    /// result is there, the application shows that one, as a stale result.
+    ///
+    /// ```
+    /// use kosmo_math_controls::ResultView;
+    /// use kosmo_math_model::version::Versions;
+    /// use kosmo_ui::ColorToken;
+    ///
+    /// let view = ResultView::waiting("Result", Versions::default());
+    /// assert_eq!(view.text(), Some("pending (source 0, settings 0)"));
+    /// assert_eq!(view.color(), Some(ColorToken::TextSecondary));
+    /// ```
+    pub fn waiting(name: impl Into<String>, versions: Versions) -> ResultView {
+        let exact = Exact::Waiting(versions);
+        ResultView::of(
+            name.into(),
+            exact,
+            Shown::Empty,
+            &ResultReading::new(),
+            Locale::En,
+        )
+    }
+
+    /// The view named `name` of the exact result `exact` with the approximate one
+    /// `approximate` of the same request below it, always in this order. The line of
+    /// the approximate one begins with `approximate` in place of what it is, has the
+    /// colour of the lines above it, shows at most 256 bytes of its text and cannot
+    /// be selected. `reading` and `locale` are about the exact one, as in
+    /// [`ResultView::reading`].
+    ///
+    /// ```
+    /// use kosmo_math_controls::{Exact, ResultReading, ResultView};
+    /// use kosmo_math_model::display::{Content, DisplayItem};
+    /// use kosmo_math_model::version::Versions;
+    /// use kosmo_ui::{Locale, Shown};
+    ///
+    /// let value = |text: &str| DisplayItem {
+    ///     versions: Versions::default(),
+    ///     content: Content::Value(text.to_string()),
+    /// };
+    /// let (third, near) = (value("1/3"), value("0.333"));
+    /// let view = |exact| {
+    ///     let near = Shown::Current(&near);
+    ///     ResultView::with_approximate("Result", exact, near, &ResultReading::new(), Locale::En)
+    /// };
+    /// assert_eq!(
+    ///     view(Exact::Shown(Shown::Current(&third))).text(),
+    ///     Some("value (source 0, settings 0): 1/3\napproximate (source 0, settings 0): 0.333")
+    /// );
+    /// // The approximate one can be there first.
+    /// assert_eq!(
+    ///     view(Exact::Waiting(Versions::default())).text(),
+    ///     Some("pending (source 0, settings 0)\napproximate (source 0, settings 0): 0.333")
+    /// );
+    /// ```
+    pub fn with_approximate(
+        name: impl Into<String>,
+        exact: Exact<'_>,
+        approximate: Shown<'_, DisplayItem>,
+        reading: &ResultReading,
+        locale: Locale,
+    ) -> ResultView {
+        ResultView::of(name.into(), exact, approximate, reading, locale)
+    }
+
+    /// The view named `name` of both results.
+    fn of(
+        name: String,
+        exact: Exact<'_>,
+        approximate: Shown<'_, DisplayItem>,
+        reading: &ResultReading,
+        locale: Locale,
+    ) -> ResultView {
+        let approximate = item_of(approximate);
+        let below = approximate.map_or_else(Vec::new, |(item, freshness)| {
+            approximate_lines(item, freshness)
+        });
+        let color_of = |content, freshness| match freshness {
+            Freshness::Current => current_color(content),
+            Freshness::Stale => ColorToken::TextSecondary,
         };
+        let shown = match exact {
+            Exact::Waiting(versions) => {
+                let (source, settings) = (versions.source.get(), versions.settings.get());
+                let text = format!("pending (source {source}, settings {settings})");
+                Some((vec![text], ColorToken::TextSecondary, None))
+            }
+            Exact::Shown(shown) => item_of(shown).map(|(item, freshness)| {
+                let color = color_of(&item.content, freshness);
+                (lines_of(item, freshness), color, Some((item, freshness)))
+            }),
+        };
+        let shown = shown.or_else(|| {
+            let (item, freshness) = approximate?;
+            Some((Vec::new(), color_of(&item.content, freshness), None))
+        });
+        let exact = shown.as_ref().and_then(|(_, _, exact)| *exact);
         ResultView {
-            name: name.into(),
-            shown: item.map(|item| {
-                let is_value = matches!(item.content, Content::Value(_) | Content::Answer(_));
+            name,
+            explanation: exact
+                .and_then(|(item, _)| item.content.error_kind())
+                .and_then(explanation_of),
+            shown: shown.map(|(mut lines, color, exact)| {
+                let end = lines.join("\n").len();
+                lines.extend_from_slice(&below);
+                let is_value = |item: &DisplayItem| {
+                    matches!(item.content, Content::Value(_) | Content::Answer(_))
+                };
+                let value = exact.filter(|(item, _)| is_value(item));
                 Lines {
-                    text: lines_of(item, freshness).join("\n"),
-                    color: match freshness {
-                        Freshness::Current => current_color(&item.content),
-                        Freshness::Stale => ColorToken::TextSecondary,
-                    },
-                    leaf: is_value.then(|| {
+                    text: lines.join("\n"),
+                    end,
+                    color,
+                    leaf: value.map(|(item, freshness)| {
                         Leaf::new(Value {
                             item: item.clone(),
                             freshness,
-                            omissions: omissions.clone(),
+                            below,
+                            reading: reading.clone(),
                             locale,
                         })
                     }),
                 }
             }),
-            explanation: item
-                .and_then(|item| item.content.error_kind())
-                .and_then(explanation_of),
         }
     }
 
-    /// The view with a last line that explains its error, when it shows an
-    /// error that [`explanation_of`] explains; otherwise the view as it is.
-    /// `text` gives the text of the message in the language of the
+    /// Where `step` goes from the part that is selected, in the layout of the last
+    /// round, for [`ResultReading::select`]. A sign that is not drawn, such as the product
+    /// of `2x`, and typed spaces are passed over. `None` when nothing is there, when
+    /// nothing is selected, and when the layout [is out of date], where a control that
+    /// handles a key [puts it off].
+    ///
+    /// [is out of date]: Context::is_outdated
+    /// [puts it off]: Context::defer
+    pub fn step<A: App>(
+        &self,
+        step: ReadingStep,
+        cx: &Context<'_, A, State>,
+    ) -> Option<ReadingPlace> {
+        let (_, laid) = cx.measured::<Value>()?;
+        laid.parts.step(step)
+    }
+
+    /// The view with a line that explains its error behind the one with the error,
+    /// when it shows an error that [`explanation_of`] explains; otherwise the view
+    /// as it is. `text` gives the text of the message in the language of the
     /// interface, which is shown as it is.
     ///
     /// ```
@@ -238,8 +395,7 @@ impl ResultView {
     /// ```
     pub fn explained(mut self, text: impl FnOnce(MessageId) -> String) -> ResultView {
         if let (Some(shown), Some(id)) = (&mut self.shown, self.explanation.take()) {
-            shown.text.push('\n');
-            shown.text.push_str(&text(id));
+            shown.text.insert_str(shown.end, &format!("\n{}", text(id)));
         }
         self
     }
@@ -282,6 +438,27 @@ fn lines_of(item: &DisplayItem, freshness: Freshness) -> Vec<String> {
     lines.iter().map(|line| escape(line)).collect()
 }
 
+/// The lines of the approximate result `item`, each escaped. The first begins with
+/// `approximate` and says nothing about what kind of result it is.
+fn approximate_lines(item: &DisplayItem, freshness: Freshness) -> Vec<String> {
+    let mut lines = item.lines_within(freshness, MAX_APPROXIMATE_BYTES);
+    if let Some(first) = lines.first_mut()
+        && let Some(end) = first.find(" (")
+    {
+        first.replace_range(..end, "approximate");
+    }
+    lines.iter().map(|line| escape(line)).collect()
+}
+
+/// The result that a slot shows, if there is one.
+fn item_of(shown: Shown<'_, DisplayItem>) -> Option<(&DisplayItem, Freshness)> {
+    match shown {
+        Shown::Empty => None,
+        Shown::Current(item) => Some((item, Freshness::Current)),
+        Shown::Stale(item) => Some((item, Freshness::Stale)),
+    }
+}
+
 /// The colour token of a current result of `content`.
 fn current_color(content: &Content) -> ColorToken {
     match content {
@@ -312,7 +489,9 @@ fn escape(text: &str) -> String {
 struct Value {
     item: DisplayItem,
     freshness: Freshness,
-    omissions: Omissions,
+    /// The lines of the approximate result below it.
+    below: Vec<String>,
+    reading: ResultReading,
     /// The language of the numbers beside the marks.
     locale: Locale,
 }
@@ -321,14 +500,11 @@ struct Value {
 /// its leaf.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Laid {
-    /// The formula of each part that is set in two dimensions, `None` for one
-    /// that is text.
-    formulas: Vec<Option<MathBoxes>>,
+    /// The value, its condition and its assumptions, with what is selected of them.
+    parts: LaidParts,
     /// The paragraphs with their top left corners.
     texts: Vec<(Point, Paragraph)>,
     drawing: Drawing,
-    /// The mark of the selected place with the number beside it.
-    selected: Option<Rect>,
 }
 
 impl Measure for Value {
@@ -337,7 +513,7 @@ impl Measure for Value {
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Laid> {
         let lines = lines_of(&self.item, self.freshness);
         let laid = self.typeset(&lines, size, cx);
-        let mut laid = laid.unwrap_or_else(|| text_alone(&lines.join("\n"), size, cx));
+        let mut laid = laid.unwrap_or_else(|| self.text_alone(&lines, size, cx));
         // What is wider than the room for lines is seen by scrolling there, so
         // its width has no limit but that of the leaf.
         let width = laid.size.width();
@@ -352,8 +528,8 @@ impl Measure for Value {
 
     fn reveal(&self, laid: &Laid) -> Option<Reveal> {
         Some(Reveal {
-            rect: laid.selected?,
-            turn: self.omissions.turn(),
+            rect: laid.parts.extent()?,
+            turn: self.reading.turn(),
         })
     }
 
@@ -368,16 +544,12 @@ impl Measure for Value {
             // Nothing else has a leaf.
             _ => 0,
         };
-        let formulas = laid.formulas.iter();
-        let formulas = formulas.map(|boxes| {
-            let own = boxes.as_ref().map_or(0, MathBoxes::bytes);
-            size_of::<Option<MathBoxes>>() + own
-        });
         let paragraphs = laid.texts.iter().map(|(_, text)| text.bytes());
         size_of::<Value>()
             + size_of::<Laid>()
             + texts
-            + formulas.sum::<usize>()
+            + self.below.iter().map(String::len).sum::<usize>()
+            + laid.parts.bytes()
             + paragraphs.sum::<usize>()
             + laid.drawing.bytes()
     }
@@ -404,7 +576,7 @@ impl Value {
             let laid = self.set(&parts, &value, can_show_less, lines, size, cx);
             Some((value, laid))
         };
-        let mut opened = self.omissions.opened().clone();
+        let mut opened = self.reading.opened().clone();
         let (_, mut laid) = set(&opened)?;
         if laid.is_none() {
             // Without any step it is drawn, or never.
@@ -448,7 +620,6 @@ impl Value {
         size: FontSize,
         cx: &mut MeasureContext<'_>,
     ) -> Option<Measured<Laid>> {
-        let is_value = |part: &ResultPart| matches!(part.role(), ResultRole::Value(_));
         let tree = noted(value, self.locale);
         let trees = parts.iter().map(|part| match is_value(part) {
             true => &tree,
@@ -457,8 +628,9 @@ impl Value {
         let trees: Vec<_> = trees
             .map(|tree| has_structure(tree).then_some(tree))
             .collect();
-        let previous = cx.previous::<Value>().map(|(_, laid)| &laid.formulas);
-        let previous: Vec<&MathBoxes> = previous.into_iter().flatten().flatten().collect();
+        let previous = cx.previous::<Value>().map(|(_, laid)| &laid.parts);
+        let previous: Vec<&MathBoxes> =
+            previous.into_iter().flat_map(LaidParts::formulas).collect();
         let formulas = set_each(&trees, size, &previous, cx);
         let is_missing = |(part, formula): (&ResultPart, &Option<MathBoxes>)| {
             is_value(part) && formula.is_none() && has_structure(part.tree())
@@ -466,19 +638,78 @@ impl Value {
         if can_show_less && parts.iter().zip(&formulas).any(is_missing) {
             return None;
         }
-        let selected = self.omissions.selected();
-        let omissions = value.omissions().iter();
-        let selected = omissions.filter(|omission| Some(omission.id()) == selected);
-        let selected = selected.map(|omission| omission.origin()).next();
+        let marks = value.omissions().iter();
+        let marks: Vec<_> = marks.map(|own| (own.origin(), own.id())).collect();
         let mut rows = Rows::default();
-        for ((part, line), formula) in parts.iter().zip(lines).zip(formulas) {
-            let marked = selected.as_ref().filter(|_| is_value(part));
-            let mark =
-                marked.and_then(|origin| formula.as_ref()?.boxes_of(origin).first().copied());
-            let formula = formula.map(|boxes| Formula::new(boxes, mark, cx));
-            rows.add(line, formula, size, cx)?;
+        for (((part, tree), line), formula) in parts.iter().zip(&trees).zip(lines).zip(formulas) {
+            let formula = formula.zip(*tree).map(|(boxes, tree)| {
+                let marks = if is_value(part) {
+                    marks.clone()
+                } else {
+                    Vec::new()
+                };
+                Formula::new(boxes, tree, marks, cx)
+            });
+            let is_selected = self.is_selected(part);
+            rows.add(part, line, formula, is_selected, size, cx)?;
         }
-        rows.finish()
+        for line in &self.below {
+            rows.text(paragraph(line, size, cx)?)?;
+        }
+        rows.finish(&self.reading)
+    }
+
+    /// Whether `part` is what is selected, or holds it.
+    fn is_selected(&self, part: &ResultPart) -> bool {
+        self.reading
+            .selected()
+            .is_some_and(|own| own.role == part.role())
+    }
+
+    /// The leaf with nothing but text, the lines `lines` and those of the
+    /// approximate result, which is as large as a text leaf.
+    fn text_alone(
+        &self,
+        lines: &[String],
+        size: FontSize,
+        cx: &mut MeasureContext<'_>,
+    ) -> Measured<Laid> {
+        let all: Vec<&str> = lines
+            .iter()
+            .chain(&self.below)
+            .map(String::as_str)
+            .collect();
+        let text = all.join("\n");
+        let paragraph = paragraph(&text, size, cx);
+        let extent = paragraph
+            .as_ref()
+            .and_then(|paragraph| Size::new(paragraph.width(), paragraph.height()));
+        let parts = self.item.parts().ok();
+        let parts = parts
+            .filter(|parts| parts.len() == lines.len())
+            .unwrap_or_default();
+        let mut ground = Vec::new();
+        let mut start = 0;
+        for (part, line) in parts.iter().zip(lines) {
+            if let Some(paragraph) = paragraph.as_ref().filter(|_| self.is_selected(part)) {
+                let range = start + head_of(line).len()..start + line.len();
+                ground = behind(&text, range, paragraph, Point::default(), cx);
+            }
+            start += line.len() + 1;
+        }
+        let parts = parts.iter().map(LaidPart::text).collect();
+        Measured {
+            size: extent.unwrap_or(Size::ZERO),
+            baseline: paragraph.as_ref().map_or(Fx::ZERO, first_baseline),
+            boxes: Laid {
+                parts: LaidParts::new(parts, &self.reading, ground),
+                texts: paragraph
+                    .map(|paragraph| (Point::default(), paragraph))
+                    .into_iter()
+                    .collect(),
+                drawing: Drawing::default(),
+            },
+        }
     }
 }
 
@@ -525,45 +756,72 @@ fn first_baseline(paragraph: &Paragraph) -> Fx {
     first.map_or(Fx::ZERO, |line| line.baseline())
 }
 
-/// The leaf with nothing but `text`, which is as large as a text leaf.
-fn text_alone(text: &str, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Laid> {
-    let paragraph = paragraph(text, size, cx);
-    let extent = paragraph
-        .as_ref()
-        .and_then(|paragraph| Size::new(paragraph.width(), paragraph.height()));
-    Measured {
-        size: extent.unwrap_or(Size::ZERO),
-        baseline: paragraph.as_ref().map_or(Fx::ZERO, first_baseline),
-        boxes: Laid {
-            texts: paragraph
-                .map(|paragraph| (Point::default(), paragraph))
-                .into_iter()
-                .collect(),
-            ..Laid::default()
-        },
-    }
+/// The head of `line` with the space behind it: everything in front of the text of
+/// a value, a condition or assumptions.
+fn head_of(line: &str) -> &str {
+    let end = line.find("): ").map_or(0, |end| end + 3);
+    &line[..end]
+}
+
+/// The rectangles behind the bytes `range` of `text`, which `paragraph` shows with
+/// its top left corner at `at`: one for each line that shows any of them, as high as
+/// the line and without the spaces at its end.
+fn behind(
+    text: &str,
+    range: Range<usize>,
+    paragraph: &Paragraph,
+    at: Point,
+    cx: &mut MeasureContext<'_>,
+) -> Vec<Rect> {
+    let lines = paragraph.lines();
+    let count = i32::try_from(lines.len()).unwrap_or(i32::MAX).max(1);
+    let height = Fx::from_units(paragraph.height().units() / count);
+    let first = first_baseline(paragraph);
+    let mut behind = |line: &Line| {
+        let start = line.text().start;
+        let shown = text.get(line.text())?.trim_end();
+        let from = range.start.max(start) - start;
+        let to = range.end.min(start + shown.len()).checked_sub(start)?;
+        if from >= to {
+            return None;
+        }
+        let mut x = |byte| cx.fonts().caret_x(shown, paragraph.style(), byte).ok();
+        let (left, right) = (x(from)?, x(to)?);
+        let top = line.baseline().checked_sub(first)?;
+        let size = Size::new(right.checked_sub(left)?, height)?;
+        Some(Rect::new(at.translated(left, top)?, size))
+    };
+    lines.iter().filter_map(&mut behind).collect()
 }
 
 /// A formula and the room that it needs.
 struct Formula {
     boxes: MathBoxes,
+    /// What it shows.
+    tree: PresentationTree,
+    /// The marks of what is left out of it.
+    marks: Vec<(Origin, OmissionId)>,
     /// How far its ink reaches beyond its left end, in whole pixels.
     left: Fx,
     /// Its width in 1/64 pixel with the ink that reaches beyond its ends.
     width: i32,
-    /// The box of the selected mark in it.
-    mark: Option<Rect>,
 }
 
 impl Formula {
-    /// The formula `boxes` with the box `mark` in it.
-    fn new(boxes: MathBoxes, mark: Option<Rect>, cx: &mut MeasureContext<'_>) -> Formula {
+    /// The formula `boxes`, which shows `tree` with the marks `marks`.
+    fn new(
+        boxes: MathBoxes,
+        tree: &PresentationTree,
+        marks: Vec<(Origin, OmissionId)>,
+        cx: &mut MeasureContext<'_>,
+    ) -> Formula {
         let overhang = Overhang::of(&boxes, cx);
         Formula {
             left: overhang.left,
             width: width_of(&boxes, overhang),
             boxes,
-            mark,
+            tree: tree.clone(),
+            marks,
         }
     }
 }
@@ -577,7 +835,11 @@ impl Formula {
 /// text has fewer than 2^16 lines.
 #[derive(Debug, Default)]
 struct Rows {
-    laid: Laid,
+    parts: Vec<LaidPart>,
+    texts: Vec<(Point, Paragraph)>,
+    drawing: Drawing,
+    /// The rectangles behind the selected part when it is text.
+    ground: Vec<Rect>,
     width: i32,
     /// The first baseline, `None` before the first row.
     first: Option<i32>,
@@ -587,24 +849,30 @@ struct Rows {
 }
 
 impl Rows {
-    /// Adds the part of the line `line`: its formula behind the head of the
+    /// Adds `part`, which has the line `line`: its formula behind the head of the
     /// line, or below it when there is no room, or the line when it has no
-    /// formula. `None` when a place does not fit the numeric representation or
-    /// all formulas together have too many items.
+    /// formula, with the place of its text when it `is_selected`. `None` when a place
+    /// does not fit the numeric representation or all formulas together have too many
+    /// items.
     fn add(
         &mut self,
+        part: &ResultPart,
         line: &str,
         formula: Option<Formula>,
+        is_selected: bool,
         size: FontSize,
         cx: &mut MeasureContext<'_>,
     ) -> Option<()> {
-        // The head ends with the bracket and the colon in front of the text.
-        let head = line.find("): ").map(|end| &line[..end + 2]);
-        let (Some(formula), Some(head)) = (formula, head) else {
-            self.laid.formulas.push(None);
-            return self.text(paragraph(line, size, cx)?);
+        let head = head_of(line);
+        let Some(formula) = formula.filter(|_| !head.is_empty()) else {
+            self.parts.push(LaidPart::text(part));
+            let at = self.text(paragraph(line, size, cx)?)?;
+            if let Some((_, paragraph)) = self.texts.last().filter(|_| is_selected) {
+                self.ground = behind(line, head.len()..line.len(), paragraph, at, cx);
+            }
+            return Some(());
         };
-        let head = paragraph(head, size, cx)?;
+        let head = paragraph(head.trim_end(), size, cx)?;
         let em = cx.font_size(size).units();
         // A little room above and below, so that a line of a fraction does
         // not touch the row next to it.
@@ -632,20 +900,22 @@ impl Rows {
             Fx::from_units(x).checked_add(formula.left)?,
             Fx::from_units(self.baseline - top),
         );
-        self.laid
-            .drawing
-            .add(&formula.boxes, at, MAX_MATH_ITEMS, cx)?;
-        if let Some(mark) = formula.mark {
-            let origin = mark.origin().translated(at.x, at.y)?;
-            self.laid.selected = Some(Rect::new(origin, mark.size()));
-        }
+        self.drawing.add(&formula.boxes, at, MAX_MATH_ITEMS, cx)?;
         self.width = self.width.max(x + formula.width);
-        self.laid.formulas.push(Some(formula.boxes));
+        self.parts.push(LaidPart {
+            role: part.role(),
+            shown: ShownPart::Formula {
+                tree: formula.tree,
+                marks: formula.marks,
+                boxes: Box::new(formula.boxes),
+                at,
+            },
+        });
         Some(())
     }
 
-    /// Adds a row that is `paragraph`.
-    fn text(&mut self, paragraph: Paragraph) -> Option<()> {
+    /// Adds a row that is `paragraph`, and gives its top left corner.
+    fn text(&mut self, paragraph: Paragraph) -> Option<Point> {
         let above = first_baseline(&paragraph).units();
         let baseline = self.start(above, paragraph.height().units() - above);
         self.place(paragraph, baseline)
@@ -663,23 +933,24 @@ impl Rows {
         self.baseline
     }
 
-    /// Puts `paragraph` at the left edge with its first line on `baseline`.
-    fn place(&mut self, paragraph: Paragraph, baseline: i32) -> Option<()> {
+    /// Puts `paragraph` at the left edge with its first line on `baseline`, and gives
+    /// its top left corner.
+    fn place(&mut self, paragraph: Paragraph, baseline: i32) -> Option<Point> {
         let top = Fx::from_units(baseline).checked_sub(first_baseline(&paragraph))?;
         self.width = self.width.max(paragraph.width().units());
-        self.laid.texts.push((Point::new(Fx::ZERO, top), paragraph));
-        Some(())
+        let at = Point::new(Fx::ZERO, top);
+        self.texts.push((at, paragraph));
+        Some(at)
     }
 
     /// The leaf with all rows, or `None` when none has a formula or all
-    /// together are beyond a bound.
-    fn finish(self) -> Option<Measured<Laid>> {
-        let laid = self.laid;
-        let glyphs = laid.texts.iter().flat_map(|(_, text)| text.lines());
+    /// together are beyond a bound. What `reading` has selected is in it.
+    fn finish(self, reading: &ResultReading) -> Option<Measured<Laid>> {
+        let glyphs = self.texts.iter().flat_map(|(_, text)| text.lines());
         let glyphs: usize = glyphs.map(|line| line.glyphs().len()).sum();
-        let bounded = laid.texts.len() + laid.drawing.commands() <= MAX_MATH_COMMANDS
-            && glyphs + laid.drawing.items() <= MAX_MATH_ITEMS;
-        if !bounded || laid.formulas.iter().all(Option::is_none) {
+        let bounded = self.texts.len() + self.drawing.commands() <= MAX_MATH_COMMANDS
+            && glyphs + self.drawing.items() <= MAX_MATH_ITEMS;
+        if !bounded || self.parts.iter().all(|part| part.boxes().is_none()) {
             return None;
         }
         Some(Measured {
@@ -688,7 +959,11 @@ impl Rows {
                 Fx::from_units(self.baseline + self.below),
             )?,
             baseline: Fx::from_units(self.first?),
-            boxes: laid,
+            boxes: Laid {
+                parts: LaidParts::new(self.parts, reading, self.ground),
+                texts: self.texts,
+                drawing: self.drawing,
+            },
         })
     }
 }
@@ -745,8 +1020,8 @@ impl<A: App> Control<A> for ResultView {
         };
         let color = cx.color(shown.color);
         if let Some(laid) = cx.measured::<Value>() {
-            if let Some(selected) = laid.selected {
-                cx.fill_rect(selected, ColorToken::Selection);
+            for rect in laid.parts.ground() {
+                cx.fill_rect(*rect, ColorToken::Selection);
             }
             for (at, text) in &laid.texts {
                 // The place was made from the layout of the same text, so the
