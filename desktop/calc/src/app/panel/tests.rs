@@ -370,6 +370,8 @@ fn the_clipboard_works_in_the_query_of_a_panel() {
     assert_eq!(copied.unwrap().unwrap().bytes, b"cos");
     window.key(KeyMeaning::Char('x'), CTRL);
     assert_eq!(window.titles().len(), 83);
+    // Nothing is left there to copy or to cut.
+    assert!(!window.app().can_copy() && !window.app().can_cut());
     window.key(KeyMeaning::Char('v'), CTRL);
     assert_eq!(window.titles().first(), Some(&"cos(z)"));
     assert_eq!(window.line(), "1 cursor 1");
