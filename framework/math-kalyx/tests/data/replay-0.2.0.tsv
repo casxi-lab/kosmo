@@ -251,7 +251,7 @@ functions/73	piecewise(x > 0, y, y)	simplify		piecewise(x > 0, y, y)	max_work=10
 functions/74	rootn(x^3, 3)	simplify		rootn(x^3, 3)	max_work=1000000		complete	rootn(x^3, 3)	same	value	0	0	0	rootn(x^3, 3)
 functions/75	sqrt(8)*x	simplify		sqrt(8)*x	max_work=1000000		complete	x*sqrt(8)	same	value	0	0	0	x*sqrt(8)
 conditions/01	1/x	fexpr		1/x	max_work=1000000		complete	x^(-1)	same	answer	0	0	0	function-value	x^(-1)	true	-
-conditions/02	1/(1 + 1/x)	fexpr		1/(1 + 1/x)	max_work=1000000		complete	(1 + x^(-1))^(-1)	same	answer	0	0	0	function-value	(1 + x^(-1))^(-1)	true	-
+conditions/02	substitute(piecewise(x > 0, 1, 2), x = y)	f-subs		substitute(piecewise(x > 0, 1, 2), x = y)	max_work=1000000	scope=x: positive;binding=y = -1	complete	substitute(piecewise(x > 0, 1, 2), x = y)	same	answer	0	0	0	function-value	substitute(1, x = -1)	defined(substitute(1, x = -1))	x: positive
 conditions/03	sqrt(1/x)	fexpr		sqrt(1/x)	max_work=1000000		complete	sqrt(x^(-1))	same	answer	0	0	0	function-value	sqrt(x^(-1))	true	-
 conditions/04	1/log(x)	fexpr		1/log(x)	max_work=1000000		complete	log(x)^(-1)	same	answer	0	0	0	function-value	log(x)^(-1)	x != 0	-
 conditions/05	tan(x)/y	fexpr		tan(x)/y	max_work=1000000	scope=y: nonzero	complete	y^(-1)*tan(x)	same	answer	0	0	0	function-value	y^(-1)*tan(x)	cos(x) != 0	y: nonzero
@@ -265,7 +265,7 @@ conditions/12	sqrt(1/x)	f-ask		sqrt(1/x)	max_work=1000000	property=nonnegative;s
 conditions/13	1/(1 + 1/x)	f-ask		1/(1 + 1/x)	max_work=1000000	property=complex	complete	(1 + x^(-1))^(-1)	-	answer	0	0	0	query	true; evidence: proved	true	-
 conditions/14	x/y	f-ask		x/y	max_work=1000000	property=real;scope=x: real, y: real	complete	x*y^(-1)	-	answer	0	0	0	query	true; evidence: proved	true	x: real, y: real
 conditions/15	1/pi	f-ask		1/pi	max_work=1000000	property=positive	complete	pi^(-1)	-	answer	0	0	0	query	true; evidence: proved	true	-
-conditions/16	x^2	f-ask		x^2	max_work=1000000	property=nonnegative;scope=x: real	complete	x^2	-	answer	0	0	0	query	true; evidence: proved	true	x: real
+conditions/16	derivative(piecewise(x == 0, x, 0), x, 1)	f-subs		derivative(piecewise(x == 0, x, 0), x, 1)	max_work=1000000	scope=x: zero;binding=y = 0	complete	derivative(piecewise(x == 0, x, 0), x, 1)	same	answer	0	0	0	function-value	derivative(x, x, 1)	defined(derivative(x, x, 1))	x: zero
 conditions/17	exp(x)	f-ask		exp(x)	max_work=1000000	property=nonzero	complete	exp(x)	-	answer	0	0	0	query	true; evidence: proved	true	-
 conditions/18	abs(y)/x	f-series	y	abs(y)/x	max_work=1000000	center=0;order=2	complete	x^(-1)*abs(y)	-	answer	0	0	0	series	series(y, center: 0, order: 2; unevaluated)	true	-
 conditions/19	abs(y)/y	f-series	y	abs(y)/y	max_work=1000000	center=0;order=2	complete	y^(-1)*abs(y)	-	answer	0	0	0	series	series(y, center: 0, order: 2; unevaluated)	true	-
@@ -275,13 +275,13 @@ conditions/22	abs(y)/pi	f-series	y	abs(y)/pi	max_work=1000000	center=0;order=2	c
 conditions/23	log(x)	f-series	x	log(x)	max_work=1000000	center=1;order=4	complete	log(x)	-	answer	0	0	0	series	series(x, center: 1, order: 4; coefficients: [1: 1, 2: -1/2, 3: 1/3]; O((x-(1))^4))	x != 0	-
 conditions/24	sin(x)	f-series	x	sin(x)	max_work=1000000	center=a;order=3	complete	sin(x)	-	error-at	0	0	0	UnknownSymbol	-	-	-	-	-	f-series center must be a closed term without free symbols	1
 conditions/25	1/x	f-diff	x	1/x	max_work=1000000		complete	x^(-1)	same	answer	0	0	0	function-value	-x^(-2)	true	-
-conditions/26	sqrt(x)	f-diff	x	sqrt(x)	max_work=1000000		complete	sqrt(x)	same	answer	0	0	0	function-value	derivative(sqrt(x), x, 1)	defined(derivative(sqrt(x), x, 1))	-
+conditions/26	x^2/y	f-series	x	x^2/y	max_work=1000000	center=0;order=1	complete	x^2*y^(-1)	-	answer	0	0	0	series	series(x, center: 0, order: 1; coefficients: []; O((x-(0))^1))	true	-
 conditions/27	x*abs(x)	f-diff	x	x*abs(x)	max_work=1000000		complete	x*abs(x)	same	answer	0	0	0	function-value	abs(x) + x*derivative(abs(x), x, 1)	defined(derivative(abs(x), x, 1))	-
 conditions/28	atan(x*y)	f-diff	x	atan(x*y)	max_work=1000000		complete	atan(x*y)	same	answer	0	0	0	function-value	derivative(atan(x*y), x, 1)	and(is_real(x*y), defined(derivative(atan(x*y), x, 1)))	-
 conditions/29	piecewise(x > 0, x^2, -x)	f-diff	x	piecewise(x > 0, x^2, -x)	max_work=1000000		complete	piecewise(x > 0, x^2, -x)	same	answer	0	0	0	function-value	derivative(piecewise(x > 0, x^2, -x), x, 1)	and(defined(derivative(piecewise(x > 0, x^2, -x), x, 1)), or(x > 0, not(x > 0)))	-
-conditions/30	abs(x)/x	f-refine		abs(x)/x	max_work=1000000	scope=x: positive	complete	x^(-1)*abs(x)	same	answer	0	0	0	function-value	1	true	x: positive
+conditions/30	0*x	f-subs		0*x	max_work=1000000	binding=x = 1/t	complete	0	same	answer	0	0	0	function-value	0	true	-
 conditions/31	sqrt(x^2*y^2)	f-refine		sqrt(x^2*y^2)	max_work=1000000	scope=x: real, y: nonnegative	complete	sqrt(x^2*y^2)	same	answer	0	0	0	function-value	sqrt(x^2*y^2)	true	x: real, y: nonnegative
-conditions/32	log(x*y)	f-refine		log(x*y)	max_work=1000000	scope=x: positive, y: positive	complete	log(x*y)	same	answer	0	0	0	function-value	log(x*y)	true	x: positive, y: positive
+conditions/32	y	f-subs		y	max_work=1000000	binding=x = 1/t	complete	y	same	answer	0	0	0	function-value	y	true	-
 cancelled/01	0*piecewise(x == 0, 1, 1/x)	simplify		0*piecewise(x == 0, 1, 1/x)	max_work=1000000		complete	0*x^(-1)	same	value	0	0	0	0*x^(-1)
 cancelled/02	piecewise(x == 0, 1, 1/x)^0	simplify		piecewise(x == 0, 1, 1/x)^0	max_work=1000000		complete	(x^(-1))^0	same	value	0	0	0	(x^(-1))^0
 cancelled/03	piecewise(x == 0, 1, 1/x) - piecewise(x == 0, 1, 1/x)	simplify		piecewise(x == 0, 1, 1/x) - piecewise(x == 0, 1, 1/x)	max_work=1000000		complete	0*x^(-1)	same	value	0	0	0	0*x^(-1)
@@ -339,9 +339,9 @@ cancelled/54	x > -1	rel-and	x	x > -1	max_work=1000000	right=x + 0*piecewise(x > 
 cancelled/55	x + 0*piecewise(x > 1, 1, 1/x) > 0	rel-not	x	x + 0*piecewise(x > 1, 1, 1/x) > 0	max_work=1000000		complete	x + 0*x^(-1) > 0	-	answer	0	0	0	relation	completeness=complete; solutions=Iio(0); domain=union(Iio(0), Ioi(0))	-	-
 cancelled/56	0*piecewise(piecewise(piecewise(1/x > 0, 1/(x - 1), 1/y) > 1, 1/(x - 2), 1/(y - 1)) > 2, 1/(x - 3), 1/(y - 2))	f-refine		0*piecewise(piecewise(piecewise(1/x > 0, 1/(x - 1), 1/y) > 1, 1/(x - 2), 1/(y - 1)) > 2, 1/(x - 3), 1/(y - 2))	max_work=1000000	scope=x: positive	complete	0*x^(-1)*y^(-1)*(-3 + x)^(-1)*(-2 + x)^(-1)*(-1 + x)^(-1)*(-2 + y)^(-1)*(-1 + y)^(-1)	same	answer	0	0	0	function-value	0	and(y != 0, -3 + x != 0, -2 + x != 0, -1 + x != 0, -2 + y != 0, -1 + y != 0, or(piecewise((-1 + x)^(-1) > 1, (-2 + x)^(-1), (-1 + y)^(-1)) > 2, not(piecewise((-1 + x)^(-1) > 1, (-2 + x)^(-1), (-1 + y)^(-1)) > 2)), or((-1 + x)^(-1) > 1, not((-1 + x)^(-1) > 1)))	x: positive
 cancelled/57	1/x + y	f-subs		1/x + y	max_work=1000000	binding=x = 1/t	complete	y + x^(-1)	same	answer	0	0	0	function-value	t + y	t != 0	-
-cancelled/58	1/x	f-subs		1/x	max_work=1000000	binding=x = 1/t	complete	x^(-1)	same	answer	0	0	0	function-value	t	t != 0	-
-cancelled/59	1/x	subs		1/x	max_work=1000000	binding=x = 1/t	complete	x^(-1)	same	value	0	0	0	(t^(-1))^(-1)
-cancelled/60	substitute(t, t = 1/x)	simplify		substitute(t, t = 1/x)	max_work=1000000		complete	substitute(t, t = x^(-1))	same	value	0	0	0	substitute(t, t = x^(-1))
+cancelled/58	piecewise(defined(piecewise(t != 2, log(x), 5)), 3, 4)	subs		piecewise(defined(piecewise(t != 2, log(x), 5)), 3, 4)	max_work=1000000	binding=x = 0	complete	piecewise(defined(piecewise(t != 2, log(x), 5)), 3, 4)	same	value	0	0	0	piecewise(defined(piecewise(t != 2, 0, 5)), 3, 4)
+cancelled/59	piecewise(defined(piecewise(y != 2, 1/x, 5)), 3, 4)	f-subs		piecewise(defined(piecewise(y != 2, 1/x, 5)), 3, 4)	max_work=1000000	binding=x = 0	complete	piecewise(defined(piecewise(y != 2, x^(-1), 5)), 3, 4)	same	answer	0	0	0	function-value	piecewise(defined(piecewise(y != 2, 0, 5)), 3, 4)	or(defined(piecewise(y != 2, 0, 5)), not(defined(piecewise(y != 2, 0, 5))))	-
+cancelled/60	piecewise(defined(x), 1, 2)	f-subs		piecewise(defined(x), 1, 2)	max_work=1000000	binding=x = 1/t	complete	piecewise(defined(x), 1, 2)	same	answer	0	0	0	function-value	piecewise(defined(t^(-1)), 1, 2)	or(defined(t^(-1)), not(defined(t^(-1))))	-
 cancelled/61	piecewise(defined(1/x), 1, 2)	f-subs		piecewise(defined(1/x), 1, 2)	max_work=1000000	binding=x = 0	complete	piecewise(defined(x^(-1)), 1, 2)	same	answer	0	0	0	function-value	2	true	-
 cancelled/62	piecewise(defined(1/x), 1, 2)	subs		piecewise(defined(1/x), 1, 2)	max_work=1000000	binding=x = y	complete	piecewise(defined(x^(-1)), 1, 2)	same	value	0	0	0	piecewise(defined(y^(-1)), 1, 2)
 names/01	f + 1	subs		f + 1	max_work=1000000	binding=f = f^2	complete	1 + f	same	value	0	0	0	1 + f^2
