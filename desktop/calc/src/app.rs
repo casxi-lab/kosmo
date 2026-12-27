@@ -46,8 +46,8 @@ use crate::{
     SHOW_LESS, SHOW_MORE, SWITCH_OPERATION,
 };
 
-/// Maximum queued relative scroll steps forwarded to the [`ScrollView`] of the
-/// history or of the result.
+/// Maximum queued relative scroll steps of the list of the history, or of a
+/// [`ScrollView`] of the result.
 const MAX_PENDING_SCROLL_STEPS: usize = 32;
 
 /// The number of jobs of every submission, for all of which there has to be a
@@ -591,8 +591,8 @@ impl ActiveDialog {
 }
 
 /// The last scroll steps of a viewport, numbered in their order, at most
-/// [`MAX_PENDING_SCROLL_STEPS`]. Its [`ScrollView`] applies those that are new
-/// to it against its laid-out clamped offset and viewport extent.
+/// [`MAX_PENDING_SCROLL_STEPS`]. Its [`ScrollView`], or the [`HistoryList`],
+/// applies those that are new to it against where its last layout left it.
 #[derive(Debug, Default)]
 struct ScrollSteps {
     /// The number of the last step.
@@ -2334,8 +2334,13 @@ impl<B: JobBackend> App for Calculator<B> {
         }
         match message {
             kosmo_ui::Message::Own(Action::Edit(edit)) => {
-                self.selection.clear();
-                self.edit(edit, time);
+                // An earlier key of the round can have selected an entry, which
+                // leaves every key of the line but those that type.
+                let types = matches!(edit, Edit::TypeChar(_));
+                if types || self.selection.at(None).is_none() {
+                    self.selection.clear();
+                    self.edit(edit, time);
+                }
             }
             kosmo_ui::Message::Own(Action::SwitchOperation) => {
                 self.dispatch_menu_command(SWITCH_OPERATION, time, out);

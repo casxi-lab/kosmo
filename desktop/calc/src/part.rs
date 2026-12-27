@@ -9,8 +9,9 @@ use kosmo_sdk::kosmo_math_controls::{Formula, MathView, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
-    Binding, Command, Context, Control, DrawContext, Handling, Kind, ListPlace, Node, Phase,
-    TextRunA11y, TimerLabel,
+    Binding, Command, CommandId, Context, Control, DrawContext, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NEXT,
+    FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, Handling, Kind, ListPlace, Node, Phase, TextRunA11y,
+    TimerLabel,
 };
 
 use crate::WINDOW_NAME;
@@ -115,6 +116,16 @@ macro_rules! each {
     };
 }
 
+/// The commands that move the focus, which they do at once.
+const FOCUS_MOVES: [CommandId; 6] = [
+    FOCUS_NEXT,
+    FOCUS_PREV,
+    FOCUS_UP,
+    FOCUS_DOWN,
+    FOCUS_LEFT,
+    FOCUS_RIGHT,
+];
+
 impl<B: JobBackend> Control<Calculator<B>> for Part {
     type State = State;
 
@@ -139,13 +150,18 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         if let Part::PaletteQuery(input) = self {
             return input.handle_with(phase, command, cx, Action::PaletteQueryEdit);
         }
+        if matches!(self, Part::Input(..)) && FOCUS_MOVES.contains(&command.id) && cx.is_outdated()
+        {
+            // The key goes on from where the earlier keys of the round lead, which
+            // can be an entry of the history, and the focus is there only after
+            // the round.
+            cx.defer();
+            return Handling::Unhandled;
+        }
         each!(self, c => Control::<Calculator<B>>::handle(c, phase, command, cx))
     }
 
     fn receives_focused_notifications(&self) -> bool {
-        if let Part::Input(_, is_entry_selected) = self {
-            return *is_entry_selected;
-        }
         each!(self, c => Control::<Calculator<B>>::receives_focused_notifications(c))
     }
 

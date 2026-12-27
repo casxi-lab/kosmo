@@ -1028,6 +1028,65 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
     assert!(commands <= MAX_COMMANDS, "{commands} commands");
 }
 
+/// The entry of `line`, whose job reported the fields `answered`, draws this many
+/// items, while the result view shows nothing.
+fn items_of_entry(line: &str, answered: &str) -> usize {
+    let (mut app, mut jobs) = calculator();
+    submit(&mut app, &mut jobs, line, answer(answered), None);
+    // The result comes too late for this line, so only the entry has it.
+    app.pad.insert_text("x").unwrap();
+    deliver(&mut app, &mut jobs);
+    frame_of(&mut app, 8_192).0
+}
+
+/// A number of more than 40 digits and a sum of more than 20 terms are shown in
+/// part in a value and never in what the value depends on.
+#[test]
+fn nothing_is_left_out_of_a_condition_or_an_assumption() {
+    let number = |digits: usize| "1".repeat(digits);
+    let fields = |condition: &str, assumptions: &str| {
+        items_of_entry(
+            "x",
+            &format!("function-value\tx\t{condition}\t{assumptions}"),
+        )
+    };
+    for digits in [41, 60, 120] {
+        // One condition, several of them, and conditions with an assumption.
+        let one = |digits| fields(&format!("{} != 0", number(digits)), "-");
+        assert_eq!(one(digits) - one(40), digits - 40);
+        let several = |digits| fields(&format!("and(x != 1, {} != 0)", number(digits)), "-");
+        assert_eq!(several(digits) - several(40), digits - 40);
+        let both = |digits| fields(&format!("{} != 0", number(digits)), "x: real");
+        assert_eq!(both(digits) - both(40), digits - 40);
+        assert!(both(digits) > one(digits));
+    }
+    let sum = |terms: usize| fields(&format!("{} != 0", vec!["x"; terms].join(" + ")), "-");
+    assert_eq!(sum(60) - sum(20), 2 * 40);
+    // Assumptions alone, one and many: a word and "x: real" for each of them.
+    let assumed = |count: usize| fields("-", &vec!["x: real"; count].join(", "));
+    let more = assumed(3) - assumed(2);
+    assert!(more >= "andx:real".len() && assumed(2) > assumed(1));
+    assert_eq!(assumed(15) - assumed(3), 12 * more);
+    // The value has a mark and a note.
+    let value = |digits| items_of_entry("x", &format!("function-value\t{}\t-\t-", number(digits)));
+    assert_eq!(value(41), value(40) + 20 + 1 + "21digits".len() - 40);
+}
+
+/// What draws more than its share is a line of text, a condition too.
+#[test]
+fn a_condition_beyond_its_share_is_a_line_of_text() {
+    let one = |digits| {
+        let condition = format!("{} != 0", "1".repeat(digits));
+        items_of_entry("x", &format!("function-value\tx\t{condition}\t-"))
+    };
+    let most = (150..170)
+        .rev()
+        .find(|digits| one(*digits) - one(40) == digits - 40);
+    let most = most.unwrap();
+    assert!(most > 160, "{most}");
+    assert_eq!(one(most + 1), one(4_000));
+}
+
 /// The largest model's frame fits one display list: the history has its most
 /// entries, each with a formula, a value and a condition that draw nearly what
 /// they may, the result view shows a result at its bound, and the input line a
@@ -1069,7 +1128,7 @@ fn the_largest_frame_fits_one_display_list() {
     const ENTRY: usize = 279 + 279 + 170;
     const _: () = assert!(ENTRY < MAX_ENTRY_ITEMS);
 
-    for (formula, least) in [(None, 54_000), (Some(formula), 56_000)] {
+    for (formula, least) in [(None, 58_000), (Some(formula), 60_000)] {
         let (mut app, mut jobs) = calculator();
         match &formula {
             Some(formula) => submit(&mut app, &mut jobs, "x", answer(formula), None),
@@ -1120,8 +1179,12 @@ fn the_largest_frame_fits_one_display_list() {
         assert!(items <= most_items, "{items} items");
         assert!(commands <= most_commands, "{commands} commands");
         // Every control was drawn: the glyphs of the texts, those of the
-        // formulas and the marks of the holes.
-        assert!(items > MAX_HISTORY_ENTRIES * ENTRY, "{items} items");
+        // formulas and the marks of the holes. Nothing is left out of an entry.
+        let entries = std::mem::take(&mut app.entries);
+        let (others, _) = frame_of(&mut app, 4_096);
+        app.entries = entries;
+        let drawn = items - others;
+        assert!(drawn >= MAX_HISTORY_ENTRIES * ENTRY, "{drawn} items");
         assert!(items > least, "{items} items, not {least}");
         // A line, two frames and the sign between two of them for each fraction.
         assert!(commands > 4 * 2_048, "{commands} commands");

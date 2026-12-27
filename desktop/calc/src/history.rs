@@ -8,7 +8,7 @@ use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{DrawBounds, Edit, MathView};
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::Origin;
-use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem};
+use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, Freshness};
 use kosmo_sdk::kosmo_math_model::presentation::{
     self, NodeKind, Operator, PresentationTree, ResultRole, Symbol, TooDeep,
 };
@@ -184,7 +184,7 @@ fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
         .as_ref()
         .and_then(|item| value_lines(item, is_equal, locale));
     lines.extend(value.unwrap_or_else(|| {
-        let color = match item.map(|item| item.content) {
+        let color = match item.as_ref().map(|item| &item.content) {
             Some(Content::Error { .. } | Content::ErrorAt { .. } | Content::Unreadable(_)) => {
                 ColorToken::Error
             }
@@ -192,8 +192,16 @@ fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
             None => ColorToken::Error,
             Some(_) => ColorToken::Text,
         };
-        let outcome = entry::escape(&entry::outcome(entry));
-        vec![Line::Text(within(&outcome, MOST_OF_FORMULA.items), color)]
+        let line = |text: &str, most| Line::Text(within(&entry::escape(text), most), color);
+        // A value that is too deep to be set with its conditions has them too.
+        let each = MOST_OF_CONDITIONS.items / 2;
+        let details = item
+            .iter()
+            .flat_map(|item| item.details_within(Freshness::Current, each));
+        let first = line(&entry::outcome(entry), MOST_OF_FORMULA.items);
+        std::iter::once(first)
+            .chain(details.map(|text| line(&text, each)))
+            .collect()
     }));
     lines
 }
@@ -244,16 +252,18 @@ fn value_lines(item: &DisplayItem, is_equal: bool, locale: Locale) -> Option<Vec
                 _ => text(MessageId::CalcConditionIf, "if"),
             };
             let written = PresentationTree::new(node.clone()).linear_text();
+            let written = entry::escape(&written);
             let space = if name.is_empty() { "" } else { " " };
             name.push_str(&format!("{space}{word} {written}"));
             rows.push(after_word(&word, node).ok()?);
         }
     }
-    let conditions = match rows.len() {
-        0 => return Some(lines),
-        1 => rows.pop()?,
-        _ => presentation::Node::new(NodeKind::ConditionList(rows), Origin::Frame).ok()?,
-    };
+    if rows.is_empty() {
+        return Some(lines);
+    }
+    // A single one is a list too, because no part of a condition is left out.
+    let conditions = NodeKind::ConditionList(rows);
+    let conditions = presentation::Node::new(conditions, Origin::Frame).ok()?;
     lines.push(Line::Formula(MathView::within(
         PresentationTree::new(conditions),
         name,
@@ -450,13 +460,8 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
         Handling::Handled
     }
 
-    fn receives_focused_notifications(&self) -> bool {
-        true
-    }
-
     fn focus(&self, holds: bool, cx: &mut Context<'_, Calculator<B>, State>) {
-        // Only the entry or the input line that gets the focus changes what is
-        // selected, so that the window can lose it and get it back.
+        // What loses the focus changes nothing, because what gets it does.
         if holds {
             cx.message(Action::SelectHistoryEntry(Some(self.id)));
         }
@@ -597,3 +602,6 @@ pub(crate) fn history_move(command: &Command) -> Option<HistoryMove> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests;

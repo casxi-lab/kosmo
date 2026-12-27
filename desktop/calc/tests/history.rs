@@ -68,6 +68,9 @@ const PAGE_DOWN: Press = (KeyMeaning::Named(NamedKey::PAGE_DOWN), 0);
 const NEXT: Press = (KeyMeaning::Char(']'), CTRL);
 const PREVIOUS: Press = (KeyMeaning::Char('['), CTRL);
 const EXECUTE: Press = (KeyMeaning::Named(NamedKey::EXECUTE), 0);
+const LEFT: Press = (KeyMeaning::Named(NamedKey::LEFT), 0);
+const BACKSPACE: Press = (KeyMeaning::Named(NamedKey::DELETE), 0);
+const ONE: Press = (KeyMeaning::Char('1'), 0);
 
 /// An entry in view: its number, that of the first job of its group, and its top
 /// and its height in the list, in 1/64 pixel.
@@ -113,6 +116,8 @@ struct Window {
     aux: CalcAuxSurfaces,
     /// The time of the last key, in nanoseconds.
     time: u64,
+    /// How often the window has got the focus.
+    focus: u64,
     /// The display list of the last frame.
     frame: Option<DisplayList>,
     /// What each round left since it was last taken.
@@ -130,21 +135,39 @@ impl Window {
         let caps = PlatformCaps::new(vec![SURFACE_FORMAT, PixelFormat::Rgba8Premul], output);
         let mut backend = HeadlessBackend::new(caps, resources());
         let main = backend.create_surface(main_surface().unwrap()).unwrap();
-        let (surface, stamp) = (main, Stamp::new(Epoch::new(1), FocusGen::new(1)));
-        backend
-            .inject(PlatformEvent::FocusIn { surface, stamp })
-            .unwrap();
         let mut window = Window {
             shell,
             backend,
             main,
             aux: CalcAuxSurfaces::new(output),
             time: 0,
+            focus: 0,
             frame: None,
             seen: Vec::new(),
         };
+        window.focus_in();
         window.settle();
         window
+    }
+
+    /// Where and when an event comes now.
+    fn stamp(&self) -> Stamp {
+        Stamp::new(Epoch::new(1), FocusGen::new(self.focus))
+    }
+
+    /// Gives the window the focus, before the next round.
+    fn focus_in(&mut self) {
+        self.focus += 1;
+        let (surface, stamp) = (self.main, self.stamp());
+        let event = PlatformEvent::FocusIn { surface, stamp };
+        self.backend.inject(event).unwrap();
+    }
+
+    /// Takes the focus from the window, before the next round.
+    fn focus_out(&mut self) {
+        let (surface, stamp) = (self.main, self.stamp());
+        let event = PlatformEvent::FocusOut { surface, stamp };
+        self.backend.inject(event).unwrap();
     }
 
     /// Runs rounds until the calculator is idle, as `run_to_idle` does, and
@@ -336,7 +359,7 @@ impl Window {
             self.backend.advance_to(event.time).unwrap();
             let key = PlatformEvent::Key {
                 surface: self.main,
-                stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+                stamp: self.stamp(),
                 event,
             };
             self.backend.inject(key).unwrap();
@@ -862,7 +885,6 @@ fn the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text() 
 const TWENTY: &str = "1/a + 1/b + 1/c + 1/d + 1/f + 1/g + 1/h + 1/k + 1/m + 1/n \
                       + 1/p + 1/q + 1/r + 1/s + 1/t + 1/u + 1/v + 1/w + 1/x + 1/y";
 
-/// All sequences of three of `keys`.
 #[test]
 fn what_an_entry_shows_follows_the_selection_and_the_language() {
     let mut window = Window::new(FontTier::Standard);
@@ -949,8 +971,8 @@ fn what_is_typed_with_an_entry_selected_goes_on_in_the_line() {
 }
 
 /// Every way to press three of these keys, `PageUp` only as the last.
-fn threes(one: Press) -> impl Iterator<Item = [Press; 3]> {
-    let keys = [DOWN, UP, one, PAGE_DOWN, PAGE_UP];
+fn threes() -> impl Iterator<Item = [Press; 3]> {
+    let keys = [DOWN, UP, ONE, PAGE_DOWN, PAGE_UP];
     let pairs = (0..16).map(move |n| (keys[n / 4], keys[n % 4]));
     pairs.flat_map(move |(a, b)| keys.map(|c| [a, b, c]))
 }
@@ -959,20 +981,19 @@ fn threes(one: Press) -> impl Iterator<Item = [Press; 3]> {
 /// the history, and still each does what it does in a round of its own.
 #[test]
 fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
-    let one = (KeyMeaning::Char('1'), 0);
     let mut window = Window::new(FontTier::Standard);
     for case in [MIXED[1], MIXED[7], TALL, MIXED[1], MIXED[0]] {
         window.submit(case);
     }
     // Every time from a line of one digit and the start of the history, without a
     // selection and with the entry above the highest one.
-    let mut anew = vec![one, (KeyMeaning::Char('a'), CTRL), one];
+    let mut anew = vec![ONE, (KeyMeaning::Char('a'), CTRL), ONE];
     anew.extend([PAGE_UP; 4]);
     let mut elsewhere = 0;
     for from in [&[][..], &[DOWN, DOWN]] {
-        for keys in threes(one) {
+        for keys in threes() {
             // Without a selection the other two leave the history as it is.
-            if from.is_empty() && [UP, one].contains(&keys[0]) {
+            if from.is_empty() && [UP, ONE].contains(&keys[0]) {
                 continue;
             }
             let mut results = [&keys[..], &[]].map(|together| {
@@ -993,7 +1014,7 @@ fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
             // and steps add up beyond an end that was not in view.
             if together.2 != apart.2 {
                 elsewhere += 1;
-                assert!([one, PAGE_DOWN, PAGE_UP].contains(&keys[2]), "{keys:?}");
+                assert!([ONE, PAGE_DOWN, PAGE_UP].contains(&keys[2]), "{keys:?}");
             }
         }
     }
@@ -1001,33 +1022,116 @@ fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
 }
 
 /// The keys that move the focus do that at once, and the calculator learns where
-/// it went only after all keys of the round.
+/// it went only after all keys of the round. So each key has to count where the
+/// ones before it have led, the ones that edit the line too.
 #[test]
-fn a_key_counts_where_the_focus_went_in_the_same_round() {
-    let one = (KeyMeaning::Char('1'), 0);
+fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
+    let keys = [NEXT, PREVIOUS, BACKSPACE, LEFT, ONE, DOWN, UP];
+    // Any two of the keys come at any two of the three places.
+    let mut threes: Vec<[Press; 3]> = (0..keys.len().pow(2))
+        .map(|n| (n / keys.len(), n % keys.len()))
+        .map(|(a, b)| [a, b, (a + 2 * b) % keys.len()].map(|key| keys[key]))
+        .collect();
+    // A key that is put off comes before the ones after it.
+    threes.extend([
+        [DOWN, NEXT, ONE],
+        [DOWN, PREVIOUS, BACKSPACE],
+        [DOWN, NEXT, LEFT],
+        [DOWN, PAGE_DOWN, NEXT],
+    ]);
     let mut window = Window::new(FontTier::Standard);
-    for case in &MIXED[..4] {
+    for case in &MIXED[..3] {
         window.submit(*case);
     }
-    // Every time from the same line and the start of the history.
-    let mut anew = vec![one, (KeyMeaning::Char('a'), CTRL), one];
-    anew.extend([PAGE_UP; 4]);
-    for from in [&[][..], &[DOWN], &[DOWN, DOWN]] {
-        for focus in [NEXT, PREVIOUS] {
-            for key in [one, UP, DOWN, NEXT, PREVIOUS] {
-                let [together, apart] = [true, false].map(|is_together| {
-                    window.together(&anew);
-                    window.together(from);
-                    if is_together {
-                        window.together(&[focus, key]);
-                    } else {
-                        window.press(focus);
-                        window.press(key);
-                    }
-                    (window.selected(), window.line())
-                });
-                assert_eq!(together, apart, "{from:?} {focus:?} {key:?}");
-            }
+    // Every time from the start of the history and the same line, which has a digit
+    // on both sides of the cursor.
+    let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE, ONE, LEFT, PAGE_UP];
+    for from in [&[][..], &[DOWN, DOWN]] {
+        for three in &threes {
+            let [together, apart] = [true, false].map(|is_together| {
+                window.together(&anew);
+                window.together(from);
+                if is_together {
+                    window.together(three);
+                } else {
+                    three.iter().for_each(|key| window.press(*key));
+                }
+                (window.selected(), window.line())
+            });
+            assert_eq!(together, apart, "{from:?} {three:?}");
         }
     }
+}
+
+#[test]
+fn the_selected_entry_stays_selected_while_the_window_is_not_focused() {
+    let mut window = Window::new(FontTier::Standard);
+    for case in MIXED {
+        window.submit(case);
+    }
+    window.together(&[(KeyMeaning::Char('a'), CTRL), ONE]);
+    while window.selected() != Some(3) {
+        window.press(DOWN);
+    }
+    let (selected, line) = (window.selected(), window.line());
+    let in_view = window.last().in_view;
+    assert!(in_view[0].entry < 8, "{in_view:?}");
+    window.focus_out();
+    window.settle();
+    assert_eq!((window.selected(), window.line()), (selected, line.clone()));
+    window.focus_in();
+    window.settle();
+    assert_eq!((window.selected(), window.line()), (selected, line));
+    assert_eq!(window.last().in_view, in_view);
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(2));
+    // Also when the window gets the focus in the round of the next key.
+    window.focus_out();
+    window.settle();
+    window.focus_in();
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(1));
+    // Without a selection the input line has the focus as before.
+    window.press(PAGE_DOWN);
+    window.focus_out();
+    window.focus_in();
+    window.settle();
+    assert_eq!(window.selected(), None);
+}
+
+/// The name of a parameter is whatever the engine was given.
+#[test]
+fn characters_that_cannot_be_seen_are_escaped_in_the_error_of_an_entry() {
+    let mut window = Window::new(FontTier::Standard);
+    window.submit((
+        "x",
+        "error",
+        "ResourceLimit\t-\tParameter(\u{202e}\u{7ff})\t-\t10\tUsed(11)\t-",
+    ));
+    let (name, lines) = described(&window);
+    for text in [name, lines[1].1.clone()] {
+        assert!(text.contains(r"parameter \u{202e}\u{7ff}"), "{text:?}");
+    }
+}
+
+/// A value that is as deep as a formula can be has no room for the sign before
+/// it, and is a line of text with its condition below it.
+#[test]
+fn a_value_that_is_too_deep_for_its_sign_keeps_its_condition() {
+    let mut window = Window::new(FontTier::Standard);
+    let below = |levels: usize| {
+        let tower = vec!["x"; levels].join("^");
+        let fields = format!("function-value\t{tower}\tx != 0\tx: real");
+        window.submit(("x", "answer", fields.leak()));
+        described(&window).1.split_off(2)
+    };
+    let [fits, too_deep, text] = [511, 512, 513].map(below);
+    let conditions = "if x != 0 assuming x: real".to_string();
+    assert_eq!(fits, [(Role::Math, conditions)]);
+    assert_eq!(text, fits);
+    let [(_, condition), (_, assumption)] = &too_deep[..] else {
+        panic!("{too_deep:?}");
+    };
+    assert!(condition.ends_with(": x != 0"), "{condition}");
+    assert!(assumption.ends_with(": x: real"), "{assumption}");
 }

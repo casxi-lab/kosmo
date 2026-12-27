@@ -515,7 +515,9 @@ copies its value.
 - Keys that are pressed so quickly that they come together act one after the
   other, each where the one before it has led. Only the scroll place can differ
   then, and only when the last of them leaves the selection: an entry that is
-  selected and left again at once does not come into view.
+  selected and left again at once does not come into view, and page steps add up
+  beyond an end that was not in view before them.
+- The window can lose the focus and get it back, and the same entry is selected.
 
 ### The text of an entry
 
@@ -607,8 +609,8 @@ the other. In the view of the result is one along `Axis::X`, which is
 
 `Part::scrolled` delegates `Control::scrolled` and `Part::listed` delegates
 `Control::listed`, so the offsets and the place of the list as the layout clamped
-them write back into the presentation state, and steps beyond an end do not add
-up.
+them write back into the presentation state, and steps beyond an end that is in
+view do not add up.
 
 ## Context menu, submenu, and modal dialog
 
@@ -927,16 +929,22 @@ subprocess startup and shutdown timeouts.
 7. The history list shows every entry of the history, newest first; a job
    that ended without a result reads as in the terminal, one whose value does
    not fit its limits included; a condition and assumptions are lines of the
-   result and of its entry, however long the value is; and the text of an
-   entry is cut on a character boundary and escaped. Tests:
+   result and of its entry, however long and deep the value is; and the text of an
+   entry is cut on a character boundary and escaped, as is each of its lines. Tests:
    `app::tests::the_list_shows_every_entry_of_the_history_newest_first`,
    `app::tests::jobs_that_end_without_a_result_read_as_in_the_terminal`,
    `app::tests::a_value_that_does_not_fit_the_limits_reads_as_in_the_terminal`,
    `app::tests::a_condition_and_assumptions_are_shown_in_the_result_and_the_history`,
    `app::tests::a_long_condition_is_cut_in_each_entry_and_never_left_out`,
+   `app::tests::nothing_is_left_out_of_a_condition_or_an_assumption`,
+   `app::tests::a_condition_beyond_its_share_is_a_line_of_text`,
    `app::tests::an_error_is_explained_below_the_result_in_the_language_of_the_interface`,
    `entry::tests::a_long_text_keeps_its_beginning_on_a_character_boundary`,
-   `entry::tests::characters_outside_printable_ascii_are_escaped`.
+   `entry::tests::characters_outside_printable_ascii_are_escaped`,
+   `history::tests::characters_that_cannot_be_seen_are_escaped_in_every_line_of_a_value`;
+   `tests/history.rs`:
+   `characters_that_cannot_be_seen_are_escaped_in_the_error_of_an_entry`,
+   `a_value_that_is_too_deep_for_its_sign_keeps_its_condition`.
 8. The frame of the largest model, 32 entries, the result and the input line
    at their bounds, fits one display list, with a result that is text and with
    one in two dimensions. So does the frame with an input line of 4,096 empty
@@ -1246,8 +1254,8 @@ subprocess startup and shutdown timeouts.
     reaches the line. `Up` and `Down` move the cursor between the numerator and
     the denominator. Below the denominator and in a line without a fraction `Down`
     selects an entry of the history, and above the numerator `Up` does nothing. The
-    page keys scroll the history from end to end, and steps beyond an end do not
-    add up, also in one round. Tests:
+    page keys scroll the history from end to end, and steps beyond an end that is
+    in view do not add up, also in one round. Tests:
     `app::tests::every_edit_of_the_control_reaches_the_input_line`;
     `tests/focus_nav.rs`:
     `up_and_down_move_in_the_formula_and_down_selects_an_entry_where_it_has_no_line`,
@@ -1315,14 +1323,16 @@ subprocess startup and shutdown timeouts.
     selected, at each font size. After a page no entry is selected, and `Down`
     selects the first one in view. A new entry shows at the top of a list that
     shows its beginning and moves nothing in one that does not, and an entry that
-    leaves the history is no longer selected. Tests: `tests/history.rs`:
+    leaves the history is no longer selected. The window loses the focus and gets
+    it back without a change of the selection. Tests: `tests/history.rs`:
     `every_entry_can_be_selected_and_up_goes_back_to_the_line_as_it_was`,
     `a_step_lays_out_no_more_entries_than_it_shows`,
     `an_entry_higher_than_the_list_scrolls_to_its_end_before_the_next_one`,
     `a_page_leaves_the_selection_and_down_selects_the_first_entry_in_view`,
     `a_new_entry_shows_at_the_top_and_leaves_the_others_in_place_when_scrolled`,
     `the_selected_entry_stays_in_view_when_others_grow_and_when_the_text_does`,
-    `an_entry_that_leaves_the_history_is_no_longer_selected`.
+    `an_entry_that_leaves_the_history_is_no_longer_selected`,
+    `the_selected_entry_stays_selected_while_the_window_is_not_focused`.
 39. An entry shows its operation, its formula and what became of it: for each of
     the seven operations, and for a value with conditions and assumptions, an
     error, a state and a job that still runs. Its formulas are set in two
@@ -1333,9 +1343,9 @@ subprocess startup and shutdown timeouts.
     `what_an_entry_shows_follows_the_selection_and_the_language`.
 40. What is typed or pasted while an entry is selected goes into the input line,
     and no character is lost. Three keys in one round select, scroll and type what
-    they do in rounds of their own, and so does a key after one that moves the
+    they do in rounds of their own, and so do three that edit the line or move the
     focus. Tests: `tests/history.rs`:
     `what_is_typed_with_an_entry_selected_goes_on_in_the_line`,
     `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`,
-    `a_key_counts_where_the_focus_went_in_the_same_round`;
+    `keys_that_edit_or_move_the_focus_do_the_same_in_one_round`;
     `app::clipboard_tests::pair_05_history_entry_to_formula`.

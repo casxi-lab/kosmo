@@ -133,8 +133,8 @@ contains no kalyx type.
   are the ends of the root block.
 - Up and down first ask the [layout queries](#layout-interface). Only when the
   answer is that the move leaves the formula does the control leave the key
-  unhandled, and the calculator uses it to select an entry of its history, never to
-  bring an old line back into the input. Pointing uses
+  unhandled, and the calculator uses `Down` to select an entry of its history, never
+  to bring an old line back into the input. Pointing uses
   the queries too and comes later.
 - Edits elsewhere adjust the cursor's index. When the structure that holds the
   cursor is deleted, the cursor goes to the position the deleted structure
