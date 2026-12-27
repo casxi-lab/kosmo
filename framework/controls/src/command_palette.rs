@@ -171,8 +171,9 @@ impl PaletteList {
 
     /// The list as a [scroll list](kosmo_ui::ScrollList), which lays out only
     /// the options in view and brings the one with the key `shown` into view.
-    /// That option starts `top` below the top of the list, or above it, which a
-    /// view gives to scroll through an option that is higher than the list;
+    /// That option starts `top` below the top of the list, or above it, as far as
+    /// the list keeps to its options. A view gives it to show the start or the end
+    /// of an option, or to scroll through one that is higher than the list;
     /// without `top` the list moves no further than it has to.
     ///
     /// The place of the list is in its presentation state, `State::list`.

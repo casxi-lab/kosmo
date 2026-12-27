@@ -664,10 +664,10 @@ errors.
 - The groups of the drawing pass count toward the limit of the display list,
   `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree only
   `Text`, `Measured`, `Fixed`, `Band` and `Frame` nodes and painted grids and flex
-  containers draw, so a frame in which `n` drawing nodes emit `c` commands in all and `m` boxes have a
-  child visible on the surface holds `c + 2n + 2m` commands; beyond the limit
-  the round gives the surface no frame and records `too-many-commands`, as
-  [rounds](runtime.md#rounds) state.
+  containers draw, so a frame in which `n` drawing nodes emit `c` commands in all
+  and `m` boxes have a child visible on the surface holds `c + 2n + 2m` commands;
+  beyond the limit the round gives the surface no frame and records
+  `too-many-commands`, as [rounds](runtime.md#rounds) state.
 - A round finds the update region of a surface by comparing its display list
   with the one before, as [rounds](runtime.md#rounds) state, but it looks for
   a change only after a handler took a presentation state through

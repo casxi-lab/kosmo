@@ -340,7 +340,8 @@ pub enum MessageId {
     /// Why an edit changed nothing: too much would stand inside one another
     /// (`refused.too_deep`).
     RefusedTooDeep,
-    /// Why a template was not taken apart: a bracket in it has no partner
+    /// Why an edit changed nothing: a bracket has no partner, in the template to
+    /// take apart or in the selection that would become the argument of a function
     /// (`refused.unpaired_bracket`).
     RefusedUnpairedBracket,
     /// What is wrong in the line: a right bracket without a left one
