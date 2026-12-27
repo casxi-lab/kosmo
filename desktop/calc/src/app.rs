@@ -1802,8 +1802,6 @@ impl<B: JobBackend> Calculator<B> {
                 ClipboardTarget::Formula | ClipboardTarget::PaletteQuery => false,
             }
             .then_some(Notice::CopiedWhole),
-            // A query is in another window.
-            Err(_) if self.open_query().is_some() => None,
             Err(CopyError::TooLarge { bytes, limit }) => Some(Notice::NotCopiedLong {
                 bytes: *bytes,
                 limit: *limit,
