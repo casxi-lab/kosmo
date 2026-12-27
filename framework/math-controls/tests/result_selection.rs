@@ -92,6 +92,9 @@ impl Window {
         if !output.frames.is_empty() {
             self.output.frames = output.frames;
         }
+        if !output.accessibility.is_empty() {
+            self.output.accessibility = output.accessibility;
+        }
         Ok(())
     }
 
@@ -294,8 +297,18 @@ fn a_mark_is_a_part_that_opens_where_it_is_selected() -> Checked {
     let item = value(sum.join(" + "));
     let mut window = Window::new(item.clone(), [2_000, 100])?;
     window.press(INNER)?;
+    // Beside the mark another part has no name of a place, and it stays selected when
+    // the place opens and closes.
+    assert_eq!(window.text()?, "x0");
+    for step in [OmissionStep::More, OmissionStep::Less] {
+        assert!(window.ran.app.reading.step(&item, step));
+        window.draw()?;
+        assert_eq!(window.text()?, "x0");
+        assert_eq!(window.ran.app.reading.omission(), None);
+    }
     // Five terms with the signs behind them, and then the mark.
     for _ in 0..10 {
+        assert_eq!(window.ran.app.reading.omission(), None);
         window.press(NEXT)?;
     }
     let left_out = |window: &Window| -> Vec<usize> {
@@ -314,6 +327,17 @@ fn a_mark_is_a_part_that_opens_where_it_is_selected() -> Checked {
     let mark = window.grounds()?;
     assert_eq!(mark.len(), 1);
     assert!(window.on_ground(MATH)? + window.on_ground(SANS)? >= "31 terms".len());
+
+    // The step to the next part leads away from the mark, and so does the whole value.
+    let at_mark = window.ran.app.reading.clone();
+    window.press(NEXT)?;
+    assert_eq!(window.text()?, "+");
+    assert_eq!(window.ran.app.reading.omission(), None);
+    window.ran.app.reading = at_mark.clone();
+    assert!(window.ran.app.reading.select_value(&item));
+    assert_eq!(window.ran.app.reading.omission(), None);
+    window.ran.app.reading = at_mark;
+    window.draw()?;
 
     // While anything is left out there, the mark stays selected.
     let more = |window: &mut Window, step| -> Checked<bool> {
@@ -350,6 +374,18 @@ fn a_mark_is_a_part_that_opens_where_it_is_selected() -> Checked {
         );
         assert_eq!(window.grounds()?, ground);
     }
+    // The steps that go to the marks lead away from it.
+    let at_x1 = window.ran.app.reading.clone();
+    for step in [OmissionStep::Next, OmissionStep::Previous] {
+        assert!(more(&mut window, OmissionStep::Less)?);
+        assert_eq!(window.text()?, "x1");
+        assert!(more(&mut window, step)?);
+        assert_eq!(window.text()?, sum[10..31].join(" + "));
+        let place = &window.ran.app.reading.omissions(&item)[0];
+        assert_eq!(window.ran.app.reading.omission(), Some(place.id()));
+        window.ran.app.reading = at_x1.clone();
+    }
+    window.draw()?;
     // One that is no longer shown gives way to the mark.
     for _ in 0..30 {
         window.press(NEXT)?;
@@ -365,6 +401,30 @@ fn a_mark_is_a_part_that_opens_where_it_is_selected() -> Checked {
     let reading = &window.ran.app.reading;
     assert_eq!((reading.selected(), reading.omission()), (None, None));
     assert_eq!(window.grounds()?, []);
+    Ok(())
+}
+
+#[test]
+fn a_mark_in_a_value_that_is_drawn_as_text_has_its_ground_behind_the_value() -> Checked {
+    // The condition is too much to draw, so the whole result is text.
+    let text = vec!["x"; 41].join(" + ");
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::Term,
+            text: text.clone(),
+            condition: Some(format!("{} != 0", "1".repeat(16_384))),
+            assumptions: None,
+        }),
+    };
+    let mut window = Window::new(item.clone(), [2_000, 100])?;
+    assert_eq!(window.glyphs(MATH)?.len(), 0);
+    let ground = window.grounds()?;
+    assert_eq!(window.on_ground(SANS)?, text.len());
+    assert!(window.ran.app.reading.step(&item, OmissionStep::Next));
+    assert!(window.ran.app.reading.omission().is_some());
+    window.draw()?;
+    assert_eq!(window.grounds()?, ground);
     Ok(())
 }
 
@@ -497,6 +557,26 @@ fn a_value_that_is_text_is_one_part_without_its_head() -> Checked {
     assert_eq!(below[0].origin().x, window.glyphs(SANS)?[own].x);
     let bottom = value[0].origin().y.units() + value[0].size().height().units();
     assert_eq!(below[0].origin().y.units(), bottom);
+
+    // Below a formula two texts have lines of their own, each with its own ground.
+    let (condition, assumptions) = ("x != 0 and more", "x: real");
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::FunctionValue,
+            text: "log(x)".to_string(),
+            condition: Some(condition.to_string()),
+            assumptions: Some(assumptions.to_string()),
+        }),
+    };
+    let mut window = Window::new(item, [900, 90])?;
+    assert_eq!((window.on_ground(MATH)?, window.on_ground(SANS)?), (6, 0));
+    for text in [condition, assumptions] {
+        window.press(NEXT)?;
+        assert_eq!(window.text()?, text);
+        let on_ground = (window.on_ground(MATH)?, window.on_ground(SANS)?);
+        assert_eq!(on_ground, (0, text.len()));
+    }
     Ok(())
 }
 
@@ -578,6 +658,72 @@ fn the_selected_part_comes_into_view_once_after_each_step() -> Checked {
         assert!(places.is_sorted_by(|one, next| one >= next), "{places:?}");
         assert!(places[37] < places[0], "{places:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn all_lines_of_the_selected_part_come_into_view() -> Checked {
+    // Four products, each on more than one line, and room for about four lines.
+    let letters: Vec<String> = ('a'..='j').map(String::from).collect();
+    let sum = vec![letters.join("*"); 4].join(" + ");
+    let mut window = Window::new(value(sum), [90, 100])?;
+    window.press(INNER)?;
+    let mut lines = vec![window.grounds()?.len()];
+    for step in [NEXT; 6].into_iter().chain([PREVIOUS; 6]) {
+        window.press(step)?;
+        assert!(window.is_in_view()?, "{:?}", window.grounds()?);
+        lines.push(window.grounds()?.len());
+        if lines.len() == 7 {
+            assert!(window.scrolled()?[0] > Fx::ZERO);
+        }
+    }
+    assert!(lines.iter().step_by(2).all(|lines| *lines > 1), "{lines:?}");
+    Ok(())
+}
+
+#[test]
+fn a_place_that_opens_scrolls_back_to_its_mark_and_to_no_other_part() -> Checked {
+    let sum: Vec<String> = (0..200).map(|k| format!("x{k}")).collect();
+    let item = value(sum.join(" + "));
+    let mut window = Window::new(item.clone(), [90, 100])?;
+    let step = |window: &mut Window, step| -> Checked {
+        let scrolls = &mut window.ran.app.scrolls[0];
+        scrolls.push((scrolls.len() as u64 + 1, ScrollStep::Start));
+        window.draw()?;
+        assert_eq!(window.scrolled()?[0], Fx::ZERO);
+        assert!(window.ran.app.reading.step(&item, step));
+        window.draw()
+    };
+    // The last term is far below, and stays selected while a place opens.
+    window.press(INNER)?;
+    while window.text()? != "x199" {
+        window.press(NEXT)?;
+    }
+    assert!(window.scrolled()?[0] > Fx::ZERO);
+    step(&mut window, OmissionStep::More)?;
+    assert_eq!(
+        (window.text()?, window.scrolled()?[0]),
+        ("x199".into(), Fx::ZERO)
+    );
+    // The mark comes into view with each step.
+    window.ran.app.reading.step(&item, OmissionStep::Next);
+    window.draw()?;
+    step(&mut window, OmissionStep::More)?;
+    assert!(window.ran.app.reading.omission().is_some());
+    assert!(window.scrolled()?[0] > Fx::ZERO);
+    Ok(())
+}
+
+#[test]
+fn a_key_behind_another_one_goes_on_from_where_that_one_leads() -> Checked {
+    let mut window = Window::new(value("1/(x + 1)"), [600, 100])?;
+    // The second key of a round waits until the part of the first one is laid out.
+    let keys = [INNER, NEXT].map(|key| press(KeyMeaning::Named(key)));
+    window.round(keys.to_vec())?;
+    assert_eq!(window.text()?, "1");
+    window.round(Vec::new())?;
+    assert_eq!(window.text()?, "(x + 1)");
+    assert_eq!(window.on_ground(MATH)?, 3);
     Ok(())
 }
 
@@ -683,7 +829,10 @@ fn each_of_the_five_looks_of_a_result_has_its_text_and_its_colour() -> Checked {
     };
     let waiting = Calc {
         shows: Shows::Result,
-        current: changed,
+        current: Versions {
+            settings: SettingsVersion::new(2),
+            ..changed
+        },
         waits: true,
         ..Calc::default()
     };
@@ -710,7 +859,7 @@ fn each_of_the_five_looks_of_a_result_has_its_text_and_its_colour() -> Checked {
         ),
         (
             waiting,
-            "pending (source 1, settings 1)",
+            "pending (source 1, settings 2)",
             ColorToken::TextSecondary,
         ),
     ] {
@@ -730,18 +879,25 @@ fn each_of_the_five_looks_of_a_result_has_its_text_and_its_colour() -> Checked {
 
 #[test]
 fn nothing_can_be_selected_while_a_result_is_waited_for() -> Checked {
-    let app = Calc {
-        shows: Shows::Result,
-        waits: true,
-        reads: true,
-        ..Calc::default()
-    };
-    let mut window = shown(app)?;
+    // The keys go through a value, and the result that is waited for then has no
+    // ground and no parts, also when the application has not cleared the reading.
+    let mut window = Window::new(value("1/(x + 1)"), [600, 100])?;
+    window.press(INNER)?;
+    assert_eq!((window.text()?, window.on_ground(MATH)?), ("1".into(), 1));
+    let selected = window.ran.app.reading.selected();
+    window.ran.app.waits = true;
+    window.draw()?;
+    assert_eq!(window.look()?.2, "pending (source 0, settings 0)");
     for key in [INNER, OUTER, NEXT, PREVIOUS] {
-        window.press(key)?;
-        assert_eq!(window.ran.app.reading.selected(), None);
         assert_eq!(window.grounds()?, []);
+        window.press(key)?;
+        assert_eq!(window.ran.app.reading.selected(), selected);
     }
+    // With the value the same keys go on.
+    window.ran.app.waits = false;
+    window.draw()?;
+    window.press(NEXT)?;
+    assert_eq!(window.text()?, "(x + 1)");
     Ok(())
 }
 
@@ -807,6 +963,29 @@ fn the_exact_result_is_above_the_approximate_one() -> Checked {
         "3".repeat(256)
     );
     assert_eq!((look.2, look.3), (cut, Some(ColorToken::Error)));
+
+    // Below an exact result that is text the approximate one has its lines too. It is
+    // escaped like any other, and its condition stands below it.
+    let text = "[1/2, 3; x, y + 1]";
+    let mut both = app(of_kind(ValueKind::Query, text))?;
+    both.approximate = Some(DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::Query,
+            text: "0.5\u{202e}".to_string(),
+            condition: Some("x != 0".to_string()),
+            assumptions: None,
+        }),
+    });
+    let window = shown(both)?;
+    let lines = [
+        format!("query (source 0, settings 0): {text}"),
+        "approximate (source 0, settings 0): 0.5\\u{202e}".to_string(),
+        "condition (source 0, settings 0): x != 0".to_string(),
+    ];
+    assert_eq!(window.look()?.2, lines.join("\n"));
+    let drawn = window.glyphs(SANS)?.len();
+    assert_eq!(drawn, lines.iter().map(String::len).sum::<usize>());
 
     // Without an exact one the approximate one stands alone, in its own colour.
     let slot = |shown| {
