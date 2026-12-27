@@ -11,7 +11,8 @@ which shows a formula in two dimensions [while it is
 edited](../math/two-dimensional-editing.md), with its holes, its cursor and its
 selection, and turns key presses into edits; the result view, which shows the
 current or stale result of a result slot; and the read-only formula control,
-which shows a formula in two dimensions. Both libraries build on the control
+which shows a formula in two dimensions. It also has the panels from which
+templates and functions are inserted. Both libraries build on the control
 interface of the framework core `kosmo-ui`, whose rounds lay the controls out,
 draw them and give them their accessibility nodes, as the [framework
 runtime](runtime.md), [layout](layout.md) and
@@ -61,7 +62,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | Control | Value | Kind | Layout node | Tokens | Accessibility node |
 | --- | --- | --- | --- | --- | --- |
 | `Button` | `Button::new(label)`; `default_action`, `cancel`, `disabled`, `focused` select visual/semantic states | `button` | A padded painted `Frame` over its label | `S`; `Body`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Text`, `TextSecondary`, `TextDisabled`, `Accent`, `AccentText`, `Background`, `Surface`, `Border`, `FocusRing` | `Role::Button`, named by its label (with disabled flag when disabled) |
-| `CommandPalette` | `CommandPalette::new(title)`; `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList` | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `FocusRingWidth`; `TextSecondary`, `Surface`, `FocusRing` | `Role::Dialog`, modal, named by its title |
+| `CommandPalette` | `CommandPalette::new(title)`; `scrolling`, `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList`; with `scrolling` a painted `Flex` column over the label of its title, the query and a scrolling list, which takes the height that is left | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `FocusRingWidth`; `TextSecondary`, `Surface`, `FocusRing` | `Role::Dialog`, modal, named by its title |
 | `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `M` for the padding and `S` for the spacing unless set; `Body`; `CornerRadius`; an application dialog also `BorderWidth`; `Text`, `Surface`, `Border`; a system dialog `FocusRingWidth`; `AccentText`, `Background`, `Accent`, `FocusRing` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 | `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | The font size given to `lines`, or the size given to `token` | `Role::GenericContainer`, without a name |
 | `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `limit`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children; each `limit` limits one more fixed child | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
@@ -72,8 +73,8 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `ListItem` | `ListItem::new(text)` | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Body`; `Text` | `Role::ListItem`, named by its text |
 | `Menu` | `Menu::new(name)`; renders `MenuRow` / `Separator` children | `menu` | A bordered painted `Frame` over its items | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Menu`, named by its name |
 | `MenuRow` | `MenuRow::from_command_state(&CommandState)` or `MenuRow::submenu_trigger(label, enabled)` | `menu-row` | A padded painted row with label, optional check/submenu mark, and shortcut, over the reason of a disabled row | `S`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::MenuItem` (disabled / `HasPopup::Menu`) or `Role::MenuItemCheckBox` (`Toggled`), named by its label and described by the reason that it shows |
-| `PaletteList` | `PaletteList::new(name)`; `spacing` | `palette-list` | A column of its `PaletteOption` children | `Xs` for the spacing unless set | `Role::ListBox`, named by its name |
-| `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `disabled`, `checked`, `shortcut`, `reason`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children and the reason of a disabled option, painted when highlighted | `Xs`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::ListBoxOption`, named by its label and described by the reason that it shows (selected, disabled, `Toggled`, shortcut) |
+| `PaletteList` | `PaletteList::new(name)`; `scrolling`, `spacing` | `palette-list` | A column of its `PaletteOption` children; with `scrolling` a `ScrollList` of them that keeps one in view | `Xs` for the spacing unless set | `Role::ListBox`, named by its name |
+| `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `font`, `details`, `place`, `disabled`, `checked`, `shortcut`, `reason`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children, its details and the reason of a disabled option, painted when highlighted; with details as wide as its list | `Xs`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::ListBoxOption`, named by its label and described by its details and the reason that it shows (selected, disabled, `Toggled`, shortcut, which one it is of how many) |
 | `ProgressIndicator` | `ProgressIndicator::determinate(name, pct)`, `steps(name, cur, total)`, `indeterminate(name, phase)` | `progress-indicator` | A horizontal painted `Band` sized by `SizeToken::ProgressHeight` | `ProgressHeight`, `CornerRadius`, `BorderWidth`; `Surface`, `Accent`, `Border` | `Role::ProgressIndicator`, named (with `min`/`max`/`value` when determinate) |
 | `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request`, `steps` and `wrapping` | `scroll` | A scroll container over its first child | None | `Role::ScrollView`, named by its name |
 | `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `SeparatorThickness`; `Border` | `Role::Splitter` without a name, with `Orientation` |
@@ -192,6 +193,13 @@ own constraint.
   or while the row is enabled, `reason_label()` is `None`, the node has no
   description and the row keeps its one line. A row made by
   `MenuRow::submenu_trigger` has no reason.
+- **A palette whose list scrolls:** `CommandPalette::scrolling` keeps the title and
+  the query in place while the list scrolls below them, and binds
+  `PALETTE_PAGE_BINDINGS`: beside `Up`, `Down`, Execute and Cancel also `PageUp`
+  and `PageDown`, and `Shift+Up` and `Shift+Down` for a keyboard without them.
+  `PaletteList::scrolling` names the option to keep in view, and where its top is
+  when it is higher than the list. `PaletteOption::details` are lines below the
+  title, at `FontSize::Small`, which an option has whether it is disabled or not.
 - **`Dialog`** composes `GroupBox`, `Separator`, and `Button` with a modal
   focus trap (`ModalFocusTrap` / `ScopeWrap::Wrap`) returning focus to the
   opener on Cancel or close. `DialogKind::Application` (`Dialog::application`)
@@ -638,6 +646,65 @@ The calculator shows the entries of its
 [history](../desktop/calculator.md#the-history-list) with this control. The result
 view sets its formulas in the same way, but as parts of one leaf, so that a result
 stays one node for a screen reader.
+
+## The panels of templates and functions
+
+An `InsertPanel` is what an application holds while a panel is open: its entries,
+the query and the selected entry. `InsertPanel::templates` offers the six
+[templates](../math/two-dimensional-editing.md#the-templates).
+`InsertPanel::functions` offers the 11 functions, the 5 other heads of calls that
+stand in a value, the 2 constants and the 65 operations of kalyx 0.2.0, from the
+static tables `FUNCTIONS`, `CONSTANTS` and `OPERATIONS`, which are [compared with
+kalyx](../math/formula-conversion.md#what-a-line-can-say-to-kalyx).
+
+```rust
+use kosmo_math_controls::{InsertPanel, PanelAction, PanelChoice, PanelOutcome};
+use kosmo_math_model::{EditBuffer, Insertion, TemplateKind};
+use kosmo_types::MonoTime;
+use kosmo_ui::{L10nError, Locale};
+
+fn choose_the_second() -> Result<(), L10nError> {
+    let line = EditBuffer::new();
+    let mut panel = InsertPanel::templates(Locale::En, Some(&line))?;
+    panel.apply(PanelAction::Next, MonoTime::ZERO);
+    let outcome = panel.apply(PanelAction::Choose, MonoTime::ZERO);
+    let superscript = PanelChoice::Insert(Insertion::Template(TemplateKind::Superscript));
+    assert_eq!(outcome, Some(PanelOutcome::Chosen(superscript)));
+    Ok(())
+}
+```
+
+- `InsertPanel::view` gives the view, for a surface of its own: a [palette whose
+  list scrolls](#menus-submenus-and-modal-dialogs). Its controls are those of
+  `kosmo-controls`, and the application puts each `PanelPart` into its control
+  enum. `PanelAction::of` turns the commands of the palette's keys into actions,
+  and `InsertPanel::apply` does them and says what was chosen. The panel changes no
+  line: the application applies `Edit::Insert`, which is [one
+  edit](../math/one-line-editing.md#editing-operations).
+- An entry of a function shows how it is written with the names of its parameters,
+  what it does, and where it is defined. That of an operation shows its name with
+  its operands, and what is typed in the terminal to run it, if the terminal can.
+- An entry that cannot be chosen is disabled and says why. For a template or a
+  function, a copy of the formula tells when the panel opens: it would be nested
+  too deep or too long, or the brackets of the selection do not pair. Without a
+  formula, the cursor is in none. An operation can be chosen if the application
+  says so; another one runs only in the terminal, or this version cannot run it.
+  Execute does nothing on such an entry.
+- An entry matches a query when each of its words stands in the name of the entry
+  or in how it is written, or begins a word of the explanation. The case of letters
+  does not count. The entry with the query as its name comes first, then those whose
+  names begin with it, those with it elsewhere in the name, those with it in how
+  they are written, and the others. When the text of the query changes, the first
+  one is selected.
+- `Up` and `Down` select the next entry and go round at the ends. An entry that is
+  higher than the list first scrolls by lines to its end, for which the application
+  tells the panel after each layout where the list is (`InsertPanel::laid_out`).
+  Five entries at a time, the keys stop at the ends.
+- All entries are in the accessibility tree, also those out of view: a modal
+  `Role::Dialog` with the title, a `Role::TextInput`, and a `Role::ListBox` of
+  `Role::ListBoxOption` nodes, of which exactly one is selected while any matches.
+- With `call-probes`, each view of a panel records
+  `kosmo-math-controls::insert_panel`.
 
 ## Goldens
 
@@ -1193,8 +1260,36 @@ clock.
     `a_formula_that_is_one_of_many_is_broken_text_when_too_little_can_be_left_out`,
     `no_formula_that_is_one_of_many_draws_more_than_it_may`.
 
+32. From the panel of templates each of the six goes into an empty line and around
+    a selection, with the cursor in the first slot without content, and from the
+    panel of functions a call with its brackets, or the template of the function.
+    Cancel leaves the line and its selection as they were. An entry that would
+    nest the formula too deep, make it too long or hold a bracket without its
+    partner is disabled and says so, and so is every one without a formula;
+    Execute does nothing there. Of the operations each says whether it can be
+    chosen, runs only in the terminal or not at all. A query finds names before
+    explanations, in both languages. After each key exactly one entry is selected
+    while any matches; the arrow keys go round, pages stop at the ends, and an
+    entry that is higher than the list is scrolled through. The nodes have their
+    roles, names, descriptions and places. In each language and at each of the four
+    font sizes no text is cut off across, and a frame with every entry in view is
+    within the bounds of a display list. An event script writes the same record
+    twice. Tests: `kosmo-math-controls` `tests/panels.rs`:
+    `each_template_is_inserted_with_the_cursor_in_the_first_empty_slot`,
+    `a_function_is_inserted_with_its_brackets`,
+    `escape_closes_a_panel_and_leaves_the_line_as_it_was`,
+    `what_does_not_go_in_says_why_and_cannot_be_chosen`,
+    `an_operation_says_where_it_runs`,
+    `a_query_finds_names_first_and_then_words_of_the_explanations`,
+    `a_panel_is_a_dialog_with_a_query_and_a_list_of_options`,
+    `the_keys_select_one_entry`,
+    `the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list`,
+    `no_text_is_cut_off_across`, `a_script_inserts_from_the_panels`,
+    `the_entries_stand_for_the_rows_of_the_tables`;
+    `catalog::tests::a_signature_says_what_can_be_left_out_and_what_can_come_again`.
+
 The examples of the documentation of both crates, and of `ResultView`,
-`MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which
+`MathView`, `Formula`, `InsertPanel`, `Edit` and `DisplayItem::render_within`, are tests too, which
 `cargo test` runs.
 
 ## Running the tests

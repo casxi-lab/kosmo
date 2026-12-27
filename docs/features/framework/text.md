@@ -428,7 +428,10 @@ cutting it short, is not reported.
 
 A change that adds a string to the interface, or a character to a string,
 also adds the string to the group of the font that shows it in this file,
-in the same change. Text has no fallback, so a character that the font
+in the same change. The [texts about
+functions](localization.md#texts-about-functions) are not listed one by one: a unit
+test of `kosmo-ui` checks that they use only characters of the `ascii` and `latin-1`
+strings. Text has no fallback, so a character that the font
 lacks would be drawn as the font's `.notdef` glyph. Fira Sans has no `□`
 (U+25A1), so no interface string contains `□`; the formula editing control
 draws its own mark for each hole, never

@@ -241,8 +241,9 @@ group boxes, progress indicators, menus, submenus, menu rows, modal
 application and system dialogs, single-line `TextInput`, and `CommandPalette`
 with `PaletteList` and `PaletteOption`, verified with 40 goldens and 8 call
 probes), `kosmo-math-controls`, the math controls (the formula editing control
-and the result view, which set formulas in two dimensions, and a read-only
-control for one formula), the headless backend
+and the result view, which set formulas in two dimensions, a read-only
+control for one formula, and panels from which templates and functions are
+inserted), the headless backend
 `kosmo-backend-headless`, which
 implements all ten traits of the platform interface without threads or a
 display, the

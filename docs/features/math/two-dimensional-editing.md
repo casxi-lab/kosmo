@@ -138,6 +138,9 @@ work there.
   typed. In every other template it becomes the content of that slot, without
   brackets, and the cursor goes to the next slot, or stays at the end of the
   content when there is only one.
+- `EditBuffer::insert` does the same for a template that is chosen from a list, and
+  puts in a function that has a template as this template: [editing
+  operations](one-line-editing.md#editing-operations).
 - `sqrt(`, `rootn(`, `abs(` and `piecewise(` become their templates. The name is
   the whole name before the bracket, so `absx(` and `x_abs(` stay characters,
   and `2abs(` becomes a number beside an absolute value. What stands behind the

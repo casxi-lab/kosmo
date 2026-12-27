@@ -110,10 +110,21 @@ them.
 | `select_all()` | Puts the anchor at the start of the line and the cursor at its end; an empty line has no selection |
 | `clear()` | Empties the line and puts the cursor at its start |
 | `insert_fragment(snapshot, fragment)` | Inserts a copy of a fragment of a snapshot, replacing the selection, in brackets where it needs them |
+| `insert(insertion)` | Inserts what a list offers: a [template](two-dimensional-editing.md#typing), a function with its brackets around the selection, or a name in the place of the selection |
 
 Every edit checks the character set and the limits before it changes
 anything. A rejected edit returns the reason and changes nothing: not the
 items, the cursor, the selection or the source version.
+
+`insert` writes a function that has no template as its name with brackets and the
+fewest arguments that it takes, such as `root(□, □)`. What is selected becomes the
+first argument, and the cursor goes to the first argument without content, or to
+the end of the first one when all have some. A selection whose brackets do not pair
+is rejected, because it would end the call elsewhere; one with a comma of its own
+fills more than one argument. A function with a template goes in as this template.
+Where a name would run into a letter, a digit or `_` beside it, there is a space
+between them, so `x` with `sin` behind it is no `xsin` but misses an operator. A
+name in front of a left bracket is read as a call, as when it is typed.
 
 `insert_fragment` puts the copy in brackets when the fragment is not a single
 operand (a number, a name, a call or a bracketed expression) and a value is
@@ -634,6 +645,19 @@ file).
     `tree::tests::a_call_without_arguments_has_no_children`,
     `tree::tests::a_node_of_another_tree_is_answered_for_without_a_panic`,
     `parse::tests::a_line_of_many_open_brackets_is_read_without_recursion`.
+17. `insert` puts each of the 16 heads of a value in with the fewest arguments
+    that it takes, or as its template, in one edit that undoing takes back. What
+    is selected becomes the first argument, and the cursor goes to the first one
+    without content; a selection whose brackets do not pair is rejected. A name
+    never runs into what stands beside it. An insertion past the item limit or the
+    depth limit is rejected. Tests:
+    `buffer::insertion::tests::each_function_goes_in_with_its_arguments_empty`,
+    `buffer::insertion::tests::what_is_selected_becomes_the_first_argument`,
+    `buffer::insertion::tests::a_selection_whose_brackets_do_not_pair_is_no_argument`,
+    `buffer::insertion::tests::a_name_does_not_run_into_what_stands_beside_it`,
+    `buffer::insertion::tests::a_name_takes_the_place_of_the_selection`,
+    `buffer::insertion::tests::a_template_goes_in_as_its_own_method_puts_it`,
+    `buffer::insertion::tests::an_insertion_beyond_a_limit_changes_nothing`.
 
 The random sequences start from a fixed seed: 1,000 sequences of up to 64
 operations drawn from all the operations above, with random characters,

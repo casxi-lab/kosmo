@@ -1811,7 +1811,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  112 probes are these, each named after its crate and entry:
+  114 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1846,6 +1846,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-controls::command_palette` | `<CommandPalette as Control>::draw`, painting a modal command palette container |
   | `kosmo-controls::command_reason` | `MenuRow::reason_label` and `PaletteOption::reason_label`, giving the label of the reason that a disabled row shows |
   | `kosmo-math-model::edit` | `EditBuffer::{type_char, complete_function, insert_char, insert_text, insert_fragment, insert_template, delete_backward, delete_forward, clear}`, editing the content of a line |
+  | `kosmo-math-model::insert` | `EditBuffer::insert`, inserting a template, a call of a function or a name from a list |
   | `kosmo-math-model::restore` | `EditBuffer::restore`, restoring a line's content, cursor and selection for undo and redo |
   | `kosmo-math-model::completeness` | `EditBuffer::completeness` and `Snapshot::completeness`, parsing a line to find its holes or its invalid part |
   | `kosmo-math-model::parse` | `parse`, reading a formula with its templates into its operation tree from a start symbol |
@@ -1870,6 +1871,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the formula editing control in two dimensions, or as a line of text |
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
   | `kosmo-math-controls::math_view` | `<MathView as Control>::draw`, painting the read-only formula control |
+  | `kosmo-math-controls::insert_panel` | `InsertPanel::view`, building the view of an open panel of templates or functions |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at` and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the deletion or the edit that was undone last |

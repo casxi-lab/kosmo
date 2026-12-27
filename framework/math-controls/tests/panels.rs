@@ -1,0 +1,550 @@
+//! The panels of templates and of functions, in an application that shows an
+//! open panel alone and puts what is chosen into its line: what goes in and
+//! where the cursor is then, with and without a selection; why an entry cannot
+//! be chosen; what a query finds; which entry the keys select, in a list that is
+//! lower than its entries too; the accessibility nodes; and that no text is cut
+//! off, in each language and at each text size.
+
+mod support;
+
+use kosmo_math_controls::{
+    FUNCTIONS, InsertPanel, OPERATIONS, PanelAction, PanelChoice, PanelEntry, PanelOutcome,
+};
+use kosmo_math_model::{EditBuffer, Insertion, MAX_ITEMS, MAX_PARSE_DEPTH, TemplateKind};
+use kosmo_platform::accesskit::{Node, NodeId, Role, TreeUpdate};
+use kosmo_render::{MAX_COMMANDS, MAX_ITEMS as MAX_DRAWN_ITEMS};
+use kosmo_text::FontSet;
+use kosmo_types::{KeyAction, KeyMeaning, MonoTime, NamedKey};
+use kosmo_ui::{Appearance, FontTier, Locale, Output, TOKENS, Tokens, TreeBox};
+use support::script::run;
+use support::{
+    Calc, Checked, OPERATIONS_HERE, Ran, SURFACE, failed, font_set, key, keyed, press, text_of,
+};
+
+/// The size of a panel over a window of 480 by 200 pixels.
+const PANEL: (u32, u32) = (360, 184);
+
+/// The control key.
+const CTRL: u16 = 1;
+
+/// The application over `line`, in which the panel that `letter` opens is open.
+fn opened(line: EditBuffer, letter: char, fonts: &mut FontSet) -> Checked<Ran> {
+    opened_as(Calc::over(line), letter, PANEL, TOKENS, fonts).map(|(ran, _)| ran)
+}
+
+/// The same for `app` on a surface of `size` with `tokens`, and the output of the
+/// round that opened the panel.
+fn opened_as(
+    app: Calc,
+    letter: char,
+    size: (u32, u32),
+    tokens: Tokens,
+    fonts: &mut FontSet,
+) -> Checked<(Ran, Output)> {
+    let (mut ran, _) = Ran::first_with_tokens(app, size.0, size.1, tokens, fonts)?;
+    let open = key(KeyMeaning::Char(letter), CTRL, KeyAction::Press);
+    let output = ran.round(vec![open], fonts)?;
+    if ran.app.panel.is_none() {
+        return Err("no panel is open".to_string());
+    }
+    Ok((ran, output))
+}
+
+/// Types `query` into the open panel.
+fn search(ran: &mut Ran, query: &str, fonts: &mut FontSet) -> Checked {
+    let keys = query.chars().map(|c| press(KeyMeaning::Char(c)));
+    ran.round(keys.collect(), fonts).map(|_| ())
+}
+
+fn press_named(ran: &mut Ran, named: NamedKey, fonts: &mut FontSet) -> Checked<Output> {
+    ran.round(vec![press(KeyMeaning::Named(named))], fonts)
+}
+
+/// The titles of the entries that `panel` shows.
+fn titles(panel: &InsertPanel) -> Vec<&str> {
+    panel.matches().map(PanelEntry::title).collect()
+}
+
+/// A panel in the language `locale` over the empty line, with the query `query`.
+fn searched(locale: Locale, query: &str) -> Checked<InsertPanel> {
+    let line = EditBuffer::new();
+    let mut panel = InsertPanel::functions(locale, Some(&line), &[]).map_err(failed)?;
+    panel.edit_query(|text| text.set_text(query));
+    Ok(panel)
+}
+
+/// Each template goes from the panel into the line at its place, and typing goes
+/// on in the slot that has nothing yet.
+#[test]
+fn each_template_is_inserted_with_the_cursor_in_the_first_empty_slot() -> Checked {
+    // What a `1` makes of it that is typed next, without and with a selected
+    // `x+1`.
+    let expected = [
+        (TemplateKind::Fraction, "1/□", "(x+1)/1"),
+        (TemplateKind::Superscript, "□^1", "(x+1)^1"),
+        (TemplateKind::SquareRoot, "sqrt(1)", "sqrt(x+11)"),
+        (TemplateKind::NthRoot, "rootn(1, □)", "rootn(x+1, 1)"),
+        (TemplateKind::Absolute, "abs(1)", "abs(x+11)"),
+        (
+            TemplateKind::Piecewise,
+            "piecewise(1, □, □)",
+            "piecewise(x+1, 1, □)",
+        ),
+    ];
+    assert_eq!(
+        expected.map(|(kind, ..)| kind).as_slice(),
+        TemplateKind::ALL
+    );
+    let mut fonts = font_set()?;
+    for (number, (kind, empty, selected)) in expected.into_iter().enumerate() {
+        for (keys, after) in [("", empty), ("x+1⇔", selected)] {
+            let mut ran = opened(keyed(keys)?, 't', &mut fonts)?;
+            let before = ran.app.line.version().get();
+            for _ in 0..number {
+                press_named(&mut ran, NamedKey::DOWN, &mut fonts)?;
+            }
+            press_named(&mut ran, NamedKey::EXECUTE, &mut fonts)?;
+            assert!(ran.app.panel.is_none(), "{kind:?}");
+            assert_eq!(ran.app.line.version().get(), before + 1, "{kind:?}");
+            ran.round(vec![press(KeyMeaning::Char('1'))], &mut fonts)?;
+            assert_eq!(text_of(&ran.app.line), after, "{kind:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A function goes in from its panel, one with a template as this template.
+#[test]
+fn a_function_is_inserted_with_its_brackets() -> Checked {
+    let mut fonts = font_set()?;
+    for (query, keys, expected) in [
+        ("derivative", "", "derivative(□, □, □)"),
+        ("sin", "2*", "2*sin(□)"),
+        ("sqrt", "2*", "2*sqrt(□)"),
+        ("root", "x⇔", "root(x, □)"),
+        ("pi", "2*", "2*pi"),
+    ] {
+        let mut ran = opened(keyed(keys)?, 'f', &mut fonts)?;
+        search(&mut ran, query, &mut fonts)?;
+        press_named(&mut ran, NamedKey::EXECUTE, &mut fonts)?;
+        assert_eq!(text_of(&ran.app.line), expected, "{query}");
+    }
+    Ok(())
+}
+
+#[test]
+fn escape_closes_a_panel_and_leaves_the_line_as_it_was() -> Checked {
+    let mut fonts = font_set()?;
+    let line = keyed("x+1⇐")?;
+    for letter in ['t', 'f'] {
+        let mut ran = opened(line.clone(), letter, &mut fonts)?;
+        search(&mut ran, "s", &mut fonts)?;
+        press_named(&mut ran, NamedKey::DOWN, &mut fonts)?;
+        press_named(&mut ran, NamedKey::CANCEL, &mut fonts)?;
+        assert!(ran.app.panel.is_none());
+        assert_eq!(ran.app.line, line);
+        // The formula has the focus again, with its selection.
+        ran.round(vec![press(KeyMeaning::Char('7'))], &mut fonts)?;
+        assert_eq!(text_of(&ran.app.line), "x+7");
+    }
+    Ok(())
+}
+
+/// The reasons of the entries of `panel` that insert something, without repeats.
+fn reasons(panel: &InsertPanel) -> Vec<Option<&str>> {
+    let inserts = |entry: &&PanelEntry| matches!(entry.choice(), PanelChoice::Insert(_));
+    let mut reasons: Vec<_> = panel
+        .matches()
+        .filter(inserts)
+        .map(PanelEntry::reason)
+        .collect();
+    reasons.dedup();
+    reasons
+}
+
+#[test]
+fn what_does_not_go_in_says_why_and_cannot_be_chosen() -> Checked {
+    let mut fonts = font_set()?;
+    let mut deep = EditBuffer::new();
+    deep.insert_text(&"(".repeat(MAX_PARSE_DEPTH))
+        .map_err(failed)?;
+    let mut full = EditBuffer::new();
+    full.insert_text(&"1".repeat(MAX_ITEMS)).map_err(failed)?;
+    for (line, reason) in [
+        (&deep, "The formula is nested too deep"),
+        (&full, "The line would be too long"),
+    ] {
+        let mut ran = opened(line.clone(), 't', &mut fonts)?;
+        let panel = ran.app.panel.as_ref().ok_or("no panel")?;
+        assert_eq!(reasons(panel), [Some(reason)]);
+        press_named(&mut ran, NamedKey::EXECUTE, &mut fonts)?;
+        assert!(ran.app.panel.is_some(), "{reason}");
+        assert_eq!(&ran.app.line, line);
+    }
+    // The brackets of the selection do not pair. A slot has ends of its own.
+    let unpaired = keyed("(x⇐⇐")?;
+    let panel = InsertPanel::functions(Locale::En, Some(&unpaired), &[]).map_err(failed)?;
+    let unpaired = "Bracket without a partner: add one or delete it first";
+    for entry in panel.matches().take(FUNCTIONS.len()) {
+        let has_template = ["sqrt(", "abs(", "rootn(", "piecewise("]
+            .iter()
+            .any(|name| entry.title().starts_with(name));
+        assert_eq!(entry.reason(), (!has_template).then_some(unpaired));
+    }
+    // Without a formula nothing can go in, but an operation can be chosen.
+    let nowhere = Some("The cursor is not in a formula");
+    let panel = InsertPanel::templates(Locale::En, None).map_err(failed)?;
+    assert_eq!(reasons(&panel), [nowhere]);
+    let mut panel = InsertPanel::functions(Locale::En, None, &["diff"]).map_err(failed)?;
+    assert_eq!(reasons(&panel), [nowhere]);
+    panel.edit_query(|query| query.set_text("diff"));
+    let chosen = panel.apply(PanelAction::Choose, MonoTime::ZERO);
+    let diff = PanelOutcome::Chosen(PanelChoice::Operation("diff"));
+    assert_eq!(chosen, Some(diff));
+    Ok(())
+}
+
+/// The application can choose some operations. Another one runs in the terminal,
+/// or not at all.
+#[test]
+fn an_operation_says_where_it_runs() -> Checked {
+    let line = EditBuffer::new();
+    let panel = InsertPanel::functions(Locale::En, Some(&line), &OPERATIONS_HERE);
+    let panel = panel.map_err(failed)?;
+    let mut counts = [0; 3];
+    for entry in panel.matches() {
+        let PanelChoice::Operation(name) = entry.choice() else {
+            continue;
+        };
+        let operation = OPERATIONS.iter().find(|row| row.name == name);
+        let is_typed = operation.is_some_and(|row| row.terminal.is_some());
+        let (number, expected) = match entry.reason() {
+            None => (0, OPERATIONS_HERE.contains(&name)),
+            Some("It runs only in the terminal") => (1, is_typed),
+            Some(reason) => (2, !is_typed && reason == "This version cannot run it"),
+        };
+        assert!(expected, "{name}: {:?}", entry.reason());
+        counts[number] += 1;
+    }
+    assert_eq!(counts, [2, 10, 53]);
+    Ok(())
+}
+
+#[test]
+fn a_query_finds_names_first_and_then_words_of_the_explanations() -> Checked {
+    let panel = searched(Locale::En, "root")?;
+    let found = titles(&panel);
+    assert_eq!(
+        found[..10],
+        [
+            "root(polynomial, index)",
+            "rootn(x, n)",
+            "roots <variable> <input>",
+            "croot(polynomial, index)",
+            "count-roots <variable> <input> [<lower>] [<upper>]",
+            "alg-root <variable> <input> <index>",
+            "complex-roots <variable> <input>",
+            "complex-root <variable> <input> <index>",
+            "principal-root <input> <degree>",
+            "sqrt(z)",
+        ]
+    );
+    for (locale, query, expected) in [
+        // Words of an explanation, from their beginnings, whatever their case.
+        (Locale::En, "PARTIAL frac", "apart <variable> <input>"),
+        (Locale::De, "partialbr", "apart <variable> <input>"),
+        // A name and a word.
+        (Locale::En, "set complement", "set-complement <input>"),
+        // The names of the parameters.
+        (
+            Locale::En,
+            "otherwise",
+            "piecewise(condition, value, otherwise)",
+        ),
+        (
+            Locale::De,
+            " monomial_order ",
+            "poly-ring <variables> <monomial_order>",
+        ),
+    ] {
+        let panel = searched(locale, query)?;
+        let first = panel.selected().map(PanelEntry::title);
+        assert_eq!(first, Some(expected), "{query}");
+    }
+    // Inside a word nothing begins.
+    let panel = searched(Locale::En, "artial")?;
+    assert_eq!(titles(&panel), Vec::<&str>::new());
+    Ok(())
+}
+
+/// The nodes of the panel that is laid out last in `output`.
+struct Nodes(TreeUpdate);
+
+impl Nodes {
+    fn of(output: &Output) -> Checked<Nodes> {
+        let update = output.accessibility.last().ok_or("no accessibility tree")?;
+        Ok(Nodes(update.1.clone()))
+    }
+
+    fn with(&self, role: Role) -> Vec<&Node> {
+        let nodes = self.0.nodes.iter().map(|(_, node)| node);
+        nodes.filter(|node| node.role() == role).collect()
+    }
+
+    fn one(&self, role: Role) -> Checked<&Node> {
+        match self.with(role)[..] {
+            [node] => Ok(node),
+            ref nodes => Err(format!("{} nodes of {role:?}", nodes.len())),
+        }
+    }
+
+    fn selected(&self) -> Vec<&str> {
+        let options = self.with(Role::ListBoxOption).into_iter();
+        let selected = options.filter(|node| node.is_selected() == Some(true));
+        selected.filter_map(Node::label).collect()
+    }
+}
+
+#[test]
+fn a_panel_is_a_dialog_with_a_query_and_a_list_of_options() -> Checked {
+    let mut fonts = font_set()?;
+    let app = Calc::over(keyed("(x⇐⇐")?);
+    let (ran, output) = opened_as(app, 'f', PANEL, TOKENS, &mut fonts)?;
+    let nodes = Nodes::of(&output)?;
+    let dialog = nodes.one(Role::Dialog)?;
+    assert_eq!(dialog.label(), Some("Functions and Operations"));
+    assert!(dialog.is_modal());
+    assert_eq!(nodes.one(Role::TextInput)?.label(), Some("Search"));
+    let list = nodes.one(Role::ListBox)?;
+    assert_eq!(list.label(), Some("Matching entries"));
+    // Those out of view are there too.
+    let options = nodes.with(Role::ListBoxOption);
+    assert_eq!(options.len(), 83);
+    for (number, option) in options.iter().enumerate() {
+        assert_eq!(option.position_in_set(), Some(number + 1));
+        assert_eq!(option.size_of_set(), Some(83));
+    }
+    let described = |number: usize| {
+        let option = options[number];
+        (option.label(), option.is_disabled(), option.description())
+    };
+    assert_eq!(
+        described(0),
+        (
+            Some("sin(z)"),
+            true,
+            Some(
+                "The sine of an angle in radians. Every number, real or complex. Bracket \
+                 without a partner: add one or delete it first"
+            )
+        )
+    );
+    assert_eq!(
+        described(8),
+        (
+            Some("sqrt(z)"),
+            false,
+            Some("The principal square root. Every number, real or complex")
+        )
+    );
+    // The query has the focus, and no node is without a name but the groups.
+    let focus = ran.runtime.tree().focused().ok_or("no focus")?;
+    assert_eq!(
+        output.accessibility.last().map(|(_, update)| update.focus),
+        Some(NodeId(focus.to_bits()))
+    );
+    Ok(())
+}
+
+/// After each key exactly one entry is selected while any matches, and the keys
+/// go round at the ends but pages do not.
+#[test]
+fn the_keys_select_one_entry() -> Checked {
+    let mut fonts = font_set()?;
+    let mut ran = opened(EditBuffer::new(), 't', &mut fonts)?;
+    let shift = |named| key(KeyMeaning::Named(named), 2, KeyAction::Press);
+    let plain = |named| press(KeyMeaning::Named(named));
+    let typed = |c| press(KeyMeaning::Char(c));
+    for (event, expected) in [
+        (plain(NamedKey::DOWN), Some("Superscript")),
+        (plain(NamedKey::UP), Some("Fraction")),
+        (plain(NamedKey::UP), Some("Two cases")),
+        (plain(NamedKey::DOWN), Some("Fraction")),
+        (plain(NamedKey::PAGE_DOWN), Some("Two cases")),
+        (plain(NamedKey::PAGE_DOWN), Some("Two cases")),
+        (plain(NamedKey::PAGE_UP), Some("Fraction")),
+        (shift(NamedKey::DOWN), Some("Two cases")),
+        (shift(NamedKey::UP), Some("Fraction")),
+        (plain(NamedKey::DOWN), Some("Superscript")),
+        // Another query starts from its first entry.
+        (typed('r'), Some("Square root")),
+        (typed('q'), None),
+        (plain(NamedKey::DOWN), None),
+        (plain(NamedKey::EXECUTE), None),
+        (plain(NamedKey::DELETE), Some("Square root")),
+    ] {
+        let output = ran.round(vec![event.clone()], &mut fonts)?;
+        let panel = ran.app.panel.as_ref().ok_or("the panel is closed")?;
+        assert_eq!(
+            panel.selected().map(PanelEntry::title),
+            expected,
+            "{event:?}"
+        );
+        if output.accessibility.is_empty() {
+            continue;
+        }
+        let nodes = Nodes::of(&output)?;
+        assert_eq!(nodes.selected(), Vec::from_iter(expected), "{event:?}");
+        let labels = nodes.with(Role::Label);
+        let says = labels
+            .iter()
+            .any(|node| node.value() == Some("Nothing matches"));
+        assert_eq!(says, expected.is_none(), "{event:?}");
+    }
+    Ok(())
+}
+
+/// The tokens of the text size `font_tier`.
+fn tokens(font_tier: FontTier) -> Tokens {
+    Tokens::for_appearance(Appearance {
+        font_tier,
+        ..Appearance::default()
+    })
+}
+
+/// Where the box `index` and the one below it end on the surface, down from its
+/// top.
+fn bottom(boxes: &[TreeBox], index: usize) -> i32 {
+    let mut at = boxes[index].size.height().units();
+    let mut next = Some(index);
+    while let Some(index) = next {
+        at += boxes[index].position.y.units();
+        next = boxes[index].parent;
+    }
+    at
+}
+
+/// In a list that is lower than an entry the arrow keys go through the entry
+/// first, so that its last line, the reason, comes into view.
+#[test]
+fn the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list() -> Checked {
+    let mut fonts = font_set()?;
+    let app = Calc::default();
+    let (mut ran, _) = opened_as(app, 'f', (464, 184), tokens(FontTier::Double), &mut fonts)?;
+    search(&mut ran, "refine", &mut fonts)?;
+    let selected = |ran: &Ran| {
+        let panel = ran.app.panel.as_ref();
+        let title = panel.and_then(InsertPanel::selected).map(PanelEntry::title);
+        title.map(str::to_owned)
+    };
+    let first = selected(&ran);
+    assert_eq!(first.as_deref(), Some("refine <variable> <input> <width>"));
+    let is_reason_in_view = |ran: &Ran| -> Checked<bool> {
+        let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+        let boxes = laid.boxes();
+        let option = boxes.iter().position(|b| b.kind.name() == "palette-option");
+        let list = boxes.iter().position(|b| b.kind.name() == "palette-list");
+        let (option, list) = (option.ok_or("no option")?, list.ok_or("no list")?);
+        let mut lines = (0..boxes.len()).filter(|&at| boxes[at].parent == Some(option));
+        let reason = lines.next_back().ok_or("no line")?;
+        Ok(bottom(boxes, reason) <= bottom(boxes, list))
+    };
+    assert!(!is_reason_in_view(&ran)?);
+    let mut steps = 0;
+    while !is_reason_in_view(&ran)? {
+        press_named(&mut ran, NamedKey::DOWN, &mut fonts)?;
+        assert_eq!(selected(&ran), first);
+        steps += 1;
+        assert!(steps < 40, "the reason does not come into view");
+    }
+    // At its end the next key goes on, and the way back starts there too.
+    while selected(&ran) == first {
+        press_named(&mut ran, NamedKey::DOWN, &mut fonts)?;
+        steps += 1;
+        assert!(steps < 40, "the next entry is not selected");
+    }
+    let next = selected(&ran);
+    assert_eq!(next.as_deref(), Some("f-refine <input> [<scope>]"));
+    press_named(&mut ran, NamedKey::UP, &mut fonts)?;
+    assert_eq!(selected(&ran), first);
+    Ok(())
+}
+
+/// Every entry of both panels fits across, in each language, with the text that
+/// is a third longer too, and at each text size, and the largest frame is far
+/// from what a display list holds.
+#[test]
+fn no_text_is_cut_off_across() -> Checked {
+    let mut fonts = font_set()?;
+    let mut most = (0, 0);
+    for tier in FontTier::ALL {
+        for locale in [Locale::En, Locale::De, Locale::QpsPloc] {
+            for letter in ['t', 'f'] {
+                // High enough for all entries, so that each is laid out.
+                let app = Calc {
+                    locale,
+                    ..Calc::default()
+                };
+                let width = if tier == FontTier::Standard { 360 } else { 464 };
+                let all = (width, 16_000);
+                let (ran, output) = opened_as(app, letter, all, tokens(tier), &mut fonts)?;
+                let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+                let cut = laid.boxes().iter().find(|b| b.overflow.x);
+                assert_eq!(cut.map(|b| b.kind), None, "{tier:?} {locale:?} {letter}");
+                assert!(laid.boxes().iter().all(|b| !b.skipped));
+                let (_, list, _) = output.frames.last().ok_or("no frame")?;
+                most.0 = most.0.max(list.commands().len());
+                most.1 = most.1.max(list.items().len());
+            }
+        }
+    }
+    assert!(
+        most.0 < MAX_COMMANDS && most.1 < MAX_DRAWN_ITEMS,
+        "{most:?}"
+    );
+    Ok(())
+}
+
+/// The event script opens both panels, filters, moves, inserts and closes, and
+/// two runs of it write the same record.
+#[test]
+fn a_script_inserts_from_the_panels() -> Checked {
+    let (driver, first) = run("insert-from-panels", EditBuffer::new())?;
+    let (_, second) = run("insert-from-panels", EditBuffer::new())?;
+    assert_eq!(first.text(), second.text());
+    let app = driver.shell.app();
+    assert!(app.panel.is_none());
+    assert_eq!(text_of(&app.line), "rootn(x, □)");
+    let text = first.text();
+    for line in [
+        "matches 6 selected Some(\"Fraction\")",
+        "query \"ro\"",
+        "matches 2 selected Some(\"Square root\")",
+        "matches 2 selected Some(\"N-th root\")",
+        "matches 83 selected Some(\"atan(x)\")",
+        "matches 83 selected Some(\"field-value <input> <field>\")",
+    ] {
+        assert!(text.contains(line), "{line} is not in\n{text}");
+    }
+    Ok(())
+}
+
+/// What the constants of the tables stand for in a panel.
+#[test]
+fn the_entries_stand_for_the_rows_of_the_tables() -> Checked {
+    let panel = searched(Locale::En, "")?;
+    let mut choices = panel.matches().map(PanelEntry::choice);
+    for function in FUNCTIONS {
+        let insertion = PanelChoice::Insert(Insertion::Function(function.name));
+        assert_eq!(choices.next(), Some(insertion));
+    }
+    for name in ["pi", "i"] {
+        let insertion = PanelChoice::Insert(Insertion::Name(name));
+        assert_eq!(choices.next(), Some(insertion));
+    }
+    for operation in OPERATIONS {
+        assert_eq!(choices.next(), Some(PanelChoice::Operation(operation.name)));
+    }
+    assert_eq!(choices.next(), None);
+    Ok(())
+}

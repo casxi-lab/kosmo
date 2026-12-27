@@ -832,8 +832,8 @@ one item, and those that select:
 
 `check_table` passes on each table by itself, on each of the two key maps
 together with a binding of an application, and on the tables for editing text
-together with `PALETTE_NAV_BINDINGS`. It rejects overlapping triggers.
-`shortcut_for` and `shortcut_for_profile` derive displayed menu shortcut strings
+together with `PALETTE_NAV_BINDINGS` or `PALETTE_PAGE_BINDINGS`. It rejects
+overlapping triggers. `shortcut_for` and `shortcut_for_profile` derive displayed menu shortcut strings
 from the active `KeyMapProfile`.
 
 ### Clipboard offer tracking and media-type negotiation

@@ -862,15 +862,17 @@ mod tests {
         assert_eq!(check_table(FOCUS_NAV_BINDINGS), Ok(()));
         assert_eq!(check_table(OVERLAY_BINDINGS), Ok(()));
         assert_eq!(check_table(PALETTE_NAV_BINDINGS), Ok(()));
+        assert_eq!(check_table(PALETTE_PAGE_BINDINGS), Ok(()));
         assert_eq!(check_table(HOST_TEXT_EDIT_BINDINGS), Ok(()));
         assert_eq!(check_table(DEVICE_TEXT_EDIT_BINDINGS), Ok(()));
         let mut combined = MINIMAL_KEY_MAP.to_vec();
         combined.extend_from_slice(FOCUS_NAV_BINDINGS);
         assert_eq!(check_table(&combined), Ok(()));
         for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
-            let mut palette_combo = profile.text_edit_bindings().to_vec();
-            palette_combo.extend_from_slice(PALETTE_NAV_BINDINGS);
-            assert_eq!(check_table(&palette_combo), Ok(()));
+            for palette in [PALETTE_NAV_BINDINGS, PALETTE_PAGE_BINDINGS] {
+                let combined = [profile.text_edit_bindings(), palette].concat();
+                assert_eq!(check_table(&combined), Ok(()));
+            }
         }
     }
 
