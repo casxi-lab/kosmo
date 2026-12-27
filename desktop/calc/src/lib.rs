@@ -21,19 +21,19 @@
 //! history, the result slot of `kosmo-ui` beside it, and the operation that
 //! Execute submits. The keys of the minimal key map edit the line, undo and
 //! redo local edits (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`); the line is a formula
-//! in two dimensions, in which `/` makes a fraction and `^` a superscript and a
-//! pasted formula has roots, bars and lists of cases too, and `Up` and `Down`
-//! move through it before they scroll the history. Execute submits it
-//! and Cancel cancels the latest submission while a job of it runs, or else the
-//! newest of the older ones that still run; the application's binding table
-//! adds `Ctrl+D`, which switches from evaluating the line to differentiating it
-//! with respect to `x`, and from any other operation back to evaluating, and
-//! the keys that scroll the result. The
-//! menu and the command palette select every [`Operation`]. The execution port
-//! [`Jobs`] submits, cancels and polls the jobs on a job layer of `kosmo-jobs`,
-//! over any backend of the job layer, and never waits for one: the program
-//! `kosmo` runs the calculator with the host stub and the kalyx runner, and
-//! tests with the controllable backend.
+//! in two dimensions, in which `/` makes a fraction, `^` a superscript and the
+//! names `sqrt`, `rootn`, `abs` and `piecewise` with a `(` their templates, and
+//! `Up` and `Down` move through it before they scroll the history. Execute
+//! submits it and Cancel cancels the latest submission while a job of it runs,
+//! or else the newest of the older ones that still run; the application's
+//! binding table adds `Ctrl+D`, which switches from evaluating the line to
+//! differentiating it with respect to `x`, and from any other operation back to
+//! evaluating, and the keys that scroll the result. The menu and the command
+//! palette select every [`Operation`]. The execution port [`Jobs`] submits,
+//! cancels and polls the jobs on a job layer of `kosmo-jobs`, over any backend
+//! of the job layer, and never waits for one: the program `kosmo` runs the
+//! calculator with the host stub and the kalyx runner, and tests with the
+//! controllable backend.
 //!
 //! The crate is a core library: it reads no file, starts no thread and
 //! reads no clock of the host; the only time it reads is the platform's.

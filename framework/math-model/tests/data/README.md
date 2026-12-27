@@ -40,9 +40,9 @@ before and after the action of every row. Its columns:
 | --- | --- |
 | `case` | The name of the row |
 | `before` | The formula with its cursor and its selection |
-| `action` | What is done: a key or a command (`type /`, `backspace`, `delete`, `left`, `extend right`, `next hole`), an insertion (`insert fraction`, `insert sqrt`, `fragment x+1`), reading a text into templates (`read 1/2`), or writing the formula (`display`, `convert`) |
+| `action` | What is done: a key or a command (`type /`, `name (`, which is a typed `(` and then what completes the function, `backspace`, `delete`, `left`, `extend right`, `next hole`), an insertion (`insert fraction`, `insert sqrt`, `fragment x+1`), reading a text into templates (`read 1/2`), or writing the formula (`display`, `convert`) |
 | `after` | The formula afterwards, or its text; `-` when there is no text |
-| `outcome` | `edit` when the content changes, `move` when only the cursor or the selection does, `none` when nothing does, `rejected` when the edit is rejected or the formula is not converted, and `text` for a text |
+| `outcome` | `edit` when the content changes, `edit2` when it does so twice, `move` when only the cursor or the selection does, `none` when nothing does, `rejected` when the edit is rejected or the formula is not converted, and `text` for a text |
 
 In a formula `{a|b}` is a fraction, `[a]` a superscript, `{sqrt:a}` a square
 root, `{rootn:a|n}` the `n`th root of `a`, `{abs:a}` an absolute value and

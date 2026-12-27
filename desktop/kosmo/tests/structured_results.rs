@@ -183,14 +183,14 @@ fn a_formula_stays_until_the_next_result_and_an_error_is_a_line_of_text() {
     );
     // The line has changed since: the result is still there, and stale.
     let stale = shown_at(&ran, "stale");
-    assert!(stale.contains(&"input sqrt(2)+1 cursor 9"), "{stale:?}");
+    assert!(stale.contains(&"input sqrt(2)+1 cursor 3"), "{stale:?}");
     assert_eq!(
         result_at(&ran, "stale"),
         ["value (source 21, settings 0, stale): sqrt(2)"]
     );
     assert_eq!(
         result_at(&ran, "error"),
-        ["error (source 35, settings 0): DivisionByZero at items 0..3"]
+        ["error (source 30, settings 0): DivisionByZero at items 0..3"]
     );
 }
 
@@ -211,15 +211,15 @@ fn functions_are_shown_with_the_conditions_that_they_have() {
     assert_eq!(
         result_at(&ran, "cases"),
         [
-            "function-value (source 41, settings 0): piecewise(x > 0, x, -x)",
-            "condition (source 41, settings 0): or(x > 0, not(x > 0))",
+            "function-value (source 39, settings 0): piecewise(x > 0, x, -x)",
+            "condition (source 39, settings 0): or(x > 0, not(x > 0))",
         ]
     );
     assert_eq!(
         result_at(&ran, "logarithms"),
         [
-            "function-value (source 84, settings 0): log(x) + log(y) + log(z)",
-            "condition (source 84, settings 0): and(x != 0, y != 0, z != 0)",
+            "function-value (source 59, settings 0): log(x) + log(y) + log(z)",
+            "condition (source 59, settings 0): and(x != 0, y != 0, z != 0)",
         ]
     );
 }

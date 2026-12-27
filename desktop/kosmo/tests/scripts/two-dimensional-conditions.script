@@ -18,7 +18,7 @@ type piecewise(x > 0, x, -x)
 key enter
 checkpoint cases
 submits fexpr log(x)+log(y)+log(z)
-key backspace 23
+key shift+left
 type log(x)+log(y)+log(z)
 key enter
 checkpoint logarithms

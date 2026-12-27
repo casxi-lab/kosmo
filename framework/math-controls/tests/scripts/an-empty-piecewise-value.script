@@ -1,0 +1,22 @@
+kosmo-script 1 surface 160x24 xrgb8888
+at 1000000 press 7:13 char:p mods=0000
+at 1000000 release 7:13 char:p mods=0000
+at 2000000 press 7:0c char:i mods=0000
+at 2000000 release 7:0c char:i mods=0000
+at 3000000 press 7:08 char:e mods=0000
+at 3000000 release 7:08 char:e mods=0000
+at 4000000 press 7:06 char:c mods=0000
+at 4000000 release 7:06 char:c mods=0000
+at 5000000 press 7:08 char:e mods=0000
+at 5000000 release 7:08 char:e mods=0000
+at 6000000 press 7:1a char:w mods=0000
+at 6000000 release 7:1a char:w mods=0000
+at 7000000 press 7:0c char:i mods=0000
+at 7000000 release 7:0c char:i mods=0000
+at 8000000 press 7:16 char:s mods=0000
+at 8000000 release 7:16 char:s mods=0000
+at 9000000 press 7:08 char:e mods=0000
+at 9000000 release 7:08 char:e mods=0000
+at 10000000 press 7:26 char:( mods=0002
+at 10000000 release 7:26 char:( mods=0002
+checkpoint

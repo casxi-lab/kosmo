@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::buffer::LINE_START;
+use crate::buffer::{LINE_START, line_tree, most_levels};
 use crate::test_notation::{expand, formulas, read, results, rows, write};
 use crate::version::SourceVersion;
 use crate::{SlotRole, Snapshot};
@@ -32,7 +32,12 @@ fn type_all(line: &mut EditBuffer, keys: &str) {
     for key in keys.chars() {
         match key {
             '>' => line.move_right(),
-            key => line.type_char(key).unwrap(),
+            key => {
+                line.type_char(key).unwrap();
+                if key == '(' {
+                    line.complete_function().unwrap();
+                }
+            }
         }
     }
 }
@@ -67,6 +72,15 @@ fn check_row(
             // with the same identities.
             assert_eq!(line.restore(&start.state()), Ok(true), "{case}");
             assert_eq!(line.state(), start.state(), "{case}");
+        }
+        // Two edits, which leave no selection.
+        "edit2" => {
+            assert_eq!(
+                (result, same_content, versions),
+                (Ok(()), false, 2),
+                "{case}"
+            );
+            assert_eq!(line.selection(), None, "{case}");
         }
         "move" => {
             assert_eq!(
@@ -107,7 +121,15 @@ fn type_one(line: &mut EditBuffer, key: &str) -> Result<(), Rejected> {
 
 #[test]
 fn the_keys_of_the_table() {
-    check_rows("type", 100, type_one);
+    check_rows("type", 138, type_one);
+}
+
+#[test]
+fn the_names_of_functions_of_the_table() {
+    check_rows("name", 27, |line, key| {
+        type_one(line, key)?;
+        line.complete_function()
+    });
 }
 
 #[test]
@@ -385,6 +407,16 @@ fn formulas_are_typed_key_by_key() {
         ("x^2>/3", "{x[2]|3@}"),
         ("-x^2/3", "-x[{2|3@}]"),
         ("2^-1>", "2[-1]@"),
+        // A function is typed as its call, with its bracket and its commas.
+        ("sqrt(b^2)", "{sqrt:b[2]}@"),
+        ("rootn(x/2, 3)", "{rootn:{x|2}| 3}@"),
+        ("piecewise(x < 0, -x, x)", "{piecewise:x < 0| -x| x}@"),
+        ("sqrt((1+2)/4)", "{sqrt:{1+2|4}}@"),
+        ("abs(x-1)/2", "{{abs:x-1}|2@}"),
+        ("abs(-1/2)", "{abs:-{1|2}}@"),
+        ("1/sqrt(x)>+1", "{1|{sqrt:x}}+1@"),
+        ("sin(sqrt(x))", "sin({sqrt:x})@"),
+        ("absx(1)", "absx(1)@"),
     ] {
         let mut line = EditBuffer::new();
         type_all(&mut line, keys);
@@ -450,6 +482,10 @@ fn a_closing_sign_leaves_the_nearest_slot_that_it_cannot_close() {
         ("({1|2@}*(3", "({1|2})@*(3"),
         // What is selected goes, and the cursor is not at the end of a slot.
         ("({1|#2@}", "({1|)@}"),
+        // A function takes it before a bracket further out.
+        ("({sqrt:{1|2@}}", "({sqrt:{1|2}}@"),
+        ("{rootn:8|{1|3[2@]}}", "{rootn:8|{1|3[2]}}@"),
+        ("{abs:{1|2@}x}", "{abs:{1|2)@}x}"),
     ] {
         let typed = after(before, |line| line.type_char(')'));
         assert_eq!(typed, expected, "{before}");
@@ -520,6 +556,71 @@ fn what_a_template_leaves_reads_as_before() {
     // From the other end the cursor stays inside the added brackets too.
     let forward = after("{1+x@|2}", EditBuffer::delete_forward);
     assert_eq!(forward, "(1+x@)/2");
+}
+
+/// The buffer does not know what its line is read as: a value or a condition, in
+/// which `true` at the start is a condition by itself.
+#[test]
+fn what_a_template_leaves_at_the_start_reads_as_before_in_a_condition_too() {
+    for (before, expected) in [
+        ("{sqrt:@true} > x", "(@true) > x"),
+        ("{true|@2} > x", "(true/@2) > x"),
+        ("{true|@} > x", "(true@) > x"),
+        ("{abs:@true}+1", "(@true)+1"),
+        ("{sqrt:@false} == x", "(@false) == x"),
+        // Nothing is added where both read as before.
+        ("{sqrt:@x} > 0", "@x > 0"),
+        ("1+{sqrt:@true} > x", "1+@true > x"),
+        ("{sqrt:@x}+1", "@x+1"),
+        // These can be conditions afterwards, whether they could before or not.
+        ("{sqrt:@x > 0}", "@x > 0"),
+        ("{true|@}", "true@"),
+        ("{f(x)|@}", "f(x)@"),
+        ("{abs:@f(x)}", "@f(x)"),
+        // A slot is read in one way only, the denominator as a value and the
+        // condition as a condition, also when it is invalid.
+        ("{1|{abs:@true}+1}", "{1|@true+1}"),
+        ("{piecewise:true > 2{3|@}||}", "{piecewise:true > 2(3@)||}"),
+    ] {
+        let line = buffer(before);
+        let mut left = line.clone();
+        left.delete_backward().unwrap();
+        assert_eq!(written(&left), expected, "{before}");
+        for start in [Start::Input, Start::Condition] {
+            let trees = [&line, &left].map(|line| line_tree(line.structure.content(), start));
+            assert!(trees[0].is_invalid() || !trees[1].is_invalid(), "{before}");
+        }
+    }
+
+    // Without `true` or `false` it makes no difference that the line can be a condition.
+    let mut count = 0;
+    for formula in formulas().chain(results()) {
+        if formula.contains("deep(") || formula.contains("mixed(") {
+            continue;
+        }
+        let line = buffer(formula);
+        let content = line.structure.content();
+        for position in content.positions() {
+            let end = content.block(position.block).unwrap().len();
+            for (edge, index) in [(Edge::Start, 0), (Edge::End, end)] {
+                if position.block == NodeId::ROOT || position.index != index {
+                    continue;
+                }
+                let apart = |or_condition| {
+                    let mut line = line.clone();
+                    line.move_to(position);
+                    let taken = line.take_apart_in(edge, or_condition);
+                    taken.map(|()| line.state())
+                };
+                let either = apart(true);
+                if !formula.contains("true") {
+                    assert_eq!(either, apart(false), "{formula}: {position:?}");
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(count, 4_144);
 }
 
 #[test]
@@ -593,7 +694,41 @@ fn the_cursor_passes_every_position_once() {
             .collect();
         assert_eq!(unique.len(), positions.len(), "{formula}");
     }
-    assert_eq!(read, 628 + 489 + 4);
+    assert_eq!(read, 693 + 553 + 4);
+}
+
+#[test]
+fn a_function_is_completed_only_directly_behind_its_bracket() {
+    for formula in [
+        "sqrt@", "sqrt)@", "sqrt+@", "sqrt(x@", "sqrt((@", "sqrt (@", "(@", "@sqrt(", "#sqrt(@",
+        "sqrt(@x#",
+    ] {
+        let mut line = buffer(formula);
+        let version = line.version();
+        assert_eq!(line.typed_function(), None, "{formula}");
+        assert_eq!(line.complete_function(), Ok(()), "{formula}");
+        assert_eq!(written(&line), formula);
+        assert_eq!(line.version(), version, "{formula}");
+    }
+    let line = buffer("2+rootn(@x");
+    assert_eq!(line.typed_function(), Some(TemplateKind::NthRoot));
+}
+
+/// A line that has at most as many of these as its limit is never read for its
+/// depth, so no line may be deeper than their number.
+#[test]
+fn a_formula_is_no_deeper_than_its_templates_brackets_and_minus_signs() {
+    let mut read = 0;
+    for formula in formulas().chain(results()) {
+        let line = buffer(formula);
+        let content = line.structure.content();
+        for start in [Start::Input, Start::Condition] {
+            let depth = line_tree(content, start).depth();
+            assert!(depth <= most_levels(content), "{formula}: {depth}");
+        }
+        read += 1;
+    }
+    assert_eq!(read, 693 + 553);
 }
 
 #[test]

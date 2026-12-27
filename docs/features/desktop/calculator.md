@@ -5,7 +5,7 @@ calculator of kosmo, the first application of its framework. It shows one
 window with a line of formula input, a result view and a scrollable history
 grid.
 You type a formula on the line [in two
-dimensions](#typing-fractions-and-exponents): `/` makes a fraction and `^` an
+dimensions](#typing-in-two-dimensions): `/` makes a fraction and `^` an
 exponent. You undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
 `Ctrl+Shift+Z`), choose the [operation](#operations), submit the line as a job
 and cancel what still runs. The result view takes only a result that is
@@ -208,7 +208,7 @@ Where the two key maps differ, the key of `Host` comes first:
 
 | Key | Command | What it does |
 | --- | --- | --- |
-| A character | `INSERT_TEXT` | Types the character at the cursor. `/` makes [a fraction and `^` an exponent](#typing-fractions-and-exponents) |
+| A character | `INSERT_TEXT` | Types the character at the cursor. `/` makes [a fraction, `^` an exponent and `sqrt(` a root](#typing-in-two-dimensions) |
 | Left, Right | `MOVE_LEFT`, `MOVE_RIGHT` | Moves the cursor through the line and through each part of a fraction, an exponent or another template in it |
 | `Up`, `Down` | `MOVE_UP`, `MOVE_DOWN` | Moves the cursor to what is above or below it in the formula, such as from the numerator to the denominator, and scrolls the history by a line step where there is nothing. In an open menu they move to another row, by `MENU_NAV_BINDINGS` |
 | `Shift+Left`, `Shift+Right` | `EXTEND_LEFT`, `EXTEND_RIGHT` | Extends the selection, which [takes in a whole template](../math/two-dimensional-editing.md#moving-and-selecting), such as a fraction or a root, when it leaves a part of one |
@@ -244,11 +244,14 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   changes nothing and [says why](#refused-edits). Consecutive mergeable edits
   merge within 500 ms; losing window focus (`FocusOut`) or moving the cursor
   closes the active undo group, but the key of a [disabled
-  command](#disabled-commands) that moves nothing does not. A `/`, a `^` and a
-  bracket that leaves a part of a template are undo steps [of their
-  own](../math/two-dimensional-editing.md#undo). Inserting,
-  deleting, undoing and redoing each increase the source version of the line by
-  1 whenever content changes; moving the cursor does not.
+  command](#disabled-commands) that moves nothing does not. A `/`, a `^`, and a
+  bracket or a comma that goes behind a fraction or an exponent are undo steps
+  [of their own](../math/two-dimensional-editing.md#undo), and so is the
+  template that the name of a function becomes at its `(`. Inserting, deleting,
+  undoing and redoing each increase the source version of the line by 1 whenever
+  content changes, so the `(` of such a function increases it by 2: once as a
+  character and once for the template. Moving the cursor does not increase it,
+  also when a `)` or a `,` moves it out of a part of a function.
 - Execute prepares the line with the operation, kosmo's [default
   limits](../framework/job-layer.md#jobs-and-bounds) and no time limit, and
   submits it through the calculator's execution port, `Jobs`, which submits,
@@ -276,12 +279,15 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
 
-### Typing fractions and exponents
+### Typing in two dimensions
 
 `/` puts the operand before the cursor into the numerator of a fraction, and `^`
 adds an exponent to it. The cursor goes to the part that is still empty, and
 everything that you type goes there until a key moves the cursor out. So press
-`Right` once to go on behind a denominator or an exponent:
+`Right` once to go on behind a denominator or an exponent. The names `sqrt`,
+`rootn`, `abs` and `piecewise` with a `(` make a root, an nth root, an absolute
+value and a function by cases. You type these as you would write them on one
+line, and their commas and their `)` move the cursor on:
 
 | Keys | Line | As text |
 | --- | --- | --- |
@@ -290,22 +296,27 @@ everything that you type goes there until a key moves the cursor out. So press
 | `x^2`, `Right`, `+1` | $x^2+1$ | `x^2+1` |
 | `(x+1)/2` | $\frac{x+1}{2}$ | `(x+1)/2` |
 | `(1/2)^2` | $(\frac{1}{2})^2$ | `(1/2)^2` |
+| `sqrt(1/4)+1` | $\sqrt{\frac{1}{4}}+1$ | `sqrt(1/4)+1` |
+| `rootn(8,3)` | $\sqrt[3]{8}$ | `rootn(8, 3)` |
+| `piecewise(x>0,x,-x)` | $x$ if $x>0$, and $-x$ otherwise | `piecewise(x>0, x, -x)` |
 
-- In the last line no `Right` is needed: `)` leaves the denominator, because it
-  closes the bracket in front of the fraction. [Typing in two
-  dimensions](../math/two-dimensional-editing.md#typing) has the rules, and which
-  operand `/` takes in.
+- In the last four lines no `Right` is needed. In `(1/2)^2` the `)` leaves the
+  denominator, because it closes the bracket in front of the fraction. [Typing
+  in two dimensions](../math/two-dimensional-editing.md#typing) has the rules,
+  and which operand `/` takes in.
 - `Up` and `Down` leave a part as well: `Down` goes from an exponent to the line
   that it stands on. Pressed one after the other they do not always lead back to
   where the cursor was. Behind a fraction, `Up` goes into the numerator, and
   `Down` from there into the denominator.
 - The line is not simplified and not put in another order.
-- A root, an absolute value or a function by cases that you type, such as
-  `sqrt(2)`, stays characters on the input line. One that you paste, such as a
-  copied result, is drawn in two dimensions, and you edit it as you edit a
-  fraction. `Right` goes through the degree of a root before what is under it,
-  and through a value of a function by cases before its condition. `Left` goes
-  the other way.
+- If you want the characters of a function, undo once after its `(`: `sqrt(` is
+  there then, and stays characters.
+- `Right` goes through the degree of a root before what is under it, and through a
+  value of a function by cases before its condition. `Left` goes the other way. A
+  `,` goes to the next argument, as in the line.
+- That `,` only moves the cursor, so `Backspace` right after it does not take it
+  back. It takes the function [apart](../math/two-dimensional-editing.md#deleting):
+  `rootn(8,` becomes `8`. To go back, move the cursor.
 - As long as a part is empty, or a condition has no comparison, the line is not
   complete, and Execute moves the cursor there.
 
@@ -770,9 +781,8 @@ records do not depend on the host that runs the check.
   server (`--display <path>`) or in script-driven tests.
 - It has the seven [operations](#operations) of the table and always takes `x`
   as their variable.
-- Fractions and exponents are the only parts of a formula that you can type in
-  two dimensions; a root, an absolute value or a function by cases is typed as
-  characters.
+- Derivatives, integrals, sums and matrices are not typed in two dimensions: a
+  call such as `derivative(u, x, 1)` stays in one line.
 - The input line and the result are shown in two dimensions, and the entries of
   the history as text. The input line is not broken into lines. No line of a
   result ends within a fraction, a root or brackets. The parts of a result cannot
@@ -1178,10 +1188,14 @@ subprocess startup and shutdown timeouts.
     `tests/two_dimensional_input_call_relations.rs`:
     `a_formula_typed_in_two_dimensions_reaches_the_engine_and_its_questions`.
 32. Every edit that the formula editing control makes of a key of either key map
-    reaches the line. `Up` and `Down` move the cursor between the numerator and
-    the denominator, and scroll the history below the denominator, above the
+    reaches the line. The name of a function and its `(` become the template
+    that a screen reader reads as its call, the commas and the `)` go through
+    its slots, and one undo gives the characters back, which can be completed
+    and submitted. `Up` and `Down` move the cursor between the numerator and the
+    denominator, and scroll the history below the denominator, above the
     numerator and in a line of characters only. Tests:
-    `app::tests::every_edit_of_the_control_reaches_the_input_line`;
+    `app::tests::every_edit_of_the_control_reaches_the_input_line`,
+    `app::tests::a_typed_function_is_a_template_and_after_an_undo_its_characters`;
     `tests/focus_nav.rs`:
     `up_and_down_move_in_the_formula_and_scroll_the_history_where_it_has_no_line`,
     `calculator_history_scrolls_on_four_scroll_commands`.

@@ -136,3 +136,32 @@ fn a_left_bracket_typed_before_a_closed_pair() -> Checked {
         &[MissingRightBracket],
     )
 }
+
+#[test]
+fn a_function_with_a_template_and_a_left_bracket() -> Checked {
+    let hole = MissingOperand;
+    for (name, keys, text, holes) in [
+        (
+            "an-empty-square-root",
+            "sqrt(",
+            "sqrt(\u{25a1})",
+            &[hole][..],
+        ),
+        (
+            "an-empty-nth-root",
+            "rootn(",
+            "rootn(\u{25a1}, \u{25a1})",
+            &[hole; 2],
+        ),
+        ("an-empty-absolute-value", "abs(", "abs(\u{25a1})", &[hole]),
+        (
+            "an-empty-piecewise-value",
+            "piecewise(",
+            "piecewise(\u{25a1}, \u{25a1}, \u{25a1})",
+            &[hole; 3],
+        ),
+    ] {
+        builds(name, keys, text, holes)?;
+    }
+    Ok(())
+}
