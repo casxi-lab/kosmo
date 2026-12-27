@@ -115,7 +115,7 @@ functions](controls.md#the-panels-of-templates-and-functions):
 | `ErrorInvalidInterval` | `error.invalid_interval` | — | `The operation cannot use this interval or width, for example because the ends are in the wrong order` | `Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind` |
 | `ErrorContradictoryAssumptions` | `error.contradictory_assumptions` | — | `The assumptions contradict each other` | `Die Annahmen widersprechen einander` |
 | `ErrorInvalidBinding` | `error.invalid_binding` | — | `A name is given a value twice or cannot have one, or the value is not written as name = value` | `Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert` |
-| `HintArgument` | `hint.argument` | `signature`, `number`, `name`, `explanation` | `{signature}, argument {number} ({name}): {explanation}` | `{signature}, Argument {number} ({name}): {explanation}` |
+| `HintArgument` | `hint.argument` | `function`, `number`, `name`, `explanation` | `{function}, argument {number} ({name}): {explanation}` | `{function}, Argument {number} ({name}): {explanation}` |
 | `HintCall` | `hint.call` | `signature`, `explanation` | `{signature}: {explanation}` | `{signature}: {explanation}` |
 | `MathFullDigits` | `math.full_digits` | `count` | `1 more digit does not fit` / `{count} more digits do not fit` | `1 weitere Ziffer passt nicht` / `{count} weitere Ziffern passen nicht` |
 | `MathFullFactors` | `math.full_factors` | `count` | `1 more factor does not fit` / `{count} more factors do not fit` | `1 weiterer Faktor passt nicht` / `{count} weitere Faktoren passen nicht` |
@@ -260,13 +260,13 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `5,762` bytes |
-| `framework/ui/assets/l10n/de.msg` | `6,290` bytes |
+| `framework/ui/assets/l10n/en.msg` | `5,761` bytes |
+| `framework/ui/assets/l10n/de.msg` | `6,289` bytes |
 | `framework/ui/assets/l10n/functions.en.msg` and `functions.de.msg` | `22,140` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `34,207` bytes |
+| Architecture-independent raw asset + string payload | `34,205` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `34,399` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `34,397` bytes |
 
 ## Requirements
 

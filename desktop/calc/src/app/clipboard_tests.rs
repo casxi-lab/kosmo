@@ -843,7 +843,7 @@ fn clipboard_command_states_track_clipboard_content() {
         Some("Alt+V")
     );
 
-    // Palette intentionally excludes COPY/CUT/PASTE (stays K=25 calc commands).
+    // Palette intentionally excludes COPY/CUT/PASTE (stays K=27 calc commands).
     let palette_ids: Vec<CommandId> = h
         .shell
         .app()
@@ -851,7 +851,7 @@ fn clipboard_command_states_track_clipboard_content() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(palette_ids.len(), 25);
+    assert_eq!(palette_ids.len(), 27);
     assert!(!palette_ids.contains(&COPY));
     assert!(!palette_ids.contains(&CUT));
     assert!(!palette_ids.contains(&PASTE));
@@ -1566,7 +1566,7 @@ fn a_refused_paste_or_cut_is_explained_before_the_next_key() {
     let Err(NotPasted::Rejected(rejected)) = read_line(&long, Start::Input) else {
         panic!("a text of {} bytes is read", long.len());
     };
-    let reason = texts(Locale::En)(refusal_message(rejected), "");
+    let reason = texts(Locale::En)(message_of_rejection(rejected), "");
     assert_eq!(reason, "The text is too long to insert");
 
     // Without the first 1 the line has one more minus sign that nests.

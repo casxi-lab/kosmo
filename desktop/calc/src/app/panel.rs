@@ -99,7 +99,7 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Takes the panel that needs a surface.
-    pub(crate) fn take_panel_open_request(&mut self) -> Option<PanelKind> {
+    pub fn take_panel_open_request(&mut self) -> Option<PanelKind> {
         self.panels.opens.take()
     }
 
@@ -186,3 +186,6 @@ impl<B: JobBackend> Calculator<B> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

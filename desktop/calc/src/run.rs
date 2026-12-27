@@ -2729,7 +2729,7 @@ mod tests {
             (
                 false,
                 List::Menu,
-                [(0, 0, empty), (5, 6, None), (3, 11, no_history)],
+                [(0, 0, empty), (5, 6, None), (5, 13, no_history)],
             ),
             (
                 false,
@@ -2745,7 +2745,7 @@ mod tests {
             (
                 false,
                 List::Palette,
-                [(0, 0, empty), (5, 5, None), (19, 24, no_undo)],
+                [(0, 0, empty), (5, 5, None), (21, 26, no_undo)],
             ),
         ] {
             for tier in FontTier::ALL {
@@ -2787,7 +2787,7 @@ mod tests {
                             assert!(opened.shows(line), "{case}: {text} at {line:?}");
                         }
                         // `Clear History` has its long shortcut below it.
-                        if list == List::Menu && index == if at_entry { 3 } else { 11 } {
+                        if list == List::Menu && index == if at_entry { 3 } else { 13 } {
                             let line = opened.edges(Some("Ctrl+Shift+Backspace"));
                             assert!(opened.shows(line.expect("a shortcut")), "{case}");
                         }

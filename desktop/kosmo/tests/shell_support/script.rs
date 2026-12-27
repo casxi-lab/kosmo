@@ -19,10 +19,10 @@ use kosmo_sdk::kosmo_scratchpad::Scratchpad;
 use kosmo_sdk::kosmo_ui::{Catalog, Locale, MenuItem};
 
 use super::{
-    CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_LEFT, HID_KEY_LEFT_ALT,
-    HID_KEY_LEFT_CTRL, HID_KEY_LEFT_SHIFT, HID_KEY_M, HID_KEY_N, HID_KEY_RIGHT, HID_KEY_UP,
-    HID_KEY_Y, HID_KEY_Z, OUTPUT_HEIGHT, OUTPUT_WIDTH, ServerProcess, drive_quiescent,
-    inject_key_with, type_expression,
+    CalcClient, HID_KEY_BACKSPACE, HID_KEY_DOWN, HID_KEY_ENTER, HID_KEY_ESC, HID_KEY_F,
+    HID_KEY_LEFT, HID_KEY_LEFT_ALT, HID_KEY_LEFT_CTRL, HID_KEY_LEFT_SHIFT, HID_KEY_M, HID_KEY_N,
+    HID_KEY_RIGHT, HID_KEY_T, HID_KEY_UP, HID_KEY_Y, HID_KEY_Z, OUTPUT_HEIGHT, OUTPUT_WIDTH,
+    ServerProcess, drive_quiescent, inject_key_with, type_expression,
 };
 
 /// A clock that always reads 0.
@@ -183,6 +183,22 @@ fn submenu(calc: &CalcClient) -> Option<String> {
     Some(labels.collect::<Vec<_>>().join(", "))
 }
 
+/// What the open panel of templates or of functions of `calc` shows: the query,
+/// how many entries match it, and the selected one with the reason why it cannot
+/// be chosen, if there is one.
+fn panel(calc: &CalcClient) -> Option<String> {
+    let panel = calc.shell.app().active_panel()?.panel();
+    let (query, count) = (panel.query().text(), panel.matches().len());
+    let mut shown = format!("{query:?} matches={count}");
+    if let Some(entry) = panel.selected() {
+        let _ = write!(shown, " selected={}", entry.title());
+        if let Some(reason) = entry.reason() {
+            let _ = write!(shown, " ({reason})");
+        }
+    }
+    Some(shown)
+}
+
 /// Runs `script`. These instructions are for the terminal and the calculator:
 ///
 /// - `terminal <line>` gives the terminal a line;
@@ -251,8 +267,10 @@ pub fn execute(script: &str) -> Ran {
             ("key", &[key, ref times @ ..]) => {
                 let mut keys: Vec<&str> = key.split('+').collect();
                 let usage = match keys.pop() {
+                    Some("f") => HID_KEY_F,
                     Some("m") => HID_KEY_M,
                     Some("n") => HID_KEY_N,
+                    Some("t") => HID_KEY_T,
                     Some("y") => HID_KEY_Y,
                     Some("z") => HID_KEY_Z,
                     Some("up") => HID_KEY_UP,
@@ -261,6 +279,7 @@ pub fn execute(script: &str) -> Ran {
                     Some("right") => HID_KEY_RIGHT,
                     Some("backspace") => HID_KEY_BACKSPACE,
                     Some("enter") => HID_KEY_ENTER,
+                    Some("escape") => HID_KEY_ESC,
                     other => panic!("unsupported key {other:?}"),
                 };
                 let modifiers = keys.iter().map(|modifier| match *modifier {
@@ -297,6 +316,9 @@ pub fn execute(script: &str) -> Ran {
                 }
                 if let Some(submenu) = submenu(&calc) {
                     let _ = writeln!(record, "submenu {submenu}");
+                }
+                if let Some(panel) = panel(&calc) {
+                    let _ = writeln!(record, "panel {panel}");
                 }
                 let _ = writeln!(pixels, "checkpoint {label} {}", frame(&server));
             }

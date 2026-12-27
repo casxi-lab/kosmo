@@ -337,7 +337,7 @@ fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Ch
                 .format(
                     id,
                     &[
-                        ("signature", "rootn(x, n)"),
+                        ("function", "rootn"),
                         ("number", "2"),
                         ("name", "n"),
                         ("explanation", "The principal root of degree n"),

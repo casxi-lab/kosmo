@@ -678,7 +678,7 @@ impl MessageId {
             | MessageId::MathOmittedFactors
             | MessageId::MathOmittedLevels
             | MessageId::MathOmittedTerms => &["count"],
-            MessageId::HintArgument => &["explanation", "name", "number", "signature"],
+            MessageId::HintArgument => &["explanation", "function", "name", "number"],
             MessageId::HintCall => &["explanation", "signature"],
             MessageId::PanelInTerminal => &["command"],
             MessageId::NoteLeftOut => &["conditions"],
@@ -2196,6 +2196,7 @@ mod tests {
                 MessageId::HintArgument | MessageId::HintCall => {
                     // Short ones, because only the words of the message grow.
                     let all = [
+                        ("function", "f"),
                         ("signature", "f"),
                         ("number", "2"),
                         ("name", "n"),

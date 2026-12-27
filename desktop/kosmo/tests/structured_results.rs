@@ -2,8 +2,8 @@
 //! factorization, a value with its condition, an error with its explanation,
 //! values that are drawn in two dimensions, also long ones, of which parts are
 //! left out, the solutions of an inequality, a formula that is typed and edited in
-//! two dimensions, and the entries of the history, which are used again, deleted
-//! and brought back.
+//! two dimensions, the entries of the history, which are used again, deleted
+//! and brought back, and the panels that insert templates and functions.
 //!
 //! Each script gives its keys to a calculator that is a client of a
 //! `kosmo-server-headless` process, where the context menu chooses the
@@ -30,7 +30,7 @@ use std::fs;
 use shell_support::script::{Ran, execute, file};
 
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 14] = [
+const SCRIPTS: [&str; 16] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
@@ -45,6 +45,8 @@ const SCRIPTS: [&str; 14] = [
     "two-dimensional-input",
     "history-reuse",
     "history-undo",
+    "insert-template",
+    "insert-function",
 ];
 
 /// Runs the script `stem` twice and compares what it gave with the expected
@@ -403,4 +405,51 @@ fn a_cleared_history_and_a_deleted_entry_come_back() {
     for label in ["cleared", "menu", "deleted"] {
         assert_eq!(shown_at(&ran, label)[..3], two[..3], "{label}");
     }
+}
+
+#[test]
+fn a_template_that_is_chosen_from_its_panel_goes_into_the_line() {
+    let ran = check("insert-template");
+    for (label, panel) in [
+        ("opened", "panel \"\" matches=7 selected=Fraction"),
+        ("moved", "panel \"\" matches=7 selected=Square root"),
+        ("found", "panel \"frac\" matches=1 selected=Fraction"),
+    ] {
+        assert_eq!(shown_at(&ran, label).last(), Some(&panel), "{label}");
+    }
+    for (label, input) in [
+        ("closed", "input \u{25a1} cursor 0"),
+        ("inserted", "input \u{25a1}/\u{25a1} cursor 0.numerator.0"),
+        ("filled", "input 1/3 cursor 1"),
+        ("raised", "input (1/3)^\u{25a1} cursor 3.exponent.0"),
+    ] {
+        let shown = shown_at(&ran, label);
+        assert!(shown.contains(&input), "{label}: {shown:?}");
+        let last = shown.last().copied().unwrap();
+        assert!(!last.starts_with("panel"), "{label}: {last}");
+    }
+    let result = result_at(&ran, "submitted")[0];
+    assert!(result.ends_with(": 1/9"), "{result}");
+}
+
+#[test]
+fn a_function_and_an_operation_are_chosen_from_their_panel() {
+    let ran = check("insert-function");
+    let refused = "panel \"simplify\" matches=1 selected=simplify";
+    for (label, panel) in [
+        ("opened", "panel \"\" matches=83 selected=sin(z)"),
+        ("found", "panel \"logarithm\" matches=1 selected=log(z)"),
+        ("refused", refused),
+    ] {
+        let last = shown_at(&ran, label).last().copied().unwrap();
+        assert!(last.starts_with(panel), "{label}: {last}");
+    }
+    let shown = shown_at(&ran, "inserted");
+    assert!(shown.contains(&"input log(\u{25a1}) cursor 4"), "{shown:?}");
+    // The line stays as it is when an operation is chosen, and the calculator
+    // submits it with that operation.
+    let shown = shown_at(&ran, "submitted");
+    assert_eq!(shown[..2], ["operation diff x", "input log(x) cursor 6"]);
+    let result = result_at(&ran, "submitted")[0];
+    assert!(result.contains("1/x"), "{result}");
 }

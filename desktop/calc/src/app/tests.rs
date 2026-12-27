@@ -43,7 +43,7 @@ pub(super) fn calculator() -> (Calc, Jobs<ControllableBackend>) {
 }
 
 /// Types `text` into an empty line and submits it as [`submit_line`] does.
-fn submit(
+pub(super) fn submit(
     app: &mut Calc,
     jobs: &mut Jobs<ControllableBackend>,
     text: &str,
@@ -1808,7 +1808,7 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
 
 /// At the standard font tier 51 pixels are above the first option and 4 below
 /// the last, an option and the gap after it take 26, and a reason 15. On a new
-/// calculator the options 0, 13, 15, 16 and 18 have a reason.
+/// calculator the options 0, 19, 21, 24 and 26 have a reason.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
@@ -1824,10 +1824,10 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (19, 391), (24, 521)]),
+        (without, [(0, 0), (3, 0), (4, 1), (19, 391), (26, 573)]),
         (
             with_reasons,
-            [(0, 0), (3, 0), (4, 16), (19, 421), (24, 596)],
+            [(0, 0), (3, 0), (4, 16), (19, 421), (26, 648)],
         ),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);

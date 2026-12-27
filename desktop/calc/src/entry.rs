@@ -60,13 +60,17 @@ pub const LARGEST_PARTS: [[usize; 2]; 4] = [
         MAX_HISTORY_ENTRIES * MAX_ENTRY_ITEMS,
         MAX_HISTORY_ENTRIES * MAX_ENTRY_COMMANDS,
     ],
-    // The reason of a refused edit or what is wrong with the line, the progress
-    // bar, what marks the selected place of the result, and all other groups.
-    [REST, REST],
+    // The line of text below the input, the progress bar, what marks the selected
+    // place of the result, and all other groups.
+    [REST_ITEMS, REST_COMMANDS],
 ];
 
-/// More than all other parts of the window draw together, of each.
-const REST: usize = 128;
+/// More items than all other parts of the window draw together. Most of them are
+/// the glyphs of the line of text below the input.
+const REST_ITEMS: usize = 384;
+
+/// More commands than they draw together.
+const REST_COMMANDS: usize = 128;
 
 /// The most items and the most commands of the frame of the window, which are
 /// the sums of [`LARGEST_PARTS`]. The build of this crate checks that a display
