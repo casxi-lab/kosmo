@@ -547,21 +547,25 @@ fn request_lines(row: &Row) -> Checked<Option<RequestLines>> {
 }
 
 /// Checks that the line of `row`, when it was typed, converts to its text,
-/// and that its lines give its request when each of them is complete.
-fn check_line(row: &Row) -> Checked {
+/// and that its lines give its request when each of them is complete. Returns
+/// whether they gave it.
+fn check_line(row: &Row) -> Checked<bool> {
     if row.line != NONE {
         let text = convert_from(&line(row.line)?.snapshot(), start(row.operation))?;
         if text != row.text {
             return Err(format!("the line converts to {text:?}").into());
         }
     }
-    if let (Some(operation), Some(lines)) = (submitted(row.operation), request_lines(row)?)
-        && let Ok(request) = lines.request(operation, row.variable)
-        && request != job_request(row, operation)?
-    {
+    let (Some(operation), Some(lines)) = (submitted(row.operation), request_lines(row)?) else {
+        return Ok(false);
+    };
+    let Ok(request) = lines.request(operation, row.variable) else {
+        return Ok(false);
+    };
+    if request != job_request(row, operation)? {
         return Err(format!("the lines give {request:?}").into());
     }
-    Ok(())
+    Ok(true)
 }
 
 /// What typing `text` one character after the other gives where `start` is
@@ -836,14 +840,22 @@ fn the_second_corpus_holds_every_kind_of_line_value_and_error() -> Checked {
 #[test]
 fn each_typed_line_converts_to_the_text_of_its_row() -> Checked {
     let mut found = Vec::new();
+    let mut given = Vec::new();
     for corpus in CORPORA {
+        let mut requests = 0;
         for row in &rows(corpus.text)? {
-            if let Err(error) = check_line(row) {
-                found.push(format!("{}: {error}", row.id));
+            match check_line(row) {
+                Ok(gave) => requests += usize::from(gave),
+                Err(error) => found.push(format!("{}: {error}", row.id)),
             }
         }
+        given.push(requests);
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+    // The lines of this many rows of each corpus gave the request. Of the rows
+    // of the second one whose lines can be typed, only `errors/09` and
+    // `errors/39` gave none: their operands are `x = (1` and `1 = 2`.
+    assert_eq!(given, [467, 358]);
     Ok(())
 }
 
@@ -1062,6 +1074,47 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
         let found = problems(&row, &became, &[&listed]);
         assert_eq!(found, expected.into_iter().collect::<Vec<_>>());
     }
+
+    // An output line that kosmo cannot read is found for each way to read one.
+    let ways = [
+        ("eval", "1+1", "1+1"),
+        ("gcd", "1+1", "1+1"),
+        ("set", NONE, "Icc(0, 1)"),
+    ];
+    for (operation, line, text) in ways {
+        let row = Row {
+            operation,
+            line,
+            text,
+            ..value.clone()
+        };
+        check_readable(&row, b"value\t0\t0\t0\t2\n", false)?;
+        for wrong in ["value\t0\t0\t0\n", "value\t0\t1\t0\t2\n"] {
+            let read = check_readable(&row, wrong.as_bytes(), false);
+            assert!(read.is_err(), "{operation}: {wrong:?}");
+        }
+    }
+
+    // A line that converts to another text, and lines that give another
+    // request, are found.
+    assert!(check_line(&value)?);
+    for operation in ["eval", "gcd"] {
+        let mistyped = Row {
+            operation,
+            line: "1+2",
+            ..value.clone()
+        };
+        assert!(check_line(&mistyped).is_err(), "{operation}");
+    }
+    let point = |point: &'static str| Row {
+        operation: "at",
+        variable: "x",
+        operands: point,
+        ..value.clone()
+    };
+    assert!(check_line(&point("point=1/2"))?);
+    assert!(check_line(&point("point=1.")).is_err());
+    assert!(!check_line(&point("point=1/"))?);
 
     // A display text that reads as another term than the one it shows.
     assert_eq!(reuse("value\t0\t0\t0\t2")?, SAME);
