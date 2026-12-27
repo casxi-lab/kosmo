@@ -317,7 +317,8 @@ line, and their commas and their `)` move the cursor on:
   `,` goes to the next argument, as in the line.
 - That `,` only moves the cursor, so `Backspace` right after it does not take it
   back. It takes the function [apart](../math/two-dimensional-editing.md#deleting):
-  `rootn(8,` becomes `8`. To go back, move the cursor.
+  `rootn(8,` becomes `8`. To go back to the `8`, press `Right`: the degree comes
+  before it, so `Left` leaves the root.
 - As long as a part is empty, or a condition has no comparison, the line is not
   complete, and Execute moves the cursor there.
 
