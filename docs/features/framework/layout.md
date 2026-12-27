@@ -642,8 +642,8 @@ errors.
 - The drawing pass does not compare the size of a glyph run with the font size
   token of its measured leaf: a leaf at `Body` can also draw at the reduced
   sizes of `Small` and `Large`.
-- Only the formula editing control, the selected place of a
-  [long result](controls.md#long-results) and the selected entry of the
+- Only the formula editing control, the [selected part of a
+  result](controls.md#the-selected-part) and the selected entry of the
   [calculator's history](../desktop/calculator.md#selecting-an-entry) draw
   `ColorToken::Selection`.
   `TextInput` marks its selection with `Accent` and draws the text in it in

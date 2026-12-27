@@ -5,7 +5,7 @@
 mod support;
 
 use kosmo_controls::ScrollStep;
-use kosmo_math_controls::{MAX_MATH_ITEMS, MAX_MATH_NODES, OmissionStep, Omissions, note_of};
+use kosmo_math_controls::{MAX_MATH_ITEMS, MAX_MATH_NODES, OmissionStep, ResultReading, note_of};
 use kosmo_math_model::display::{Answer, Content, DisplayItem, ValueKind};
 use kosmo_math_model::presentation::{Elided, Omission, Opened, shorten_value};
 use kosmo_math_model::version::{SettingsVersion, Versions};
@@ -13,10 +13,9 @@ use kosmo_render::Command;
 use kosmo_text::{FontSet, MATH, SANS};
 use kosmo_types::{Fx, Point, Rect};
 use kosmo_ui::{
-    Appearance, Catalog, ColorToken, ContrastMode, FontSize, FontTier, Locale, Output, TOKENS,
-    Tokens,
+    Appearance, Catalog, ContrastMode, FontSize, FontTier, Locale, Output, TOKENS, Tokens,
 };
-use support::{Calc, Checked, Ran, SMALLER, SURFACE, Shows, failed, font_set, keyed};
+use support::{Calc, Checked, Ran, SMALLER, SURFACE, Shows, failed, font_set, grounds, keyed};
 
 /// The value `text` of the versions (0, 0, 0).
 fn value(text: impl Into<String>) -> DisplayItem {
@@ -43,12 +42,12 @@ fn with_condition(text: &str, condition: &str) -> DisplayItem {
 /// scrolling it up and down and to the side.
 fn window(
     item: DisplayItem,
-    omissions: &Omissions,
+    reading: &ResultReading,
     [width, height]: [u32; 2],
     fonts: &mut FontSet,
 ) -> Checked<(Ran, Output)> {
     let mut app = Calc::with_result(item, Versions::default(), Shows::ResultInScrolls)?;
-    app.omissions = omissions.clone();
+    app.reading = reading.clone();
     Ran::first_on(app, width, height, fonts)
 }
 
@@ -139,7 +138,12 @@ fn a_result_is_broken_then_smaller_and_then_scrolled_to_the_side() -> Checked {
     let mut before: Option<(usize, bool, bool)> = None;
     let mut ways = Vec::new();
     for width in (40..=1_400).step_by(5) {
-        let shown = window(item.clone(), &Omissions::new(), [width, 400], &mut fonts)?;
+        let shown = window(
+            item.clone(),
+            &ResultReading::new(),
+            [width, 400],
+            &mut fonts,
+        )?;
         let seen = Seen::of(&shown.1, &mut fonts)?;
         let (_, _, beyond) = scrolled(&shown.0)?;
         assert_eq!(seen.glyphs, 12 * 9 + 11, "{width}");
@@ -180,7 +184,7 @@ fn the_text_of_a_result_is_broken_at_the_width_of_the_window() -> Checked {
     // to, but its head stays in view, and so does a factorization, which is
     // text.
     let fraction = value("9".repeat(40) + "/7");
-    let shown = window(fraction, &Omissions::new(), [120, 200], &mut fonts)?;
+    let shown = window(fraction, &ResultReading::new(), [120, 200], &mut fonts)?;
     let seen = Seen::of(&shown.1, &mut fonts)?;
     assert!(scrolled(&shown.0)?.2 > Fx::ZERO);
     assert!(seen.text_end <= Fx::from_units(120 * 64), "{seen:?}");
@@ -193,7 +197,7 @@ fn the_text_of_a_result_is_broken_at_the_width_of_the_window() -> Checked {
             assumptions: None,
         }),
     };
-    let shown = window(text, &Omissions::new(), [120, 200], &mut fonts)?;
+    let shown = window(text, &ResultReading::new(), [120, 200], &mut fonts)?;
     let seen = Seen::of(&shown.1, &mut fonts)?;
     assert_eq!(scrolled(&shown.0)?.2, Fx::ZERO);
     assert_eq!(seen.glyphs, 0);
@@ -223,8 +227,8 @@ fn a_sum_at_the_bound_of_a_display_text_is_shown_in_part_at_once() -> Checked {
     let short = shorten_value(&parts, &Opened::new()).ok_or("not shortened")?;
     let nodes = short.with_notes(|_| String::new()).root().count();
     assert!(nodes <= MAX_MATH_NODES, "{nodes}");
-    let omissions = Omissions::new();
-    let (_, output) = window(item.clone(), &omissions, [600, 200], &mut fonts)?;
+    let reading = ResultReading::new();
+    let (_, output) = window(item.clone(), &reading, [600, 200], &mut fonts)?;
     let seen = Seen::of(&output, &mut fonts)?;
     // Ten terms, ten signs around them and the mark: one glyph for each node of
     // the tree that was set but the row, the row of the mark, and the note.
@@ -233,25 +237,25 @@ fn a_sum_at_the_bound_of_a_display_text_is_shown_in_part_at_once() -> Checked {
 
     // Opened as far as it goes, the place says that no more fits, and one more
     // step changes nothing.
-    let mut omissions = Omissions::new();
-    while !omissions.of(&item)[0].is_full() {
-        assert!(omissions.step(&item, OmissionStep::More));
+    let mut reading = ResultReading::new();
+    while !reading.omissions(&item)[0].is_full() {
+        assert!(reading.step(&item, OmissionStep::More));
     }
-    let full = omissions.of(&item);
+    let full = reading.omissions(&item);
     assert_eq!(full.len(), 1);
     assert_eq!(
         note(&full[0])?,
         format!("{} more terms do not fit", 32_600 - 1_280)
     );
-    let (_, output) = window(item.clone(), &omissions, [600, 200], &mut fonts)?;
+    let (_, output) = window(item.clone(), &reading, [600, 200], &mut fonts)?;
     let seen = Seen::of(&output, &mut fonts)?;
     let note_of_it = letters(&note(&full[0])?);
     assert_eq!(seen.glyphs, 2 * 1_280 + 1 + note_of_it);
-    omissions.step(&item, OmissionStep::More);
-    assert_eq!(omissions.of(&item), full);
+    reading.step(&item, OmissionStep::More);
+    assert_eq!(reading.omissions(&item), full);
     // One step back shows less again, and says how much is left out.
-    omissions.step(&item, OmissionStep::Less);
-    let before = omissions.of(&item);
+    reading.step(&item, OmissionStep::Less);
+    let before = reading.omissions(&item);
     assert_eq!(note(&before[0])?, format!("{} terms", 32_600 - 1_280));
     Ok(())
 }
@@ -264,16 +268,16 @@ fn a_place_that_is_too_much_to_draw_stays_closed_and_says_so() -> Checked {
     // levels of a formula.
     let sum = vec!["7".repeat(40); 100].join("+");
     let item = with_condition(&sum, &format!("{} != 0", "1".repeat(13_500)));
-    let mut omissions = Omissions::new();
+    let mut reading = ResultReading::new();
     let mut shown = Vec::new();
     for _ in 0..5 {
-        let (_, output) = window(item.clone(), &omissions, [900, 300], &mut fonts)?;
+        let (_, output) = window(item.clone(), &reading, [900, 300], &mut fonts)?;
         let seen = Seen::of(&output, &mut fonts)?;
         assert!(seen.glyphs <= MAX_MATH_ITEMS);
         shown.push(seen.glyphs);
-        omissions.step(&item, OmissionStep::More);
+        reading.step(&item, OmissionStep::More);
     }
-    assert_eq!(omissions.of(&item), []);
+    assert_eq!(reading.omissions(&item), []);
     // Ten terms are shown, each with its sign, then twenty and forty, and then
     // only the note is another one.
     let more = letters("60 more terms do not fit") - letters("60 terms");
@@ -291,23 +295,23 @@ fn a_step_with_no_room_for_its_note_either_changes_nothing() -> Checked {
     let more = letters("60 more terms do not fit") - letters("60 terms");
     for (steps, digits) in [(0, 15_885), (2, 14_655)] {
         let item = with_condition(&sum, &format!("{} != 0", "1".repeat(digits)));
-        let mut omissions = Omissions::new();
-        let mut glyphs = |omissions: &Omissions| -> Checked<usize> {
-            let (_, output) = window(item.clone(), omissions, [900, 300], &mut fonts)?;
+        let mut reading = ResultReading::new();
+        let mut glyphs = |reading: &ResultReading| -> Checked<usize> {
+            let (_, output) = window(item.clone(), reading, [900, 300], &mut fonts)?;
             let texts = commands(&output)?.iter().map(Command::items);
             assert!(Seen::of(&output, &mut fonts)?.glyphs > digits);
             Ok(texts.sum())
         };
         for _ in 0..steps {
-            omissions.step(&item, OmissionStep::More);
+            reading.step(&item, OmissionStep::More);
         }
-        let before = glyphs(&omissions)?;
+        let before = glyphs(&reading)?;
         assert!(before <= MAX_MATH_ITEMS && before + more > MAX_MATH_ITEMS);
-        omissions.step(&item, OmissionStep::More);
-        assert_eq!(glyphs(&omissions)?, before, "{digits}");
+        reading.step(&item, OmissionStep::More);
+        assert_eq!(glyphs(&reading)?, before, "{digits}");
         // Closed again, it is as before the step in any case.
-        omissions.step(&item, OmissionStep::Less);
-        assert_eq!(glyphs(&omissions)?, before, "{digits}");
+        reading.step(&item, OmissionStep::Less);
+        assert_eq!(glyphs(&reading)?, before, "{digits}");
     }
     Ok(())
 }
@@ -319,26 +323,26 @@ fn a_place_can_be_opened_after_another_one_that_is_too_much_to_draw() -> Checked
     let numbers = vec!["7".repeat(40); 99].join("+");
     let sum = format!("{numbers}+{}", vec!["a"; 30].join("*"));
     let item = with_condition(&sum, &format!("{} != 0", "1".repeat(13_500)));
-    let mut omissions = Omissions::new();
-    let mut glyphs = |omissions: &Omissions| -> Checked<usize> {
-        let (_, output) = window(item.clone(), omissions, [900, 300], &mut fonts)?;
+    let mut reading = ResultReading::new();
+    let mut glyphs = |reading: &ResultReading| -> Checked<usize> {
+        let (_, output) = window(item.clone(), reading, [900, 300], &mut fonts)?;
         Ok(Seen::of(&output, &mut fonts)?.glyphs)
     };
     for _ in 0..2 {
-        omissions.step(&item, OmissionStep::More);
+        reading.step(&item, OmissionStep::More);
     }
-    let forty = glyphs(&omissions)?;
+    let forty = glyphs(&reading)?;
     // The third step is too much, so the place says that no more fits.
-    omissions.step(&item, OmissionStep::More);
-    let refused = glyphs(&omissions)?;
+    reading.step(&item, OmissionStep::More);
+    let refused = glyphs(&reading)?;
     let more = letters("60 more terms do not fit") - letters("60 terms");
     assert_eq!(refused, forty + more);
     // The product has room: its thirty factors and the signs between them take
     // the place of ten, their signs, the mark and its note.
-    omissions.step(&item, OmissionStep::Next);
-    omissions.step(&item, OmissionStep::More);
+    reading.step(&item, OmissionStep::Next);
+    reading.step(&item, OmissionStep::More);
     let factors = 30 + 29 - (10 + 10 + 1 + letters("20 factors"));
-    assert_eq!(glyphs(&omissions)?, refused + factors);
+    assert_eq!(glyphs(&reading)?, refused + factors);
     assert!(refused + factors <= MAX_MATH_ITEMS);
     Ok(())
 }
@@ -350,15 +354,15 @@ fn a_step_with_which_a_value_is_too_long_to_be_broken_is_not_shown() -> Checked 
     // longer than the largest coordinate only at twice the font size. The
     // condition is a formula at every size.
     let item = with_condition(&vec!["mmmmm"; 2_040].join("+"), "x != 0");
-    let mut omissions = Omissions::new();
+    let mut reading = ResultReading::new();
     for _ in 0..8 {
-        omissions.step(&item, OmissionStep::More);
+        reading.step(&item, OmissionStep::More);
     }
-    assert_eq!(omissions.of(&item), []);
+    assert_eq!(reading.omissions(&item), []);
     let mut glyphs = |tier| -> Checked<usize> {
         let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
         let mut app = Calc::with_result(item.clone(), Versions::default(), Shows::ResultInScrolls)?;
-        app.omissions = omissions.clone();
+        app.reading = reading.clone();
         let (_, output) = Ran::first_with_tokens(app, 900, 300, tokens, &mut fonts)?;
         Ok(Seen::of(&output, &mut fonts)?.glyphs)
     };
@@ -383,29 +387,9 @@ fn the_notes_are_in_the_language_of_the_interface() -> Checked {
     Ok(())
 }
 
-/// The ground of the selected place in the frame of `output`, moved by the
-/// clips around it.
+/// The ground of the selected place in the frame of `output`.
 fn ground(output: &Output) -> Checked<Option<Rect>> {
-    let mut at = vec![Point::default()];
-    for command in commands(output)? {
-        match command {
-            Command::PushClip { offset, .. } => {
-                let last = at.last().copied().unwrap_or_default();
-                let next = last.translated(offset.x, offset.y).ok_or("an offset")?;
-                at.push(next);
-            }
-            Command::PopClip => {
-                at.pop();
-            }
-            Command::FillRect { rect, color } if *color == TOKENS.color(ColorToken::Selection) => {
-                let last = at.last().copied().unwrap_or_default();
-                let origin = rect.origin().translated(last.x, last.y).ok_or("a place")?;
-                return Ok(Some(Rect::new(origin, rect.size())));
-            }
-            _ => {}
-        }
-    }
-    Ok(None)
+    Ok(grounds(output, &TOKENS)?.first().copied())
 }
 
 #[test]
@@ -424,10 +408,10 @@ fn the_selected_place_comes_into_view_once() -> Checked {
             && x + rect.size().width().units() <= width
             && y + rect.size().height().units() <= height
     };
-    let (mut ran, output) = window(item.clone(), &Omissions::new(), size, &mut fonts)?;
+    let (mut ran, output) = window(item.clone(), &ResultReading::new(), size, &mut fonts)?;
     assert_eq!(ground(&output)?, None);
     let step = |ran: &mut Ran, step, fonts: &mut FontSet| {
-        assert!(ran.app.omissions.step(&item, step));
+        assert!(ran.app.reading.step(&item, step));
         ran.runtime.mark_view_dirty();
         ran.round(Vec::new(), fonts)
     };
@@ -455,8 +439,8 @@ fn the_selected_place_comes_into_view_once() -> Checked {
         let output = step(&mut ran, next, &mut fonts)?;
         let place = ground(&output)?.ok_or("no ground")?;
         assert!(is_inside(place, &ran), "{place:?}");
-        let rest = ran.app.omissions.of(&item);
-        let selected = ran.app.omissions.selected();
+        let rest = ran.app.reading.omissions(&item);
+        let selected = ran.app.reading.omission();
         let expected = if is_top { rest.first() } else { rest.last() };
         assert_eq!(selected, expected.map(Omission::id));
     }
@@ -467,9 +451,9 @@ fn the_selected_place_comes_into_view_once() -> Checked {
 fn the_ground_of_a_place_in_a_formula_beside_its_head_is_behind_the_place() -> Checked {
     let mut fonts = font_set()?;
     let item = value(vec!["a"; 30].join("*"));
-    let mut omissions = Omissions::new();
-    omissions.step(&item, OmissionStep::Next);
-    let (_, output) = window(item, &omissions, [900, 60], &mut fonts)?;
+    let mut reading = ResultReading::new();
+    reading.step(&item, OmissionStep::Next);
+    let (_, output) = window(item, &reading, [900, 60], &mut fonts)?;
     // The head is drawn first, and the formula begins behind it.
     let runs = commands(&output)?
         .iter()
@@ -527,74 +511,87 @@ fn a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula() -> Chec
 }
 
 #[test]
-fn steps_open_places_one_after_the_other_and_close_them_again() {
+fn steps_open_places_one_after_the_other_and_close_them_again() -> Checked {
     let long = |name: &str, count: usize| vec![name; count].join("*");
     // Two products in a sum: 30 factors open in one step and 50 in two.
     let item = value(format!("{} + {}", long("a", 30), long("b", 50)));
-    let counts = |omissions: &Omissions| -> Vec<usize> {
-        omissions.of(&item).iter().map(Omission::count).collect()
+    let counts = |reading: &ResultReading| -> Vec<usize> {
+        reading
+            .omissions(&item)
+            .iter()
+            .map(Omission::count)
+            .collect()
     };
-    let mut omissions = Omissions::new();
-    assert_eq!(counts(&omissions), [20, 40]);
+    let mut reading = ResultReading::new();
+    assert_eq!(counts(&reading), [20, 40]);
     // Nothing is opened, so nothing closes.
-    assert!(!omissions.step(&item, OmissionStep::Less));
-    assert_eq!(omissions, Omissions::new());
+    assert!(!reading.step(&item, OmissionStep::Less));
+    assert_eq!(reading, ResultReading::new());
     // The first place opens and is gone, so the one after it is selected.
-    assert!(omissions.step(&item, OmissionStep::More));
-    assert_eq!(counts(&omissions), [40]);
-    assert_eq!(omissions.selected(), Some(omissions.of(&item)[0].id()));
-    assert!(omissions.step(&item, OmissionStep::More));
-    assert_eq!(counts(&omissions), [30]);
-    assert!(omissions.step(&item, OmissionStep::More));
-    // Nothing is left out, and there is no place to move to.
-    assert_eq!(counts(&omissions), [0; 0]);
-    assert_eq!(omissions.selected(), None);
+    assert!(reading.step(&item, OmissionStep::More));
+    assert_eq!(counts(&reading), [40]);
+    assert_eq!(reading.omission(), Some(reading.omissions(&item)[0].id()));
+    assert!(reading.step(&item, OmissionStep::More));
+    assert_eq!(counts(&reading), [30]);
+    assert!(reading.step(&item, OmissionStep::More));
+    // Nothing is left out, and there is no place to move to. The product that is
+    // whole now is selected, and it stays so when it is shown in part again.
+    assert_eq!(counts(&reading), [0; 0]);
+    assert_eq!(reading.omission(), None);
+    let product = reading.selected().ok_or("the product")?;
+    assert_eq!(product.fragment.range(), 30 * 2 + 2..(30 + 50) * 2 + 1);
+    let mut kept = reading.clone();
+    assert!(kept.step(&item, OmissionStep::Less));
+    assert_eq!((kept.selected(), kept.omission()), (Some(product), None));
+    // Whoever selects marks alone selects nothing then.
+    reading.deselect();
     for step in [
         OmissionStep::More,
         OmissionStep::Next,
         OmissionStep::Previous,
     ] {
-        assert!(!omissions.step(&item, step), "{step:?}");
+        assert!(!reading.step(&item, step), "{step:?}");
     }
     // Closing goes back the same way and selects what it closed.
     for (rest, selected) in [(vec![30], 0), (vec![40], 0), (vec![20, 40], 0)] {
-        assert!(omissions.step(&item, OmissionStep::Less));
-        assert_eq!(counts(&omissions), rest);
+        assert!(reading.step(&item, OmissionStep::Less));
+        assert_eq!(counts(&reading), rest);
         assert_eq!(
-            omissions.selected(),
-            Some(omissions.of(&item)[selected].id())
+            reading.omission(),
+            Some(reading.omissions(&item)[selected].id())
         );
     }
     // Another value starts from the beginning.
-    omissions.step(&item, OmissionStep::More);
-    omissions.clear();
-    assert_eq!(counts(&omissions), [20, 40]);
-    assert_eq!(omissions.selected(), None);
+    reading.step(&item, OmissionStep::More);
+    reading.clear();
+    assert_eq!(counts(&reading), [20, 40]);
+    assert_eq!(reading.omission(), None);
+    Ok(())
 }
 
 #[test]
 fn a_place_stays_selected_when_a_step_shows_new_ones_in_front_of_it() {
     // Each of the 100 numbers has a place of its own.
     let item = value(vec!["7".repeat(50); 100].join("+"));
-    let mut omissions = Omissions::new();
+    let mut reading = ResultReading::new();
     for _ in 0..6 {
-        omissions.step(&item, OmissionStep::Next);
+        reading.step(&item, OmissionStep::Next);
     }
-    let places = omissions.of(&item);
+    let places = reading.omissions(&item);
     let sum = &places[5];
     assert_eq!((sum.what(), sum.count()), (Elided::Terms, 90));
-    assert_eq!(omissions.selected(), Some(sum.id()));
+    assert_eq!(reading.omission(), Some(sum.id()));
     // The sum shows five numbers more at each end, and then ten.
     for (count, at) in [(80, 10), (60, 20)] {
-        assert!(omissions.step(&item, OmissionStep::More));
-        assert_eq!(omissions.selected(), Some(sum.id()));
-        let places = omissions.of(&item);
+        assert!(reading.step(&item, OmissionStep::More));
+        assert_eq!(reading.omission(), Some(sum.id()));
+        let places = reading.omissions(&item);
         assert_eq!((places[at].id(), places[at].count()), (sum.id(), count));
     }
     // It is whole now, so the first number that was not there is selected.
-    assert!(omissions.step(&item, OmissionStep::More));
-    let places = omissions.of(&item);
+    assert!(reading.step(&item, OmissionStep::More));
+    let places = reading.omissions(&item);
     assert_eq!(places.len(), 100);
     assert_eq!(places[20].what(), Elided::Digits);
-    assert_eq!(omissions.selected(), Some(places[20].id()));
+    assert_eq!(reading.omission(), Some(places[20].id()));
 }

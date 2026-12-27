@@ -126,6 +126,7 @@ mod invisible;
 mod line_breaks;
 mod linear;
 mod mark;
+mod places;
 mod result;
 mod symbol;
 
@@ -133,6 +134,7 @@ pub use block::{DisplayBlock, DisplayBlockError};
 pub use cells::{CharacterGrid, Charset};
 pub use elide::{Bounds, Omission, OmissionId, Opened, Shortened};
 pub use invisible::{is_invisible, visible_form};
+pub use places::ResultRange;
 pub use result::{ResultPart, ResultRole, shorten_value};
 pub use symbol::{Form, Identifier, Notation, Operator, Symbol};
 

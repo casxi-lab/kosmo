@@ -149,10 +149,10 @@ fn assert_submitted(calc: &CalcClient, expected: &[Expected]) {
 fn left_out(calc: &CalcClient) -> Option<String> {
     let app = calc.shell.app();
     let catalog = Catalog::builtin(Locale::En).unwrap();
-    let omissions = app.omissions().of(app.shown_result()?);
+    let omissions = app.result_reading().omissions(app.shown_result()?);
     let notes = omissions.iter().map(|omission| {
         let note = note_of(omission, &catalog);
-        if app.omissions().selected() == Some(omission.id()) {
+        if app.result_reading().omission() == Some(omission.id()) {
             format!("[{note}]")
         } else {
             note

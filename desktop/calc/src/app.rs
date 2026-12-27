@@ -10,8 +10,8 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{
-    Edit, Formula, OmissionStep, Omissions, PanelAction, ResultView, argument_hint, explanation_of,
-    explanation_of_invalid, message_of_rejection,
+    Edit, Formula, OmissionStep, PanelAction, ResultReading, ResultView, argument_hint,
+    explanation_of, explanation_of_invalid, message_of_rejection,
 };
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, TextPlace};
@@ -765,8 +765,9 @@ pub struct Calculator<B> {
     result_scroll: ScrollSteps,
     /// Its scroll steps to the side.
     result_side_scroll: ScrollSteps,
-    /// What the user opened in the long formulas of the result.
-    omissions: Omissions,
+    /// What the user opened in the long formulas of the result, and what of the
+    /// result is selected.
+    result_reading: ResultReading,
     /// The submission whose result was the last to start at its top.
     result_from_top: Option<GroupId>,
     /// Latest main-surface `(SurfaceId, EffectiveGen)` synced by the host driver.
@@ -853,7 +854,7 @@ impl<B: JobBackend> Calculator<B> {
             history_scroll: ScrollSteps::default(),
             result_scroll: ScrollSteps::default(),
             result_side_scroll: ScrollSteps::default(),
-            omissions: Omissions::new(),
+            result_reading: ResultReading::new(),
             result_from_top: None,
             observed_focus: None,
             active_menu: None,
@@ -2475,14 +2476,14 @@ impl<B: JobBackend> Calculator<B> {
         let shown = self
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref());
-        ResultView::reading(RESULT_NAME, shown, &self.omissions, self.locale)
+        ResultView::reading(RESULT_NAME, shown, &self.result_reading, self.locale)
             .explained(|id| self.text(id, ""))
     }
 
-    /// What the user opened in the result that is shown, and the place in it
-    /// that is selected.
-    pub const fn omissions(&self) -> &Omissions {
-        &self.omissions
+    /// What the user opened in the result that is shown, and what of it is
+    /// selected.
+    pub const fn result_reading(&self) -> &ResultReading {
+        &self.result_reading
     }
 
     /// The result that the slot shows, if there is one.
@@ -2503,12 +2504,17 @@ impl<B: JobBackend> Calculator<B> {
             ResultMove::Scroll(Axis::X, step) => self.result_side_scroll.push(step),
             ResultMove::Scroll(Axis::Y, step) => self.result_scroll.push(step),
             ResultMove::Omission(step) => {
-                let mut omissions = self.omissions.clone();
+                let mut reading = self.result_reading.clone();
                 if self
                     .shown_result()
-                    .is_some_and(|item| omissions.step(item, step))
+                    .is_some_and(|item| reading.step(item, step))
                 {
-                    self.omissions = omissions;
+                    // The focus is in the input line, from where nothing but a mark
+                    // is selected.
+                    if reading.omission().is_none() {
+                        reading.deselect();
+                    }
+                    self.result_reading = reading;
                 }
             }
         }
@@ -2708,10 +2714,10 @@ impl<B: JobBackend> Calculator<B> {
             return;
         };
         let submission = entry.id();
-        let before = self.shown_result().and_then(value_text).map(String::from);
+        let before = self.shown_result().map(|item| item.content.clone());
         if delivery.judgement != Judgement::Current {
             self.slot.replace(&submission, value);
-            self.keep_omissions_of(before.as_deref());
+            self.keep_reading_of(before.as_ref());
             return;
         }
         let result = Tagged {
@@ -2729,26 +2735,18 @@ impl<B: JobBackend> Calculator<B> {
             self.result_from_top = Some(submission);
             self.result_scroll.push(ScrollStep::Start);
             self.result_side_scroll.push(ScrollStep::Start);
-            self.omissions.clear();
+            self.result_reading.clear();
         }
-        self.keep_omissions_of(before.as_deref());
+        self.keep_reading_of(before.as_ref());
     }
 
-    /// Forgets what the user opened when the slot no longer shows the value
-    /// `before`: the places are those of one formula.
-    fn keep_omissions_of(&mut self, before: Option<&str>) {
-        if self.shown_result().and_then(value_text) != before {
-            self.omissions.clear();
+    /// Forgets what the user opened and selected when the slot no longer shows
+    /// `before`, a value with its condition and its assumptions: the places are those
+    /// of one result.
+    fn keep_reading_of(&mut self, before: Option<&Content>) {
+        if self.shown_result().map(|item| &item.content) != before {
+            self.result_reading.clear();
         }
-    }
-}
-
-/// The text of the value that `item` shows, if it is one.
-fn value_text(item: &DisplayItem) -> Option<&str> {
-    match &item.content {
-        Content::Value(text) => Some(text),
-        Content::Answer(answer) => Some(&answer.text),
-        _ => None,
     }
 }
 
