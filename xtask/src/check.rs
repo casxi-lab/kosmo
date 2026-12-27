@@ -555,13 +555,19 @@ fn format_timeout(timeout: Duration) -> String {
     }
 }
 
-/// The processes below `root`, itself first, as `ps` shows them now.
-fn process_tree(root: u32) -> Vec<u32> {
-    let listed = Command::new("ps")
+/// Every process and its parent, one pair per line, as `ps` shows them now, or
+/// `None` when it cannot.
+fn listed_processes() -> Option<String> {
+    let output = Command::new("ps")
         .args(["-A", "-o", "pid=", "-o", "ppid="])
         .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default();
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    (output.status.success() && !text.trim().is_empty()).then_some(text)
+}
+
+/// `roots` and every process below them in `listed`.
+fn process_tree(listed: &str, roots: &[u32]) -> Vec<u32> {
     let processes: Vec<(u32, u32)> = listed
         .lines()
         .filter_map(|line| {
@@ -569,11 +575,14 @@ fn process_tree(root: u32) -> Vec<u32> {
             Some((ids.next()?.ok()?, ids.next()?.ok()?))
         })
         .collect();
-    let mut tree = vec![root];
+    let mut tree = roots.to_vec();
     let mut at = 0;
     while let Some(&parent) = tree.get(at) {
-        let children = processes.iter().filter(|(_, above)| *above == parent);
-        tree.extend(children.map(|(process, _)| *process));
+        for (process, above) in &processes {
+            if *above == parent && !tree.contains(process) {
+                tree.push(*process);
+            }
+        }
         at += 1;
     }
     tree
@@ -592,32 +601,36 @@ fn send(signal: &str, processes: &[u32]) {
 const MOST_LOOKS: usize = 20;
 
 /// Kills `child` and every process below it, such as the compilers and the
-/// tests that Cargo started, and waits for `child`.
+/// tests that Cargo started, and waits for `child`. `list` gives the processes
+/// as [`listed_processes`] does; without them only `child` ends, and the
+/// result says so.
 ///
-/// The standard library kills one process, and offers a process group only to
-/// start one. In a group of its own, the command would no longer end with the
+/// In a process group of its own, the command would no longer end with the
 /// check when Ctrl-C ends that in a terminal. So the processes are looked up,
 /// and stopped before they are killed: a stopped process starts no other, so
-/// the last look finds every one that is left. A process whose parent has
-/// ended is below another one by then, and stays.
-fn end(child: &mut Child) {
-    let mut stopped = Vec::new();
+/// the last look finds nothing new. One that was found ends also if its
+/// parent has ended since. One whose parent had ended before the first look
+/// is below another process by then, and stays.
+fn end(child: &mut Child, list: impl Fn() -> Option<String>) -> &'static str {
+    let mut found = vec![child.id()];
+    let mut stopped = 0;
+    let mut missed = "";
     for _ in 0..MOST_LOOKS {
-        let tree = process_tree(child.id());
-        let running: Vec<u32> = tree
-            .iter()
-            .copied()
-            .filter(|process| !stopped.contains(process))
-            .collect();
-        stopped = tree;
-        if running.is_empty() {
+        send("-STOP", &found[stopped..]);
+        stopped = found.len();
+        let Some(listed) = list() else {
+            missed = "; its processes could not be listed, so some may still run";
+            break;
+        };
+        found = process_tree(&listed, &found);
+        if found.len() == stopped {
             break;
         }
-        send("-STOP", &running);
     }
-    send("-KILL", &stopped);
+    send("-KILL", &found);
     let _ = child.kill();
     let _ = child.wait();
+    missed
 }
 
 fn wait_with_timeout(
@@ -632,9 +645,9 @@ fn wait_with_timeout(
             Ok(None) => {
                 let elapsed = started.elapsed();
                 if elapsed >= timeout {
-                    end(child);
+                    let missed = end(child, listed_processes);
                     return Err(format!(
-                        "`{shown}` timed out after {}",
+                        "`{shown}` timed out after {}{missed}",
                         format_timeout(timeout)
                     ));
                 }
@@ -642,8 +655,8 @@ fn wait_with_timeout(
                 thread::sleep(remaining.min(Duration::from_millis(20)));
             }
             Err(error) => {
-                end(child);
-                return Err(format!("cannot wait for `{shown}`: {error}"));
+                let missed = end(child, listed_processes);
+                return Err(format!("cannot wait for `{shown}`: {error}{missed}"));
             }
         }
     }
@@ -1693,20 +1706,80 @@ mod tests {
         !state.is_empty() && !state.starts_with('Z')
     }
 
-    #[test]
-    fn a_timeout_ends_every_process_that_the_command_started() {
-        let root = scratch("process-tree");
-        // A command that starts a process that starts another, as Cargo
-        // starts a test that starts a server; each writes its identity.
+    /// A command that starts a process that starts another, as Cargo starts a
+    /// test that starts a server; each writes its identity to a file, and
+    /// the last one a line when it has.
+    fn command_with_processes() -> Cmd {
         let script = "echo $$ > command
-sh -c 'echo $$ > child; sh -c \"echo \\$\\$ > grandchild.new; mv grandchild.new grandchild; exec sleep 60\" & wait' &
+sh -c 'echo $$ > child; sh -c \"echo \\$\\$ > grandchild.new; mv grandchild.new grandchild; echo ready; exec sleep 60\" & wait' &
 wait";
-        let cmd = Cmd {
+        Cmd {
             program: "sh".into(),
             args: vec!["-c".into(), script.into()],
             env: Vec::new(),
             timing: "tree_ms".to_string(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_process_that_was_found_ends_also_when_its_parent_is_gone() {
+        let root = scratch("lost-process");
+        let cmd = command_with_processes();
+        let mut child = Command::new(&cmd.program)
+            .args(&cmd.args)
+            .current_dir(&root)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the command starts");
+        let mut ready = [0; 6];
+        let output = child.stdout.as_mut().expect("the output is piped");
+        output
+            .read_exact(&mut ready)
+            .expect("the last process says so");
+        assert_eq!(&ready, b"ready\n");
+        let id = std::fs::read_to_string(root.join("grandchild")).expect("the last process ran");
+        let id = id.trim();
+        // The first list has it below the command, the later ones do not.
+        let looks = std::cell::Cell::new(0);
+        let missed = end(&mut child, || {
+            looks.set(looks.get() + 1);
+            let listed = listed_processes()?;
+            let lines = listed
+                .lines()
+                .filter(|line| looks.get() == 1 || line.split_whitespace().next() != Some(id));
+            Some(lines.collect::<Vec<_>>().join("\n"))
+        });
+        assert_eq!((missed, looks.get()), ("", 2));
+        assert!(!runs(id));
+        std::fs::remove_dir_all(&root).expect("remove the scratch directory");
+    }
+
+    #[test]
+    fn without_a_list_of_processes_the_command_ends_and_the_error_says_so() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("the command starts");
+        let missed = end(&mut child, || None);
+        assert!(missed.contains("some may still run"), "{missed}");
+        assert!(!runs(&child.id().to_string()));
+    }
+
+    #[test]
+    fn a_process_tree_has_everything_below_its_roots() {
+        // 1 starts 2 and 5, 2 starts 3, 3 starts 4; 7 is below another.
+        let listed =
+            "    1     0\n    2     1\n    4     3\n    3     2\n    5     1\n    7     6\nps\n";
+        assert_eq!(process_tree(listed, &[2]), [2, 3, 4]);
+        assert_eq!(process_tree(listed, &[2, 7, 3]), [2, 7, 3, 4]);
+        assert_eq!(process_tree(listed, &[9]), [9]);
+        assert_eq!(process_tree("", &[2]), [2]);
+    }
+
+    #[test]
+    fn a_timeout_ends_every_process_that_the_command_started() {
+        let root = scratch("process-tree");
+        let cmd = command_with_processes();
         type Run = fn(&Path, &Cmd, Duration) -> Result<(), String>;
         let runs_of: [(&str, Run); 2] = [
             ("run", run_command_with_timeout),
