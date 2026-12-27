@@ -2,25 +2,27 @@
 //! and closing them, and the line about the argument at the cursor.
 
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
+use kosmo_sdk::kosmo_controls::{Label, TextEdit};
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate};
-use kosmo_sdk::kosmo_math_controls::FUNCTIONS;
+use kosmo_sdk::kosmo_math_controls::{FUNCTIONS, PanelAction};
 use kosmo_sdk::kosmo_platform::{
     Capabilities as _, ClipboardPort as _, Clock as _, PlatformCaps, PlatformEvent,
     SurfacePort as _,
 };
 use kosmo_sdk::kosmo_types::{
-    Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, NamedKey, PixelFormat,
+    Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime, NamedKey,
+    PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, ContrastMode, FontSize, FontTier, KeyMapProfile, Locale, MenuItem,
-    OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OPEN_FUNCTIONS, OPEN_TEMPLATES, Shell, Stamp,
-    SurfaceId, Tokens, TreeBox,
+    Appearance, ColorToken, Command, ContrastMode, FontSize, FontTier, KeyMapProfile, Locale,
+    MenuItem, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OPEN_FUNCTIONS, OPEN_TEMPLATES, Runtime,
+    Shell, Stamp, SurfaceId, Tokens, TreeBox,
 };
 
 use super::super::tests::{calculator, deliver, largest_frame, submit, value};
 use crate::{
     CalcAuxSurfaces, Calculator, Jobs, LARGEST_PARTS, Operation, SURFACE_FORMAT, headless_backend,
-    main_surface, resources, run_to_idle,
+    main_surface, resources, run_to_idle, step_aux_surfaces,
 };
 
 const CTRL: u16 = 0x01;
@@ -84,6 +86,18 @@ impl Window {
 
     /// Presses a key where the focus is. Then the surface that is on top has it.
     fn key(&mut self, meaning: KeyMeaning, mods: u16) {
+        self.press(meaning, mods);
+        self.settle();
+        let aux = &self.aux;
+        let popup = aux.panel_surface().or(aux.palette_surface());
+        let on_top = popup.or(aux.popup_surface()).unwrap_or(self.main);
+        if on_top != self.focused.0 {
+            self.focus(on_top);
+        }
+    }
+
+    /// Presses a key where the focus is, for the next round.
+    fn press(&mut self, meaning: KeyMeaning, mods: u16) {
         let (surface, stamp) = self.focused;
         let event = KeyEvent {
             usage: HidUsage::new(0x07, 0x51),
@@ -100,13 +114,6 @@ impl Window {
                 event,
             })
             .unwrap();
-        self.settle();
-        let aux = &self.aux;
-        let popup = aux.panel_surface().or(aux.palette_surface());
-        let on_top = popup.or(aux.popup_surface()).unwrap_or(self.main);
-        if on_top != self.focused.0 {
-            self.focus(on_top);
-        }
     }
 
     fn named(&mut self, key: NamedKey) {
@@ -217,11 +224,28 @@ fn an_operation_that_the_calculator_has_becomes_the_current_one() {
         let (_, name) = operation.label();
         assert!(window.below().unwrap().contains(name), "{name}");
     }
+    // Undoing leaves it alone, also the step with which another one came.
+    let (mut app, mut jobs) = calculator();
+    app.operation = Operation::DiffX;
+    submit(&mut app, &mut jobs, "x^2", value("2*x"), None);
+    deliver(&mut app, &mut jobs);
+    app.operation = Operation::Eval;
+    app.pad.clear().unwrap();
+    let mut window = Window::over(app, jobs);
+    window.named(NamedKey::DOWN);
+    window.key(KeyMeaning::Named(NamedKey::EXECUTE), SHIFT);
+    assert_eq!(window.app().operation(), Operation::DiffX);
+    window.key(KeyMeaning::Char('f'), CTRL);
+    window.typed("factor");
+    window.named(NamedKey::EXECUTE);
+    window.key(KeyMeaning::Char('z'), CTRL);
+    assert_eq!(window.app().operation(), Operation::FactorX);
+
     // One that it does not have does nothing, and the panel stays open.
     window.key(KeyMeaning::Char('f'), CTRL);
     window.typed("simplify");
     window.named(NamedKey::EXECUTE);
-    assert_eq!(window.app().operation(), Operation::Eval);
+    assert_eq!(window.app().operation(), Operation::FactorX);
     assert_eq!(window.titles(), ["simplify <input>"]);
 }
 
@@ -285,6 +309,56 @@ fn the_context_menu_and_the_command_palette_open_the_panels() {
     }
 }
 
+/// Only one of the panels, the palette and the menu is open at a time, also when
+/// their keys come together, and a key that comes with that of a panel does not
+/// lead the insertion away from the line.
+#[test]
+fn a_panel_opens_alone_and_over_the_line() {
+    for (key, id) in [
+        ('m', OPEN_CONTEXT_MENU),
+        ('p', OPEN_COMMAND_PALETTE),
+        ('f', OPEN_FUNCTIONS),
+    ] {
+        let mut window = Window::new();
+        window.key(KeyMeaning::Char(key), CTRL);
+        for asked in [OPEN_TEMPLATES, OPEN_CONTEXT_MENU, OPEN_COMMAND_PALETTE] {
+            let command = Command {
+                id: asked,
+                text: None,
+            };
+            let app = window.shell.app_mut();
+            let _ = Runtime::new().dispatch_command(app, &command, MonoTime::ZERO);
+            assert_eq!(app.take_panel_open_request(), None, "{asked} over {id}");
+            assert!(!app.take_menu_open_request(), "{asked} over {id}");
+            assert!(!app.take_palette_open_request(), "{asked} over {id}");
+        }
+
+        let mut window = Window::new();
+        window.press(KeyMeaning::Char(key), CTRL);
+        window.key(KeyMeaning::Char('t'), CTRL);
+        let aux = &window.aux;
+        let open = [
+            aux.panel_surface(),
+            aux.palette_surface(),
+            aux.popup_surface(),
+        ];
+        assert_eq!(open.iter().flatten().count(), 1, "{id}: {open:?}");
+    }
+
+    let (mut app, mut jobs) = calculator();
+    submit(&mut app, &mut jobs, "1", value("1"), None);
+    deliver(&mut app, &mut jobs);
+    app.pad.clear().unwrap();
+    let mut window = Window::over(app, jobs);
+    window.press(KeyMeaning::Char('t'), CTRL);
+    window.named(NamedKey::DOWN);
+    assert!(window.app().active_panel().is_some());
+    window.named(NamedKey::EXECUTE);
+    assert_eq!(window.app().focused_history_entry(), None);
+    window.typed("2");
+    assert!(window.line().starts_with("2/"), "{}", window.line());
+}
+
 #[test]
 fn the_clipboard_works_in_the_query_of_a_panel() {
     let mut window = Window::new();
@@ -321,6 +395,46 @@ fn a_panel_closes_without_a_choice_when_the_focus_or_its_surface_goes() {
     window.focus(window.main);
     window.key(KeyMeaning::Char('f'), CTRL);
     assert_eq!(window.titles().len(), 83);
+
+    // What is still to be copied from the query or pasted into it goes with it.
+    let surface = window.aux.panel_surface().unwrap();
+    window.typed("s");
+    let app = window.shell.app_mut();
+    app.act_in_panel(PanelAction::Query(TextEdit::Copy), MonoTime::ZERO);
+    app.act_in_panel(PanelAction::Query(TextEdit::Paste), MonoTime::ZERO);
+    assert!(app.pending_clipboard_write.is_some() && app.pending_clipboard_paste.is_some());
+    assert!(app.clear_lost_surface(surface));
+    assert!(app.pending_clipboard_write.is_none() && app.pending_clipboard_paste.is_none());
+    assert!(app.active_panel().is_none());
+}
+
+/// The driver forgets the surface of a panel in the step in which it learns that
+/// the surface is gone, wherever the focus is.
+#[test]
+fn a_panel_goes_with_its_surface_and_with_the_window() {
+    for (is_closed, is_main) in [(true, false), (false, false), (false, true)] {
+        let mut window = Window::new();
+        window.key(KeyMeaning::Char('t'), CTRL);
+        let surface = window.aux.panel_surface().unwrap();
+        let now = window.backend.now();
+        let mut end = window
+            .shell
+            .run_round(&mut window.backend, Some(now))
+            .unwrap();
+        if is_closed {
+            end.closed_surfaces.push(surface);
+        } else {
+            let lost = if is_main { window.main } else { surface };
+            end.lost_surfaces.push((lost, Epoch::new(2)));
+        }
+        let (shell, backend) = (&mut window.shell, &mut window.backend);
+        step_aux_surfaces(&mut window.aux, shell, backend, window.main, &end);
+        let case = format!("closed: {is_closed}, the window: {is_main}");
+        assert_eq!(window.aux.panel_surface(), None, "{case}");
+        assert!(window.app().active_panel().is_none(), "{case}");
+        let app = window.shell.app_mut();
+        assert!(!app.take_panel_close_request(surface), "{case}");
+    }
 }
 
 /// The line below the input says which argument is written, in the language of the
@@ -339,6 +453,10 @@ fn the_argument_at_the_cursor_is_explained_below_the_input() {
     let hint = window.below().unwrap();
     assert!(hint.starts_with("root, argument 2 (index): "), "{hint}");
     assert_eq!(count(&window), without + 1);
+    // It is no error, and does not look like one.
+    let label = Label::new(hint).first_line();
+    let label = label.color(ColorToken::TextSecondary);
+    assert_eq!(window.app().below_input(), Some(label));
     window.typed("sin(");
     assert!(window.below().unwrap().starts_with("sin, argument 1 (z): "));
 
@@ -352,13 +470,57 @@ fn the_argument_at_the_cursor_is_explained_below_the_input() {
     window.shell.app_mut().set_locale(Locale::De);
     window.typed(")");
     let hint = window.below().unwrap();
-    assert!(hint.starts_with("root, Argument 2 (index): "), "{hint}");
+    let expected = "root, Argument 2 (index): Eine reelle Nullstelle eines Polynoms, \
+                    aufsteigend ab 0 gezählt";
+    assert_eq!(hint, expected);
+
+    window.shell.app_mut().set_locale(Locale::En);
+    window.typed("1)");
+    assert_eq!((window.below(), count(&window)), (None, without));
 
     // What is wrong with the line comes first too, until the line changes.
-    window.typed("+)");
-    window.shell.app_mut().set_locale(Locale::En);
-    window.typed(")");
-    assert_eq!((window.below(), count(&window)), (None, without));
+    let mut window = Window::new();
+    window.typed("sin(!)");
+    window.named(NamedKey::LEFT);
+    assert!(window.below().unwrap().starts_with("sin, argument 1 (z): "));
+    window.named(NamedKey::EXECUTE);
+    assert_eq!(
+        window.below().as_deref(),
+        Some("This character cannot be read")
+    );
+    window.typed("x");
+    assert!(window.below().unwrap().starts_with("sin, argument 1 (z): "));
+}
+
+/// At the largest font size some entries are higher than the list. The calculator
+/// tells the panel where the list is, so that `Down` goes through such an entry
+/// before it selects the next one.
+#[test]
+fn the_keys_go_through_an_entry_that_is_higher_than_the_list() {
+    for (tier, some_are_higher) in [(FontTier::Standard, false), (FontTier::Double, true)] {
+        let mut window = Window::new();
+        let appearance = Appearance::new(ContrastMode::Standard, tier);
+        window.shell.app_mut().set_appearance(appearance);
+        window.settle();
+        window.key(KeyMeaning::Char('f'), CTRL);
+        let selected = |window: &Window| {
+            let panel = window.app().active_panel().unwrap().panel();
+            panel.selected().unwrap().title().to_owned()
+        };
+        let (mut stays, mut titles) = (0, vec![selected(&window)]);
+        while titles.len() < 4 {
+            window.named(NamedKey::DOWN);
+            let now = selected(&window);
+            if titles.last() == Some(&now) {
+                stays += 1;
+                assert!(stays < 40, "{now} has no end");
+            } else {
+                titles.push(now);
+            }
+        }
+        assert_eq!(stays > 0, some_are_higher, "{tier:?}: {stays}");
+        assert_eq!(titles, window.titles()[..4], "{tier:?}");
+    }
 }
 
 /// Each function with the cursor in each of its arguments.

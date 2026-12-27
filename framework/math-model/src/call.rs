@@ -81,20 +81,18 @@ mod tests {
     use crate::template::TemplateKind;
 
     /// The call at the cursor behind `text`, whose `/`, `^` and names with a
-    /// template are typed as characters or, with `typed`, as in two dimensions.
+    /// template are typed as characters or, with `typed`, as in two dimensions. An
+    /// arrow moves the cursor.
     fn call(text: &str, typed: bool) -> Option<(&'static str, usize)> {
         let mut line = EditBuffer::new();
         for c in text.chars() {
-            if !typed {
-                line.insert_char(c).unwrap();
-                continue;
-            }
             match c {
                 '⇒' => line.move_right(),
                 '⇐' => line.move_left(),
-                _ => line.type_char(c).unwrap(),
+                _ if typed => line.type_char(c).unwrap(),
+                _ => line.insert_char(c).unwrap(),
             }
-            if c == '(' {
+            if typed && c == '(' {
                 line.complete_function().unwrap();
             }
         }
@@ -114,6 +112,11 @@ mod tests {
             ("1+sin(x)*2", None),
             ("rootn(8,", Some(("rootn", 1))),
             ("rootn(8, 3", Some(("rootn", 1))),
+            // What stands behind the cursor does not count.
+            ("rootn(8, 3)⇐", Some(("rootn", 1))),
+            ("rootn(8, 3)⇐⇐⇐⇐", Some(("rootn", 0))),
+            ("1+sin(x)*2⇐⇐⇐", Some(("sin", 0))),
+            ("sin(x)⇐⇐⇐", None),
             // Spaces before the bracket, and a number before the name.
             ("root (p, ", Some(("root", 1))),
             ("2sin(", Some(("sin", 0))),

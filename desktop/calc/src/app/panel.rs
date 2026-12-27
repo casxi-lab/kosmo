@@ -89,10 +89,8 @@ impl<B: JobBackend> Calculator<B> {
         panel.ok()
     }
 
-    /// Asks the driver for a surface for the panel `kind`. The focus and the
-    /// selection go back to the input line, into which the panel inserts.
+    /// Asks the driver for a surface for the panel `kind`.
     pub(super) fn request_panel(&mut self, kind: PanelKind) {
-        self.selection.clear();
         if !self.has_overlay() {
             self.panels.opens = Some(kind);
         }
@@ -103,7 +101,9 @@ impl<B: JobBackend> Calculator<B> {
         self.panels.opens.take()
     }
 
-    /// Opens `panel` on the popup surface `surface`, over the focus `target`.
+    /// Opens `panel` on the popup surface `surface`, over the focus `target`. The
+    /// focus goes back from a selected entry of the history to the input line, into
+    /// which the panel inserts.
     pub(crate) fn attach_panel(
         &mut self,
         surface: SurfaceId,
@@ -111,7 +111,6 @@ impl<B: JobBackend> Calculator<B> {
         panel: InsertPanel,
     ) {
         self.selection.clear();
-        self.observed_focus = Some((target.surface, target.effective_gen));
         self.panels.active = Some(ActivePanel {
             surface,
             target,
@@ -168,21 +167,22 @@ impl<B: JobBackend> Calculator<B> {
         let Some(outcome) = active.panel.apply(action, time) else {
             return;
         };
-        let focus = self.observed_focus;
-        let is_fresh = focus.is_none_or(|(surface, now)| !active.is_stale(surface, now));
         self.close_panel();
+        // A key that came together with that of the panel can have selected an
+        // entry of the history in the meantime.
+        self.selection.clear();
         match outcome {
-            PanelOutcome::Chosen(PanelChoice::Insert(insertion)) if is_fresh => {
+            PanelOutcome::Chosen(PanelChoice::Insert(insertion)) => {
                 let done = self.pad.insert_at(insertion, time);
                 self.show_refusal(done);
             }
-            PanelOutcome::Chosen(PanelChoice::Operation(name)) if is_fresh => {
+            PanelOutcome::Chosen(PanelChoice::Operation(name)) => {
                 if let Some(operation) = Self::operation_of(name) {
                     self.switch_to(operation);
                     self.come_back_with(operation);
                 }
             }
-            _ => {}
+            PanelOutcome::Closed => {}
         }
     }
 }
