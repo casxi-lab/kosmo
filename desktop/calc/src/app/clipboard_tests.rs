@@ -1731,8 +1731,9 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
     // A part behind the start of the line, with a hole in its own block and with one
     // in a slot, a space where an operand is missing, and a condition without its
     // comparison among others. A hole that only the line has there: the second argument
-    // of `root`, and the comparison before a comma. And a line that is no expression and
-    // misses only its comparison, without a selection and with all of it selected.
+    // of `root`, the comparison before a comma, and the sign behind a space. And a line
+    // that is no expression and misses only its comparison, without a selection and with
+    // all of it selected.
     for (operation, text, [after, items]) in [
         (Operation::Eval, "y*(x+)", [0, 4]),
         (Operation::Eval, "y+1/", [0, 1]),
@@ -1740,6 +1741,7 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
         (Operation::IneqX, "and(x,y>0)", [0, 10]),
         (Operation::Eval, "root(8)", [0, 2]),
         (Operation::IneqX, "and(x,y)", [1, 3]),
+        (Operation::Eval, "2 x", [0, 2]),
         (Operation::IneqX, "x=2", [0, 0]),
         (Operation::IneqX, "x=2", [0, 3]),
         (Operation::IneqX, "x+1)", [0, 0]),
