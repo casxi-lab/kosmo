@@ -206,10 +206,10 @@ fn a_number_that_is_written_another_way_is_selected_as_a_whole() {
         let next = shown.step(ReadingStep::Previous).map(|place| place.range);
         assert_eq!(next, (text != number).then(|| read(text, "+").1));
         // The way back to the fraction does not lead back to the numerator.
-        reading.settle(whole.role, &decimal, &[]);
-        assert_eq!(reading.selected(), Some(whole));
-        reading.settle(whole.role, &tree, &[]);
-        assert_eq!(reading.selected(), Some(whole));
+        for tree in [&decimal, &tree] {
+            reading.settle(reading.part(), whole.role, tree, &[]);
+            assert_eq!(reading.selected(), Some(whole));
+        }
         assert_eq!(
             selected(&tree, &reading),
             Some(Origin::Fragment(whole.fragment)),
@@ -249,6 +249,38 @@ fn a_mark_that_the_view_cannot_open_opens_no_other_one() {
     assert!(reading.step(&item, OmissionStep::Less));
     assert_eq!(reading.omissions(&item), before.omissions(&item));
     assert_eq!(selected(&reading), selected(&before));
+}
+
+#[test]
+fn a_mark_of_many_levels_opens_to_a_part_and_closes_to_the_mark() {
+    // Of 17 roots the mark leaves the inner ones out, which are one part.
+    let roots = format!("{}x{}", "sqrt(".repeat(17), ")".repeat(17));
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Value(format!("{} + {roots}", ["x"; 41].join(" + "))),
+    };
+    let left_out = |reading: &ResultReading| -> Vec<usize> {
+        let omissions = reading.omissions(&item);
+        omissions.iter().map(Omission::count).collect()
+    };
+    let mut reading = ResultReading::new();
+    assert!(reading.step(&item, OmissionStep::Previous));
+    let (range, mark) = (reading.selected(), reading.omission());
+    assert!(range.is_some() && mark.is_some());
+    let closed = left_out(&reading);
+    assert_eq!(closed.len(), 2);
+    // Each step brings it into view, and the other place stays as it is.
+    for (step, omission, rest) in [
+        (OmissionStep::More, None, &closed[..1]),
+        (OmissionStep::Less, mark, &closed[..]),
+        (OmissionStep::More, None, &closed[..1]),
+    ] {
+        let turn = reading.turn();
+        assert!(reading.step(&item, step));
+        assert_eq!((reading.selected(), reading.omission()), (range, omission));
+        assert_eq!(left_out(&reading), rest);
+        assert_eq!(reading.turn(), turn + 1);
+    }
 }
 
 #[test]
