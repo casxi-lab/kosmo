@@ -1175,11 +1175,11 @@ went:
   its box from the layout before. A subtree that is taken whole counts once,
   for its root.
 - So the first layout of a surface visits each of its controls once, except those
-  in the children of a scroll list that it skips, a round in
-  which nothing changed visits only the root, and a round in which one leaf
-  changed its size visits the controls on the path to it and the roots of the
-  subtrees beside that path, as long as these get the constraints of the round
-  before.
+  in the children that a scroll list does not come to while it looks for its
+  place, a round in which nothing changed visits only the root, and a round in
+  which one leaf changed its size visits the controls on the path to it and the
+  roots of the subtrees beside that path, as long as these get the constraints
+  of the round before.
 - The comparison of all layout nodes with those of the round before, with which
   each layout starts to find the dirty controls, is no visit.
 - Only layouts that were completed count. A layout that fails adds nothing, and

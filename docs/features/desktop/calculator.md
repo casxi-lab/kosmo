@@ -514,7 +514,7 @@ copies its value.
   and when the history scrolls by a page or from the context menu.
 - Keys that are pressed so quickly that they come together act one after the
   other, each where the one before it has led. Only the scroll place can differ
-  then, and only when the last of them leaves the selection: an entry that is
+  then, and with it the first entry in view, where `Down` starts: an entry that is
   selected and left again at once does not come into view, and page steps add up
   beyond an end that was not in view before them.
 - The window can lose the focus and get it back, and the same entry is selected.
@@ -1331,8 +1331,9 @@ subprocess startup and shutdown timeouts.
     `a_page_leaves_the_selection_and_down_selects_the_first_entry_in_view`,
     `a_new_entry_shows_at_the_top_and_leaves_the_others_in_place_when_scrolled`,
     `the_selected_entry_stays_in_view_when_others_grow_and_when_the_text_does`,
-    `an_entry_that_leaves_the_history_is_no_longer_selected`,
-    `the_selected_entry_stays_selected_while_the_window_is_not_focused`.
+    `a_key_that_leads_to_an_entry_that_has_left_the_history_selects_none`,
+    `the_selected_entry_stays_selected_while_the_window_is_not_focused`;
+    `app::tests::an_entry_that_leaves_the_history_is_no_longer_selected`.
 39. An entry shows its operation, its formula and what became of it: for each of
     the seven operations, and for a value with conditions and assumptions, an
     error, a state and a job that still runs. Its formulas are set in two
@@ -1343,8 +1344,8 @@ subprocess startup and shutdown timeouts.
     `what_an_entry_shows_follows_the_selection_and_the_language`.
 40. What is typed or pasted while an entry is selected goes into the input line,
     and no character is lost. Three keys in one round select, scroll and type what
-    they do in rounds of their own, and so do three that edit the line or move the
-    focus. Tests: `tests/history.rs`:
+    they do in rounds of their own, and so do three that edit the line, move the
+    focus, copy or cut. Tests: `tests/history.rs`:
     `what_is_typed_with_an_entry_selected_goes_on_in_the_line`,
     `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`,
     `keys_that_edit_or_move_the_focus_do_the_same_in_one_round`;

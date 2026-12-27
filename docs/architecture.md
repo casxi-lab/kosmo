@@ -2634,17 +2634,18 @@ against the new version instead of being shown as current and at once as stale.
 - Coordinates use the [numeric representation](#numeric-representation). Its
   bound on layout inputs applies to constraints, to the sizes that leaves give
   (that of a [measured leaf](#measured-leaves) is cut to the bound instead), to
-  scroll requests and to the spacings of the table of design tokens, whose font
-  sizes must be sizes that the text layout takes; the sizes that rows, columns
-  and scroll containers add up from their children are checked only for
-  overflow. An input out of its range, a constraint whose minimum exceeds its
-  maximum, a table of tokens out of its range, or a sum or a position of the
-  text layout that does not fit makes the whole layout return a distinct error.
+  scroll requests, to the offset that a scroll list asks for and to the spacings
+  of the table of design tokens, whose font sizes must be sizes that the text
+  layout takes; the sizes that rows, columns and scroll containers add up from
+  their children are checked only for overflow. An input out of its range, a
+  constraint whose minimum exceeds its maximum, a table of tokens out of its
+  range, or a sum or a position of the text layout that does not fit makes the
+  whole layout return a distinct error.
 - Layout containers (`Row`, `Column`, `Grid`, `Flex`, `FixedHeight`, `Scroll`,
-  `Frame`, `Band`) are written in kosmo in pure fixed-point arithmetic without
-  an external layout library. [Layout](features/framework/layout.md) describes
-  them, the appearance token tables, responsive display profiles and their
-  tests.
+  `ScrollList`, `Frame`, `Band`) are written in kosmo in pure fixed-point
+  arithmetic without an external layout library.
+  [Layout](features/framework/layout.md) describes them, the appearance token
+  tables, responsive display profiles and their tests.
 
 ### Measured leaves
 

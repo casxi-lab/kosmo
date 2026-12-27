@@ -411,9 +411,9 @@ fn less_is_shown_when_the_formula_is_beyond_the_bounds() {
 
 #[test]
 fn a_formula_is_shown_with_more_and_more_left_out() {
-    // Numbers of more than 20 digits show 10 at each end, although a mark in a
-    // number makes more nodes of it, then 5 and at last 4, where the sum has too
-    // many terms too.
+    // Numbers of more than 20 digits show 10 of them, 5 at each end, although a
+    // mark in a number makes more nodes of it. Then they show fewer, and the sum
+    // has too many terms too.
     let tree = read(&vec!["1".repeat(36); 8].join("+"));
     let shown: Vec<Shortened> = tree.shortenings(Bounds::SHOWN).collect();
     assert_eq!(shown[0], short(&tree));

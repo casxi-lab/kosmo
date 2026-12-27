@@ -101,13 +101,14 @@ take no room.
 All coordinates are `Fx` values in 1/64 pixel. A constraint, the size of a
 fixed-size leaf or of a paragraph and the absolute value of a scroll request
 and of the offset that a scroll list asks for are at most `MAX_LAYOUT_INPUT`,
-$2^{18}$ pixels, and so are the spacings of the table of tokens, whose font sizes must be sizes that `kosmo-text` lays
-out. The size and the baseline that the content of a measured leaf gives are
-cut to this bound instead. An input beyond its range, a constraint whose
-smallest size exceeds its largest, or a table of tokens out of its range
-makes the whole layout return `LayoutError::InputOutOfRange`, and a sum of
-lengths, or a position that the text layout gives, that does not fit makes
-it return `LayoutError::Overflow`; the layout never panics.
+$2^{18}$ pixels, and so are the spacings of the table of tokens, whose font
+sizes must be sizes that `kosmo-text` lays out. The size and the baseline that
+the content of a measured leaf gives are cut to this bound instead. An input
+beyond its range, a constraint whose smallest size exceeds its largest, or a
+table of tokens out of its range makes the whole layout return
+`LayoutError::InputOutOfRange`, and a sum of lengths, or a position that the
+text layout gives, that does not fit makes it return `LayoutError::Overflow`;
+the layout never panics.
 
 ## Rows and columns
 
@@ -356,10 +357,10 @@ one and each size of the text costs as much as the whole of it.
 - After the layout pass `Control::listed(place, state)` tells the control the
   `ListPlace`: the first child in view as the anchor for the next layout, the
   most height that the list may have, whether it shows its start and its end, and
-  where the revealed child is. A list without children is at its start. A control that keeps the anchor in its presentation state
-  stays there, and one that adds steps to it stops at the ends that it was told.
-  When several surfaces show the list, the first one that has it decides, and the
-  others follow.
+  where the revealed child is. A list without children is at its start. A control
+  that keeps the anchor in its presentation state stays there, and one that adds
+  steps to it stops at the ends that it was told. When several surfaces show the
+  list, the first one that has it decides, and the others follow.
 - The children not in view stay in the control tree and keep their identity and
   their state. Their boxes, and those of their descendants, have the size zero and
   are marked `TreeBox::skipped`. They are neither hit nor drawn, a scroll

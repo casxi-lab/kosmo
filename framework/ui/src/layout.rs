@@ -14,11 +14,11 @@ use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Key, Kind, Tree, WidgetId};
 
 /// The largest layout input: 2^18 pixels, 2^24 units. The sides of a
-/// constraint and of a leaf and the absolute value of a scroll request are
-/// at most this; [`layout`] refuses a larger one with
-/// [`LayoutError::InputOutOfRange`], except that it cuts the size and the
-/// baseline of a measured leaf. It is the largest width that `kosmo-text`
-/// lays out, so a text leaf always gets a width it accepts.
+/// constraint and of a leaf and the absolute value of a scroll request and of
+/// the offset that a scroll list asks for are at most this; [`layout`] refuses
+/// a larger one with [`LayoutError::InputOutOfRange`], except that it cuts the
+/// size and the baseline of a measured leaf. It is the largest width that
+/// `kosmo-text` lays out, so a text leaf always gets a width it accepts.
 pub const MAX_LAYOUT_INPUT: Fx = Fx::from_units(1 << 24);
 
 const _: () = assert!(MAX_LAYOUT_INPUT.units() == kosmo_text::MAX_WIDTH.units());
