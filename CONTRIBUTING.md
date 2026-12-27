@@ -177,12 +177,11 @@ determinism](#golden-images-and-determinism) states. It records the job, or
 whether the working tree was clean before and after the run, each step with
 its status, duration and the values it observed (for the `fmt`, `clippy` and
 `test` steps, the duration of each workspace's command in milliseconds, as
-`<workspace>_ms`, of the four parts of a split test command, as that name with
-`_build`, `_first`, `_second` and `_doc` before `_ms`, of each pass without a
-member, as
+`<workspace>_ms`, of each pass without a member, as
 `<workspace>_without_<member>_ms`, of each feature pass, as
-`<package>_<feature>_ms`, and of each probe pass, as
-`<workspace>_call-probes_ms`; for the `fetch` step and the `cargo metadata`
+`<package>_<feature>_ms`, of each probe pass, as
+`<workspace>_call-probes_ms`, and of the four parts of a split test command, as
+its name with `_build`, `_first`, `_second` and `_doc` before `_ms`; for the `fetch` step and the `cargo metadata`
 commands of the `deps` step, the duration of each command as
 `<workspace>_<target>_ms`; for the `deps` step also the observations that its
 section lists; for the `layout` step, the number of integration tests of each
@@ -235,31 +234,34 @@ part that goes missing fails the others:
   documentation tests. An integration test on the allowlist of the `layout` step
   requires a feature, and no part may run it;
 - that the workflow starts exactly these jobs, that each step of theirs is what
-  the table lists, and that the required job needs them, always runs and
-  compares each result with `success`. The rules are those of `check_split` in
-  `xtask/src/workflows.rs`. They list the keys that these jobs may have, so
-  `continue-on-error`, with which a job that failed counts as a success, is not
-  allowed.
+  `xtask/src/jobs.rs` lists, and that the required job needs them, always runs
+  and compares each result with `success`. Only a script with the `if` of the
+  smoke test is not listed: it prepares for that test, and nothing looks at what
+  it does. The rules are those of `check_split` in `xtask/src/workflows.rs`.
+  They list the keys that these jobs may have, and `continue-on-error` is none
+  of them.
 
 To change what runs where:
 
 - When a new test falls between the parts of a split command, change the
   patterns of `SPLIT_TESTS` in `xtask/src/check.rs`. A pattern has characters
   and classes such as `[a-cx]` and `[!a-c]`, and one `*` at the end.
+- A test that the workflow runs by itself is in `in_workflow` of its job.
 - To move a command, move its name in `JOBS`. A new job is a new entry of `JOBS`
   and its name in the list `strategy.matrix.job` of the workflow; the workflow
   has no other jobs than the one with that matrix and the required one.
-- The tests of `xtask/src/check.rs` and `xtask/src/jobs.rs` say what each part
-  and each job runs, and change with them.
+- The tests in `xtask/src/check.rs` and `xtask/src/jobs/tests.rs` say what each
+  part and each job runs, and change with them.
 
 GitHub counts a required job that is skipped as passed. So the last word of the
 name of this one comes from a matrix: when the job is skipped, for example
 because `if: ${{ always() }}` is gone, the name keeps the expression, the
 required name reports nothing, and nothing can be merged. The other jobs report
-every change of the workflow that `check_split` does not allow, but a required
-job whose own script is changed can still pass. So before a change of the
-workflow is merged, look at the result of every job, not only at the required
-one.
+every change of the workflow that `check_split` does not allow, but the required
+job can still pass: when its own step is changed, or when the job of the parts
+has `continue-on-error`, with which its result is `success` although it failed.
+So before a change of the workflow is merged, look at the result of every job,
+not only at the required one.
 
 #### The time budget
 
@@ -324,8 +326,8 @@ Only jobs on runners of the same speed are compared. The runners of one run
 differ, so each job is judged by itself, from its first Clippy command. Most of
 its time goes to the external packages, so it grows slowly; after a change of
 those, of the toolchain or of a build profile, compare the limits with new
-receipts. A new job without a Clippy command needs a command and a limit of its
-own in this table. A job counts as slow when that command takes at least:
+receipts. A new job needs a line in this table, and one without a Clippy command
+another command to judge it by. A job counts as slow when that command takes at least:
 
 | Job | Command | Slow from |
 | --- | --- | --- |
@@ -676,7 +678,8 @@ checks:
 - the integration tests: a `[[test]]` of a manifest is the file
   `tests/<name>.rs` or `tests/<name>/main.rs` of its name, and `framework/`
   and `desktop/` have at most the number of them that [the time
-  budget](#the-time-budget) allows;
+  budget](#the-time-budget) allows. No `[[example]]` or `[[bench]]` sets
+  `test = true`, since the parts of a split test command run none of its tests;
 - the shape of the workspace roots: a product workspace root sets
   `resolver = "3"`, sets the six Clippy lints above and `disallowed_methods`
   and `disallowed_types` to `deny` or `forbid` in `[workspace.lints.clippy]`

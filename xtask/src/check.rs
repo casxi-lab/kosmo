@@ -32,10 +32,10 @@ pub const WORKSPACES: [&str; 4] = ["xtask", "display", "framework", "desktop"];
 /// - `<fact>_doc`: builds and runs the documentation tests.
 ///
 /// When one part grows too long, change the patterns, and with them the tests
-/// that say what each part runs. [`crate::jobs`] checks that exactly one part runs each integration test
-/// that is tracked. No pattern may take in `trusted_assets`, which `cargo
-/// xtask trusted-assets` runs: Cargo refuses a command that chooses a target
-/// without the features that it requires.
+/// that say what each part runs. [`crate::jobs`] checks that exactly one part
+/// runs each integration test that is tracked. No pattern may take in
+/// `trusted_assets`, which `cargo xtask trusted-assets` runs: Cargo refuses a
+/// command that chooses a target without the features that it requires.
 pub const SPLIT_TESTS: [(&str, &[&str], &[&str]); 2] = [
     ("framework", &["[!p-z]*"], &["[p-su-z]*", "t[!r]*"]),
     ("desktop_call-probes", &["[!l-z]*"], &["[l-z]*"]),
@@ -1764,6 +1764,7 @@ mod tests {
             );
         }
         assert!(chosen(&root, Some("other")).is_err());
+        assert_eq!(run(root, Some("other"), None), ExitCode::FAILURE);
     }
 
     /// A new directory of this test process below the build directory.
@@ -1795,16 +1796,28 @@ mod tests {
         !state.is_empty() && !state.starts_with('Z')
     }
 
-    /// Whether the process `id`, which was killed, ends. The system may take a
-    /// moment for one that is not a child of this process.
-    fn ends(id: &str) -> bool {
+    /// Whether `holds` is true at some time in the next five seconds.
+    fn soon(holds: impl Fn() -> bool) -> bool {
         let started = Instant::now();
-        while runs(id) {
+        loop {
+            if holds() {
+                return true;
+            }
             if started.elapsed() > Duration::from_secs(5) {
                 return false;
             }
         }
-        true
+    }
+
+    /// Whether the process `id`, which was killed, ends. The system may take a
+    /// moment for one that is not a child of this process.
+    fn ends(id: &str) -> bool {
+        soon(|| !runs(id))
+    }
+
+    /// Whether the process `id`, which was told to stop, does.
+    fn stops(id: &str) -> bool {
+        soon(|| state(id).starts_with('T'))
     }
 
     /// A command that starts a process that starts another, as Cargo starts a
@@ -1843,13 +1856,14 @@ wait";
         // The first list has it below the command, the later ones do not. At
         // the second, every process found has stopped, so it starts no other.
         let looks = Cell::new(0);
+        let stopped = RefCell::new(Vec::new());
         let missed = end(&mut child, || {
             looks.set(looks.get() + 1);
             if looks.get() == 2 {
-                for file in ["command", "child", "grandchild"] {
-                    let id = std::fs::read_to_string(root.join(file)).expect("each process ran");
-                    assert!(state(id.trim()).starts_with('T'), "the {file} runs on");
-                }
+                // A failure here would leave the processes stopped.
+                let ids = ["command", "child", "grandchild"]
+                    .map(|file| std::fs::read_to_string(root.join(file)).unwrap_or_default());
+                *stopped.borrow_mut() = ids.map(|id| stops(id.trim())).to_vec();
             }
             let listed = listed_processes()?;
             let lines = listed
@@ -1858,6 +1872,7 @@ wait";
             Some(lines.collect::<Vec<_>>().join("\n"))
         });
         assert_eq!((missed, looks.get()), ("", 2));
+        assert_eq!(*stopped.borrow(), [true; 3]);
         assert!(ends(id));
         std::fs::remove_dir_all(&root).expect("remove the scratch directory");
     }

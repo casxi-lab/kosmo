@@ -329,7 +329,7 @@ fn class_has(class: &str, character: Option<char>) -> Option<bool> {
     while let Some(&from) = class.get(at) {
         let range = class.get(at + 1) == Some(&'-');
         let to = if range { *class.get(at + 2)? } else { from };
-        if from == '-' || to == '-' || "[!".contains(from) {
+        if from == '-' || to == '-' || "[!".contains(from) || from > to {
             return None;
         }
         has |= character.is_some_and(|character| (from..=to).contains(&character));

@@ -495,8 +495,8 @@ fn patterns_are_read_as_cargo_reads_them() {
         assert_eq!(pattern_has(pattern, name), Some(has), "{pattern} {name}");
     }
     for pattern in [
-        "[p-z]", "text", "", "[p-z*", "p-z]*", "[]*", "[!]*", "[a-]*", "[-a]*", "[a-m-z]*",
-        "[[a]*", "a?*", "a*b*",
+        "[p-z]", "text", "", "[p-z*", "p-z]*", "[]*", "[!]*", "[a-]*", "[z-a]*", "[-a]*",
+        "[a-m-z]*", "[[a]*", "a?*", "a*b*",
     ] {
         assert_eq!(pattern_has(pattern, "text"), None, "{pattern}");
     }
