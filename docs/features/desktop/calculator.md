@@ -524,7 +524,9 @@ value with its condition, whatever the screen makes of it:
   condition is never lost in a formula line.
 - Where the screen [leaves parts of the result out](#long-results), the copy has
   them all the same. The line of text below the input then says `Copied in full,
-  with what is left out here`.
+  with what is left out here`. An entry of the history [has less
+  room](#the-largest-frame) than the result, so it can say this of a value that the
+  result shows whole.
 - Once the line has changed after its result, the line is copied, and the stale
   result only while the line is empty.
 - An entry without a value gives its input.
@@ -536,11 +538,13 @@ interface and until the next key that does something in the calculator:
 | What is not copied | Text in English |
 | --- | --- |
 | A text of more than 4,096 bytes: a part of the line or all of it, a result, or an entry of the history. It is never cut short, and an entry does not give its input for a value that is too long | `Not copied: the text has 4097 bytes, and the clipboard takes 4096`, with the number of its bytes |
-| A part of the line, or all of it, with a hole that the line has there, such as `1/` without a denominator. The text of a copy has nothing that shows a hole | `Not copied: something is missing in the formula` |
+| A part of the line, or all of it, with a hole that the line has there, such as `1/` without a denominator or `x 1/2` without the sign between the two. The text of a copy has nothing that shows a hole, and can read as another formula, here as the call `x (1/2)` | `Not copied: something is missing in the formula` |
 
 A part that only ends beside a hole misses nothing itself, such as the `2` of
-`2x`, where a sign is missing. A part that is no formula for another reason, such
-as the `x+` of `x+1`, is copied as plain text.
+`2x`, where a sign is missing, or the `+1` of an inequality `x+1` that has no
+comparison yet. All of that inequality is copied too, because it is an expression. A
+part that is no formula for another reason, such as the `x+` of `x+1`, is copied as
+plain text.
 
 ## The history list
 
@@ -1667,16 +1671,21 @@ subprocess startup and shutdown timeouts.
     do what [their page](../math/templates-and-catalog.md#requirements) says.
 52. A text of 4,096 bytes is copied, and of one with 4,097 bytes nothing is: neither of
     the line, of a selection in it, of the result nor of an entry of the history, which
-    does not give its input instead. Nothing is copied of a formula with a hole either.
+    does not give its input instead. Nothing is copied of a formula with a hole either,
+    also when its text is that of another formula, while a part beside a hole is copied.
     The clipboard and the line stay as they were, also with `Cut`, and a label says why
-    until the next key. A result that is shown in part is copied in full, and a label
-    says that too, but not when the clipboard refuses the copy. Each text is there in
-    English and in German. A stale result is copied while the line is empty, and a value
-    of each of the seven kinds that are read back as mathematics too. Tests in
-    `app::clipboard_tests`:
+    until the next key. A result or an entry that is shown in part is copied in full, and
+    a label says that too, but not when the clipboard refuses the copy; the name of the
+    current operation stays there. Each text is there in English and in German. A stale
+    result is copied while the line is empty, and a value of each kind that is read back
+    as mathematics too. Tests in `app::clipboard_tests`:
     `a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so`,
     `a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so`,
+    `a_formula_with_a_hole_is_not_copied_when_its_text_is_another_formula`,
+    `a_part_beside_the_hole_of_the_line_is_copied_and_cut`,
     `a_query_that_is_too_long_says_nothing_below_the_input`,
     `a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so`,
+    `a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so`,
+    `a_copy_leaves_the_name_of_the_operation_below_the_line`,
     `a_stale_result_is_copied_when_the_line_is_empty`,
     `a_value_of_each_kind_that_is_read_back_is_offered_as_mathematics`.

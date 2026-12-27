@@ -282,9 +282,10 @@ is for:
 | `Copied`, on the clipboard and in the terminal's history | Nothing | As typed |
 | `Converted`, for kalyx | Nothing; only a complete formula is converted | `.5` as `0.5` and `1.` as `1` |
 
-Every state has a text for the screen and the clipboard, an unfinished and an
-invalid one too, and it shows the holes of an invalid line as well: `1)+` is
-shown as `1)+□`.
+Every state has a text, an unfinished and an invalid one too, and the one for the
+screen shows the holes of an invalid line as well: `1)+` is shown as `1)+□`. The
+calculator [does not copy](../desktop/calculator.md#copying) a line with holes, since
+the text for the clipboard shows none.
 
 Brackets are added in two places, judged on the operation tree from the
 innermost template outwards:
@@ -300,7 +301,7 @@ innermost template outwards:
 A root, an absolute value and a piecewise value are written as calls, with a
 comma and a space between their slots. The brackets of the call are enough for
 its slots, and the call needs none around it either, except directly behind a
-name, which would join its own: `x` and $\sqrt{3}$ beside it are copied as
+name, which would join its own: `x` and $\sqrt{3}$ beside it are written
 `x(sqrt(3))`.
 
 | Formula | Text |

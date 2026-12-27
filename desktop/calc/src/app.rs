@@ -17,8 +17,8 @@ use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, TextPlace};
 use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
 use kosmo_sdk::kosmo_math_model::{
-    Fragment, Invalid, Items, Place, Position, Rejected, Snapshot, Start, Writing, linear_text,
-    parse,
+    Completeness, Fragment, HoleKind, Invalid, Items, Place, Position, Rejected, Snapshot, Start,
+    Writing, linear_text, parse,
 };
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
@@ -1623,12 +1623,10 @@ impl<B: JobBackend> Calculator<B> {
     /// The copy of the history entry `id`: its exact value, or its submitted input
     /// expression when it has none.
     fn history_entry_copy(&self, id: GroupId) -> Option<Copied> {
-        let entry = self.pad.entry(id)?;
-        let value = shown_item(entry);
-        // An entry leaves out of its value what a result with nothing opened does.
-        if let Some(copied) = value.and_then(|item| value_copy(&item, &ResultReading::new())) {
+        if let Some(copied) = self.history_value_copy(id) {
             return Some(copied);
         }
+        let entry = self.pad.entry(id)?;
         let start = input_start(entry.operation());
         let text = formula_items_text(&entry.input().content(), start);
         (!text.is_empty()).then(|| Copied {
@@ -1636,6 +1634,29 @@ impl<B: JobBackend> Calculator<B> {
             text,
             is_shortened: false,
         })
+    }
+
+    /// The copy of the value of the history entry `id`, which leaves out at least what a
+    /// result with nothing opened does.
+    fn history_value_copy(&self, id: GroupId) -> Option<Copied> {
+        let item = shown_item(self.pad.entry(id)?)?;
+        value_copy(&item, &ResultReading::new())
+    }
+
+    /// Learns that the clipboard took the copy of the history entry `id`, whose lines
+    /// were `laid` out as [`ShownEntry::is_shortened`] reads them, and says below the line
+    /// that it is whole when the entry shows it in part. Returns whether it says so.
+    pub(crate) fn history_entry_was_copied(&mut self, id: GroupId, laid: &[Option<bool>]) -> bool {
+        let value = self.history_value_copy(id);
+        let shown = self.entries.iter().find(|shown| shown.id() == id);
+        let is_shortened = shown
+            .and_then(|shown| shown.is_shortened(value.is_some(), laid))
+            // An entry that is not in view is not laid out.
+            .unwrap_or_else(|| value.is_some_and(|value| value.is_shortened));
+        if is_shortened {
+            self.notice = Some(Notice::CopiedWhole);
+        }
+        is_shortened
     }
 
     /// Whether `COPY` is currently enabled for the active source control.
@@ -1762,6 +1783,9 @@ impl<B: JobBackend> Calculator<B> {
 
     /// The write of the part `fragment` of the line, which is read from `start`, or
     /// why it is not written: it has a hole of the line, or its text is too long.
+    ///
+    /// Whether it is a formula is asked of the part and not of its text alone, which can
+    /// be that of another one: `x` beside a fraction misses a sign, and its text is a call.
     fn line_write_request(
         &self,
         fragment: Fragment,
@@ -1772,8 +1796,12 @@ impl<B: JobBackend> Calculator<B> {
         let line = self.pad.line().snapshot();
         let items = line.content_of(fragment).ok_or(CopyError::NothingToCopy)?;
         let text = formula_items_text(&items, start);
-        let is_formula = is_formula(&text, start);
-        if !is_formula && has_hole_of(&line, self.operation.start(), fragment, start) {
+        // A line without its comparison is an expression.
+        let is_complete = [start, Start::Input]
+            .iter()
+            .any(|start| parse(&items, *start).completeness() == Completeness::Complete);
+        let is_formula = is_complete && is_formula(&text, start);
+        if !is_complete && has_hole_of(&line, self.operation.start(), fragment, start) {
             return Err(CopyError::HasHole);
         }
         Ok(ClipboardWriteRequest {
@@ -1798,8 +1826,10 @@ impl<B: JobBackend> Calculator<B> {
         let notice = match &request {
             Ok(request) => match request.target {
                 ClipboardTarget::ResultView => is_shortened(self.result_copy()),
-                ClipboardTarget::HistoryEntry(id) => is_shortened(self.history_entry_copy(id)),
-                ClipboardTarget::Formula | ClipboardTarget::PaletteQuery => false,
+                // What an entry leaves out is known when it is laid out.
+                ClipboardTarget::HistoryEntry(_)
+                | ClipboardTarget::Formula
+                | ClipboardTarget::PaletteQuery => false,
             }
             .then_some(Notice::CopiedWhole),
             Err(CopyError::TooLarge { bytes, limit }) => Some(Notice::NotCopiedLong {
@@ -3750,19 +3780,32 @@ fn value_copy(item: &DisplayItem, reading: &ResultReading) -> Option<Copied> {
 
 /// Whether the part `fragment` of `line` has a hole that the line has in the same
 /// place. The part is read from `part_start` and the line from `start`. A part that
-/// ends beside a hole, such as the `2` of `2x`, misses nothing by itself.
+/// ends beside a hole misses nothing by itself, such as the `2` of `2x`, or it misses
+/// something else, such as the `(2` of `(2x)`.
 fn has_hole_of(line: &Snapshot, start: Start, fragment: Fragment, part_start: Start) -> bool {
     let Some(part) = line.content_of(fragment) else {
         return false;
     };
     let whole = parse(&line.content(), start);
     let holes = whole.holes();
+    let kind = |kind| match kind {
+        // A part of spaces has no token, and the line misses an operand there.
+        HoleKind::EmptyLine => HoleKind::MissingOperand,
+        kind => kind,
+    };
     parse(&part, part_start).holes().iter().any(|hole| {
         let mut at = hole.position;
         if at.block == fragment.block() {
             at.index += fragment.start();
+            // The comparison is that of the whole line, which can be missing behind any
+            // part at its end, such as the `+1` of `x+1`.
+            if hole.kind == HoleKind::MissingRelation && at.index == fragment.end() {
+                return false;
+            }
         }
-        holes.iter().any(|own| own.position == at)
+        holes
+            .iter()
+            .any(|own| own.position == at && kind(own.kind) == kind(hole.kind))
     })
 }
 
