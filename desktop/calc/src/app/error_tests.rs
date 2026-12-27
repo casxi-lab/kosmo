@@ -133,8 +133,15 @@ fn a_line_that_is_wrong_is_not_submitted_and_shows_its_first_error() {
         (
             "piecewise(true,x > 0,1",
             ">",
-            "A condition cannot stand here",
-            "Hier kann keine Bedingung stehen",
+            "A condition cannot be used as a value",
+            "Eine Bedingung ist kein Wert",
+        ),
+        // The comparison before the second sign is a condition.
+        (
+            "piecewise(1,0 < x < 1,2",
+            "<",
+            "A condition cannot be used as a value",
+            "Eine Bedingung ist kein Wert",
         ),
         (
             "piecewise(x = 0,x,-x",
@@ -165,6 +172,12 @@ fn a_line_that_is_wrong_is_not_submitted_and_shows_its_first_error() {
             "2",
             "Only a name can stand here",
             "Hier kann nur ein Name stehen",
+        ),
+        (
+            "substitute(x,x = 1,x = 2)",
+            "x",
+            "This name already has a value",
+            "Dieser Name hat schon einen Wert",
         ),
         // The first of two.
         (
@@ -210,6 +223,54 @@ fn a_line_that_is_wrong_is_not_submitted_and_shows_its_first_error() {
         assert_eq!(marked(&app), None, "{keys}");
         assert_eq!(told(&mut app).0, None, "{keys}");
     }
+}
+
+#[test]
+fn after_a_correction_the_next_thing_that_is_wrong_is_marked() {
+    let (mut app, _jobs) = calculator();
+    type_keys(&mut app, "sin(1,2)+)");
+    let execute = KeyMeaning::Named(NamedKey::EXECUTE);
+    let part = |app: &Calc| marked(app).map(|(part, _)| part);
+    press(&mut app, execute.clone());
+    assert_eq!(part(&app).as_deref(), Some(","));
+    // The cursor goes behind the 2, which goes with the comma.
+    for key in [
+        NamedKey::LEFT,
+        NamedKey::LEFT,
+        NamedKey::LEFT,
+        NamedKey::DELETE,
+        NamedKey::DELETE,
+    ] {
+        press(&mut app, KeyMeaning::Named(key));
+    }
+    assert_eq!(part(&app), None);
+    press(&mut app, execute);
+    assert_eq!(part(&app).as_deref(), Some(")"));
+}
+
+/// The error of kalyx is still that of the current line after a change of the
+/// operation. What is wrong with the line for the new one is said first.
+#[test]
+fn what_is_wrong_with_the_line_is_marked_before_the_error_of_a_result() {
+    let (mut app, mut jobs) = calculator();
+    let mut runtime = Runtime::new();
+    let mut select = |app: &mut Calc, operation: Operation| {
+        let id = operation.command();
+        let command = Command { id, text: None };
+        let _ = runtime.dispatch_command(app, &command, MonoTime::from_nanos(1));
+    };
+    select(&mut app, Operation::IneqX);
+    type_keys(&mut app, "x > 1/0");
+    let place = "DivisionByZero\t4..7\t-\t-\t-\t-\tdivision by zero";
+    submit_line(&mut app, &mut jobs, error(place), None);
+    deliver(&mut app, &mut jobs);
+    let part = |app: &Calc| marked(app).map(|(part, _)| part);
+    let of_kalyx = part(&app);
+    assert!(of_kalyx.is_some());
+    select(&mut app, Operation::Eval);
+    assert_eq!(part(&app), of_kalyx);
+    press(&mut app, KeyMeaning::Named(NamedKey::EXECUTE));
+    assert_eq!(part(&app).as_deref(), Some(">"));
 }
 
 #[test]

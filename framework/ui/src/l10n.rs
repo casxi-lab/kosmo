@@ -1512,8 +1512,8 @@ mod tests {
             ),
             (
                 MessageId::WrongCondition,
-                "A condition cannot stand here",
-                "Hier kann keine Bedingung stehen",
+                "A condition cannot be used as a value",
+                "Eine Bedingung ist kein Wert",
             ),
             (
                 MessageId::WrongEquals,

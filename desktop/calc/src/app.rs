@@ -618,8 +618,10 @@ impl ScrollSteps {
 /// - Execute prepares the line with the operation, kosmo's default limits and
 ///   no time limit, and submits it; a line that is empty, incomplete or
 ///   invalid is not submitted, and the formula editing control shows its
-///   holes. The cursor goes to the first hole of an incomplete line. While the
-///   job layer has no place for another job, no line is submitted;
+///   holes. The cursor goes to the first hole of an incomplete line; in an
+///   invalid one the first invalid part is marked, and a line below the input
+///   says what is wrong with it. While the job layer has no place for another
+///   job, no line is submitted;
 /// - the receipt of a submission hands the identity of its group, or the
 ///   refusal, to the Scratchpad, which adds an entry for an accepted one;
 /// - Cancel cancels what the Scratchpad gives as the target of a

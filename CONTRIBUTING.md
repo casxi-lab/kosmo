@@ -792,7 +792,8 @@ of the formula editing control over a line with each kind of hole or with
 the cursor between two items, which a round lays out and draws in the same
 way on a surface of 160 by 24 pixels, or by 44 for a fraction, and, named
 `formula-edit-<case>`, over eight formulas with the cursor in a slot, with a
-selection or larger than their surface, each on a surface of its own size, and
+selection or larger than their surface, and, named `formula-error-<case>`, over
+four formulas with an error, each on a surface of its own size, and
 the drawings, named `result-<case>`, of scenes of the result view over a
 current value, a
 current error and a stale value, on a surface of 440 by 48 pixels for the

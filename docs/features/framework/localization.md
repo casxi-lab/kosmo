@@ -139,7 +139,7 @@ line](../desktop/calculator.md#errors-in-the-line) describes:
 | `WrongBracket` | `wrong.bracket` | — | `This bracket closes nothing` | `Diese Klammer schließt nichts` |
 | `WrongCharacter` | `wrong.character` | — | `This character cannot be read` | `Dieses Zeichen ist nicht lesbar` |
 | `WrongComma` | `wrong.comma` | — | `This comma is one too many` | `Dieses Komma ist zu viel` |
-| `WrongCondition` | `wrong.condition` | — | `A condition cannot stand here` | `Hier kann keine Bedingung stehen` |
+| `WrongCondition` | `wrong.condition` | — | `A condition cannot be used as a value` | `Eine Bedingung ist kein Wert` |
 | `WrongEquals` | `wrong.equals` | — | `An = cannot stand here; == compares two values` | `Ein = passt hier nicht; == vergleicht zwei Werte` |
 | `WrongName` | `wrong.name` | — | `Only a name can stand here` | `Hier kann nur ein Name stehen` |
 | `WrongNumber` | `wrong.number` | — | `This is not a number` | `Das ist keine Zahl` |
@@ -183,7 +183,7 @@ line](../desktop/calculator.md#errors-in-the-line) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-93 pseudo-localized messages inside a `640 × 360` viewport across all four font
+102 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -217,12 +217,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `4,453` bytes |
-| `framework/ui/assets/l10n/de.msg` | `4,813` bytes |
+| `framework/ui/assets/l10n/en.msg` | `4,461` bytes |
+| `framework/ui/assets/l10n/de.msg` | `4,809` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `9,281` bytes |
+| Architecture-independent raw asset + string payload | `9,285` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `9,473` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `9,477` bytes |
 
 ## Requirements
 

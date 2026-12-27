@@ -93,7 +93,7 @@ refused.unpaired_bracket = Klammer ohne Gegenstück: erst ergänzen oder lösche
 wrong.bracket = Diese Klammer schließt nichts
 wrong.character = Dieses Zeichen ist nicht lesbar
 wrong.comma = Dieses Komma ist zu viel
-wrong.condition = Hier kann keine Bedingung stehen
+wrong.condition = Eine Bedingung ist kein Wert
 wrong.equals = Ein = passt hier nicht; == vergleicht zwei Werte
 wrong.name = Hier kann nur ein Name stehen
 wrong.number = Das ist keine Zahl

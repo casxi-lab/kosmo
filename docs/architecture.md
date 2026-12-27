@@ -2754,7 +2754,7 @@ impl<A: App, S> Context<'_, A, S> {
 - The colour token `Selection` is `#CCE0FF` in the standard theme and `#003A8C`
   in the high-contrast one. It is drawn behind the characters, which then use
   only `Text` and `TextSecondary`, and the contrast of these two on it is
-  checked; an error in a selection has its underline but not its colour.
+  checked; of an error in a selection only the lines have its colour, not the characters.
 - A disabled command can state why:
 
   ```rust

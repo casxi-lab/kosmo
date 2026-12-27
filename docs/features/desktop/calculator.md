@@ -366,7 +366,7 @@ it](../framework/controls.md#an-error-in-the-formula). There are two sources:
 | A character that no formula has, or a `!` without `=` | `!` in `1+!` | `This character cannot be read` |
 | A right bracket without a left one | `)` in `1+)` | `This bracket closes nothing` |
 | A comma outside a call or behind its last argument | `,` in `sin(1, 2)` | `This comma is one too many` |
-| A condition where a value has to stand | `>` in `piecewise(true, x > 0, 1)` | `A condition cannot stand here` |
+| A condition used as a value | `>` in `piecewise(true, x > 0, 1)`, the second `<` in `piecewise(1, 0 < x < 1, 2)` | `A condition cannot be used as a value` |
 | An `=` that gives no name a value | `=` in `piecewise(x = 0, x, -x)` | `An = cannot stand here; == compares two values` |
 | Something else where a name has to stand | `2` in `derivative(x, 2, 1)` | `Only a name can stand here` |
 | A name that gets a value twice | The `x` of `x = 2` in `substitute(x, x = 1, x = 2)` | `This name already has a value` |
@@ -558,7 +558,7 @@ them, the drawing pass would refuse a frame that is too long as a whole:
 | The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 | 8,256 |
 | The result, [in two dimensions](../framework/controls.md#the-result-view), whole or with parts left out, which is more than one that is text can have | 16,384 | 4,096 |
 | Eight entries of the history, made of the characters whose escapes give the most glyphs for a byte | 25,888 | 40 |
-| All else: the reason of a refused edit, the progress bar, what marks the selected place of the result, and the groups around the parts | 128 | 128 |
+| All else: the reason of a refused edit or what is wrong with the line, the progress bar, what marks the selected place of the result, and the groups around the parts | 128 | 128 |
 | Together | 62,880 | 12,520 |
 
 The build of `kosmo-calc` fails when a sum is more than a display list holds.
@@ -683,8 +683,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
-  for it. So do the reason of a [refused edit](#refused-edits) and the
-  description of where the cursor is in the formula. The `Clear Input` dialog and
+  for it. So do the reason of a [refused edit](#refused-edits), what is [wrong
+  with the line](#errors-in-the-line) and the description of where the cursor is
+  in the formula. The `Clear Input` dialog and
   the [constant names](#the-window-and-its-controls) of the window's controls
   and of the palette's query, list and scroll view are in English in every
   locale.

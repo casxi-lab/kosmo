@@ -217,20 +217,30 @@ impl Content {
 /// has one.
 fn cells_of(written: &LinearText, place: Place) -> Range<usize> {
     let all = 0..written.text().chars().count();
-    let cells = written.characters(place).unwrap_or(all.clone());
-    if !cells.is_empty() {
-        return cells;
-    }
-    // A position marks the part after it, or before it at the end.
+    let mut cells = written.characters(place).unwrap_or(all.clone());
     let mut end = 0;
-    let mut parts = written.parts().iter().map(|part| {
+    let parts = written.parts().iter().map(|part| {
         let text = written.text().get(part.bytes.clone()).unwrap_or_default();
         let start = end;
         end += text.chars().count();
-        start..end
+        (part.items, start..end)
     });
-    let after = parts.find(|part| part.contains(&cells.start) || part.end == all.end);
-    after.unwrap_or(all)
+    if cells.is_empty() {
+        // A position marks the part after it, or before it at the end.
+        let mut parts = parts.map(|(_, part)| part);
+        let after = parts.find(|part| part.contains(&cells.start) || part.end == all.end);
+        return after.unwrap_or(all);
+    }
+    if let Place::Fragment(fragment) = place {
+        // A hole at the start of the items is before them and none of them.
+        let start = (fragment.block(), fragment.start());
+        for (items, part) in parts {
+            if items.is_empty() && (items.block(), items.start()) == start {
+                cells.start = part.end;
+            }
+        }
+    }
+    cells
 }
 
 /// The cells that are laid out of a line of `length` cells with the cursor at

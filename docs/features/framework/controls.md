@@ -371,19 +371,22 @@ application gives it.
   it](../math/typesetting.md#using-it) in the same colour. Everything stays
   where it is, the cursor too. The line is as thick as a fraction line. Where it
   comes close to one, below a letter such as `y` in the numerator of a small
-  fraction, each of the two has a row of pixels that is more its own than of the
-  other.
+  fraction in a cell of a piecewise value, each of the two has a row of pixels
+  that is more its own than of the other. In a fraction that is smaller still,
+  as in the exponent of `2^(y/2)`, the two can share their rows, and the colour
+  of the letter tells where the error is.
 - Behind a selection `ColorToken::Error` would have too little contrast. While
   something is selected, the characters of the part are in `ColorToken::Text`,
-  and the line below them stays.
+  and so are its brackets and root signs. The line below them stays in the
+  colour of errors, and so do the lines of the part itself, the fraction lines
+  and those above roots: a line needs less contrast than text.
 - A formula that is drawn as its linear text marks the characters of the part,
   with a line one border wide below them, as far as they are laid out. A formula
   that only the mark would take beyond a bound is drawn without it, in two
   dimensions.
 
 `explanation_of_invalid(kind)` gives the `MessageId` of the sentence for each
-`InvalidKind`, such as `WrongCondition` for a condition in a place that takes a
-value.
+`InvalidKind`, such as `WrongCondition` for a condition that is used as a value.
 
 ### Its accessibility node
 
@@ -395,7 +398,7 @@ missing right bracket.
 
 `Formula::described(|id| …)` adds a description that says where the cursor is.
 The function gets the `MessageId` of the place and gives its text in the
-language of the interface; without the call the node has no description:
+language of the interface; without the call the description does not say it:
 
 | Place of the cursor | Message | In English |
 | --- | --- | --- |
@@ -414,8 +417,8 @@ language of the interface; without the call the node has no description:
 In a slot inside another one the description names the innermost.
 
 While the control [shows an error](#an-error-in-the-formula) the node is invalid,
-`Invalid::True`, and the description has two lines: what is wrong, and then the
-place of the cursor.
+`Invalid::True`, and the description begins with what is wrong. The place of the
+cursor is the line after it.
 
 ## The result view
 
@@ -1146,7 +1149,7 @@ clock.
     in the colour of errors with one line below its part, and no glyph, no line
     and no cursor of the formula moves. At each of the four font sizes, and with
     each of the letters `g`, `j`, `p`, `q` and `y` in the numerator of a small
-    fraction, the line below the letter and the fraction line each have a row of
+    fraction in a cell of a piecewise value, the line below the letter and the fraction line each have a row of
     pixels of which they cover more than half and the other one less than half.
     Behind a selection the line stays and the colour does not. In a line of text
     the characters of the part are marked, and a formula that only the mark

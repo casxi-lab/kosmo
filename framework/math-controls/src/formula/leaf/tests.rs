@@ -51,3 +51,28 @@ fn moving_the_cursor_and_selecting_leave_the_content_as_it_is() {
         before = marks;
     }
 }
+
+/// A line of text marks what the drawing in two dimensions marks. The text of
+/// `1+)` is `1+□)`, and the operand that is missing is not part of the bracket.
+#[test]
+fn a_hole_before_an_error_is_not_marked_with_it() {
+    // The keys, the text, the items of the error and its characters.
+    for (keys, text, items, cells) in [
+        ("1+)", "1+□)", 2..3, 3..4),
+        ("1+)", "1+□)", 1..3, 1..4),
+        ("+)", "□+□)", 0..1, 1..2),
+        ("2*,3", "2*□,3", 2..4, 3..5),
+        ("12", "12", 0..2, 0..2),
+        // The holes of the slots belong to the fraction.
+        ("1+/", "1+□/□", 2..3, 2..5),
+    ] {
+        let mut line = EditBuffer::new();
+        for key in keys.chars() {
+            assert_eq!(line.type_char(key), Ok(()));
+        }
+        let written = linear_text(&line.snapshot().content(), Start::Input, Writing::Shown);
+        assert_eq!(written.text(), text);
+        let place = Place::Fragment(Fragment::new(line.root(), items.clone()).unwrap());
+        assert_eq!(cells_of(&written, place), cells, "{text} {items:?}");
+    }
+}
