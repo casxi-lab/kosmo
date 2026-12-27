@@ -680,12 +680,14 @@ runtime](runtime.md#requirements) lists them.
    characters for Fira Sans and 255 for Fira Mono; a hole `□` in a string
    of Fira Sans fails the check, which lists every missing character once
    for each string; the file's format groups strings by font, reads
-   escapes and rejects what it does not define. Tests: `tests/coverage.rs`:
+   escapes and rejects what it does not define. No glyph of these fonts that has
+   an advance reaches half an em beyond it. Tests: `tests/coverage.rs`:
    `the_bundled_fonts_cover_every_interface_string`,
    `a_hole_in_the_proportional_font_fails_the_check`,
    `the_check_lists_every_missing_character_once_for_each_string`,
    `the_format_groups_strings_by_font_and_reads_escapes`,
-   `the_format_rejects_what_it_does_not_define`.
+   `the_format_rejects_what_it_does_not_define`,
+   `no_glyph_reaches_half_an_em_beyond_its_advance`.
 10. The goldens step passes the fonts of this repository, which are those
     of their upstream sources, takes the fonts and their number from the
     manifest alone, and reports a font changed by one byte, a changed or

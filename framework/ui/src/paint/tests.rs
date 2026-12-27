@@ -1,16 +1,18 @@
 use kosmo_render::{Cap, Color, Command, FontId, Glyph, GlyphId, Join, MAX_COMMANDS, Path};
+use kosmo_text::FontSet;
 use kosmo_types::{BufferDesc, PixelFormat};
 
 use super::*;
 use crate::app::{Message, Out};
-use crate::hit::LayoutBox;
+use crate::layout::{self, Column, Constraint, Font, Node, Row, Text};
 use crate::testing::TestPort;
 use crate::tokens::{ColorToken, FontSize, Reduction, TOKENS};
 use crate::tree::{Key, Kind, View};
 
 /// A control that fills its box with the colour of a token, fills it a
 /// number of times, draws nothing, misuses groups, fills its box with a
-/// colour given as a value, or draws a glyph run at a size.
+/// colour given as a value, draws a glyph run at a size or a line of text, or
+/// holds others.
 #[derive(Clone, Debug, PartialEq)]
 enum Painter {
     Fill(ColorToken),
@@ -20,7 +22,16 @@ enum Painter {
     Opens,
     Literal(Color),
     Glyphs(Fx),
+    /// A line of text, which the layout lays out.
+    Line(&'static str),
+    /// A column around other controls.
+    Holds,
+    /// A row around other controls.
+    HoldsBeside,
 }
+
+/// The colour of a line of text.
+const INK: Color = TOKENS.color(ColorToken::Text);
 
 struct Painting;
 
@@ -43,8 +54,22 @@ impl Control<Painting> for Painter {
         Kind::new("painter")
     }
 
+    fn layout(&self, (): &()) -> Node<'_> {
+        match self {
+            Painter::Line(line) => Node::Text(Text::new(line, Font::Sans, FontSize::Body)),
+            Painter::Holds => Node::Column(Column::new()),
+            Painter::HoldsBeside => Node::Row(Row::new()),
+            _ => Node::Empty,
+        }
+    }
+
     fn draw(&self, cx: &mut DrawContext<'_, ()>) {
         match *self {
+            Painter::Line(_) => {
+                let run = cx.text().unwrap().paragraph.run(Point::default(), INK);
+                cx.draw(run.unwrap());
+            }
+            Painter::Holds | Painter::HoldsBeside => {}
             Painter::Fill(token) => cx.draw(Command::FillRect {
                 rect: Rect::new(Point::default(), cx.size()),
                 color: cx.color(token),
@@ -245,6 +270,74 @@ fn a_control_that_draws_nothing_adds_no_group() {
     // `a` does not draw, `a1` draws nothing, and the group of `a`'s
     // children holds no command.
     assert_eq!(list.commands(), expected);
+}
+
+/// The tree of `view` and its layout in a surface of 100 by 80 pixels.
+fn laid_out(view: &View<Painter>) -> (Tree<Painting>, LayoutTree) {
+    let mut tree: Tree<Painting> = Tree::new();
+    tree.rebuild(view).unwrap();
+    let fonts = [
+        &include_bytes!("../../../text/assets/fonts/firasans/FiraSans-Regular.ttf")[..],
+        include_bytes!("../../../text/assets/fonts/firamono/FiraMono-Regular.ttf"),
+        include_bytes!("../../../text/assets/fonts/firamath/FiraMath-Regular.otf"),
+    ];
+    let mut fonts = FontSet::new(fonts[0], fonts[1], fonts[2]).unwrap();
+    let most = Size::new(px(100), px(80)).unwrap();
+    let most = Constraint::new(Size::ZERO, most);
+    let laid = layout::layout(&tree, most, &TOKENS, &mut fonts).unwrap();
+    (tree, laid)
+}
+
+#[test]
+fn a_text_that_starts_inside_a_pixel_is_drawn_up_to_a_whole_pixel() {
+    let line = || View::new(Key::new(1), Painter::Line("f"));
+    let held = View::new(Key::new(2), Painter::Holds).child(line());
+    let view = View::new(Key::new(0), Painter::HoldsBeside);
+    let (tree, laid) = laid_out(&view.child(line()).child(held));
+    // The box around the second line starts where the first line ends.
+    let start = laid.boxes()[2].position.x;
+    assert_ne!(start.units() % Fx::UNITS_PER_PIXEL, 0);
+    let list = paint_tree(&tree, &laid, &damage(&[(0, 0, 100, 80)]), &TOKENS).unwrap();
+    let clips = list.commands().iter().filter_map(|command| match command {
+        Command::PushClip { rect, .. } => Some(*rect),
+        _ => None,
+    });
+    let [.., around, text] = clips.collect::<Vec<Rect>>()[..] else {
+        panic!("fewer than two clips");
+    };
+    assert_eq!((around.origin().x, text.origin().x), (start, Fx::ZERO));
+    for clip in [around, text] {
+        let end = start.units() + clip.size().width().units();
+        assert_eq!(end % Fx::UNITS_PER_PIXEL, 0);
+    }
+}
+
+#[test]
+fn the_end_of_a_text_is_drawn_when_only_what_is_behind_its_box_is_damaged() {
+    let line = View::new(Key::new(1), Painter::Line("f"));
+    let (tree, laid) = laid_out(&View::new(Key::new(0), Painter::Holds).child(line));
+    // The letter is a fraction of a pixel wider than its box.
+    let width = laid.boxes()[1].size.width();
+    assert_eq!(laid.boxes()[0].size.width(), width);
+    let (inside, rest) = (width.units() / 64, width.units() % 64);
+    assert!(rest > 0);
+    let drawn = |x: i32| {
+        let damage = damage(&[(x as u32, 0, 1, 80)]);
+        let list = paint_tree(&tree, &laid, &damage, &TOKENS).unwrap();
+        list.commands().to_vec()
+    };
+    // Half an em is 8 pixels, and the clip ends on the whole pixel after that.
+    let whole = drawn(0);
+    let clips: Vec<Fx> = whole
+        .iter()
+        .filter_map(|command| match command {
+            Command::PushClip { rect, .. } => Some(rect.size().width()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clips, [px(inside + 9); 2]);
+    assert_eq!(drawn(inside + 8), whole);
+    assert_eq!(drawn(inside + 9), []);
 }
 
 #[test]

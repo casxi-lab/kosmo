@@ -1117,12 +1117,15 @@ impl<'a, S> DrawContext<'a, S> {
 
     /// Appends `command` to the display list, relative to the control's box:
     /// (0, 0) is the box's top-left corner, and drawing is clipped to the
-    /// box. In a round, the drawing of a measured leaf is moved by at most
-    /// half a pixel, so that its baseline and its left edge are on whole
-    /// pixels, and is clipped at the whole pixels around its box there. A [`PopClip`](kosmo_render::Command::PopClip) ends only a group that the control
-    /// started, and the control ends each group that it starts. Its colours
-    /// are values of the table of design tokens, which
-    /// [`DrawContext::color`] gives, and the size of a glyph run is the
+    /// box. In a round, the drawing of a text leaf whose text fits is clipped
+    /// half an em behind the end of its longest line instead, where that is to
+    /// the right of the box, so that its last glyph is whole. The drawing of a
+    /// measured leaf is moved by at most half a pixel, so that its baseline and
+    /// its left edge are on whole pixels, and is clipped at the whole pixels
+    /// around its box there. A [`PopClip`](kosmo_render::Command::PopClip) ends
+    /// only a group that the control started, and the control ends each group
+    /// that it starts. Its colours are values of the table of design tokens,
+    /// which [`DrawContext::color`] gives, and the size of a glyph run is the
     /// value of a font size token. In a round, the control of a measured
     /// leaf also draws glyph runs at the reduced sizes that
     /// [`MeasureContext::reduced_size`](crate::MeasureContext::reduced_size)

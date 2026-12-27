@@ -12,7 +12,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use kosmo_text::{MONO_FILE, SANS_FILE};
-use skrifa::{FontRef, MetadataProvider};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 use support::{Checked, MONO_BYTES, SANS_BYTES, failed};
 
 /// The interface strings, grouped by font.
@@ -218,6 +219,29 @@ fn the_bundled_fonts_cover_every_interface_string() {
     }
     if let Err(report) = covered(&entries) {
         panic!("{report}");
+    }
+}
+
+/// The interface draws a text up to half an em beyond the end of its last glyph's
+/// advance, so that the glyph is whole.
+#[test]
+fn no_glyph_reaches_half_an_em_beyond_its_advance() {
+    for (file, bytes) in [(SANS_FILE, SANS_BYTES), (MONO_FILE, MONO_BYTES)] {
+        let font = FontRef::new(bytes).unwrap();
+        let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::default());
+        let em = f32::from(
+            font.metrics(Size::unscaled(), LocationRef::default())
+                .units_per_em,
+        );
+        let mut farthest = 0.0_f32;
+        for glyph in (0..metrics.glyph_count()).map(GlyphId::new) {
+            let advance = metrics.advance_width(glyph).unwrap();
+            // A mark without an advance stands over the glyph before it.
+            if let Some(bounds) = metrics.bounds(glyph).filter(|_| advance > 0.0) {
+                farthest = farthest.max(bounds.x_max - advance);
+            }
+        }
+        assert!(0.0 < farthest && farthest < em / 2.0, "{file}: {farthest}");
     }
 }
 

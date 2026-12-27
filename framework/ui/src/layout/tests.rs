@@ -785,6 +785,65 @@ fn text_in_a_column_breaks_at_the_columns_width() {
     );
 }
 
+/// How far beyond each box what is in it is drawn, in pixels, for `spec` in a
+/// surface of up to `width` by 100 pixels.
+fn overhangs(spec: Spec, width: i32) -> Vec<i32> {
+    let constraint = constraint(0, 0, width, 100);
+    let tree = lay_out(&Case { spec, constraint }, &mut fonts());
+    let overhangs = tree.overhangs().unwrap();
+    let whole = |overhang: Fx| {
+        assert_eq!(overhang.units() % Fx::UNITS_PER_PIXEL, 0, "{overhang:?}");
+        overhang.units() / Fx::UNITS_PER_PIXEL
+    };
+    overhangs.into_iter().map(whole).collect()
+}
+
+#[test]
+fn a_text_reaches_half_an_em_out_of_the_boxes_that_end_where_it_ends() {
+    let body = |line: &str| text(line, Font::Sans, FontSize::Body);
+    let in_row = |padding, children| {
+        let row = match padding {
+            Some(padding) => Row::new().padding(padding),
+            None => Row::new(),
+        };
+        self::row(row, children)
+    };
+    // An em is 16 pixels. Every box around the text is as wide as it.
+    assert_eq!(overhangs(body("f"), 300), [8]);
+    let held = scroll(Axis::Y, 0, in_row(None, vec![body("f")]));
+    assert_eq!(overhangs(held, 300), [8, 8, 8]);
+    // What stands beside it takes that much from the box around both.
+    let beside = |width| in_row(None, vec![body("f"), fixed(width, 10)]);
+    assert_eq!(overhangs(beside(3), 300), [5, 8, 0]);
+    assert_eq!(overhangs(beside(8), 300), [0, 8, 0]);
+    // The box around two lines lets the end of each through, in either order.
+    let shorter = || in_row(None, vec![fixed(3, 10), body("f")]);
+    let longer = || in_row(None, vec![fixed(6, 10), body("f")]);
+    let lines = |lines| overhangs(column(Column::new(), lines), 300);
+    assert_eq!(lines(vec![shorter(), longer()])[0], 8);
+    assert_eq!(lines(vec![longer(), shorter()])[0], 8);
+    assert_eq!(
+        overhangs(in_row(Some(Space::S), vec![body("f")]), 300),
+        [4, 8]
+    );
+    assert_eq!(
+        overhangs(in_row(Some(Space::M), vec![body("f")]), 300),
+        [0, 8]
+    );
+}
+
+#[test]
+fn a_text_that_does_not_fit_or_is_not_in_view_is_cut() {
+    let word = || text("WWWWWWWW", Font::Sans, FontSize::Body);
+    assert_eq!(overhangs(word(), 300), [8]);
+    assert_eq!(overhangs(word(), 40), [0]);
+    // The text has the width that it needs in a scroll view, which cuts it until
+    // it is scrolled to its end.
+    assert_eq!(overhangs(scroll(Axis::X, 0, word()), 40), [0, 8]);
+    assert_eq!(overhangs(scroll(Axis::X, 10, word()), 40), [0, 8]);
+    assert_eq!(overhangs(scroll(Axis::X, 1_000, word()), 40), [8, 8]);
+}
+
 #[test]
 fn a_text_leaf_without_a_colour_takes_the_text_token() {
     assert_eq!(
