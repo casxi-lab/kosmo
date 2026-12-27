@@ -15,6 +15,9 @@
 //! result, with its condition and its assumptions, in the colour token of its
 //! kind. It sets them in two dimensions behind the heads of their lines, and
 //! what it cannot set is text, bounded by [`MAX_VIEW_BYTES`] and escaped.
+//! One part of a result can be selected, such as a denominator: a
+//! [`ResultReading`] holds which one, and [`ResultView::step`] says where a key
+//! goes from there.
 //! Below an error that [`explanation_of`] explains it can show the
 //! explanation in the language of the interface. It takes only that value, so
 //! it reads neither the line nor the region's versions. The read-only formula

@@ -10,7 +10,8 @@ stacks of rows and columns, submenus, and single-line text inputs.
 which shows a formula in two dimensions [while it is
 edited](../math/two-dimensional-editing.md), with its holes, its cursor and its
 selection, and turns key presses into edits; the result view, which shows the
-current or stale result of a result slot; and the read-only formula control,
+current or stale result of a result slot, of which [a part can be
+selected](#the-selected-part); and the read-only formula control,
 which shows a formula in two dimensions. It also has the panels from which
 templates and functions are inserted. Both libraries build on the control
 interface of the framework core `kosmo-ui`, whose rounds lay the controls out,
@@ -234,8 +235,8 @@ own constraint.
   label of its reason. The same feature of `kosmo-math-controls` records the
   drawing of the formula editing control, of the result view and of the read-only
   formula control, and each call
-  of the layout engine as `kosmo-math-layout::layout`, `fit`, `caret`, `selection`
-  or `vertical` (see [call probes](../../../CONTRIBUTING.md#call-probes)).
+  of the layout engine as `kosmo-math-layout::layout`, `fit`, `caret`, `selection`,
+  `vertical`, `boxes_of` or `origin_at` (see [call probes](../../../CONTRIBUTING.md#call-probes)).
 
 ## Math controls
 
@@ -439,9 +440,12 @@ value that the region's `ResultSlot::shown` gives: `Shown::Empty`,
 `Shown::Current` or `Shown::Stale` with a `DisplayItem` of the display model
 of `kosmo-math-model`. The view takes nothing else: the slot has judged the
 result against the region's versions, and the view reads neither the
-versions nor the line being edited. `ResultView::reading(name, shown, omissions,
-locale)` builds the same view for a reader who opens and closes the [places where
-parts are left out](#long-results).
+versions nor the line being edited. `ResultView::reading(name, shown, reading,
+locale)` builds the same view for a reader who [selects a part of the
+result](#the-selected-part) and opens and closes the [places where parts are left
+out](#long-results). `ResultView::waiting` and `ResultView::with_approximate` show a
+result that [is not there yet, or an approximate one](#waiting-and-approximate-results)
+too.
 
 The text of the view is the lines of the item as the display model writes
 them, one for the value, the state or the error and then one each for the
@@ -465,7 +469,7 @@ condition and the assumptions of a value that has them:
   lines](../math/formula-conversion.md#output-lines) describes; kalyx's
   message is not shown. The text of an
   output line that could not be read says why, in English.
-- `ResultView::explained(text)` adds a last line below an error of the kinds
+- `ResultView::explained(text)` adds a line below an error of the kinds
   that `explanation_of` explains, such as `OutsideDomain`: `text` gives the
   text of the message in the language of the interface. Any other result
   stays as it is.
@@ -525,6 +529,8 @@ it on the same baseline:
 | A current state | Its text in Fira Sans | `Text` |
 | A current error, or an output line that could not be read | Its text in Fira Sans | `Error` |
 | Any stale result | As the current one | `TextSecondary` |
+| A result that is [not there yet](#waiting-and-approximate-results) | Its text in Fira Sans | `TextSecondary` |
+| An [approximate result](#waiting-and-approximate-results) below another one | Its text in Fira Sans | That of the one above |
 | An empty slot | Nothing: an empty leaf, which takes no room | |
 
 - The text of the value `1/2` of the source version 1 is
@@ -539,7 +545,66 @@ it on the same baseline:
   whose value is the text of the view, whether or not it is drawn in two
   dimensions; for an empty slot it has no value.
 - The view keeps nothing in its presentation state and handles no
-  command.
+  command. A control enum that wants keys to go through the result handles them
+  itself with `ResultView::step`.
+
+### The selected part
+
+One part of a result can be selected. What is selected and what is opened is in a
+`ResultReading`, which the application keeps beside the result and gives to
+`ResultView::reading`. It names the part by its characters in the text of the
+result, so nothing changes it but a step, another result, or a place that is opened
+or closed.
+
+- A part is what one [source](../math/presentation-tree.md#the-parts-of-a-formula)
+  names: the whole value, a term, a factor with its brackets, a denominator, a
+  single number, name or sign, or the mark that stands for what is left out. A value
+  that is a line of text is one part, without its head.
+- `ResultView::step` says where a step goes in the layout that is on the screen, and
+  `ResultReading::select` takes that. The control that handles the key asks
+  `Context::is_outdated` first and [puts the key off](runtime.md#keys-that-wait) then.
+
+  | Step | Where it goes |
+  | --- | --- |
+  | `Inner` | To the first part inside |
+  | `Outer` | To the part around |
+  | `Next`, `Previous` | To the part after or before it that has the same part around it. The value, its condition and its assumptions are beside each other |
+
+  Where nothing is, the step gives nothing. In `1/(x + 1)`, `Inner` goes from the
+  whole value to the `1`, `Next` to the denominator `(x + 1)`, and `Inner` from there
+  to the `x`.
+- A sign that is not drawn, such as the product of `2x`, and typed spaces have no
+  room, so a step passes them over. The step goes to the box of the part beside it
+  and asks the layout what is there.
+- The selected part has a ground in `ColorToken::Selection`: the box of the part, as
+  wide as it and as high as its ink, on each line that it is on. A part of more than
+  32 lines has one rectangle behind those between the first 30 and the last one. In a
+  text the ground is as high as the line.
+- After each step the scroll views around the result bring the part into view once,
+  down and to the side, and show the start of one that is larger than they are. A
+  reader who then scrolls away stays there, also when the window or the size of its
+  text changes.
+- `ResultReading::select_value` selects the whole value and says whether there is one:
+  a state and an error have nothing to select. `deselect` selects nothing, and `clear`
+  forgets what was opened too. The application calls `clear` when another value is
+  shown, or the same one under another condition or other assumptions.
+- When a part that is selected is not shown any more, because a place is closed, the
+  smallest part around it is selected. It is the same when the application shows the
+  same value in another way. A stale result keeps what is selected in it.
+
+### Waiting and approximate results
+
+- `ResultView::waiting(name, versions)` is for a result that is not there yet, when no
+  older one is there to show as stale. Its text is `pending (source S, settings T)`
+  with the versions of the request, and nothing in it can be selected.
+- `ResultView::with_approximate(name, exact, approximate, reading, locale)` shows an
+  exact result with an approximate one of the same request below it, always in this
+  order. The exact one can be `Exact::Waiting`. The line of the approximate one begins
+  with `approximate` in place of the kind of the result, such as `approximate (source
+  0, settings 0): 0.333`, and shows at most 256 bytes of its text. It is a line of
+  text in the colour of the lines above it and cannot be selected.
+- Both have the same accessibility node as any other result, whose value is their
+  text.
 
 ### Long results
 
@@ -552,19 +617,19 @@ look like this:
 - A mark `⋯` stands where parts are missing, with their number behind it in the
   language of the interface, such as `31 terms`. `note_of` gives this note. At a
   place where no more fits it says `31 more terms do not fit`.
-- `Omissions` holds what the reader opened and which place is selected. The
-  application keeps it beside the result, applies an `OmissionStep` to it for
-  each command, and clears it when another value is shown. The steps are:
+- The `ResultReading` holds what the reader opened. The application applies an
+  `OmissionStep` to it with `step` for each command. Going to a mark with a
+  [step to the part beside it](#the-selected-part) and with `Next` is the same, and
+  `omission` says which place is selected. The steps are:
 
   | Step | What it does |
   | --- | --- |
   | `Next`, `Previous` | Selects the next place or the one before in reading order, from the last one the first and the other way round |
-  | `More` | Shows more at the selected place, or at the first one when none is selected. When nothing is missing there any more, the next place is selected |
+  | `More` | Shows more at the selected place, or at the first one when none is selected. When nothing is missing there any more, the next place is selected, and without any the smallest part around it |
   | `Less` | Takes the last `More` back and selects its place |
 
-- The mark of the selected place and its note stand on a ground in
-  `ColorToken::Selection`. After each step the scroll views around the result
-  bring the place into view once, so a reader who then scrolls away stays there.
+  A part that is selected and is no mark stays selected with `More` and `Less`.
+- The ground of a mark is behind its note too.
 - The formulas are broken at `MeasureContext::wrap_width`, which is the width of
   the view or, in a [wrapping scroll view](#scroll-views), of that. A formula in
   lines stands below its head. When one of its lines is too wide, all formulas of
@@ -764,8 +829,11 @@ describes the files and the commands that write and verify them.
   Its accessibility value has the same bound, also for a longer result that is
   drawn whole in two dimensions.
 - A fraction, a root and what stands between brackets or bars are not broken
-  into lines. A part of a result cannot be selected, only a place where parts are
-  left out.
+  into lines.
+- Only parts that have one source can be selected, not several beside each other,
+  such as two of three terms. The calculator selects nothing but the places where
+  parts are left out so far, and no application shows a result that is waited for or an
+  approximate one.
 - When a step is too much to draw, the view alone knows it. The application
   counts the step, so `Less` has to take it back before it closes what is shown.
   When it takes the place to be open as a whole, the place cannot be selected
@@ -1314,8 +1382,42 @@ clock.
     `kosmo-controls` `tests/values.rs`:
     `the_details_of_an_option_are_small_lines_in_the_colour_of_its_ground`.
 
+33. In each of the 48 formulas that the tests of the layout engine set, the steps go
+    from the outermost part into each part and back, and come once to each that is
+    drawn. The four that are passed over are two products without a sign and two typed
+    spaces. The ground of each part is the boxes that the engine gives for its source.
+    A part on three lines has three rectangles, and one on 40 lines 32; a cell of a
+    piecewise value, a mark with its note, a condition and a text have their own. After
+    each step the part is in view, down and to the side, and a reader who scrolls away
+    stays there. What is selected stays when the result becomes stale or has another
+    size or other colours, when a place is opened or closed, and gives way to the
+    smallest part around it when it is not shown. Tests: `kosmo-math-controls`
+    `tests/result_selection.rs`:
+    `a_part_on_several_lines_has_a_ground_on_each_of_them`,
+    `a_part_on_very_many_lines_has_one_ground_behind_those_in_the_middle`,
+    `a_mark_is_a_part_that_opens_where_it_is_selected`,
+    `each_cell_of_a_piecewise_value_has_a_ground_of_its_own`,
+    `a_value_that_is_text_is_one_part_without_its_head`,
+    `the_value_its_condition_and_its_assumptions_are_beside_each_other`,
+    `the_selected_part_comes_into_view_once_after_each_step`,
+    `the_selected_part_stays_when_only_the_look_of_the_result_changes`,
+    `another_result_starts_with_nothing_selected_or_with_its_whole_value`;
+    `reading::tests::`
+    `the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once`,
+    `a_number_that_is_written_another_way_is_selected_as_a_whole`,
+    `a_range_that_is_no_part_selects_the_smallest_part_around_it`,
+    `more_lines_than_there_are_rectangles_have_one_behind_those_in_the_middle`.
+34. A value, a state, an error, a stale result and a result that is waited for have
+    each their text and their colour, in a `Role::Status` with the same name whose
+    value is that text. Nothing can be selected while a result is waited for. An exact
+    result is above an approximate one, also while it is waited for. Tests:
+    `kosmo-math-controls` `tests/result_selection.rs`:
+    `each_of_the_five_looks_of_a_result_has_its_text_and_its_colour`,
+    `nothing_can_be_selected_while_a_result_is_waited_for`,
+    `the_exact_result_is_above_the_approximate_one`.
+
 The examples of the documentation of both crates, and of `ResultView`,
-`MathView`, `Formula`, `InsertPanel`, `Edit` and `DisplayItem::render_within`, are tests too, which
+`MathView`, `ResultReading`, `Formula`, `InsertPanel`, `Edit` and `DisplayItem::render_within`, are tests too, which
 `cargo test` runs.
 
 ## Running the tests

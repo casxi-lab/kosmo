@@ -2,7 +2,7 @@
 //! places in its long formulas that are opened. The selected part is found in the
 //! layout, and so is the part beside it, with the two queries of the engine.
 
-use std::iter;
+use core::iter;
 
 use kosmo_math_layout::MathBoxes;
 use kosmo_math_model::Origin;

@@ -18,7 +18,6 @@
 
 #![allow(dead_code, reason = "each test file uses part of the support")]
 
-#[path = "../../../math-layout/tests/support/formulas.rs"]
 pub mod formulas;
 pub mod golden;
 pub mod results;

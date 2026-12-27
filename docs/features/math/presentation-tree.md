@@ -118,6 +118,24 @@ it fits. In 44 columns the sum above, with nothing opened and a note, is
   + 780*x   + 40*x   + x
 ```
 
+### The parts of a formula
+
+A reader who selects something in a formula goes through its parts. A part is what
+one source names, which is a node, or a few nodes that show the same, such as a mark
+with the note beside it. A node without a source is no part, and what is in it counts
+for the part around it.
+
+| Method of `PresentationTree` | What it gives for `(x + 1)/abs(y)` |
+| --- | --- |
+| `outermost_parts` | The whole formula |
+| `parts_inside` | For the whole formula `(x + 1)` and `abs(y)`; for `abs(y)` the `y`, since the bars have no source; for `y` nothing |
+| `part_outside` | For `y` the part `abs(y)` |
+| `part_around` | For the characters `x +` the part `(x + 1)`, the smallest that shows both |
+
+`ResultRange` names a part of a result: the value, the condition or the assumptions,
+and the characters in it. The [result
+view](../framework/controls.md#the-selected-part) uses these methods for its steps.
+
 ## Limits
 
 - Only sums, products, numbers and nested parts are shortened. A long list of
@@ -346,3 +364,13 @@ with kalyx 0.2.0.
     `the_whole_line_and_a_place_that_is_not_there_mark_everything`,
     `every_item_of_a_formula_can_be_marked`,
     `a_mark_that_makes_a_tree_too_deep_is_not_made`.
+24. Going from the outermost parts of a formula into each part and back comes once
+    to every source that its nodes have, also where several nodes show the same. A
+    range has the smallest part that shows all of it, and a part that is left out is
+    in that of its mark. Tests in `places::tests`:
+    `the_parts_of_a_formula_are_what_its_nodes_show`,
+    `a_piecewise_value_has_its_cells_as_parts_row_by_row`,
+    `nodes_that_show_the_same_are_one_part`, `a_frame_around_a_formula_is_no_part`,
+    `a_range_has_the_innermost_part_that_shows_it`,
+    `a_mark_is_the_part_around_what_it_leaves_out`,
+    `every_part_of_many_formulas_is_reached_once`.

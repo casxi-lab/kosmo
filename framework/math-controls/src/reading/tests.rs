@@ -7,7 +7,7 @@ use kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use super::*;
 use crate::metrics::FontMetrics;
 
-#[path = "../../../math-layout/tests/support/formulas.rs"]
+#[path = "../../tests/support/formulas.rs"]
 #[allow(dead_code, reason = "the lines of the formulas are not read here")]
 mod formulas;
 
@@ -70,7 +70,7 @@ fn sources(tree: &PresentationTree) -> Vec<(Origin, Node)> {
 }
 
 #[test]
-fn the_arrow_keys_reach_each_part_that_is_drawn_of_the_48_formulas_once() {
+fn the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once() {
     let mut passed_over = Vec::new();
     let mut reached = 0;
     for formula in &formulas::FORMULAS {
@@ -186,7 +186,7 @@ fn a_number_that_is_written_another_way_is_selected_as_a_whole() {
 }
 
 #[test]
-fn a_part_of_the_sign_and_the_number_stays_the_smallest_part_around() {
+fn a_range_that_is_no_part_selects_the_smallest_part_around_it() {
     let (tree, range) = read("(x + 12)*y", "+ 1");
     let mut reading = ResultReading::new();
     reading.select(ReadingPlace {

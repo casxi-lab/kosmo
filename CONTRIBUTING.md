@@ -1872,6 +1872,8 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-layout::caret` | `MathBoxes::caret`, giving the place of the cursor in a formula (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-layout::selection` | `MathBoxes::selection`, giving the rectangles behind a selection in a formula (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-layout::vertical` | `MathBoxes::vertical`, giving where the cursor of a formula goes when it moves up or down (probed at its only call site, in `kosmo-math-controls`) |
+  | `kosmo-math-layout::boxes_of` | `MathBoxes::boxes_of`, giving the rectangles behind the selected part of a result and where the part beside it is (probed at its only call site, in `kosmo-math-controls`) |
+  | `kosmo-math-layout::origin_at` | `MathBoxes::origin_at`, giving what is at the place that a step in a result goes to (probed at its only call site, in `kosmo-math-controls`) |
   | `kosmo-math-controls::formula` | `<Formula as Control>::draw`, painting the formula editing control in two dimensions, or as a line of text |
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
   | `kosmo-math-controls::math_view` | `<MathView as Control>::draw`, painting the read-only formula control |

@@ -1,8 +1,8 @@
 //! The result view: the display value of a result slot, a value as a leaf that
 //! sets its formulas in two dimensions and anything else as a text leaf.
 
+use core::ops::Range;
 use std::fmt::Write as _;
-use std::ops::Range;
 
 use kosmo_controls::State;
 use kosmo_math_layout::MathBoxes;
