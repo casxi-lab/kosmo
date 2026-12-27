@@ -813,13 +813,13 @@ fn calc_palette_query_exec_filters_executes_undo_and_returns_focus() {
     );
     assert_eq!(
         cp_down1.calc_palette_selected,
-        Some((1, "Scroll Result Up".to_owned())),
-        "first Down must advance selection away from Undo to index 1 (Scroll Result Up)"
+        Some((1, "Use Degrees".to_owned())),
+        "first Down must advance selection away from Undo to index 1 (Use Degrees)"
     );
     assert_eq!(
         cp_down2.calc_palette_selected,
-        Some((2, "Scroll Result Page Up".to_owned())),
-        "second Down must advance selection to index 2 (Scroll Result Page Up)"
+        Some((2, "Use Hexadecimal".to_owned())),
+        "second Down must advance selection to index 2 (Use Hexadecimal)"
     );
     assert_eq!(
         cp_undo.calc_palette_selected,
