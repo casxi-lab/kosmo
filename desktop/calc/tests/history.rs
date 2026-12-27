@@ -1406,6 +1406,9 @@ fn an_input_comes_back_with_its_operation_and_undo_takes_both_back() {
         run(&mut window, key, REUSE_INPUT);
         assert_eq!(window.calculation(), back);
         assert_eq!((window.selected(), window.notes()), (None, note.clone()));
+        // The note stays while neither the line nor the operation changes.
+        window.press(LEFT);
+        assert_eq!(window.notes(), note);
         window.press(UNDO_KEY);
         assert_eq!(
             (window.calculation(), window.notes()),
@@ -1460,6 +1463,28 @@ fn undo_changes_the_operation_only_with_the_step_that_brought_an_input_back() {
     assert_eq!(window.notes(), ["Current operation: Differentiate x"]);
     window.press(UNDO_KEY);
     assert_eq!(window.calculation(), ["operation eval", "input x^2"]);
+}
+
+#[test]
+fn a_deletion_that_is_made_again_leaves_the_operation_alone() {
+    let mut window = three_entries();
+    let before = window.calculation();
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    let back = window.calculation();
+    assert_eq!(back, ["operation diff x", "input x^2"]);
+    window.together(&[DOWN, BACKSPACE]);
+    assert_eq!(window.entries().len(), 2);
+    // Undo takes back the line first, and redo makes the deletion again first.
+    window.press(UNDO_KEY);
+    window.press(UNDO_KEY);
+    assert_eq!(
+        (window.entries().len(), window.calculation()),
+        (3, before.clone())
+    );
+    window.press(REDO_KEY);
+    assert_eq!((window.entries().len(), window.calculation()), (2, before));
+    window.press(REDO_KEY);
+    assert_eq!((window.entries().len(), window.calculation()), (2, back));
 }
 
 #[test]
@@ -1625,6 +1650,11 @@ fn a_value_that_is_reused_without_its_conditions_names_them() {
     for (case, note) in cases {
         window.submit(case);
         window.together(&[SELECT_ALL, DOWN, EXECUTE]);
+        assert_eq!(window.notes(), [note]);
+        window.focus_out();
+        window.settle();
+        window.focus_in();
+        window.settle();
         assert_eq!(window.notes(), [note]);
         // It goes with the next key, and one step takes the value back.
         window.press(UNDO_KEY);

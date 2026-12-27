@@ -571,7 +571,9 @@ copies its value.
   other, each where the one before it has led. Only the scroll place can differ
   then, and with it the first entry in view, where `Down` starts: an entry that is
   selected and left again at once does not come into view, and page steps add up
-  beyond an end that was not in view before them.
+  beyond an end that was not in view before them. When the window loses the focus
+  at that very moment, the keys that have not acted yet are lost, typed characters
+  too.
 - The window can lose the focus and get it back, and the same entry is selected.
 
 ### Using an entry again
@@ -1489,9 +1491,9 @@ subprocess startup and shutdown timeouts.
     `the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text`,
     `what_an_entry_shows_follows_the_selection_and_the_language`.
 41. What is typed or pasted while an entry is selected goes into the input line,
-    and no character is lost. Three keys in one round select, scroll and type what
-    they do in rounds of their own, and so do three that edit the line, move the
-    focus, copy or cut. Tests: `tests/history.rs`:
+    and no character is lost while the window keeps the focus. Three keys in one
+    round select, scroll and type what they do in rounds of their own, and so do
+    three that edit the line, move the focus, copy or cut. Tests: `tests/history.rs`:
     `what_is_typed_with_an_entry_selected_goes_on_in_the_line`,
     `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`,
     `keys_that_edit_or_move_the_focus_do_the_same_in_one_round`;
@@ -1506,6 +1508,7 @@ subprocess startup and shutdown timeouts.
     `a_result_goes_into_the_line_at_its_cursor_and_the_operation_stays`,
     `an_input_comes_back_with_its_operation_and_undo_takes_both_back`,
     `undo_changes_the_operation_only_with_the_step_that_brought_an_input_back`,
+    `a_deletion_that_is_made_again_leaves_the_operation_alone`,
     `a_value_that_is_reused_without_its_conditions_names_them`,
     `the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it`.
 43. An entry is deleted, and the next older one is selected then; a key that is
