@@ -289,8 +289,9 @@ pub enum Action {
     /// The focus came to a history entry, which is selected with it, or to the
     /// input line.
     FocusCame(FocusPlace),
-    /// Select this part of the result, to which an arrow key went.
-    ReadResult(ReadingPlace),
+    /// Select this part of the result, to which an arrow key went, or stay when there
+    /// is none that way.
+    ReadResult(Option<ReadingPlace>),
     /// Put the selected part of the result into the line at its cursor.
     ReusePart,
 }
@@ -3042,7 +3043,11 @@ impl<B: JobBackend> App for Calculator<B> {
                 FocusPlace::Line => self.execute(time, out),
             },
             kosmo_ui::Message::Own(Action::ReusePart) => self.reuse_part(time),
-            kosmo_ui::Message::Own(Action::ReadResult(place)) => self.result_reading.select(place),
+            kosmo_ui::Message::Own(Action::ReadResult(place)) => {
+                if let Some(place) = place {
+                    self.result_reading.select(place);
+                }
+            }
             kosmo_ui::Message::Own(Action::Cancel) => {
                 self.dispatch_menu_command(CANCEL_JOB, time, out);
             }
@@ -4022,5 +4027,7 @@ fn take_command_state(states: &[CommandState], id: CommandId) -> CommandState {
 mod clipboard_tests;
 #[cfg(test)]
 mod error_tests;
+#[cfg(test)]
+mod result_tests;
 #[cfg(test)]
 mod tests;

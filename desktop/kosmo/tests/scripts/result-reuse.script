@@ -1,0 +1,58 @@
+# Parts of results that are put into a new line. The arrow keys select the
+# denominator of a fraction, which goes into the denominator of the new line, and
+# that is evaluated.
+type 1/2
+key right
+submits eval 1/2+1/3
+type +1/3
+key enter
+checkpoint value
+key alt+down
+checkpoint whole
+key down
+key right
+checkpoint denominator
+key ctrl+m
+checkpoint menu
+key escape
+key alt+up
+checkpoint left
+key backspace 8
+type 1/
+key alt+down
+key down
+key right
+key enter
+submits eval 1/6
+type
+checkpoint reused
+key enter
+checkpoint submitted
+# kalyx writes the value of a quotient as a power. Its base is selected while the
+# result is stale and goes behind the product sign in brackets. One step of undo
+# takes it away and one brings it back.
+key backspace 3
+key ctrl+m
+key down 5
+key right
+key down 5
+key enter
+submits fexpr 1/(x+1)
+type 1/x+1
+key enter
+checkpoint power
+key backspace 5
+type 2*
+key alt+down
+key down
+checkpoint stale
+key enter
+checkpoint in-brackets
+key ctrl+z
+checkpoint undone
+key ctrl+y
+submits fexpr 2*(1 + x)
+type
+key enter
+checkpoint expanded
+submitted 4

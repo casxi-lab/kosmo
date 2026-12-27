@@ -1468,6 +1468,41 @@ fn keys_of_the_result_do_the_same_in_one_round_as_in_rounds_of_their_own() {
     assert_eq!(reached.len(), 3);
 }
 
+/// While a calculation runs, the result before it stays in the window, and the user
+/// can be in it. Then the next value is selected as a whole, and an error, which has
+/// no parts, sends them to the line.
+#[test]
+fn the_next_result_starts_at_its_whole_value_or_sends_the_focus_to_the_line() {
+    let quotient: Case = ("x", "value", "1/(x+1)");
+    let error: Case = ("1/0", "error", "DivisionByZero\t0..3\t-\t-\t-\t-\tm");
+    let whole = Some("selected value 1/(x+1)");
+    for (next, place, part) in [
+        (
+            ("2*x", "value", "2*x"),
+            FocusPlace::Result,
+            Some("selected value 2*x"),
+        ),
+        (("3", "value", "1/(x+1)"), FocusPlace::Result, whole),
+        (error, FocusPlace::Line, None),
+    ] {
+        let mut window = Window::new(FontTier::Standard);
+        let selected = |window: &Window| {
+            let last = window.shell.app().record().pop();
+            last.filter(|line| line.starts_with("selected "))
+        };
+        window.submit(quotient);
+        window.submit_gated(next, Some(Gate::Finished));
+        window.together(&[NEXT, DOWN, RIGHT]);
+        assert_eq!(selected(&window).as_deref(), Some("selected value (x+1)"));
+        window.release(1, Gate::Finished);
+        assert_eq!(window.shell.app().focused_place(), place, "{next:?}");
+        assert_eq!(selected(&window).as_deref(), part);
+        // The next key is for the place where the user is.
+        window.press(RIGHT);
+        assert_eq!(selected(&window).as_deref(), part);
+    }
+}
+
 #[test]
 fn the_selected_entry_stays_selected_while_the_window_is_not_focused() {
     let mut window = Window::new(FontTier::Standard);

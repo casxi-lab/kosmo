@@ -195,4 +195,4 @@ impl<B: JobBackend> Calculator<B> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

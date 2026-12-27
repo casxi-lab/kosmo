@@ -211,11 +211,7 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
                 return Handling::Unhandled;
             }
             let action = match reading_step(command.id) {
-                Some(step) => match result.step(step, cx) {
-                    Some(place) => Action::ReadResult(place),
-                    // There is nothing that way.
-                    None => return Handling::Handled,
-                },
+                Some(step) => Action::ReadResult(result.step(step, cx)),
                 None => match (command.id, command.text) {
                     // Typing goes on in the input line.
                     (INSERT_TEXT, Some(typed)) => Action::Edit(Edit::TypeChar(typed)),
