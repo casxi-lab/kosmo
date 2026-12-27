@@ -107,7 +107,8 @@ results, such as `2*x` for the derivative of `x^2`, to standard output, with
 fractions, powers and roots in two dimensions above their line. In the
 calculator you type fractions, exponents, roots, absolute values and functions
 by cases in two dimensions, and it shows its results and its history in the same
-way, typeset with a math font. The calculator and the
+way, typeset with a math font, and numbers as fractions, as decimals or with a power
+of ten, as you choose. The calculator and the
 terminal both find roots, factor, expand, differentiate and
 solve inequalities; the terminal also simplifies, replaces names by values,
 evaluates a quotient of polynomials at a number, narrows the intervals of roots

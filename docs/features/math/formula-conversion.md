@@ -239,7 +239,7 @@ out, and never shown as a result.
 
 The tables below name everything that a line can hold as kalyx names it. The
 last column of each names the test that checks the row, in
-`framework/math-kalyx/tests/` or, for `result_view.rs`, in
+`framework/math-kalyx/tests/` or, for `result_view.rs` and `display_settings.rs`, in
 `framework/math-controls/tests/`.
 
 ### Output lines
@@ -285,6 +285,24 @@ Several conditions are one text, as in `and(x != 0, y != 0)`. A condition is
 what kalyx states: a function such as `log` or `tan` adds one, and so does a
 factor that cancels. A power with a negative exponent that stays in the value
 adds none, so the value `x^(-1)` of `1/x` comes without a condition.
+
+### Numbers in another notation
+
+A value that is an integer or a fraction as a whole can be shown in [another
+notation](presentation-tree.md#numbers-in-another-notation), as the reader
+[chooses](../desktop/calculator.md#how-numbers-are-shown). The terminal always writes the
+exact text, and so does a copy. A rounded number stands behind `≈`, and text says
+`approximately` before it.
+
+| Notation | `2/3` with 6 digits | `5/4` | Checked by |
+| --- | --- | --- | --- |
+| Fraction | `2/3` | `5/4` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
+| Decimal | `≈ 0.666667` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
+| Scientific | `≈ 6.66667·10^-1` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
+| Engineering | `≈ 666.667·10^-3` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
+
+Its digits are compared with those of a long division in
+`framework/math-model/tests/number_format.rs`.
 
 ### Value kinds
 

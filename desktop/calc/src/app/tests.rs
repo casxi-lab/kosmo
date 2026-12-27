@@ -2921,10 +2921,14 @@ impl Told {
             let Content::Value(text) = &item.content else {
                 panic!("{item:?}");
             };
-            let result = app.record().into_iter();
-            let result = result.filter(|line| line.starts_with("result ")).last();
+            let record = app.record();
+            let mut result = record.iter().filter(|line| line.starts_with("result "));
             let value = format!("): {}", self.written(text));
-            assert!(result.unwrap().ends_with(&value), "{what:?}: {value}");
+            assert!(
+                result.next().unwrap().ends_with(&value),
+                "{what:?}: {value}"
+            );
+            assert_eq!(result.next(), None, "{what:?}");
         }
     }
 }
