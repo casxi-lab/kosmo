@@ -119,6 +119,8 @@ impl Control<Board> for Piece {
 #[derive(Default)]
 struct Board {
     view: Option<View<Piece>>,
+    /// The view of a second surface that has a tree of its own.
+    second: Option<(SurfaceId, View<Piece>)>,
 }
 
 impl App for Board {
@@ -132,6 +134,11 @@ impl App for Board {
         self.view
             .clone()
             .unwrap_or_else(|| View::new(Key::new(0), Piece::Column))
+    }
+
+    fn surface_view(&self, surface: SurfaceId) -> Option<View<Piece>> {
+        let (second, view) = self.second.as_ref()?;
+        (*second == surface).then(|| view.clone())
     }
 
     fn command(&self, command: &Command) -> Option<()> {
@@ -155,7 +162,10 @@ fn size(width: u32, height: u32) -> PixelSize {
 
 /// The board with `view`, its runtime, and the font set.
 fn board(view: View<Piece>) -> (Runtime<Board>, Board, FontSet) {
-    let app = Board { view: Some(view) };
+    let app = Board {
+        view: Some(view),
+        second: None,
+    };
     (Runtime::new(), app, font_set())
 }
 
@@ -737,6 +747,41 @@ fn the_first_surface_decides_the_place_of_a_list_and_the_others_follow() {
         (3, vec![5, 6, 7, 8, 9], vec![5, 6])
     );
     assert_eq!(round(Vec::new()), (2, vec![5, 6, 7, 8, 9], vec![5, 6]));
+}
+
+#[test]
+fn a_list_on_a_surface_with_a_tree_of_its_own_learns_its_place() {
+    let (mut runtime, mut app, mut fonts) = board(piece(0, Piece::Column));
+    let second = SurfaceId::new(2);
+    app.second = Some((second, listed_view(Piece::List)));
+    let mut round = |events: Vec<Event>| {
+        let layout = two(
+            &mut fonts,
+            (SURFACE, size(100, 80)),
+            (second, size(100, 80)),
+        );
+        laid_out(&mut runtime, &mut app, events, layout);
+        shown(&runtime, second)
+    };
+    let stamp = stamp(1, 1);
+    let step = |key| {
+        let Event::Key { stamp, event, .. } = press(key, stamp) else {
+            panic!("not a key");
+        };
+        Event::Key {
+            surface: second,
+            stamp,
+            event,
+        }
+    };
+    let focus_in = Event::FocusIn {
+        surface: second,
+        stamp,
+    };
+    assert_eq!(round(vec![focus_in]), [0, 1, 2]);
+    // Many steps stop at the end, so two steps back show the one above.
+    assert_eq!(round(vec![step(NamedKey::RIGHT); 20]), [7, 8, 9]);
+    assert_eq!(round(vec![step(NamedKey::LEFT); 2]), [6, 7, 8, 9]);
 }
 
 #[test]

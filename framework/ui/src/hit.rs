@@ -44,7 +44,8 @@ pub enum LayoutError {
     Overflow,
     /// A layout input is out of its range: a constraint whose smallest
     /// size exceeds its largest; a constraint, a fixed-size leaf, the size
-    /// of a paragraph or a scroll request beyond `MAX_LAYOUT_INPUT`; or a
+    /// of a paragraph, a scroll request or the offset that a scroll list asks
+    /// for beyond `MAX_LAYOUT_INPUT`; or a
     /// table of design tokens with a spacing below zero or beyond
     /// `MAX_LAYOUT_INPUT`, or a font size that `kosmo-text` does not lay out.
     InputOutOfRange,

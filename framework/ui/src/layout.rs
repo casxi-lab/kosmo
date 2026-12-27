@@ -291,7 +291,8 @@ pub struct ListPlace {
     /// The first child in view, with its key while the list has children. A list
     /// that asks for it again is laid out as it is.
     pub anchor: ListAnchor,
-    /// The height of the list.
+    /// The most height that the list may have, which it has unless all children
+    /// fit.
     pub viewport: Fx,
     /// Whether the list shows its start.
     pub at_start: bool,
@@ -1038,8 +1039,9 @@ impl LayoutTree {
 ///   width and a height from 0 to [`MAX_LAYOUT_INPUT`]. It lays its children
 ///   out from the one that it asks for, downwards and then upwards until the
 ///   list is full, and brings the child that it reveals into view. It passes
-///   the others nothing, and their boxes and those below them are skipped, so
-///   an input out of range in one of them does not fail the layout.
+///   the others nothing, and their boxes and those below them are skipped. An
+///   input out of range in one of them fails the layout only when the list
+///   comes to that child while it looks for its place.
 /// - A grid divides its available width (less padding and column gaps)
 ///   across 1 to [`MAX_GRID_COLUMNS`] integer-weighted tracks with
 ///   deterministic left-to-right remainder distribution, lays children out
@@ -1261,6 +1263,17 @@ impl KeptList {
         *request == self.asked
             || (start || request.anchor == self.place.anchor)
                 && (request.reveal.is_none() || request.reveal == self.asked.reveal)
+    }
+
+    /// The same list when it asks for `request`, which [gives](KeptList::gives)
+    /// the same layout.
+    fn asking(self, request: ListRequest) -> KeptList {
+        let mut place = self.place;
+        place.revealed = place.revealed.filter(|_| request.reveal.is_some());
+        KeptList {
+            asked: request,
+            place,
+        }
     }
 }
 
@@ -1888,7 +1901,9 @@ impl<A: App> Pass<'_, '_, A> {
                 None => return Err(LayoutError::Order),
             };
             if let Some(list) = kept.lists.get(&laid.widget) {
-                self.lists.insert(laid.widget, *list);
+                let mark = self.marks.get(&laid.widget).ok_or(LayoutError::Order)?;
+                let list = list.asking(mark.request.list);
+                self.lists.insert(laid.widget, list);
             }
             if let Some(Mark {
                 shape: Shape::Scroll { axis, .. },
@@ -2571,11 +2586,18 @@ impl<A: App> Pass<'_, '_, A> {
             for &child in children {
                 self.skip(child, index)?;
             }
-            // The list keeps the place that it asks for until it shows a child.
+            // Without room the list keeps the place that it asks for until it shows
+            // a child. Without a child there is none, and the next one is shown from
+            // its start.
+            let anchor = if children.is_empty() {
+                ListAnchor::default()
+            } else {
+                request.anchor
+            };
             let place = ListPlace {
-                anchor: request.anchor,
+                anchor,
                 viewport: height,
-                at_start: request.anchor == ListAnchor::default(),
+                at_start: anchor == ListAnchor::default(),
                 at_end: children.is_empty(),
                 revealed: None,
             };

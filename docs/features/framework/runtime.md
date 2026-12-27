@@ -423,8 +423,8 @@ fails with `LayoutError::InputOutOfRange`.
 
 The groups of the drawing pass count toward the limit of the display list,
 `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree of the
-layout pass only text, measured and fixed-size leaves, bands and frames
-draw, so a frame in which `n` of them draw `c` commands in all and `m` boxes
+layout pass only text, measured and fixed-size leaves, bands, frames and painted
+grids draw, so a frame in which `n` of them draw `c` commands in all and `m` boxes
 have a child visible on the surface holds `c + 2n + 2m` commands. A control
 tree within `MAX_WIDGETS` and `MAX_DEPTH` can exceed the limit: below a row,
 56 chains of 63 levels, each a leaf below 62 columns, are 3,529 controls and
@@ -1174,7 +1174,8 @@ went:
 - A visit is one control that a layout comes to, to lay it out again or to take
   its box from the layout before. A subtree that is taken whole counts once,
   for its root.
-- So the first layout of a surface visits each of its controls once, a round in
+- So the first layout of a surface visits each of its controls once, except those
+  in the children of a scroll list that it skips, a round in
   which nothing changed visits only the root, and a round in which one leaf
   changed its size visits the controls on the path to it and the roots of the
   subtrees beside that path, as long as these get the constraints of the round
@@ -1278,7 +1279,7 @@ are of these kinds:
 | `timer set <requester> deadline <t> label <l>` | A registered timer |
 | `timer refused full <requester> deadline <t> label <l>` | A request to a full timer table |
 | `view rebuilt controls <n>`, `view rejected <error>`, `view skipped` | What the view pass did |
-| `layout surface <s> boxes <n> laid <k> texts <t>` | A surface laid out: the boxes of its layout tree, the boxes whose size and children's positions the pass computed again, and the text leaves that it laid out with the font set |
+| `layout surface <s> boxes <n> laid <k> texts <t>` | A surface laid out: the boxes of its layout tree, the boxes whose size and children's positions the pass computed again, and the text leaves that it laid out with the font set. A surface whose scroll list follows that of another one has two such lines |
 | `layout surface <s> failed <error>` | A surface whose layout failed |
 | `paint surface <s> failed <error>` | A surface whose drawing pass failed, which has no frame |
 | `deadline <t>`, `deadline none` | The next deadline |

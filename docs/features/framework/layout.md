@@ -81,6 +81,7 @@ are:
 | `Node::Flex(Flex)` | Fixed (`weight = 0`) and proportional (`weight > 0`) children along `Axis::X` or `Axis::Y`; fixed children can have limits |
 | `Node::FixedHeight(FixedHeight)` | The control's first child bounded to a height derived from a `FontSize` line multiple or `SizeToken` |
 | `Node::Scroll(Scroll)` | The control's first child, its content, moved by the scroll offset along one axis |
+| `Node::ScrollList(ScrollList)` | Those of the control's children that are in view, from top to bottom, as [scroll lists](#scroll-lists) describes |
 | `Node::Frame(Frame)` | A padded painted container with an optional laid-out title header above vertically stacked children |
 | `Node::Band(Band)` | A painted 1D band along `Axis::X` or `Axis::Y` with cross-axis thickness from a `SizeToken` |
 | `Node::Text(Text)` | A paragraph in one of the two interface fonts at a font size token, drawn in a colour token |
@@ -88,18 +89,19 @@ are:
 | `Node::Fixed(Size)` | A leaf of this size |
 | `Node::Empty` | A leaf of size zero, the node of a control that gives none |
 
-Text, measured, fixed-size, band and frame nodes draw; rows, columns, grids,
-flex containers, fixed-height containers, scroll containers and empty leaves
-do not, so the drawing pass does not call their `Control::draw` and hit
-testing never finds them. A leaf's children, and the children of a scroll or
+Text, measured, fixed-size, band and frame nodes draw, and so does a grid with
+`Grid::painted`; rows, columns, other grids, flex containers, fixed-height
+containers, scroll containers, scroll lists and empty leaves do not, so the
+drawing pass does not call their `Control::draw` and hit testing never finds
+them. A leaf's children, and the children of a scroll or
 fixed-height container after its first, are laid out with the tight
 constraint of size zero and placed at the origin of their parent, so they
 take no room.
 
 All coordinates are `Fx` values in 1/64 pixel. A constraint, the size of a
 fixed-size leaf or of a paragraph and the absolute value of a scroll request
-are at most `MAX_LAYOUT_INPUT`, $2^{18}$ pixels, and so are the spacings of
-the table of tokens, whose font sizes must be sizes that `kosmo-text` lays
+and of the offset that a scroll list asks for are at most `MAX_LAYOUT_INPUT`,
+$2^{18}$ pixels, and so are the spacings of the table of tokens, whose font sizes must be sizes that `kosmo-text` lays
 out. The size and the baseline that the content of a measured leaf gives are
 cut to this bound instead. An input beyond its range, a constraint whose
 smallest size exceeds its largest, or a table of tokens out of its range
@@ -353,8 +355,8 @@ one and each size of the text costs as much as the whole of it.
   list when it is higher.
 - After the layout pass `Control::listed(place, state)` tells the control the
   `ListPlace`: the first child in view as the anchor for the next layout, the
-  height of the list, whether it shows its start and its end, and where the
-  revealed child is. A control that keeps the anchor in its presentation state
+  most height that the list may have, whether it shows its start and its end, and
+  where the revealed child is. A list without children is at its start. A control that keeps the anchor in its presentation state
   stays there, and one that adds steps to it stops at the ends that it was told.
   When several surfaces show the list, the first one that has it decides, and the
   others follow.
@@ -362,7 +364,10 @@ one and each size of the text costs as much as the whole of it.
   their state. Their boxes, and those of their descendants, have the size zero and
   are marked `TreeBox::skipped`. They are neither hit nor drawn, a scroll
   container in one keeps its offset, and their [accessibility
-  nodes](accessibility.md#bounding-boxes-and-scrolling) have no bounding box.
+  nodes](accessibility.md#bounding-boxes-and-scrolling) have no bounding box. An
+  input out of range in one of them fails the layout only when the list comes to
+  that child while it looks for its place, which a layout against the one before
+  need not do.
 - Each child takes its height in whole pixels, so that the children keep their
   distances while the list moves. Where nothing limits the height of the list, as
   in a column, it lays out all of its children.
@@ -974,8 +979,10 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     view. On random lists the result is that of a column whose children are all
     laid out, at every place, and asking for the place that it gives changes
     nothing. In random trees with scroll lists a layout against the one before is
-    the same as a whole one. In rounds the control learns the place, and the lists
-    on several surfaces follow the first. Tests: `layout::tests::list::`
+    the same as a whole one, and it tells the place of the child that the list
+    reveals now. A list without children is at its start. In rounds the control
+    learns the place, also on a surface with a tree of its own, and the lists on
+    several surfaces follow the first. Tests: `layout::tests::list::`
     `a_list_lays_out_only_its_children_in_view`,
     `a_list_puts_the_child_that_it_asks_for_at_its_place_and_the_others_around_it`,
     `a_list_leaves_no_room_at_its_ends`,
@@ -984,6 +991,10 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `a_child_keeps_its_place_when_others_come_and_go_above_it`,
     `another_place_lays_out_only_the_children_that_come_into_view`,
     `a_list_without_room_keeps_the_place_that_it_asks_for`,
+    `a_list_without_children_is_at_its_start_and_shows_the_next_one_from_there`,
+    `a_list_that_stays_where_it_is_tells_which_child_it_reveals_now`,
+    `a_list_in_a_child_that_is_skipped_has_no_place`,
+    `a_child_that_the_list_comes_to_on_its_way_can_fail_the_layout`,
     `a_skipped_child_neither_fails_a_layout_nor_gives_an_offset`,
     `a_control_that_was_skipped_is_laid_out_under_the_same_constraint`,
     `a_place_beyond_its_range_is_refused`,
@@ -994,6 +1005,7 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `a_scroll_list_keeps_its_place_and_lays_out_only_what_comes_into_view`,
     `an_item_that_leaves_the_view_keeps_the_offset_of_a_container_in_it`,
     `the_first_surface_decides_the_place_of_a_list_and_the_others_follow`,
+    `a_list_on_a_surface_with_a_tree_of_its_own_learns_its_place`,
     `a_list_whose_control_keeps_no_place_stays_where_it_asks_to_be`.
 
 ## Running the tests

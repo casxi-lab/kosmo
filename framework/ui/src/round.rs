@@ -919,7 +919,8 @@ impl<A: App> Runtime<A> {
 
     /// How many controls the layout passes of this runtime visited so far,
     /// over all its surfaces. The first layout of a surface visits each of
-    /// its controls once. A later one visits a control when it comes to its
+    /// its controls once, except those in the children of a scroll list that
+    /// it skips. A later one visits a control when it comes to its
     /// box, to lay it out again or to take it from the layout before; a
     /// subtree that it takes whole counts once, for its root. So the
     /// difference over a round tells how far the round's layout pass went.

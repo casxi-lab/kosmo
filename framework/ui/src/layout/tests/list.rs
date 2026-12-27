@@ -64,6 +64,8 @@ fn a_list_lays_out_only_its_children_in_view() {
     // The others have empty boxes, which the text of the tree marks.
     let skipped = &kept.tree.boxes()[5];
     assert!(skipped.skipped && !skipped.draws);
+    // The list itself draws nothing, so nothing hits it.
+    assert!(!kept.tree.boxes()[0].draws);
     assert_eq!(rect(skipped), [0, 0, 0, 0]);
     let text = kept.tree.text();
     let marked = text.lines().filter(|line| line.ends_with(" skipped"));
@@ -284,13 +286,94 @@ fn a_list_without_room_keeps_the_place_that_it_asks_for() {
         assert_eq!(place(&kept).anchor, at(4, 20), "{size:?}");
         assert!(!place(&kept).at_start && !place(&kept).at_end);
     }
-    // And a list without children, which takes no height and shows its end.
-    let tree = build(&list(asked, Vec::new()));
+}
+
+#[test]
+fn a_list_without_children_is_at_its_start_and_shows_the_next_one_from_there() {
+    let mut fonts = fonts();
+    let asked = ScrollList::new(at(4, -200)).reveal(Some(Key::new(9)));
+    let mut tree = build(&list(asked, Vec::new()));
     let up_to = constraint(0, 0, 100, 100);
-    let (kept, _) = relayout(&tree, up_to, &TOKENS, &mut fonts(), 0, None).unwrap();
-    assert_eq!(place(&kept).anchor, at(4, 20));
-    assert!(place(&kept).at_end);
+    let (kept, _) = relayout(&tree, up_to, &TOKENS, &mut fonts, 0, None).unwrap();
     assert_eq!(kept.tree.boxes()[0].size, size_px(100, 0));
+    let empty = place(&kept);
+    assert_eq!(empty.anchor, ListAnchor::default());
+    assert!(empty.at_start && empty.at_end);
+    // A child that is higher than the list.
+    let asked = ScrollList::new(empty.anchor);
+    rebuild(&mut tree, &list(asked, vec![fixed(50, 300)]));
+    let (kept, _) = again(&tree, up_to, &kept, &mut fonts);
+    assert_eq!(laid_children(&kept), [(0, 0)]);
+}
+
+#[test]
+fn a_list_that_stays_where_it_is_tells_which_child_it_reveals_now() {
+    let mut fonts = fonts();
+    let window = constraint(100, 100, 100, 100);
+    let rows = |asked| list(asked, vec![fixed(50, 30); 10]);
+    let reveal = |anchor, child: Option<u64>| ScrollList::new(anchor).reveal(child.map(Key::new));
+    let mut tree = build(&rows(reveal(at(0, 0), Some(5))));
+    let (mut kept, _) = relayout(&tree, window, &TOKENS, &mut fonts, 0, None).unwrap();
+    let anchor = place(&kept).anchor;
+    // Without a child to reveal, with the same one again, and with another one,
+    // in view and out of view: always as a whole layout has it.
+    for child in [
+        None,
+        None,
+        Some(5),
+        Some(4),
+        Some(5),
+        Some(9),
+        None,
+        Some(0),
+    ] {
+        rebuild(&mut tree, &rows(reveal(anchor, child)));
+        kept = again(&tree, window, &kept, &mut fonts).0;
+        let (whole, _) = relayout(&tree, window, &TOKENS, &mut fonts, 0, None).unwrap();
+        assert_eq!(place(&kept), place(&whole), "{child:?}");
+        assert_eq!(kept.tree, whole.tree, "{child:?}");
+        assert_eq!(place(&kept).revealed.is_some(), child.is_some());
+    }
+}
+
+#[test]
+fn a_list_in_a_child_that_is_skipped_has_no_place() {
+    let mut fonts = fonts();
+    let window = constraint(100, 100, 100, 100);
+    let inner = list(ScrollList::default(), vec![fixed(10, 30)]);
+    let children = || {
+        let mut children = vec![fixed(50, 30); 10];
+        children[5] = inner.clone();
+        children
+    };
+    let mut tree = build(&list(ScrollList::new(at(4, 0)), children()));
+    let (kept, _) = relayout(&tree, window, &TOKENS, &mut fonts, 0, None).unwrap();
+    assert_eq!(kept.list_places().count(), 2);
+    // Out of view, and also when the list comes to it while it looks for its
+    // place, from far below upwards.
+    for (offset, laid) in [(at(0, 0), 5), (at(9, 5_000), 11)] {
+        rebuild(&mut tree, &list(ScrollList::new(offset), children()));
+        let (kept, _) = again(&tree, window, &kept, &mut fonts);
+        assert!(kept.tree.boxes()[6].skipped);
+        assert_eq!(place(&kept).anchor, at(0, 0));
+        let (_, work) = relayout(&tree, window, &TOKENS, &mut fonts, 0, None).unwrap();
+        assert!(work.laid >= laid, "{work:?}");
+    }
+}
+
+#[test]
+fn a_child_that_the_list_comes_to_on_its_way_can_fail_the_layout() {
+    // The list looks for its place upwards from the last child and comes to the
+    // one that is too wide, which is not in view in the end.
+    let mut children = vec![fixed(50, 30); 10];
+    children[5] = fixed((1 << 18) + 1, 30);
+    let window = constraint(100, 100, 100, 100);
+    let lay = |anchor| {
+        let tree = build(&list(ScrollList::new(anchor), children.clone()));
+        relayout(&tree, window, &TOKENS, &mut fonts(), 0, None).map(|(kept, _)| kept)
+    };
+    assert_eq!(lay(at(9, 5_000)).err(), Some(LayoutError::InputOutOfRange));
+    assert_eq!(laid_children(&lay(at(0, 0)).unwrap()).len(), 4);
 }
 
 #[test]
@@ -483,6 +566,7 @@ fn random_lists_are_laid_out_as_if_all_children_were_and_stay_at_their_place() {
             assert_eq!(same.tree, kept.tree, "case {case}");
             assert_eq!(work, Work::default(), "case {case}");
             let (whole, _) = relayout(&tree, window, &TOKENS, &mut fonts, 0, None).unwrap();
+            assert_eq!(place(&whole), place(&same), "case {case}");
             assert_eq!(place(&whole).anchor, got.anchor, "case {case}");
         }
     }

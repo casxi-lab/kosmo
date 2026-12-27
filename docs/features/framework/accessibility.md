@@ -455,7 +455,9 @@ or reads the wall clock.
     `overlong_grapheme_clusters_split_into_u8_chunks_and_adjust_selection`,
     `text_run_updates_incrementally_and_cleans_up_on_removal`,
     `synthetic_text_run_respects_max_a11y_nodes_cap`,
-    `non_text_input_role_does_not_emit_synthetic_text_run`.
+    `non_text_input_role_does_not_emit_synthetic_text_run`. The text run of an
+    input that is not in view has no bounding box:
+    `access::tests::an_input_that_is_not_in_view_has_a_text_run_without_a_place`.
 
 The layout and deps steps of `cargo xtask check` keep the dependencies
 as this page states them: the allow entries of `layout.toml` give AccessKit

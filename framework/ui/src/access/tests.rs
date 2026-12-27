@@ -9,11 +9,11 @@ use kosmo_platform::accesskit::{Node, NodeId, Rect, Role, TreeUpdate};
 use kosmo_text::FontSet;
 use kosmo_types::{Fx, KeyAction, KeyMeaning, MonoTime, NamedKey, Size};
 
-use super::node_id;
+use super::{TextRunA11y, node_id, text_run_node_id};
 use crate::app::{App, Context, Control, DrawContext, Handling, Message, Out, Phase};
 use crate::command::{Binding, Command, CommandId, EVALUATE_SELECTION, Mods, Trigger};
 use crate::focus::Event;
-use crate::layout::{Axis, Column, Font, Node as LayoutNode, Scroll, Text};
+use crate::layout::{Axis, Column, Font, ListAnchor, Node as LayoutNode, Scroll, ScrollList, Text};
 use crate::measure::{Leaf, Measure, MeasureContext, Measured};
 use crate::round::{Input, LayoutInput, Runtime};
 use crate::testing::{SURFACE, TestPort, font_set, key_event, press, stamp};
@@ -67,6 +67,10 @@ enum Part {
     Input(&'static str),
     /// A column, the list named `History`.
     List,
+    /// A list that lays out its children in view, the second child first.
+    InView,
+    /// A one-line input that gives its text as a text run too.
+    Editor(&'static str),
     /// A text leaf, a list item named by its text, selected while it is on.
     Item(&'static str),
     /// A vertical scroll container named `History` that asks for an offset
@@ -97,6 +101,8 @@ impl Control<Views> for Part {
             Part::Input(_) => "input",
             Part::List => "list",
             Part::Item(_) => "item",
+            Part::InView => "in-view",
+            Part::Editor(_) => "editor",
             Part::Scroller => "scroller",
             Part::Column => "column",
             Part::Line => "line",
@@ -122,9 +128,15 @@ impl Control<Views> for Part {
     fn layout(&self, on: &bool) -> LayoutNode<'_> {
         match self {
             Part::Window | Part::List | Part::Column => LayoutNode::Column(Column::new()),
-            Part::Label(text) | Part::Input(text) | Part::Item(text) | Part::Result(text) => {
-                LayoutNode::Text(Text::new(text, Font::Sans, FontSize::Body))
-            }
+            Part::Label(text)
+            | Part::Input(text)
+            | Part::Editor(text)
+            | Part::Item(text)
+            | Part::Result(text) => LayoutNode::Text(Text::new(text, Font::Sans, FontSize::Body)),
+            Part::InView => LayoutNode::ScrollList(ScrollList::new(ListAnchor {
+                index: 1,
+                ..ListAnchor::default()
+            })),
             Part::Scroller => {
                 LayoutNode::Scroll(Scroll::new(Axis::Y, px(if *on { 500 } else { 30 })))
             }
@@ -165,7 +177,8 @@ impl Control<Views> for Part {
                 node.set_selected(*on);
             }
             Part::Scroller => node.set_label("History"),
-            Part::Column | Part::Line => {}
+            Part::Editor(_) => node.set_role(Role::TextInput),
+            Part::Column | Part::Line | Part::InView => {}
             Part::Result(text) => {
                 node.set_role(Role::Status);
                 node.set_label("Result");
@@ -188,6 +201,13 @@ impl Control<Views> for Part {
                 }
             }
         }
+    }
+
+    fn accessibility_text_run(&self, _: &bool) -> Option<TextRunA11y> {
+        let Part::Editor(text) = self else {
+            return None;
+        };
+        Some(TextRunA11y::new(*text, vec![1; text.len()], 0, 0))
     }
 
     fn draw(&self, _: &mut DrawContext<'_, bool>) {}
@@ -517,6 +537,25 @@ fn a_list_names_its_items_in_order_and_takes_a_new_one() {
     let ordered: Vec<NodeId> = items.iter().map(|&item| node_id(item)).collect();
     assert_eq!(node_of(second, parent).children(), ordered);
     assert_eq!(node_of(second, items[2]).label(), Some("4-1 = 3"));
+}
+
+#[test]
+fn an_input_that_is_not_in_view_has_a_text_run_without_a_place() {
+    let list = node(0, Part::InView)
+        .child(node(0, Part::Editor("above")))
+        .child(node(1, Part::Editor("in view")));
+    let mut app = Views {
+        view: list,
+        next: None,
+    };
+    let (runtime, first, _) = two_rounds(&mut app, 100, 20, turn_on());
+    let runs = [0, 1].map(|index| {
+        let run = text_run_node_id(control(&runtime, &[index]));
+        let mut nodes = first[0].nodes.iter();
+        let (_, node) = nodes.find(|(id, _)| *id == run).unwrap();
+        (node.value().unwrap(), node.bounds().is_some())
+    });
+    assert_eq!(runs, [("above", false), ("in view", true)]);
 }
 
 #[test]
