@@ -72,8 +72,10 @@ const RIGHT: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::RIGHT), ALT_SHIFT)
 /// Scrolls the result up by most of its height.
 const PAGE_UP: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::PAGE_UP), ALT);
 
-/// The child of the window that shows the result, and the one with the history.
+/// The child of the window that shows the result, the one with the settings, and the
+/// one with the history.
 const RESULT: usize = 1;
+const SETTINGS: usize = 2;
 const HISTORY: usize = 3;
 
 /// The calculator in its window, over jobs that report the lines that they are
@@ -183,17 +185,21 @@ impl Window {
         shown.bytes.to_vec()
     }
 
-    /// The pixels of the window down to the end of the result.
-    fn pixels_to_the_result(&self) -> Vec<u8> {
+    /// The pixels of the window without the rows of the line of the settings.
+    fn pixels_beside_the_settings(&self) -> Vec<u8> {
         let tree = self.shell.runtime().tree();
-        let result = tree.children(tree.root().unwrap())[RESULT];
+        let settings = tree.children(tree.root().unwrap())[SETTINGS];
         let laid = self.shell.runtime().layout(self.main).unwrap();
         let mut boxes = laid.boxes().iter();
-        let result = boxes.find(|own| own.widget == result).unwrap();
-        let end = (result.position.y.units() + result.size.height().units()) / 64;
+        let settings = boxes.find(|own| own.widget == settings).unwrap();
+        let top = settings.position.y.units();
+        let end = top + settings.size.height().units();
+        assert!(end > top);
         let mut pixels = self.pixels();
         let row = pixels.len() / usize::try_from(SURFACE_HEIGHT).unwrap();
-        pixels.truncate(usize::try_from(end).unwrap() * row);
+        let [top, end] = [top.div_euclid(64), (end + 63).div_euclid(64)];
+        let rows = [top, end].map(|at| usize::try_from(at).unwrap() * row);
+        pixels.drain(rows[0]..rows[1]);
         pixels
     }
 
@@ -467,7 +473,7 @@ fn what_is_left_out_is_said_in_the_language_of_the_interface() {
         let mut window = Window::new(FontTier::Standard);
         window.shell.app_mut().set_locale(locale);
         window.submit(content);
-        window.pixels_to_the_result()
+        window.pixels_beside_the_settings()
     };
     let [short, long] = [value("1/2"), value(expansion())];
     assert!(pixels(Locale::En, &short) == pixels(Locale::De, &short));

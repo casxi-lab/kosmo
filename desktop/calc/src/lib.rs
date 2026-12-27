@@ -108,8 +108,8 @@
 //! and of assumptions below it, or for a job that ended
 //! without one an internal error with its versions and the reason; or
 //! `pending` before its job has ended. It is
-//! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped, as the result view
-//! bounds and escapes its result.
+//! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped but for that word, as the result
+//! view bounds and escapes its result.
 //!
 //! The crate has two features, off by default, which only the command line
 //! turns on: `call-probes` turns on the feature of the same name of the

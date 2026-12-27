@@ -1066,9 +1066,9 @@ reader chose it.
 
 kalyx writes an exact rational number as an integer or a fraction. An application
 can let the reader choose one of three other notations for a result that is such a
-number, and a number of significant digits from 3 to 30. No application does so
-yet. What is shown then, such as ≈ 0.333333, is not for typing: ≈ belongs to no
-line.
+number, and a number of significant digits from 3 to 30, as the
+[calculator](features/desktop/calculator.md#how-numbers-are-shown) does. What is shown
+then, such as ≈ 0.333333, is not for typing: ≈ belongs to no line.
 
 | Exact | Decimal, 6 digits | Scientific, 6 digits | Engineering, 6 digits |
 | --- | --- | --- | --- |

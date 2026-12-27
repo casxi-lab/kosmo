@@ -298,8 +298,8 @@ exact text, and so does a copy. A rounded number stands behind `≈`, and text s
 | --- | --- | --- | --- |
 | Fraction | `2/3` | `5/4` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
 | Decimal | `≈ 0.666667` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
-| Scientific | `≈ 6.66667·10^-1` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
-| Engineering | `≈ 666.667·10^-3` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
+| Scientific | `≈ 6.66667×10⁻¹` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
+| Engineering | `≈ 666.667×10⁻³` | `1.25` | `display_settings.rs`: `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded` |
 
 Its digits are compared with those of a long division in
 `framework/math-model/tests/number_format.rs`.

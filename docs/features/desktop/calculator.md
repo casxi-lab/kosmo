@@ -567,8 +567,8 @@ it:
 | --- | --- | --- |
 | `Fraction Notation`, at the start | `NotationFraction` | `2/3` |
 | `Decimal Notation` | `NotationDecimal` | `≈ 0.6666666667` |
-| `Scientific Notation` | `NotationScientific` | `≈ 6.666666667·10^-1` |
-| `Engineering Notation`, whose power of ten is a multiple of 3 | `NotationEngineering` | `≈ 666.6666667·10^-3` |
+| `Scientific Notation` | `NotationScientific` | `≈ 6.666666667×10⁻¹` |
+| `Engineering Notation`, whose power of ten is a multiple of 3 | `NotationEngineering` | `≈ 666.6666667×10⁻³` |
 | `Next Notation`, the key `Ctrl+E` | `NextNotation` | The next one in this order, and then the first |
 | `6 Digits`, `10 Digits`, `12 Digits`, `30 Digits`; 10 at the start | `Digits06`, `Digits10`, `Digits12`, `Digits30` | With 6 digits as a decimal `≈ 0.666667` |
 
@@ -776,8 +776,9 @@ is bounded and escaped as the result view bounds and escapes its result:
 - Then every character outside 0x20 to 0x7E is written as `\u{h}`, its code
   point in lowercase hexadecimal digits, so a name with a control character
   or a character that changes the direction of text never reaches the list
-  item. An outcome or a formula that an entry shows as a line of text is escaped
-  in the same way.
+  item. Only the word `approximately` is there as the language of the interface writes
+  it, such as `ungefähr`. An outcome or a formula that an entry shows as a line of text
+  is escaped in the same way.
 
 ### The largest frame
 
@@ -821,10 +822,11 @@ the other. In the view of the result is one along `Axis::X`, which is
   the left and to the right in the same way and never broken into lines.
 - The line of the [settings](#how-numbers-are-shown) is there when it leaves at least two
   lines of text, one for the result and one for the history. Otherwise it is not there
-  at all, and neither is the gap beside it. In this window it is always there at 100%. At
-  200% a formula of three levels, a text below the input or the progress bar is enough
-  to take its place, at 150% such a formula with one of the other two, and at 125% only
-  all three together.
+  at all, and neither is the gap beside it. A high formula, a text below the input, which
+  can be two lines long, and the progress bar leave less room, and so does a larger size
+  of the text. In this window the line is always there at 100%, in English and in German.
+  At 150% a fraction with a text below it is enough to take its place, and at 200% a
+  fraction alone.
 - The result is as high as its content while that leaves at least one line of
   text to the history. A higher one gets the height that remains but that line,
   or half of the height when less than two lines remain, and scrolls in it. The
@@ -842,8 +844,11 @@ the other. In the view of the result is one along `Axis::X`, which is
   commands](#keys) of the result too; the context menu does not.
 - The result of a new submission starts at its top, at the left. An edit, which
   makes the result stale, a change of the contrast, one of the text size and one of the
-  notation leave it where it is, as far as its new height allows. The history stays at
-  its start in another notation, or the entry at its top does.
+  notation leave it where it is, as far as its new height allows. Only a selected mark
+  of what is [left out](#long-results) comes into view when the number has another form
+  in the new notation and still leaves something out. The history stays at its start in
+  another notation. Further down the entry at its top stays there, or the next one comes
+  there when that entry has become too low to reach into the view.
 
 `Part::scrolled` delegates `Control::scrolled` and `Part::listed` delegates
 `Control::listed`, so the offsets and the place of the list as the layout clamped
@@ -1782,18 +1787,23 @@ subprocess startup and shutdown timeouts.
     `only_a_value_that_is_a_number_has_another_notation`,
     `what_is_copied_and_inserted_is_exact_in_every_notation`;
     `app::clipboard_tests::a_copy_of_a_number_is_exact_and_whole_in_every_notation`;
-    `app::tests::the_word_before_a_rounded_number_counts_in_the_text_of_an_entry`.
+    `app::tests::the_word_before_a_rounded_number_counts_in_the_text_of_an_entry`;
+    `history::tests::a_rounded_value_is_not_equal_to_the_formula_above`;
+    `tests/history.rs`:
+    `a_rounded_number_with_a_condition_that_is_too_deep_says_that_it_is_rounded`.
 55. Another notation submits no job and changes no version. In every order of up to five
     changes of the digits, changes of the notation, submissions, results and edits, the
     result and each entry are shown in the notation that is chosen; so is a stale result.
     What was opened in a number is closed, and what was opened in a formula is not. The
-    history stays where it is. Tests:
+    history stays where it is, and so does the result unless a mark is selected in it.
+    Tests:
     `app::tests::whatever_happens_before_and_after_everything_is_shown_in_the_chosen_notation`;
     `tests/display_settings.rs`:
     `a_change_before_the_result_shows_it_in_the_new_notation`,
     `a_change_after_the_results_shows_all_of_them_anew_without_a_job`,
     `another_notation_closes_what_was_opened_in_a_number_and_not_in_a_formula`,
-    `the_history_stays_where_it_is_when_the_notation_changes`.
+    `the_history_stays_where_it_is_when_the_notation_changes`,
+    `the_result_stays_where_it_is_when_the_notation_changes_but_for_a_mark`.
 56. Each of the six commands that wait for a later kalyx is disabled, says so in the menu
     and in the palette, and changes nothing when it is chosen. Test:
     `tests/display_settings.rs`:

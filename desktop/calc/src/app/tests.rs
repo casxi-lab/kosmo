@@ -1154,6 +1154,7 @@ fn the_word_before_a_rounded_number_counts_in_the_text_of_an_entry() {
     deliver(&mut app, &mut jobs);
     let shown = "job 1: eval x => value (source 1, settings 0): ungef\u{e4}hr 0.3333333333";
     assert_eq!(app.entries[0].name(), shown);
+    assert!(app.record().contains(&format!("entry 1 {shown}")));
 }
 
 /// The entry of `line`, whose job reported the fields `answered`, draws this many

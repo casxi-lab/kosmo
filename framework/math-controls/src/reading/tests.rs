@@ -326,6 +326,37 @@ fn a_selection_in_another_result_is_another_turn() {
     assert!(reading.turn() > before);
 }
 
+/// The views go by the turn alone, so the result scrolls to what is selected only when
+/// that is another part in the new notation, or when a mark is selected with it.
+#[test]
+fn another_notation_is_another_turn_only_for_another_part_or_a_mark() {
+    let format = |notation| NumberFormat {
+        notation,
+        ..NumberFormat::DEFAULT
+    };
+    let item = |text: &str| DisplayItem {
+        versions: Versions::default(),
+        content: Content::Value(text.to_string()),
+    };
+    use NumberNotation::{Decimal, Fraction, Scientific};
+    let short = item("22/7");
+    let mut reading = ResultReading::new();
+    assert!(reading.select_value(&short));
+    let before = (reading.selected(), reading.turn());
+    for notation in [Decimal, Scientific, Fraction] {
+        reading.set_format(Some(&short), format(notation));
+        assert_eq!((reading.selected(), reading.turn()), before, "{notation:?}");
+    }
+    // The mark in the numerator, and then the one in the number.
+    let long = item(&format!("1{}1/3", "0".repeat(44)));
+    let mut reading = ResultReading::new();
+    assert!(reading.step(&long, OmissionStep::Next));
+    let turn = reading.turn();
+    reading.set_format(Some(&long), format(Decimal));
+    assert!(reading.omission().is_some());
+    assert_eq!(reading.turn(), turn + 1);
+}
+
 /// A condition with more nodes than are shown makes all of the result a text, in which
 /// a part of the number stays selected until it is not there.
 #[test]

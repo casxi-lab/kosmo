@@ -280,6 +280,15 @@ impl Window {
         tree.state(list).unwrap().list().place
     }
 
+    /// How far the result is scrolled down, which is above the line of the settings and
+    /// the history.
+    fn result_offset(&self) -> i32 {
+        let tree = self.shell.runtime().tree();
+        let children = tree.children(tree.root().unwrap());
+        let result = children[children.len() - 3];
+        tree.state(result).unwrap().offset().units()
+    }
+
     /// Goes to the command `id` in the submenu of the open menu that has it, and gives
     /// what is selected then.
     fn go_to_in_submenu(&mut self, id: CommandId) -> Option<(usize, Option<usize>)> {
@@ -695,6 +704,48 @@ fn the_history_stays_where_it_is_when_the_notation_changes() {
     }
 }
 
+/// So does the result, but a mark that is selected in it comes into view when the number
+/// is another formula with a mark.
+#[test]
+fn the_result_stays_where_it_is_when_the_notation_changes_but_for_a_mark() {
+    // A number of which digits are left out, and a condition of twelve lines.
+    let number = format!("1{}1/3", "0".repeat(44));
+    let names = ["a", "b", "c", "d", "f", "g", "h", "k", "m", "n", "p", "q"];
+    let condition = names.map(|name| format!("{name} != 0")).join(", ");
+    let fields = format!("function-value\t{number}\tand({condition})\t-");
+    // Down to where the mark is above what is in view.
+    let down = |window: &mut Window| {
+        while window.result_offset() < 5_400 {
+            let before = window.result_offset();
+            window.press(KeyMeaning::Named(NamedKey::PAGE_DOWN), ALT);
+            assert!(window.result_offset() > before);
+        }
+        window.result_offset()
+    };
+    for tier in FontTier::ALL {
+        let mut window = Window::new(tier);
+        window.typed("1");
+        window.evaluate("answer", &fields, false);
+        let below = down(&mut window);
+        for id in [NOTATIONS, NOTATIONS].concat() {
+            window.run(id);
+            assert_eq!(window.result_offset(), below, "{tier:?}: {id}");
+        }
+        window.run(NOTATION_FRACTION);
+        window.press(KeyMeaning::Char('n'), ALT);
+        assert!(window.result_offset() < below, "{tier:?}");
+        let below = down(&mut window);
+        window.run(NOTATION_DECIMAL);
+        assert!(window.app().result_reading().omission().is_some());
+        assert!(window.result_offset() < below, "{tier:?}");
+        // Without a mark in the new one nothing is selected, and nothing moves.
+        let below = down(&mut window);
+        window.run(NOTATION_SCIENTIFIC);
+        assert_eq!(window.app().result_reading().selected(), None);
+        assert_eq!(window.result_offset(), below, "{tier:?}");
+    }
+}
+
 #[test]
 fn the_line_of_the_settings_has_its_role_its_name_and_all_settings() {
     let mut window = Window::new(FontTier::Standard);
@@ -779,14 +830,16 @@ fn laid_out(tier: FontTier, keys: &str, runs: bool) -> LayoutTree {
     runtime.layout(surface).unwrap().clone()
 }
 
-/// An input of a line or of three fractions in one another, a text below it and a job
-/// that runs, and at which sizes of the text there is no room for the settings then.
+/// An input of a line, of a fraction or of three in one another, a text below it and a
+/// job that runs, and at which sizes of the text there is no room for the settings then.
 #[test]
 fn the_line_of_the_settings_is_there_exactly_when_two_more_lines_are() {
     use FontTier::{Double, ExtraLarge, Large};
     for (keys, runs, missing) in [
         ("", false, &[][..]),
         ("log(", false, &[Double]),
+        ("/", false, &[Double]),
+        ("/log(", false, &[ExtraLarge, Double]),
         ("///", false, &[Double]),
         ("///log(", false, &[ExtraLarge, Double]),
         ("", true, &[Double]),

@@ -2419,9 +2419,13 @@ mod tests {
         });
         run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("focus popup");
 
-        // Step across the first 9 interactive items (Evaluate..Scroll Down) and verify
+        // Step across all interactive items (Evaluate..Clear History) and verify
         // the highlighted row's scrolled bounds always sit inside [0, sz.height()].
-        for step in 0..9 {
+        let menu = shell.app().active_menu().expect("open menu").open().model();
+        let items = menu.items().iter().filter(|item| !item.is_separator());
+        let count = items.count();
+        assert_eq!(count, 12);
+        for step in 0..count {
             if step > 0 {
                 platform.push_key(
                     popup,

@@ -181,6 +181,15 @@ fn a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded() -> Checked {
         ("-1500", Engineering, "-1.5*10^3", 8),
         ("12", Decimal, "12", 2),
         ("1/3", Fraction, "1/3", 2),
+        // The numbers of the documentation.
+        ("2/3", Fraction, "2/3", 2),
+        ("2/3", Decimal, "approximately 0.666667", 9),
+        ("2/3", Scientific, "approximately 6.66667*10^(-1)", 13),
+        ("2/3", Engineering, "approximately 666.667*10^(-3)", 13),
+        ("5/4", Fraction, "5/4", 2),
+        ("5/4", Decimal, "1.25", 4),
+        ("5/4", Scientific, "1.25", 4),
+        ("5/4", Engineering, "1.25", 4),
     ] {
         let item = value(text, None);
         let window = Window::new(item, format(notation, 6)?, Locale::En, [600, 100])?;
