@@ -432,8 +432,17 @@ pub enum MessageId {
     /// What is wrong in the line: anything else that cannot stand where it does
     /// (`wrong.token`).
     WrongToken,
+    /// Note below the line: the copy of a long result has what its formula leaves
+    /// out on the screen (`note.copied_whole`).
+    NoteCopiedWhole,
     /// Note below the line: the conditions of a value that was reused are not in the line (`note.left_out`).
     NoteLeftOut,
+    /// Note below the line: nothing was copied or cut, because the formula has a hole
+    /// (`note.not_copied_hole`).
+    NoteNotCopiedHole,
+    /// Note below the line: nothing was copied or cut, because the text is longer than
+    /// the clipboard takes (`note.not_copied_long`).
+    NoteNotCopiedLong,
     /// Note below the line: the operation that a recalled input came with or that was
     /// chosen in the panel of functions (`note.operation`).
     NoteOperation,
@@ -445,7 +454,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 161] = [
+    pub const ALL: [MessageId; 164] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -603,7 +612,10 @@ impl MessageId {
         MessageId::WrongNumber,
         MessageId::WrongRepeatedName,
         MessageId::WrongToken,
+        MessageId::NoteCopiedWhole,
         MessageId::NoteLeftOut,
+        MessageId::NoteNotCopiedHole,
+        MessageId::NoteNotCopiedLong,
         MessageId::NoteOperation,
         MessageId::ShellStop,
         MessageId::ShellSwitch,
@@ -769,7 +781,10 @@ impl MessageId {
             MessageId::WrongNumber => "wrong.number",
             MessageId::WrongRepeatedName => "wrong.repeated_name",
             MessageId::WrongToken => "wrong.token",
+            MessageId::NoteCopiedWhole => "note.copied_whole",
             MessageId::NoteLeftOut => "note.left_out",
+            MessageId::NoteNotCopiedHole => "note.not_copied_hole",
+            MessageId::NoteNotCopiedLong => "note.not_copied_long",
             MessageId::NoteOperation => "note.operation",
             MessageId::ShellStop => "shell.stop",
             MessageId::ShellSwitch => "shell.switch",
@@ -798,6 +813,7 @@ impl MessageId {
             MessageId::HintCall => &["explanation", "signature"],
             MessageId::PanelInTerminal => &["command"],
             MessageId::NoteLeftOut => &["conditions"],
+            MessageId::NoteNotCopiedLong => &["bytes", "limit"],
             MessageId::NoteOperation => &["operation"],
             MessageId::ProgressPercent => &["percent"],
             MessageId::ProgressStep => &["current", "total"],
@@ -1512,7 +1528,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 144] = [
+        let simple_expected: [(MessageId, &str, &str); 146] = [
             (MessageId::CalcApproximately, "approximately", "ungefähr"),
             (MessageId::CmdDigits06, "6 Digits", "6 Ziffern"),
             (MessageId::CmdDigits10, "10 Digits", "10 Ziffern"),
@@ -2023,13 +2039,23 @@ mod tests {
                 "This cannot stand here",
                 "Das kann hier nicht stehen",
             ),
+            (
+                MessageId::NoteCopiedWhole,
+                "Copied in full, with what is left out here",
+                "Vollständig kopiert, auch was hier fehlt",
+            ),
+            (
+                MessageId::NoteNotCopiedHole,
+                "Not copied: something is missing in the formula",
+                "Nicht kopiert: In der Formel fehlt etwas",
+            ),
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
-        // Ten counts, two messages about progress, two hints, two notes and one
+        // Ten counts, two messages about progress, two hints, three notes and one
         // message about the terminal have placeholders.
         assert_eq!(
-            simple_expected.len() + 10 + 2 + 2 + 2 + 1,
+            simple_expected.len() + 10 + 2 + 2 + 3 + 1,
             MessageId::ALL.len()
         );
         for (id, want_en, want_de) in simple_expected {
@@ -2152,6 +2178,16 @@ mod tests {
             let got = [&en, &de].map(|catalog| catalog.format(id, &[(name, "x")]));
             assert_eq!(got, want.map(|text| Ok(text.to_string())));
         }
+
+        let long = MessageId::NoteNotCopiedLong;
+        assert_eq!(long.expected_placeholders(), &["bytes", "limit"]);
+        let sizes = [("bytes", "4097"), ("limit", "4096")];
+        let got = [&en, &de].map(|catalog| catalog.format(long, &sizes));
+        let want = [
+            "Not copied: the text has 4097 bytes, and the clipboard takes 4096",
+            "Nicht kopiert: Der Text hat 4097 Byte, und die Zwischenablage fasst 4096",
+        ];
+        assert_eq!(got, want.map(|text| Ok(text.to_string())));
 
         assert_eq!(
             MessageId::ProgressPercent.expected_placeholders(),
@@ -2424,6 +2460,13 @@ mod tests {
                     id.key(),
                     en.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
                     qps.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
+                )),
+                MessageId::NoteNotCopiedLong => pairs.push((
+                    id.key(),
+                    en.format(id, &[("bytes", "4097"), ("limit", "4096")])
+                        .unwrap(),
+                    qps.format(id, &[("bytes", "4097"), ("limit", "4096")])
+                        .unwrap(),
                 )),
                 MessageId::NoteLeftOut => pairs.push((
                     id.key(),

@@ -25,9 +25,7 @@ use crate::{
     SURFACE_WIDTH, main_surface, resources, run_to_idle, step_aux_surfaces,
 };
 use kosmo_sdk::kosmo_math_model::number_format::NumberFormat;
-use kosmo_sdk::kosmo_math_model::{
-    Completeness, EditBuffer, Item, MAX_ITEMS, MAX_PARSE_DEPTH, parse,
-};
+use kosmo_sdk::kosmo_math_model::{Completeness, EditBuffer, Item, MAX_ITEMS, MAX_PARSE_DEPTH};
 
 struct StillClock;
 
@@ -1328,8 +1326,7 @@ fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
         let id = submit_without_end(&mut h);
         let app = h.shell.app();
         // The job has no result yet, so its input is copied.
-        let (text, _) = app.history_entry_copy_payload(id).unwrap();
-        assert_eq!(text, line);
+        assert_eq!(app.history_entry_copy(id).unwrap().text, line);
         let [entry] = app.scratchpad().history() else {
             panic!("{:?}", app.record());
         };
@@ -1372,9 +1369,10 @@ fn an_entry_is_shown_and_copied_as_its_own_operation_reads_it() {
     assert!(reads_back(shown));
 
     // The job has no result, so its input is copied, and as mathematics.
-    let (copied, types) = app.history_entry_copy_payload(id).unwrap();
-    assert_eq!(copied, shown);
-    assert!(reads_back(&copied));
+    let copied = app.history_entry_copy(id).unwrap();
+    assert_eq!(copied.text, shown);
+    assert!(reads_back(&copied.text));
+    let types = snapshot_of(&copied).unwrap().types;
     assert_eq!(types, [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN]);
 
     // Written as evaluating reads the line, it lacks the brackets that keep the
@@ -1426,9 +1424,13 @@ fn a_line_is_copied_and_pasted_as_the_current_operation_reads_it() {
     assert_eq!(h.shell.app().last_paste_error(), None);
     assert_eq!(h.shell.app().input().value(), "2*(x+1)\u{25a1}");
 
-    // What is neither is copied as plain text only.
+    // A part that is neither is copied as plain text only.
     h.shell.app_mut().pad.clear().unwrap();
-    h.type_text(h.main, "x+");
+    h.type_text(h.main, "x+1");
+    let pad = &mut h.shell.app_mut().pad;
+    pad.move_left();
+    pad.extend_left();
+    pad.extend_left();
     assert_eq!(copied(&mut h), "x+");
     assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
 }
@@ -1584,6 +1586,464 @@ fn a_refused_paste_or_cut_is_explained_before_the_next_key() {
     assert_eq!(h.shell.app().input().value(), line);
     let reason = "The formula is nested too deep";
     assert_eq!(explained(&h), Some(reason));
+}
+
+/// Puts `keep` on the clipboard, presses `key` with Ctrl, and gives what the
+/// clipboard has then with the line below the input.
+fn pressed(h: &mut CalcHarness, key: char) -> (String, Option<String>) {
+    let types = vec![MIME_TEXT_PLAIN.to_owned()];
+    let snapshot = ClipboardSnapshot::new(types, b"keep".to_vec());
+    h.platform.set_clipboard(h.main, snapshot).unwrap();
+    h.press_char(h.main, key, 0x01);
+    let data = h.platform.get_clipboard(h.main, MIME_TEXT_PLAIN);
+    let text = String::from_utf8(data.unwrap().unwrap().bytes).unwrap();
+    (text, explained(h).map(str::to_owned))
+}
+
+#[test]
+fn a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() {
+    // Without a template the line cannot hold more than the clipboard.
+    let most = "sqrt(1)+".repeat(511) + "sqrt(11)";
+    let more = format!("{most}1");
+    assert_eq!((most.len(), MAX_CLIPBOARD_BYTES), (4_096, 4_096));
+    let error = Some(CopyError::TooLarge {
+        bytes: 4_097,
+        limit: 4_096,
+    });
+    for (locale, reason) in [
+        (
+            Locale::En,
+            "Not copied: the text has 4097 bytes, and the clipboard takes 4096",
+        ),
+        (
+            Locale::De,
+            "Nicht kopiert: Der Text hat 4097 Byte, und die Zwischenablage fasst 4096",
+        ),
+    ] {
+        let refused = ("keep".to_string(), Some(reason.to_string()));
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().set_locale(locale);
+        // The value has the kind `term`, and is not replaced by the short input.
+        h.submit_and_deliver_value("1+1", &most);
+        h.submit_and_deliver_value("1+2", &more);
+        assert_eq!(pressed(&mut h, 'c'), refused, "the result");
+        assert_eq!(h.shell.app().last_copy_error(), error);
+        let color = h.shell.app().notice().map(|(_, color)| color);
+        assert_eq!(color, Some(ColorToken::Error));
+        h.press_char(h.main, ']', 0x01);
+        assert!(h.shell.app().focused_history_entry().is_some());
+        assert_eq!(explained(&h), None);
+        assert_eq!(pressed(&mut h, 'c'), refused, "an entry");
+        assert_eq!(h.shell.app().last_copy_error(), error);
+        // The next key takes the note away, and the value before is not too long. It
+        // has more roots than an entry shows.
+        h.press_char(h.main, ']', 0x01);
+        assert_eq!(explained(&h), None);
+        assert_eq!(pressed(&mut h, 'c').0, most);
+        assert_eq!(h.shell.app().last_copy_error(), None);
+        h.press_char(h.main, '[', 0x01);
+        h.press_char(h.main, '[', 0x01);
+        assert!(h.shell.app().focused_history_entry().is_none());
+
+        // The whole line, then a selection.
+        for selects in [false, true] {
+            h.shell.app_mut().pad.clear().unwrap();
+            insert_templates(&mut h, &most);
+            if selects {
+                h.shell.app_mut().pad.select_all();
+            }
+            assert_eq!(pressed(&mut h, 'c'), (most.clone(), None));
+            // One more digit in the last root.
+            h.shell.app_mut().pad.move_to_end();
+            h.shell.app_mut().pad.move_left();
+            h.shell.app_mut().pad.insert_text("1").unwrap();
+            if selects {
+                h.shell.app_mut().pad.select_all();
+            }
+            let line = h.shell.app().pad.line().snapshot();
+            for key in ['c', 'x'] {
+                assert_eq!(pressed(&mut h, key), refused, "{selects} {key}");
+                assert_eq!(h.shell.app().last_copy_error(), error);
+            }
+            // Cutting left the line as it was.
+            assert_eq!(h.shell.app().pad.line().snapshot(), line);
+        }
+    }
+}
+
+#[test]
+fn a_query_that_is_too_long_says_nothing_below_the_input() {
+    let mut h = CalcHarness::new();
+    let palette = h.open_palette();
+    let long = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
+    let insert = |query: &mut TextModel| query.try_replace_selection(&long, MonoTime::ZERO);
+    let app = h.shell.app_mut();
+    assert_eq!(
+        app.edit_open_query(|query| insert(query).unwrap()),
+        Some(true)
+    );
+    h.press_char(palette, 'c', 0x01);
+    let error = CopyError::TooLarge {
+        bytes: 4_097,
+        limit: 4_096,
+    };
+    assert_eq!(h.shell.app().last_copy_error(), Some(error));
+    assert_eq!(h.shell.app().notice(), None);
+}
+
+#[test]
+fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
+    const REASON: [&str; 2] = [
+        "Not copied: something is missing in the formula",
+        "Nicht kopiert: In der Formel fehlt etwas",
+    ];
+    // A fraction without a denominator is typed in front of `+y`, whose `y` stays.
+    let typed = |locale| {
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().set_locale(locale);
+        h.type_text(h.main, "+y");
+        h.shell.app_mut().pad.move_to_start();
+        h.type_text(h.main, "1/");
+        assert_eq!(h.shell.app().input().value(), "1/\u{25a1}+y");
+        h
+    };
+    for (locale, reason) in [Locale::En, Locale::De].into_iter().zip(REASON) {
+        let refused = ("keep".to_string(), Some(reason.to_string()));
+        // Without a selection, with the fraction selected and with the whole line.
+        for selected in [None, Some(1), Some(3)] {
+            let mut h = typed(locale);
+            let pad = &mut h.shell.app_mut().pad;
+            pad.move_to_start();
+            for _ in 0..selected.unwrap_or(0) {
+                pad.extend_right();
+            }
+            let line = h.shell.app().pad.line().snapshot();
+            for key in ['c', 'x'] {
+                assert_eq!(pressed(&mut h, key), refused, "{selected:?} {key}");
+                assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
+            }
+            assert_eq!(h.shell.app().pad.line().snapshot(), line);
+            let color = h.shell.app().notice().map(|(_, color)| color);
+            assert_eq!(color, Some(ColorToken::Error));
+            h.press_named(h.main, NamedKey::RIGHT, 0);
+            assert_eq!(explained(&h), None);
+        }
+    }
+    // A part behind the start of the line, with a hole in its own block and with one
+    // in a slot, a space where an operand is missing, and a condition without its
+    // comparison among others. A hole that only the line has there: the second argument
+    // of `root`, the comparison before a comma, and the sign behind a space. And a line
+    // that is no expression and misses only its comparison, without a selection and with
+    // all of it selected.
+    for (operation, text, [after, items]) in [
+        (Operation::Eval, "y*(x+)", [0, 4]),
+        (Operation::Eval, "y+1/", [0, 1]),
+        (Operation::Eval, "y+ ", [0, 1]),
+        (Operation::IneqX, "and(x,y>0)", [0, 10]),
+        (Operation::Eval, "root(8)", [0, 2]),
+        (Operation::IneqX, "and(x,y)", [1, 3]),
+        (Operation::Eval, "2 x", [0, 2]),
+        (Operation::IneqX, "x=2", [0, 0]),
+        (Operation::IneqX, "x=2", [0, 3]),
+        (Operation::IneqX, "x+1)", [0, 0]),
+        (Operation::IneqX, "x+1)", [0, 4]),
+    ] {
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().operation = operation;
+        h.type_text(h.main, text);
+        let pad = &mut h.shell.app_mut().pad;
+        pad.move_to_end();
+        for _ in 0..after {
+            pad.move_left();
+        }
+        for _ in 0..items {
+            pad.extend_left();
+        }
+        let line = pad.line().snapshot();
+        for key in ['c', 'x'] {
+            assert_eq!(pressed(&mut h, key).0, "keep", "{text} {items} {key}");
+            assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
+            assert_eq!(h.shell.app().pad.line().snapshot(), line);
+        }
+    }
+    // What stands beside a hole has none.
+    let mut h = typed(Locale::En);
+    let pad = &mut h.shell.app_mut().pad;
+    pad.move_to_end();
+    pad.extend_left();
+    pad.extend_left();
+    assert_eq!(pressed(&mut h, 'c'), ("+y".to_string(), None));
+    // A sign is missing between `2` and `x`, and each of them is whole.
+    h.shell.app_mut().pad.clear().unwrap();
+    h.type_text(h.main, "2x");
+    assert_eq!(pressed(&mut h, 'c').0, "keep");
+    h.shell.app_mut().pad.extend_left();
+    assert_eq!(pressed(&mut h, 'c'), ("x".to_string(), None));
+    h.shell.app_mut().pad.extend_left();
+    assert_eq!(pressed(&mut h, 'c').0, "keep");
+}
+
+/// A sign is missing between a name and what stands behind it, and the text of both is
+/// that of a call.
+#[test]
+fn a_formula_with_a_hole_is_not_copied_when_its_text_is_another_formula() {
+    let typed = |h: &mut CalcHarness| h.type_text(h.main, "x 1/2");
+    let inserted = |h: &mut CalcHarness| {
+        h.type_text(h.main, "x");
+        insert_templates(h, "sqrt(3)");
+    };
+    for (write, text) in [
+        (&typed as &dyn Fn(&mut CalcHarness), "x \u{25a1}(1/2)"),
+        (&inserted, "x\u{25a1}(sqrt(3))"),
+    ] {
+        let mut h = CalcHarness::new();
+        write(&mut h);
+        let line = h.shell.app().pad.line().snapshot();
+        assert_eq!(h.shell.app().input().value(), text);
+        for is_selected in [false, true] {
+            if is_selected {
+                let pad = &mut h.shell.app_mut().pad;
+                pad.move_to_start();
+                for _ in 0..line.items().len() {
+                    pad.extend_right();
+                }
+            }
+            for key in ['c', 'x'] {
+                assert_eq!(pressed(&mut h, key).0, "keep", "{text} {key}");
+                assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
+                assert_eq!(h.shell.app().pad.line().snapshot(), line);
+            }
+        }
+    }
+}
+
+/// The hole beside a part is not one of the part, also when the part misses something
+/// else at the same place.
+#[test]
+fn a_part_beside_the_hole_of_the_line_is_copied_and_cut() {
+    for (operation, line, [before, selected], part, rest) in [
+        // The comparison of the line is missing behind the part.
+        (Operation::IneqX, "x+1", [1, 2], "+1", "x\u{25a1}"),
+        (Operation::Eval, "x+1", [1, 2], "+1", "x"),
+        // The part misses its right bracket, and the line a sign.
+        (Operation::Eval, "(2x)", [0, 2], "(2", "x)"),
+        (Operation::Eval, "(2x)", [2, 2], "x)", "(2\u{25a1}"),
+    ] {
+        for key in ['c', 'x'] {
+            let mut h = CalcHarness::new();
+            h.shell.app_mut().operation = operation;
+            h.type_text(h.main, line);
+            let pad = &mut h.shell.app_mut().pad;
+            pad.move_to_start();
+            for _ in 0..before {
+                pad.move_right();
+            }
+            for _ in 0..selected {
+                pad.extend_right();
+            }
+            assert_eq!(pressed(&mut h, key), (part.to_string(), None), "{line}");
+            assert_eq!(h.platform.clipboard_offer_types(), [MIME_TEXT_PLAIN]);
+            if key == 'x' {
+                assert_eq!(h.shell.app().input().value(), rest);
+            }
+        }
+    }
+}
+
+/// An entry of the history has less room than the result, so it leaves out more.
+#[test]
+fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
+    let note = Some("Copied in full, with what is left out here".to_string());
+    let joined = |part: &str, count| vec![part; count].join(" + ");
+    // Many characters, many fraction bars, and a value that is no formula of two dimensions.
+    let numbers = joined("12345678901234", 20);
+    let fractions = joined("x/(1 + y/z)", 18);
+    let relation = format!("x < {}", "1234567890".repeat(30));
+    let answer = format!("relation\t{relation}\ttrue\t-");
+    // The condition is short, and the value is not.
+    let conditioned = format!("function-value\t{numbers}\tx != 0\t-");
+    let with_condition = format!("{numbers}\ncondition: x != 0");
+    for (head, fields, value) in [
+        ("value", &numbers, &numbers),
+        ("value", &fractions, &fractions),
+        ("answer", &answer, &relation),
+        ("answer", &conditioned, &with_condition),
+    ] {
+        let mut h = CalcHarness::new();
+        h.submit_and_deliver("1+1", head, fields);
+        assert_eq!(pressed(&mut h, 'c'), (value.clone(), None), "the result");
+        h.press_char(h.main, ']', 0x01);
+        assert_eq!(pressed(&mut h, 'c'), (value.clone(), note.clone()));
+    }
+    // Without a value the entry gives its formula.
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().pad.insert_text(&numbers).unwrap();
+    submit_without_end(&mut h);
+    for key in [']', 'c'] {
+        h.inject_char(h.main, key, 0x01);
+        // The calculator is not idle while the job runs.
+        for _ in 0..3 {
+            h.step_once();
+        }
+    }
+    let data = h.platform.get_clipboard(h.main, MIME_TEXT_PLAIN);
+    assert_eq!(data.unwrap().unwrap().bytes, numbers.as_bytes());
+    assert_eq!(explained(&h), note.as_deref());
+    // What is not copied is not spoken of: the formula of an entry with a value.
+    let mut h = CalcHarness::new();
+    h.submit_and_deliver_value(&numbers, "2");
+    h.press_char(h.main, ']', 0x01);
+    assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
+    // Nor is it below the name of an operation, and nor is another entry. A condition
+    // that is too long is spoken of, also when the value is not.
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().operation = Operation::FactorX;
+    h.submit_and_deliver_value(&numbers, "2");
+    h.shell.app_mut().operation = Operation::Eval;
+    let condition = format!("x != {}", "1234567890".repeat(20));
+    h.submit_and_deliver(
+        "1+1",
+        "answer",
+        &format!("function-value\t3\t{condition}\t-"),
+    );
+    let with_condition = format!("3\ncondition: {condition}");
+    for copy in [(with_condition, note.clone()), ("2".to_string(), None)] {
+        h.press_char(h.main, ']', 0x01);
+        assert_eq!(pressed(&mut h, 'c'), copy);
+    }
+    // An entry that is not in view leaves out what a new result does.
+    for (value, is_shortened) in [("2", false), (joined("x", 41).as_str(), true)] {
+        let id = h.submit_and_deliver_value("1+1", value);
+        let app = h.shell.app_mut();
+        assert_eq!(app.history_entry_was_copied(id, &[]), is_shortened);
+    }
+}
+
+#[test]
+fn a_copy_leaves_the_name_of_the_operation_below_the_line() {
+    let name = Some("Current operation: Factor in x");
+    let mut h = CalcHarness::new();
+    h.type_text(h.main, "1+1");
+    h.shell.app_mut().come_back_with(Operation::FactorX);
+    let own = name.map(str::to_string);
+    assert_eq!(pressed(&mut h, 'c'), ("1+1".to_string(), own));
+    h.platform.fail_next_set = Some(PlatformError::Exhausted);
+    h.press_char(h.main, 'c', 0x01);
+    assert!(h.shell.app().last_copy_error().is_some());
+    assert_eq!(explained(&h), name);
+}
+
+#[test]
+fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
+    let sum = ["x"; 41].join(" + ");
+    for (locale, note) in [
+        (Locale::En, "Copied in full, with what is left out here"),
+        (Locale::De, "Vollständig kopiert, auch was hier fehlt"),
+    ] {
+        let whole = (sum.clone(), Some(note.to_string()));
+        let mut h = CalcHarness::new();
+        h.shell.app_mut().set_locale(locale);
+        h.submit_and_deliver_value("1+1", &sum);
+        assert_eq!(pressed(&mut h, 'c'), whole);
+        let color = h.shell.app().notice().map(|(_, color)| color);
+        assert_eq!(color, Some(ColorToken::Text));
+        // Nothing is left out once the place is opened twice.
+        for _ in 0..2 {
+            assert_eq!(pressed(&mut h, 'c'), whole);
+            h.press_named(h.main, NamedKey::EXECUTE, 0x04);
+        }
+        assert_eq!(pressed(&mut h, 'c'), (sum.clone(), None));
+        // The entry of the history still leaves it out.
+        h.press_char(h.main, ']', 0x01);
+        assert_eq!(pressed(&mut h, 'c'), whole);
+        // Nothing is said about a copy that the platform refuses.
+        h.press_char(h.main, 'c', 0x01);
+        assert_eq!(explained(&h), Some(note));
+        h.platform.fail_next_set = Some(PlatformError::Exhausted);
+        h.press_char(h.main, 'c', 0x01);
+        assert_eq!(explained(&h), None);
+        // A short result says nothing.
+        h.press_char(h.main, '[', 0x01);
+        assert!(h.shell.app().focused_history_entry().is_none());
+        h.submit_and_deliver_value("1+1", "2");
+        assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
+    }
+}
+
+/// The copy is the exact number in every notation, and the line below the input speaks
+/// of what is left out when the notation that is chosen leaves out something. That a
+/// number is rounded is not that.
+#[test]
+fn a_copy_of_a_number_is_exact_and_whole_in_every_notation() {
+    let note = "Copied in full, with what is left out here";
+    let [long, quotient] = ["7".repeat(45), format!("{}/7", "1".repeat(46))];
+    // As a fraction, as a decimal, in scientific and in engineering notation. The
+    // quotient has 45 digits before its point.
+    for (value, is_shortened) in [
+        ("1/3", [false; 4]),
+        (&long, [true, true, false, false]),
+        (&quotient, [true, true, false, false]),
+    ] {
+        let mut h = CalcHarness::new();
+        let id = h.submit_and_deliver_value("1+1", value);
+        for is_shortened in is_shortened {
+            let settings = h.shell.app().settings();
+            let own = is_shortened.then(|| note.to_string());
+            let copy = (value.to_string(), own);
+            assert_eq!(pressed(&mut h, 'c'), copy, "{settings:?}");
+            h.press_char(h.main, ']', 0x01);
+            assert_eq!(h.shell.app().focused_history_entry(), Some(id));
+            assert_eq!(pressed(&mut h, 'c'), copy, "the entry, {settings:?}");
+            h.press_char(h.main, '[', 0x01);
+            // The entry when it is not in view.
+            let app = h.shell.app_mut();
+            assert_eq!(app.history_entry_was_copied(id, &[]), is_shortened);
+            h.press_char(h.main, 'e', 0x01);
+            assert_ne!(h.shell.app().settings(), settings);
+        }
+        assert_eq!(h.shell.app().settings(), DisplaySettings::default());
+    }
+}
+
+#[test]
+fn a_stale_result_is_copied_when_the_line_is_empty() {
+    let mut h = CalcHarness::new();
+    h.submit_and_deliver_value("6*7", "42");
+    // The line that was changed is copied, and its result is not.
+    h.type_text(h.main, "+1");
+    assert!(h.shell.app().result().text().unwrap().contains(", stale"));
+    assert!(h.shell.app().can_cut());
+    assert_eq!(copied(&mut h), "6*7+1");
+    h.shell.app_mut().pad.clear().unwrap();
+    assert!(h.shell.app().result().text().unwrap().contains(", stale"));
+    assert!(h.shell.app().can_copy() && !h.shell.app().can_cut());
+    assert_eq!(copied(&mut h), "42");
+    let types = [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN];
+    assert_eq!(h.platform.clipboard_offer_types(), types);
+    assert_eq!(pressed(&mut h, 'x').0, "keep");
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::ReadOnly));
+}
+
+#[test]
+fn a_value_of_each_kind_that_is_read_back_is_offered_as_mathematics() {
+    let both = [MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN];
+    for (kind, text, types) in [
+        ("real-set", "Icc(0, 1)", &both[..]),
+        ("real-algebraic", "root(-2 + x^2, 1)", &both),
+        ("complex-algebraic", "croot(1 + x^2, 0)", &both),
+        ("number-field", "field(1 + x^2, 1)", &both),
+        (
+            "field-element",
+            "field_element(field(1 + x^2, 1), -a)",
+            &both,
+        ),
+        ("relation", "x < 1", &both[1..]),
+    ] {
+        let mut h = CalcHarness::new();
+        h.submit_and_deliver("1+1", "answer", &format!("{kind}\t{text}\ttrue\t-"));
+        assert_eq!(copied(&mut h), text);
+        assert_eq!(h.platform.clipboard_offer_types(), types);
+    }
 }
 
 #[test]

@@ -230,8 +230,8 @@ which a value holds has a line of its own, and so have the assumptions that
 the value was computed under. The line-mode terminal writes all of them, also
 in its history. The calculator has them among the lines of the result and of
 its entry in the history, which [scroll](../desktop/calculator.md#scrolling)
-where a small window has no room for them. A copy of a value takes its condition
-and its assumptions along.
+where a small window has no room for them. A [copy of a
+value](presentation-tree.md#copying) takes its condition and its assumptions along.
 
 A line that is not written as one of the five kinds, for example with a field
 more or fewer, is shown as an internal error that says why. It is never left
@@ -364,9 +364,9 @@ describes, without a line in between.
 The kind decides, not the text. A copy of a value can be inserted into the line
 you are editing when its kind is read from `input`: `term`, `function-value`,
 `real-algebraic` and `complex-algebraic`. A set, a number field and an element
-of one are read back too, but a copy of one does not go into that line: kalyx
-does not read it as an expression, although the line would take `Iio(0)` as the
-call of a function that it does not know. kalyx 0.2.0 reads a set as the input
+of one are read back too, and a copy of one is a formula of its kind, but it does
+not belong in that line: kalyx does not read it as an expression, although the
+line takes `Iio(0)` as the call of a function that it does not know. kalyx 0.2.0 reads a set as the input
 and as an operand of its operations on sets, and a number field as an operand;
 none of its operations reads an element in the form in which it writes one. A
 factorization is never read back although its text could be read as an

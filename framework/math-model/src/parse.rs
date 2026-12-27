@@ -228,6 +228,51 @@ pub(crate) fn fewest_arguments(name: &str) -> usize {
     head(Place::Value, &name).unwrap_or(UNKNOWN).least
 }
 
+/// What a block that is read from `start` is read as.
+const fn place_of(start: Start) -> Place {
+    match start {
+        Start::Input => Place::Value,
+        Start::Condition => Place::Condition,
+        Start::Binding => Place::Binding,
+        Start::RealSet => Place::Set,
+        Start::NumberField => Place::Field,
+        Start::FieldElement => Place::Element,
+    }
+}
+
+/// The start symbol from which the operand that covers the items `fragment` is
+/// read by itself, in the tree `tree` of a line without templates that was read
+/// from `start`. `None` when no operand covers just these items, and for a condition
+/// and a binding, which only have a meaning where they stand.
+pub(crate) fn start_of(tree: &OperationTree, start: Start, fragment: Fragment) -> Option<Start> {
+    let covers = |own: Fragment| {
+        own.block() == fragment.block()
+            && own.start() <= fragment.start()
+            && fragment.end() <= own.end()
+    };
+    let (mut node, mut place) = (tree.root(), place_of(start));
+    while tree.range(node)? != fragment {
+        let name: Vec<char> = tree.name(node).unwrap_or_default().chars().collect();
+        let head = match tree.kind(node) {
+            OpKind::Call => head(place, &name).unwrap_or(UNKNOWN),
+            // What a sign, a comparison, a binding or a pair of brackets works on.
+            _ => UNKNOWN,
+        };
+        let children = tree.children(node).iter().enumerate();
+        let (index, child) = children
+            .map(|(index, &child)| (index, child))
+            .find(|(_, child)| tree.range(*child).is_some_and(covers))?;
+        (node, place) = (child, head.place(index));
+    }
+    match place {
+        Place::Value | Place::Name => Some(Start::Input),
+        Place::Set | Place::Interval => Some(Start::RealSet),
+        Place::Field => Some(Start::NumberField),
+        Place::Element => Some(Start::FieldElement),
+        Place::Condition | Place::Binding | Place::Nothing => None,
+    }
+}
+
 /// Reads the items of a block, with the slots of the templates in it, from a
 /// start symbol. Every block has a tree, which says what is missing and what
 /// cannot be read.
@@ -262,14 +307,7 @@ pub fn parse(items: &Items<'_>, start: Start) -> OperationTree {
     let mut tree = OperationTree::new(items.block());
     let mut readings = BTreeMap::new();
     for (index, (block, start)) in blocks.iter().enumerate().rev() {
-        let place = match start {
-            Start::Input => Place::Value,
-            Start::Condition => Place::Condition,
-            Start::Binding => Place::Binding,
-            Start::RealSet => Place::Set,
-            Start::NumberField => Place::Field,
-            Start::FieldElement => Place::Element,
-        };
+        let place = place_of(*start);
         let chars = characters(block.items());
         tree.start_block(block.block());
         let mut parser = Parser::new(tree, block, &chars, place, &readings);

@@ -9,7 +9,7 @@ use kosmo_types::{Fx, Point, Rect, Size};
 
 use crate::app::{App, Control};
 use crate::hit::{LayoutBox, LayoutError, LayoutResult};
-use crate::measure::{LaidLeaf, Leaf, MeasureContext, Reveal};
+use crate::measure::{LaidLeaf, Leaf, Measure, MeasureContext, Reveal};
 use crate::tokens::{ColorToken, FontSize, SizeToken, Space, Tokens};
 use crate::tree::{Key, Kind, Tree, WidgetId};
 
@@ -937,6 +937,14 @@ pub struct TreeBox {
     pub skipped: bool,
     /// The content of a measured leaf and its boxes.
     pub(crate) measured: Option<LaidLeaf>,
+}
+
+impl TreeBox {
+    /// The content of the control's measured leaf and its boxes, or `None` for any
+    /// other control and for a leaf whose content is not a `T`.
+    pub fn measured<T: Measure>(&self) -> Option<(&T, &T::Boxes)> {
+        self.measured.as_ref()?.get()
+    }
 }
 
 /// The layout tree of a surface: a box for each control, in preorder,

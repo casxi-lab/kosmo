@@ -12,7 +12,7 @@ use kosmo_text::{GlyphPiece, Paragraph, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size};
 use kosmo_ui::{
     App, Catalog, ColorToken, Control, DrawContext, FontSize, Kind, Leaf, Locale, Measure,
-    MeasureContext, Measured, Node, Reduction, SizeToken,
+    MeasureContext, Measured, Node, Reduction, SizeToken, TreeBox,
 };
 
 use crate::metrics::{FontMetrics, font_of, in_font};
@@ -528,6 +528,17 @@ impl MathView {
         }
     }
 
+    /// Whether the view of the box `laid` shows its formula in part, also when that is a
+    /// line of text that is cut. `None` for the box of another control and for one that
+    /// [was not laid out](TreeBox::skipped).
+    pub fn is_shortened(laid: &TreeBox) -> Option<bool> {
+        let (_, shown) = laid.measured::<Content>()?;
+        Some(match shown {
+            Shown::Formula { is_shortened, .. } => *is_shortened,
+            Shown::Line { is_cut, .. } => *is_cut,
+        })
+    }
+
     /// The name of its accessibility node, which is the formula written in one
     /// line unless it was given another one.
     pub fn name(&self) -> &str {
@@ -553,16 +564,22 @@ enum Shown {
     Formula {
         boxes: Box<MathBoxes>,
         drawing: Drawing,
+        /// Whether parts of the formula are left out.
+        is_shortened: bool,
     },
-    /// The line of text, `None` when the font set does not lay it out.
-    Line(Option<Paragraph>),
+    Line {
+        /// `None` when the font set does not lay it out.
+        text: Option<Paragraph>,
+        is_cut: bool,
+    },
 }
 
 impl Content {
-    /// The formula `tree` in two dimensions, or `None` when it is beyond a bound
-    /// or draws more than `most`.
+    /// The formula `tree` in two dimensions, in which parts are left out when it
+    /// `is_shortened`, or `None` when it is beyond a bound or draws more than `most`.
     fn typeset(
         tree: &PresentationTree,
+        is_shortened: bool,
         most: DrawBounds,
         size: FontSize,
         cx: &mut MeasureContext<'_>,
@@ -586,6 +603,7 @@ impl Content {
             boxes: Shown::Formula {
                 boxes: Box::new(boxes),
                 drawing,
+                is_shortened,
             },
         })
     }
@@ -600,30 +618,31 @@ impl Content {
     /// The formula in two dimensions, within what it may draw, or `None`.
     fn formula(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Measured<Shown>> {
         let Some(most) = self.most else {
-            let whole = Content::typeset(&self.tree, DrawBounds::WHOLE, size, cx);
-            return whole
-                .or_else(|| Content::typeset(&self.shortened()?, DrawBounds::WHOLE, size, cx));
+            let whole = Content::typeset(&self.tree, false, DrawBounds::WHOLE, size, cx);
+            return whole.or_else(|| {
+                Content::typeset(&self.shortened()?, true, DrawBounds::WHOLE, size, cx)
+            });
         };
         let mut shortenings = self.tree.shortenings(Bounds::SHOWN);
-        shortenings.find_map(|short| Content::typeset(&noted(&short, self.locale), most, size, cx))
+        shortenings.find_map(|short| {
+            let is_shortened = !short.omissions().is_empty();
+            Content::typeset(&noted(&short, self.locale), is_shortened, most, size, cx)
+        })
     }
 
     /// The text that stands for the formula, broken into lines when it is one of
-    /// many. `None` when the font set does not lay it out.
-    fn text(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Paragraph> {
-        let style = TextStyle::new(SANS, cx.font_size(size)).ok()?;
-        let (text, width) = match self.most {
-            None => (visible(&self.line, MAX_LINE).0, None),
-            Some(most) => {
-                let (mut text, is_cut) = visible(&self.line, most.items);
-                if is_cut {
-                    let kept = most.items.saturating_sub(CUT.len());
-                    text = text.chars().take(kept).chain(CUT.chars()).collect();
-                }
-                (text, Some(cx.wrap_width()))
-            }
-        };
-        cx.fonts().layout(&text, style, width).ok()
+    /// many, and whether it is cut. There is none when the font set does not lay it out.
+    fn text(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> (Option<Paragraph>, bool) {
+        let most = self.most.map_or(MAX_LINE, |most| most.items);
+        let (mut text, is_cut) = visible(&self.line, most);
+        if is_cut && self.most.is_some() {
+            let kept = most.saturating_sub(CUT.len());
+            text = text.chars().take(kept).chain(CUT.chars()).collect();
+        }
+        let width = self.most.map(|_| cx.wrap_width());
+        let style = TextStyle::new(SANS, cx.font_size(size)).ok();
+        let text = style.and_then(|style| cx.fonts().layout(&text, style, width).ok());
+        (text, is_cut)
     }
 }
 
@@ -646,7 +665,7 @@ impl Measure for Content {
         if let Some(formula) = self.formula(size, cx) {
             return formula;
         }
-        let line = self.text(size, cx);
+        let (line, is_cut) = self.text(size, cx);
         Measured {
             size: line
                 .as_ref()
@@ -656,14 +675,14 @@ impl Measure for Content {
                 .as_ref()
                 .and_then(|line| line.lines().first())
                 .map_or(Fx::ZERO, |line| line.baseline()),
-            boxes: Shown::Line(line),
+            boxes: Shown::Line { text: line, is_cut },
         }
     }
 
     fn bytes(&self, shown: &Shown) -> usize {
         let shown = match shown {
-            Shown::Formula { boxes, drawing } => boxes.bytes() + drawing.bytes(),
-            Shown::Line(line) => line.as_ref().map_or(0, Paragraph::bytes),
+            Shown::Formula { boxes, drawing, .. } => boxes.bytes() + drawing.bytes(),
+            Shown::Line { text, .. } => text.as_ref().map_or(0, Paragraph::bytes),
         };
         size_of::<Content>() + size_of::<Shown>() + self.line.len() + shown
     }
@@ -712,14 +731,16 @@ impl<A: App> Control<A> for MathView {
             Some(Shown::Formula { drawing, .. }) => {
                 drawing.draw(ColorToken::Text, ColorToken::Error, cx);
             }
-            Some(Shown::Line(Some(line))) => {
+            Some(Shown::Line {
+                text: Some(line), ..
+            }) => {
                 // The run starts at the origin, which moves no glyph, so it
                 // cannot fail.
                 if let Ok(run) = line.run(Point::default(), cx.color(ColorToken::Text)) {
                     cx.draw(run);
                 }
             }
-            Some(Shown::Line(None)) | None => {}
+            Some(Shown::Line { text: None, .. }) | None => {}
         }
     }
 }

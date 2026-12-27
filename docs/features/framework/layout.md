@@ -289,7 +289,8 @@ are equal only when their contents and boxes are, so changed boxes draw the
 surface again. `DrawContext::measured::<T>()` gives the boxes to the drawing
 entry, and `Context::measured::<T>()` the content and the boxes to a key
 handler, which puts its key off while they may be out of date, as [keys that
-wait](runtime.md#keys-that-wait) describes. Both return `None` for a leaf that
+wait](runtime.md#keys-that-wait) describes. `TreeBox::measured::<T>()` gives them to
+whoever reads the layout of a surface. All three return `None` for a leaf that
 holds another type. `LayoutTree::text` writes the size, the baseline and the
 overflow of a measured leaf as for any box, but neither its content nor its
 boxes, so a test that compares two layouts compares the trees with `==` as

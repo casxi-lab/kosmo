@@ -126,6 +126,7 @@ use crate::{HoleKind, Origin};
 
 mod block;
 mod cells;
+mod copy;
 mod edit;
 mod elide;
 mod from_tree;
@@ -140,6 +141,7 @@ mod symbol;
 
 pub use block::{DisplayBlock, DisplayBlockError};
 pub use cells::{CharacterGrid, Charset};
+pub use copy::CopiedText;
 pub use elide::{Bounds, Omission, OmissionId, Opened, Shortened};
 pub use invisible::{is_invisible, visible_form};
 pub use places::ResultRange;

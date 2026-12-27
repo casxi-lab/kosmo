@@ -73,6 +73,8 @@ pub(crate) struct ShownEntry {
     format: NumberFormat,
     name: Arc<str>,
     lines: Vec<Line>,
+    /// Which of the lines is the formula. Those after it are its value or how it ended.
+    formula: usize,
 }
 
 /// A line of an entry.
@@ -80,8 +82,16 @@ pub(crate) struct ShownEntry {
 enum Line {
     /// The formula, the value, or its conditions.
     Formula(MathView),
-    /// Something that is no formula, in this color.
-    Text(String, ColorToken),
+    /// Something that is no formula, in this color, and whether it is cut.
+    Text(String, ColorToken, bool),
+}
+
+impl Line {
+    /// The line `text` within `most` characters, in the color `color`.
+    fn text(text: &str, most: usize, color: ColorToken) -> Line {
+        let is_cut = text.chars().nth(most).is_some();
+        Line::Text(within(text, most), color, is_cut)
+    }
 }
 
 /// What the window shows of the entries `history`, the newest first. The ones of
@@ -101,13 +111,17 @@ pub(crate) fn shown_entries(
                 && (shown.locale, shown.format) == (locale, format)
         });
         known.map_or_else(
-            || ShownEntry {
-                id: entry.id(),
-                has_ended,
-                locale,
-                format,
-                name: entry::text(entry, format, word()).into(),
-                lines: lines_of(entry, locale, format),
+            || {
+                let (lines, formula) = lines_of(entry, locale, format);
+                ShownEntry {
+                    id: entry.id(),
+                    has_ended,
+                    locale,
+                    format,
+                    name: entry::text(entry, format, word()).into(),
+                    lines,
+                    formula,
+                }
             },
             |known| before.swap_remove(known),
         )
@@ -127,6 +141,24 @@ impl ShownEntry {
         &self.name
     }
 
+    /// Whether the entry shows its value with the conditions, or else its formula, in
+    /// part. `laid` says that of the formula in each of its lines, as
+    /// [`MathView::is_shortened`] does. `None` when one of them is not laid out.
+    pub(crate) fn is_shortened(&self, of_value: bool, laid: &[Option<bool>]) -> Option<bool> {
+        let lines = self.lines.iter().enumerate();
+        let mut lines = lines.filter(|(at, _)| match of_value {
+            true => *at > self.formula,
+            false => *at == self.formula,
+        });
+        lines.try_fold(false, |is_shortened, (at, line)| {
+            let own = match line {
+                Line::Formula(_) => laid.get(at).copied().flatten()?,
+                Line::Text(_, _, is_cut) => *is_cut,
+            };
+            Some(is_shortened || own)
+        })
+    }
+
     /// The control of the entry at `position` in the list, from 0.
     pub(crate) fn view(&self, position: usize, is_selected: bool) -> View<Part> {
         let entry = HistoryEntry {
@@ -137,7 +169,7 @@ impl ShownEntry {
         };
         let lines = self.lines.iter().map(|line| match line {
             Line::Formula(formula) => Part::Math(formula.clone()),
-            Line::Text(text, color) => {
+            Line::Text(text, color, _) => {
                 // On the ground of what is selected only these two can be read.
                 let color = match color {
                     ColorToken::Text | ColorToken::TextSecondary => *color,
@@ -167,8 +199,8 @@ pub(crate) fn approximately(locale: Locale) -> String {
 
 /// The lines of `entry`: what it computed unless that is a plain evaluation, its
 /// formula, and its value with the conditions or, without a value, how it ended. A
-/// value that is a number is written in `format`.
-fn lines_of(entry: &Entry, locale: Locale, format: NumberFormat) -> Vec<Line> {
+/// value that is a number is written in `format`. With them, which one is the formula.
+fn lines_of(entry: &Entry, locale: Locale, format: NumberFormat) -> (Vec<Line>, usize) {
     let text = texts(locale);
     let mut lines = Vec::new();
     let operation = Operation::of(entry);
@@ -180,18 +212,17 @@ fn lines_of(entry: &Entry, locale: Locale, format: NumberFormat) -> Vec<Line> {
                 text(message, english)
             },
         );
-        let name = within(&name, MOST_OF_OPERATION);
-        lines.push(Line::Text(name, ColorToken::TextSecondary));
+        let color = ColorToken::TextSecondary;
+        lines.push(Line::text(&name, MOST_OF_OPERATION, color));
     }
+    let formula_at = lines.len();
     let items = entry.input().content();
     let start = input_start(entry.operation());
     lines.push(PresentationTree::of_structure(&items, start).map_or_else(
         || {
             let written = PresentationTree::of_line(&items, start).linear_text();
-            Line::Text(
-                within(&entry::escape(&written), MOST_OF_FORMULA.items),
-                ColorToken::Text,
-            )
+            let written = entry::escape(&written);
+            Line::text(&written, MOST_OF_FORMULA.items, ColorToken::Text)
         },
         |tree| {
             let name = tree.linear_text();
@@ -215,8 +246,9 @@ fn lines_of(entry: &Entry, locale: Locale, format: NumberFormat) -> Vec<Line> {
             None => ColorToken::Error,
             Some(_) => ColorToken::Text,
         };
-        let line = |text: &str, most| Line::Text(within(text, most), color);
-        // A value that is too deep to be set with its conditions has them too.
+        let line = |text: &str, most| Line::text(text, most, color);
+        // A value that is too deep to be set with its conditions has them too. One
+        // that is cut is too long for its line as well, with its head and its end.
         let each = MOST_OF_CONDITIONS.items / 2;
         let details = item
             .iter()
@@ -231,7 +263,7 @@ fn lines_of(entry: &Entry, locale: Locale, format: NumberFormat) -> Vec<Line> {
             .chain(details.map(|text| line(&entry::escape(&text), each)))
             .collect()
     }));
-    lines
+    (lines, formula_at)
 }
 
 /// The line of the formula `tree` with the name `name`.
@@ -260,7 +292,7 @@ fn value_lines(
         // It is no formula, so nothing in it can be left out.
         NodeKind::Text(text) => {
             let text = name(&entry::escape(text));
-            Line::Text(within(&text, MOST_OF_FORMULA.items), ColorToken::Text)
+            Line::text(&text, MOST_OF_FORMULA.items, ColorToken::Text)
         }
         _ => {
             let name = rounded.map_or_else(
