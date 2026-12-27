@@ -138,7 +138,7 @@ fn a_line_that_is_wrong_is_not_submitted_and_shows_its_first_error() {
         ),
         // The comparison before the second sign is a condition.
         (
-            "piecewise(1,0 < x < 1,2",
+            "piecewise(0 < x < 1,1,2",
             "<",
             "A condition cannot be used as a value",
             "Eine Bedingung ist kein Wert",

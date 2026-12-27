@@ -1149,11 +1149,12 @@ clock.
     in the colour of errors with one line below its part, and no glyph, no line
     and no cursor of the formula moves. At each of the four font sizes, and with
     each of the letters `g`, `j`, `p`, `q` and `y` in the numerator of a small
-    fraction in a cell of a piecewise value, the line below the letter and the fraction line each have a row of
-    pixels of which they cover more than half and the other one less than half.
-    Behind a selection the line stays and the colour does not. In a line of text
-    the characters of the part are marked, and a formula that only the mark
-    takes beyond a bound is drawn without it. The drawings of the four
+    fraction in a cell of a piecewise value, the line below the letter and the
+    fraction line each have a row of pixels of which they cover more than half
+    and the other one less than half. Behind a selection the line stays and the
+    colour does not. In a line of text the characters of the part are marked,
+    without a hole in front of them, and a formula that only the mark takes
+    beyond a bound is drawn without it. The drawings of the four
     `formula-error-<case>` scenes match their goldens. Tests:
     `kosmo-math-controls` `tests/two_dimensional_input.rs`:
     `an_error_is_drawn_in_its_colour_with_a_line_below_it_and_moves_nothing`,
@@ -1161,6 +1162,7 @@ clock.
     `a_line_below_a_small_numerator_is_told_from_the_fraction_line`,
     `a_formula_as_a_line_of_text_shows_an_error_in_the_characters_of_its_part`,
     `a_formula_that_only_the_mark_takes_beyond_a_bound_is_drawn_without_it`;
+    `formula::leaf::tests::a_hole_before_an_error_is_not_marked_with_it`;
     `tests/golden.rs`:
     `an_error_in_a_denominator_matches_its_golden`,
     `an_error_under_a_root_in_high_contrast_matches_its_golden`,

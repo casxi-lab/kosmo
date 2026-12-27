@@ -235,7 +235,10 @@ fn cells_of(written: &LinearText, place: Place) -> Range<usize> {
         // A hole at the start of the items is before them and none of them.
         let start = (fragment.block(), fragment.start());
         for (items, part) in parts {
-            if items.is_empty() && (items.block(), items.start()) == start {
+            if items.is_empty()
+                && (items.block(), items.start()) == start
+                && part.start == cells.start
+            {
                 cells.start = part.end;
             }
         }

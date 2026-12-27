@@ -366,7 +366,7 @@ it](../framework/controls.md#an-error-in-the-formula). There are two sources:
 | A character that no formula has, or a `!` without `=` | `!` in `1+!` | `This character cannot be read` |
 | A right bracket without a left one | `)` in `1+)` | `This bracket closes nothing` |
 | A comma outside a call or behind its last argument | `,` in `sin(1, 2)` | `This comma is one too many` |
-| A condition used as a value | `>` in `piecewise(true, x > 0, 1)`, the second `<` in `piecewise(1, 0 < x < 1, 2)` | `A condition cannot be used as a value` |
+| A condition used as a value, or where a name or an `x = 1` has to stand | `>` in `piecewise(true, x > 0, 1)`, the second `<` in `piecewise(0 < x < 1, 1, 2)`, `==` in `substitute(x, x == 1)` | `A condition cannot be used as a value` |
 | An `=` that gives no name a value | `=` in `piecewise(x = 0, x, -x)` | `An = cannot stand here; == compares two values` |
 | Something else where a name has to stand | `2` in `derivative(x, 2, 1)` | `Only a name can stand here` |
 | A name that gets a value twice | The `x` of `x = 2` in `substitute(x, x = 1, x = 2)` | `This name already has a value` |
@@ -1308,6 +1308,8 @@ subprocess startup and shutdown timeouts.
     `app::error_tests::`
     `an_error_of_kalyx_is_marked_on_its_part_of_the_formula`,
     `a_line_that_is_wrong_is_not_submitted_and_shows_its_first_error`,
+    `after_a_correction_the_next_thing_that_is_wrong_is_marked`,
+    `what_is_wrong_with_the_line_is_marked_before_the_error_of_a_result`,
     `an_edit_removes_the_mark_and_undoing_it_does_not_bring_it_back`,
     `an_error_is_marked_only_for_the_versions_and_the_submission_that_it_is_of`,
     `another_operation_takes_away_what_was_wrong_for_the_one_before`,
