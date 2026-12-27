@@ -383,7 +383,7 @@ fn the_keys_select_one_entry() -> Checked {
         (plain(NamedKey::EXECUTE), None),
         (plain(NamedKey::DELETE), Some("Square root")),
     ] {
-        let output = ran.round(vec![event.clone()], &mut fonts)?;
+        let output = ran.round(vec![event], &mut fonts)?;
         let panel = ran.app.panel.as_ref().ok_or("the panel is closed")?;
         assert_eq!(
             panel.selected().map(PanelEntry::title),
