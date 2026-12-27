@@ -7,6 +7,7 @@ use core::iter;
 use kosmo_math_layout::MathBoxes;
 use kosmo_math_model::Origin;
 use kosmo_math_model::display::DisplayItem;
+use kosmo_math_model::number_format::NumberFormat;
 use kosmo_math_model::presentation::{
     Omission, OmissionId, Opened, PresentationTree, ResultPart, ResultRange, ResultRole,
 };
@@ -39,13 +40,14 @@ pub struct ReadingPlace {
     omission: Option<OmissionId>,
 }
 
-/// How a reader sees one result: which part of it is selected, and which places
-/// in its long formulas they opened.
+/// How a reader sees one result: in which notation its numbers are written, which
+/// part of it is selected, and which places in its long formulas they opened.
 ///
 /// It is presentation state, which the application keeps beside the result and
-/// gives to [`ResultView::reading`]. It is about one value: when another one is
-/// shown, the application calls [`ResultReading::clear`]. Nothing here changes the text
-/// of the result or computes it again.
+/// gives to [`ResultView::reading`]. What is selected and opened is about one value:
+/// when another one is shown, the application calls [`ResultReading::clear`]. Nothing
+/// here changes the text of the result or computes it again: what is copied is the
+/// exact text in each notation.
 ///
 /// One thing at most is selected. It is a part of a formula, or the mark that
 /// stands for parts that are left out; going to a mark with
@@ -77,6 +79,7 @@ pub struct ReadingPlace {
 /// [`ResultView::step`]: crate::ResultView::step
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ResultReading {
+    format: NumberFormat,
     omissions: Omissions,
     /// The selected part. When it is a mark, the omissions have its name too.
     selected: Option<ResultRange>,
@@ -86,29 +89,90 @@ pub struct ResultReading {
 }
 
 impl ResultReading {
-    /// Nothing is opened, and nothing is selected.
+    /// Nothing is opened, and nothing is selected. Numbers are as their exact text
+    /// has them.
     pub const fn new() -> ResultReading {
         ResultReading {
+            format: NumberFormat::DEFAULT,
             omissions: Omissions::new(),
             selected: None,
             turn: 0,
         }
     }
 
-    /// Closes every place and selects nothing, for another value.
+    /// Closes every place and selects nothing, for another value. It is shown in the
+    /// same format.
     pub fn clear(&mut self) {
         // The number of turns stays, so the next one is another one than the
         // views have seen.
         *self = ResultReading {
             turn: self.turn,
+            format: self.format,
             ..ResultReading::new()
         };
+    }
+
+    /// How a value that is a number is written.
+    pub const fn format(&self) -> NumberFormat {
+        self.format
+    }
+
+    /// Writes a value that is a number in `format` from now on, also that of `item`,
+    /// the result that is shown, if there is one.
+    ///
+    /// When its formula is another one then, every place in it is closed, since the
+    /// places are those of one formula, and the smallest part around the selected one
+    /// that is still shown is selected: of a numerator the whole number. When it is
+    /// the same one, such as that of a sum or that of an integer as a decimal, what is
+    /// opened and selected stays.
+    ///
+    /// ```
+    /// use kosmo_math_controls::{OmissionStep, ResultReading};
+    /// use kosmo_math_model::display::{Content, DisplayItem};
+    /// use kosmo_math_model::number_format::{NumberFormat, NumberNotation};
+    /// use kosmo_math_model::version::Versions;
+    ///
+    /// // An integer of 45 digits, of which 25 are left out.
+    /// let item = DisplayItem {
+    ///     versions: Versions::default(),
+    ///     content: Content::Value("7".repeat(45)),
+    /// };
+    /// let mut reading = ResultReading::new();
+    /// assert!(reading.step(&item, OmissionStep::More));
+    /// assert!(reading.omissions(&item).is_empty());
+    /// let format = |notation| NumberFormat { notation, ..NumberFormat::DEFAULT };
+    /// // As a decimal it is the same, and with a power of ten it is short.
+    /// reading.set_format(Some(&item), format(NumberNotation::Decimal));
+    /// assert!(reading.omissions(&item).is_empty());
+    /// reading.set_format(Some(&item), format(NumberNotation::Scientific));
+    /// reading.set_format(Some(&item), format(NumberNotation::Fraction));
+    /// assert_eq!(reading.omissions(&item).len(), 1);
+    /// ```
+    pub fn set_format(&mut self, item: Option<&DisplayItem>, format: NumberFormat) {
+        let value_in = |format| {
+            let parts = item?.parts_in(format).ok()?;
+            parts.into_iter().find(is_value)
+        };
+        let earlier = value_in(self.format);
+        self.format = format;
+        let Some(value) = value_in(format) else {
+            return;
+        };
+        if earlier.is_some_and(|earlier| earlier.tree() == value.tree()) {
+            return;
+        }
+        let before = self.part();
+        self.omissions = Omissions::new();
+        match item.and_then(|item| self.omissions.shortened(item, format)) {
+            Some((role, short)) => self.settle(before, role, short.tree(), short.omissions()),
+            None => self.settle(before, value.role(), value.tree(), &[]),
+        }
     }
 
     /// The places where parts of the value of `item` are left out, in reading
     /// order. There are none when its lines are shown as text.
     pub fn omissions(&self, item: &DisplayItem) -> Vec<Omission> {
-        self.omissions.of(item)
+        self.omissions.of(item, self.format)
     }
 
     /// The selected part, if there is one.
@@ -128,12 +192,31 @@ impl ResultReading {
 
     /// Selects the whole value of `item` and tells whether it has one. A state and
     /// an error have nothing to select, and nothing is selected then.
+    ///
+    /// When the value is a rounded number of which digits are left out, their mark is
+    /// selected with it: the digits are none of its exact text, so the mark has no
+    /// part of its own.
     pub fn select_value(&mut self, item: &DisplayItem) -> bool {
-        let value = item.parts().ok().and_then(|parts| {
-            let value = parts.iter().find(|part| is_value(part))?;
-            range_of(value.role(), *value.tree().outermost_parts().first()?)
-        });
-        self.set(value, None);
+        let whole =
+            |role, tree: &PresentationTree| range_of(role, *tree.outermost_parts().first()?);
+        let (value, mark) = match self.omissions.shortened(item, self.format) {
+            Some((role, value)) => {
+                let range = whole(role, value.tree());
+                let mut marks = value.omissions().iter();
+                let mark =
+                    marks.find(|own| range.is_some() && range_of(role, own.origin()) == range);
+                (range, mark.map(Omission::id))
+            }
+            None => {
+                let parts = item.parts_in(self.format).ok();
+                let value = parts.and_then(|parts| parts.into_iter().find(is_value));
+                (
+                    value.and_then(|value| whole(value.role(), value.tree())),
+                    None,
+                )
+            }
+        };
+        self.set(value, mark);
         value.is_some()
     }
 
@@ -150,13 +233,14 @@ impl ResultReading {
     /// then the next one after it is selected, or without any the smallest part
     /// around what it left out. Another part that is selected stays so when a place
     /// is opened or closed, or gives way to the smallest part around it that is
-    /// shown.
+    /// shown. When that is a rounded number of which digits are still left out, their
+    /// mark is selected with it.
     pub fn step(&mut self, item: &DisplayItem, step: OmissionStep) -> bool {
         let part = self.part();
-        if !self.omissions.step(item, step) {
+        if !self.omissions.step(item, self.format, step) {
             return false;
         }
-        let Some((role, value)) = self.omissions.shortened(item) else {
+        let Some((role, value)) = self.omissions.shortened(item, self.format) else {
             return false;
         };
         let range = |origin| range_of(role, origin);
@@ -182,7 +266,8 @@ impl ResultReading {
     /// the part of the role `role` was given another tree for the same text. The marks
     /// in it are those of `omissions`. A part of another role stays selected. The views
     /// around the result do not scroll to a part that stays, which `before` is: what
-    /// [`ResultReading::part`] gave for the earlier tree.
+    /// [`ResultReading::part`] gave for the earlier tree. They do when a mark is
+    /// selected with it from now on.
     ///
     /// The earlier tree does not bring back what was selected in it.
     fn settle(

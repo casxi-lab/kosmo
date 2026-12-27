@@ -1961,6 +1961,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-controls::math_view` | `<MathView as Control>::draw`, painting the read-only formula control |
   | `kosmo-math-controls::insert_panel` | `InsertPanel::view`, building the view of an open panel of templates or functions |
   | `kosmo-math-controls::argument_hint` | `argument_hint`, making the line about the argument that is being written |
+  | `kosmo-math-controls::settings_line` | `<SettingsLine as Control>::draw`, painting the line that says how results are shown |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at`, `insert_fragment_at` and `insert_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
   | `kosmo-scratchpad::recall` | `Scratchpad::recall_at`, putting the input of a history entry in the place of the current line |

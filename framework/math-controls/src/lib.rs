@@ -24,6 +24,12 @@
 //! control shows a presentation tree. [`note_of`] says how many terms,
 //! factors, digits or levels a long formula leaves out.
 //!
+//! The user chooses with [`DisplaySettings`] how a result that is a number is
+//! written, such as a decimal of six digits, and a [`SettingsLine`] says what is
+//! chosen. The settings change what is drawn and read out, and neither the result nor
+//! what is copied. A rounded number stands after ≈, and [`say_rounded`] says so in
+//! text.
+//!
 //! An [`InsertPanel`] offers the templates, or the functions, the constants and
 //! the operations of kalyx from the static tables [`FUNCTIONS`], [`CONSTANTS`]
 //! and [`OPERATIONS`]. It filters them as a query is typed and says what of them
@@ -184,6 +190,7 @@ mod omissions;
 mod panel;
 mod reading;
 mod result;
+mod settings;
 
 pub use catalog::{CONSTANTS, Constant, FUNCTIONS, Function, OPERATIONS, Operation, Presence};
 pub use formula::{
@@ -198,3 +205,4 @@ pub use panel::{
 };
 pub use reading::{ReadingPlace, ReadingStep, ResultReading};
 pub use result::{Exact, MAX_VIEW_BYTES, ResultView, explanation_of};
+pub use settings::{DisplaySettings, SettingsLine, item_in, say_rounded};

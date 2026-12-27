@@ -292,6 +292,38 @@ fn the_conditions_that_do_not_go_into_the_line_are_named() {
     }
 }
 
+/// In another notation the whole number is selected where a part of it was, and a part
+/// of a formula stays selected, whose numbers are always the same. What is copied and
+/// goes into the line is exact, also when digits are left out of what is shown.
+#[test]
+fn a_part_of_a_number_is_exact_in_every_notation() {
+    let long = format!("{}/7", "1".repeat(46));
+    for (text, steps, part, in_decimals, decimals) in [
+        ("1/3", &[DOWN][..], "1", "1/3", "0.333"),
+        ("1/3", &[DOWN, RIGHT], "3", "1/3", "0.333"),
+        ("x+1/3", &[DOWN, RIGHT, RIGHT, DOWN], "1", "1", "x+1/3"),
+        (&long, &[DOWN, RIGHT], "7", &long, "15873015873"),
+    ] {
+        let mut window = window(text, value(text), None);
+        window.key(KeyMeaning::Char('a'), CTRL);
+        window.go(steps);
+        assert_eq!(window.copied(), part);
+        // Through the four notations, and as a decimal once more.
+        for _ in 0..5 {
+            window.key(KeyMeaning::Char('e'), CTRL);
+            assert_eq!(window.app().focused_place(), FocusPlace::Result);
+            assert_eq!(window.part(), Some(format!("value {in_decimals}")));
+            assert_eq!(window.copied(), in_decimals);
+        }
+        let record = window.app().record();
+        let result = record.iter().find(|line| line.starts_with("result "));
+        assert!(result.unwrap().contains(decimals), "{record:?}");
+        window.named(NamedKey::EXECUTE);
+        assert!(window.line().starts_with(in_decimals), "{}", window.line());
+        assert_eq!(window.app().input().value(), in_decimals);
+    }
+}
+
 #[test]
 fn a_result_without_parts_is_passed_by() {
     let failed = (

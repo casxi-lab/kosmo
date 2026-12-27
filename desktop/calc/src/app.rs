@@ -10,8 +10,9 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{
-    Edit, Formula, OmissionStep, PanelAction, ReadingPlace, ResultReading, ResultView,
-    argument_hint, explanation_of, explanation_of_invalid, message_of_rejection,
+    DisplaySettings, Edit, Formula, OmissionStep, PanelAction, ReadingPlace, ResultReading,
+    ResultView, SettingsLine, argument_hint, explanation_of, explanation_of_invalid,
+    message_of_rejection,
 };
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, TextPlace, ValueKind};
@@ -50,6 +51,7 @@ use crate::port::{JobReport, Jobs};
 use panel::Panels;
 pub use panel::{ActivePanel, PanelKind};
 
+mod display;
 mod panel;
 
 use crate::{
@@ -268,6 +270,8 @@ pub enum Action {
     ClearLine,
     /// Select an operation.
     SelectOperation(Operation),
+    /// Change how results are shown, by one of the commands for it.
+    ChangeDisplay(CommandId),
     /// Toggle between standard and high-contrast appearance tokens.
     ToggleHighContrast,
     /// Advance the font-size scaling tier by one step.
@@ -417,6 +421,8 @@ enum Blocked {
     Refused(Rejected),
     /// The history has no entry.
     HistoryEmpty,
+    /// The kalyx of this release does not support it.
+    NotSupported,
 }
 
 impl Blocked {
@@ -450,6 +456,10 @@ impl Blocked {
                 "The line cannot be changed in this way",
             ),
             Blocked::HistoryEmpty => (MessageId::ReasonHistoryEmpty, "The history is empty"),
+            Blocked::NotSupported => (
+                MessageId::ReasonNotSupported,
+                "Not supported by this version of kalyx",
+            ),
         }
     }
 
@@ -789,6 +799,9 @@ pub struct Calculator<B> {
     result_scroll: ScrollSteps,
     /// Its scroll steps to the side.
     result_side_scroll: ScrollSteps,
+    /// How results are shown. The format of numbers is in `result_reading` too, for
+    /// the view; [`Calculator::set_settings`] alone changes both.
+    settings: DisplaySettings,
     /// What the user opened in the long formulas of the result, and what of the
     /// result is selected.
     result_reading: ResultReading,
@@ -878,6 +891,7 @@ impl<B: JobBackend> Calculator<B> {
             history_scroll: ScrollSteps::default(),
             result_scroll: ScrollSteps::default(),
             result_side_scroll: ScrollSteps::default(),
+            settings: DisplaySettings::default(),
             result_reading: ResultReading::new(),
             result_from_top: None,
             observed_focus: None,
@@ -947,6 +961,24 @@ impl<B: JobBackend> Calculator<B> {
         self.locale = locale;
         self.messages = Catalog::builtin(locale).ok();
         self.functions = Catalog::functions(locale).ok();
+        self.show_entries();
+    }
+
+    /// How results are shown. The user chooses it for as long as the calculator runs.
+    pub const fn settings(&self) -> DisplaySettings {
+        self.settings
+    }
+
+    /// Shows the result, the history and every later result with `settings`. Nothing is
+    /// submitted, and no version changes.
+    pub fn set_settings(&mut self, settings: DisplaySettings) {
+        if settings == self.settings {
+            return;
+        }
+        self.settings = settings;
+        let mut reading = self.result_reading.clone();
+        reading.set_format(self.shown_result(), settings.numbers());
+        self.keep_reading(reading);
         self.show_entries();
     }
 
@@ -1565,7 +1597,8 @@ impl<B: JobBackend> Calculator<B> {
     /// since the last time, and selects none when the selected one is gone.
     fn show_entries(&mut self) {
         let before = std::mem::take(&mut self.entries);
-        self.entries = history::shown_entries(self.pad.history(), self.locale, before);
+        let format = self.settings.numbers();
+        self.entries = history::shown_entries(self.pad.history(), self.locale, format, before);
         let selected = self.selection.entry();
         if selected.is_some_and(|id| self.pad.entry(id).is_none()) {
             self.selection.clear();
@@ -1709,10 +1742,12 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// The copy of the value of the history entry `id`, which leaves out at least what a
-    /// result with nothing opened does.
+    /// result with nothing opened does in the notation that is chosen.
     fn history_value_copy(&self, id: GroupId) -> Option<Copied> {
         let item = shown_item(self.pad.entry(id)?)?;
-        value_copy(&item, &ResultReading::new())
+        let mut reading = ResultReading::new();
+        reading.set_format(None, self.settings.numbers());
+        value_copy(&item, &reading)
     }
 
     /// Learns that the clipboard took the copy of the history entry `id`, whose lines
@@ -2110,6 +2145,9 @@ impl<B: JobBackend> Calculator<B> {
             REDO if !self.pad.can_redo() => Some(Blocked::NothingToRedo),
             CLEAR_HISTORY if self.pad.history().is_empty() => Some(Blocked::HistoryEmpty),
             REUSE_RESULT if place == FocusPlace::Result => self.part_to_reuse().err(),
+            id if display::Change::of(id) == Some(display::Change::NotSupported) => {
+                Some(Blocked::NotSupported)
+            }
             REUSE_RESULT => entry.map_or(Some(Blocked::NoEntry), |entry| {
                 let refused = self.pad.can_reuse(entry, EntryPart::Result).err()?;
                 Some(Blocked::from_reuse(&refused))
@@ -2268,6 +2306,9 @@ impl<B: JobBackend> Calculator<B> {
             let (message, english) = operation.label();
             state(operation.command(), text(message, english)).checked(self.operation == operation)
         }));
+        states.extend(display::states(self.settings, |id, message, english| {
+            state(id, text(message, english))
+        }));
         states
     }
 
@@ -2277,7 +2318,8 @@ impl<B: JobBackend> Calculator<B> {
     ///
     /// Includes the calculator's user-invocable semantic commands, with those of
     /// the selected entry of the history, the commands that move in the result, those
-    /// that open the panels of templates and functions and the appearance commands,
+    /// that choose how it is shown, those that open the panels of templates and
+    /// functions and the appearance commands,
     /// excluding the openers of menus and of the palette, the scroll commands of the
     /// history, and shell commands.
     pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
@@ -2286,6 +2328,7 @@ impl<B: JobBackend> Calculator<B> {
             .filter(|st| {
                 Operation::selected_by(st.id).is_some()
                     || result_move(st.id).is_some()
+                    || display::Change::of(st.id).is_some()
                     || matches!(
                         st.id,
                         EVALUATE_SELECTION
@@ -2335,6 +2378,7 @@ impl<B: JobBackend> Calculator<B> {
             act(OPEN_CONTEXT_MENU),
             MenuItem::Separator,
             operation_submenu(text(MessageId::MenuOperation, "Operation"), &states),
+            display::submenu(text(MessageId::MenuDisplay, "Display"), &states),
             act(OPEN_TEMPLATES),
             act(OPEN_FUNCTIONS),
             MenuItem::Separator,
@@ -2362,6 +2406,7 @@ impl<B: JobBackend> Calculator<B> {
             act(CLEAR_LINE),
             MenuItem::Separator,
             operation_submenu(text(MessageId::MenuOperation, "Operation"), &states),
+            display::submenu(text(MessageId::MenuDisplay, "Display"), &states),
             act(OPEN_TEMPLATES),
             act(OPEN_FUNCTIONS),
             MenuItem::Separator,
@@ -2516,13 +2561,15 @@ impl<B: JobBackend> Calculator<B> {
                 self.pad.line().cursor_path()
             ),
         ];
+        lines.extend(display::record(self.settings));
         // One line for each line that a result or an entry shows.
         let result = self.result();
         let shown = result.text().unwrap_or("-");
         lines.extend(shown.lines().map(|line| format!("result {line}")));
         lines.push(format!("history {}", entries.len()));
+        let word = history::approximately(self.locale);
         for (k, entry) in (1..).zip(entries.iter().rev()) {
-            let text = entry::text(entry);
+            let text = entry::text(entry, self.settings.numbers(), &word);
             lines.extend(text.lines().map(|line| format!("entry {k} {line}")));
         }
         let selected = self.selection.entry();
@@ -2727,15 +2774,19 @@ impl<B: JobBackend> Calculator<B> {
                     .shown_result()
                     .is_some_and(|item| reading.step(item, step))
                 {
-                    // Only a mark is selected while the focus is not in the result.
-                    let is_in_result = self.selection.place() == FocusPlace::Result;
-                    if reading.omission().is_none() && !is_in_result {
-                        reading.deselect();
-                    }
-                    self.result_reading = reading;
+                    self.keep_reading(reading);
                 }
             }
         }
+    }
+
+    /// Goes on with `reading`, of which only a mark stays selected while the focus is not
+    /// in the result.
+    fn keep_reading(&mut self, mut reading: ResultReading) {
+        if reading.omission().is_none() && self.selection.place() != FocusPlace::Result {
+            reading.deselect();
+        }
+        self.result_reading = reading;
     }
 
     /// Applies `edit` to the input line at the round's injected clock `time`.
@@ -3247,6 +3298,9 @@ impl<B: JobBackend> App for Calculator<B> {
             kosmo_ui::Message::Own(Action::SelectOperation(op)) => {
                 self.dispatch_menu_command(op.command(), time, out);
             }
+            kosmo_ui::Message::Own(Action::ChangeDisplay(id)) => {
+                self.dispatch_menu_command(id, time, out);
+            }
             kosmo_ui::Message::Own(Action::ToggleHighContrast) => {
                 self.dispatch_menu_command(TOGGLE_HIGH_CONTRAST, time, out);
             }
@@ -3309,12 +3363,22 @@ impl<B: JobBackend> App for Calculator<B> {
             let progress = ProgressIndicator::indeterminate(PROGRESS_NAME, phase);
             children.push(View::new(Key::new(3), Part::Progress(progress)));
         }
+        // The line is there also with the settings of the start, so that a change moves
+        // nothing else.
+        let settings_at = children.len();
+        if let Some(catalog) = &self.messages {
+            let line = SettingsLine::new(self.settings, catalog);
+            children.push(View::new(Key::new(5), Part::Settings(line)));
+        }
         let mut weights = vec![0; children.len()];
         weights.push(1);
         children.push(history);
+        // The settings are not shown when that would leave less than a line for the
+        // result and one for the history.
         let column = Flex::column()
             .weights(weights)
             .limit(0, lines(3))
+            .limit_whole(settings_at, lines(2))
             .limit(result_at, lines(1))
             .spacing(Space::S)
             .padding(Space::M);
@@ -3381,6 +3445,7 @@ impl<B: JobBackend> App for Calculator<B> {
             id => history_move(command)
                 .map(|to| Action::History(FocusPlace::Line, to))
                 .or_else(|| result_move(id).map(Action::MoveInResult))
+                .or_else(|| display::Change::of(id).map(|_| Action::ChangeDisplay(id)))
                 .or_else(|| Operation::selected_by(id).map(Action::SelectOperation)),
         }
     }
@@ -3471,6 +3536,9 @@ impl<B: JobBackend> Calculator<B> {
                 }
                 if let Some(operation) = Operation::selected_by(id) {
                     self.switch_to(operation);
+                }
+                if let Some(change) = display::Change::of(id) {
+                    self.set_settings(change.apply(self.settings));
                 }
             }
         }

@@ -7,11 +7,12 @@ on the line [in two dimensions](#typing-in-two-dimensions): `/` makes a fraction
 an exponent. You undo or redo local edits with `Ctrl+Z` and `Ctrl+Y` (or
 `Ctrl+Shift+Z`), choose the [operation](#operations), submit the line as a job and
 cancel what still runs. The result view takes only a result that is current for the line
-when it arrives, and shows it [in two dimensions too](#results). You go [through the
-parts of the result](#the-parts-of-a-result) by the arrow keys, copy one or put it into
-the line. The [history](#the-history-list) shows each submission with its formula and
-its outcome set in the same way, and the arrow keys select one of them. The calculator
-holds the line, its versions and the history in a
+when it arrives, and shows it [in two dimensions too](#results), and a number as a
+fraction, a decimal or with a power of ten, [as you choose](#how-numbers-are-shown). You
+go [through the parts of the result](#the-parts-of-a-result) by the arrow keys, copy one
+or put it into the line. The [history](#the-history-list) shows each submission with its
+formula and its outcome set in the same way, and the arrow keys select one of them. The
+calculator holds the line, its versions and the history in a
 [Scratchpad](../framework/scratchpad.md) and runs its jobs on the [job
 layer](../framework/job-layer.md).
 
@@ -95,7 +96,9 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 The first runs the unit tests and examples of `kosmo-calc` and its
 integration tests in `desktop/calc/tests/`:
 - headless script and accessibility tests (`resubmitted_line.rs`,
-  `call_relations.rs`, `grid_call_relations.rs`, `undo_call_relations.rs`);
+  `call_relations.rs`, `grid_call_relations.rs`, `undo_call_relations.rs`), and tests
+  in the window that need no display server (`display_settings.rs`, `history.rs`,
+  `long_results.rs`);
 - cross-process end-to-end tests over `kosmo-server-headless`
   (`display_server_e2e.rs`), replaying `cancel.script`, `late.script`,
   `undo.script`, and `undo-isolation.script` against
@@ -161,12 +164,14 @@ which [call probes](../../../CONTRIBUTING.md#call-probes) describes.
 The view is a vertical flex column at the root of the calculator's region: the
 input line, which is as high as its formula, the result in a vertical scroll
 viewport that is as high as the result, both while there is room for them, with
-another viewport in it that scrolls to the side, and the history, a [scroll
+another viewport in it that scrolls to the side, a line that says [how results are
+shown](#how-numbers-are-shown), and the history, a [scroll
 list](../framework/layout.md#scroll-lists) with the weight 1.
-[Scrolling](#scrolling) says how the three share the height. Each control has an
+[Scrolling](#scrolling) says how they share the height. Each control has an
 accessibility node with a role and a name. The names are constants of
 `kosmo-calc`, but for an entry of the history, what it shows and the line of
-text below the input, which are named by their text:
+text below the input, which are named by their text, and for the line of the
+settings, whose name is in the language of the interface:
 
 | Control | Role | Name | Value |
 | --- | --- | --- | --- |
@@ -177,6 +182,7 @@ text below the input, which are named by their text:
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
 | The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
+| The line of the settings, shown or not | `Role::Status` | `Display settings` in English | The notation, the digits, the kind of result and the unit of angles, such as `Decimal · 6 digits · Exact · Radians` |
 | The history, with the number of its entries | `Role::List` | `History`, `HISTORY_NAME` | None |
 | An entry of the history, in view or not, with its place and whether it is selected | `Role::ListItem` | Its [text](#the-text-of-an-entry) | None |
 | A formula of an entry: what was submitted, its value, and the conditions of the value | `Role::Math` | Its linear text, the whole of it when parts are left out | None |
@@ -199,8 +205,8 @@ directory.
 
 ## Keys
 
-The calculator's binding table adds `Ctrl+D`, the ten keys for the result, all
-with `Alt`, and the two keys `Shift+Execute` and `Ctrl+Shift+Delete` for the
+The calculator's binding table adds `Ctrl+D`, `Ctrl+E`, the ten keys for the result,
+all with `Alt`, and the two keys `Shift+Execute` and `Ctrl+Shift+Delete` for the
 history to the [key map of the host or of the
 device](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
 The formula editing control and an entry of the history bind `Up` and `Down` while
@@ -227,8 +233,9 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | Goes round the window, forwards and backwards and from anywhere in the formula: the input line, [the result](#the-parts-of-a-result), and the entries of the history [from the newest to the oldest](#selecting-an-entry) |
 | `Alt+Down`, `Alt+Up` | `FOCUS_DOWN`, `FOCUS_UP` | Goes to what is below or above in the window: from the input line to [the result](#the-parts-of-a-result), from there to the first entry in view, and back |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
-| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Insert Template`, `Insert Function`, `Scroll Up`, `Scroll Down` and `Clear History`, or the menu of [the result](#the-parts-of-a-result) or of [an entry of the history](#using-an-entry-again) while a part of the one or the other is selected |
-| `Ctrl+P` (`Alt+P` on `Device`) | `OPEN_COMMAND_PALETTE` | Opens the command palette, which finds commands by their names: those of the menus except the ones that scroll the history, `Switch Operation`, and those of the result and the appearance. The commands that remove something [are the last ones](#using-an-entry-again) |
+| `Ctrl+E` | `calc.NextNotation`, `NEXT_NOTATION` | Shows numbers [in the next notation](#how-numbers-are-shown): from a fraction to a decimal, then to scientific and to engineering notation, and back |
+| `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Display` submenu, `Insert Template`, `Insert Function`, `Scroll Up`, `Scroll Down` and `Clear History`, or the menu of [the result](#the-parts-of-a-result) or of [an entry of the history](#using-an-entry-again) while a part of the one or the other is selected |
+| `Ctrl+P` (`Alt+P` on `Device`) | `OPEN_COMMAND_PALETTE` | Opens the command palette, which finds commands by their names: those of the menus except the ones that scroll the history, `Switch Operation`, and those of the result and the appearance. Without a query the first one is `6 Digits`. The commands that remove something [are the last ones](#using-an-entry-again) |
 | `Ctrl+T` (`Alt+T` on `Device`) | `OPEN_TEMPLATES` | Opens the [panel of templates](../math/templates-and-catalog.md#opening-a-panel), which has [keys of its own](../math/templates-and-catalog.md#opening-a-panel) |
 | `Ctrl+F` (`Alt+F` on `Device`) | `OPEN_FUNCTIONS` | Opens the panel of functions and operations |
 | `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected, but the selected part of the result is |
@@ -243,7 +250,7 @@ Where the two key maps differ, the key of `Host` comes first:
 
 Execute and Cancel are the named keys `NamedKey::EXECUTE` and
 `NamedKey::CANCEL`; the scripts of the tests give them as the keys with the
-HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
+HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`, `Ctrl+E`,
 `Ctrl+Z`, `Ctrl+Y` and `Ctrl+Shift+Z` as their characters with the left Ctrl
 (and Shift) modifier keys.
 
@@ -513,7 +520,8 @@ page](../framework/controls.md#long-results) describes:
   example ten terms at each end, then all 41. Without a selected place it begins
   at the first. `Alt+Shift+Enter` takes the last step back.
 - What was opened stays open when the line is edited and when the text size or
-  the contrast changes. Another result begins closed.
+  the contrast changes. Another result begins closed, and so does a number in
+  [another notation](#how-numbers-are-shown), of which other digits are left out.
 - When a part does not fit into the window, such as a number with 80 digits, the
   result is set one step smaller. When it does not fit then either, the result is
   scrolled to the side with `Alt+Shift+Left` and `Alt+Shift+Right`.
@@ -553,6 +561,10 @@ A result that is an error or a state has no parts, so these keys pass it by too.
 - After an edit of the line the result is stale. It still has its parts, and they are
   copied and reused as before. Another result starts at its whole value. If that has no
   parts, the focus goes to the line.
+- In [another notation](#how-numbers-are-shown) the whole number is selected where a
+  part of it was, such as the `1` of `1/3`, and stays selected when fractions come back.
+  A part of a formula stays selected. The copy and what goes into the line are the exact
+  number, as of every result.
 - `Alt+N`, `Alt+B`, `Alt+Enter` and `Alt+Shift+Enter` go through [what is left
   out](#long-results) in the result too, and with the focus in the line they select
   nothing else.
@@ -576,6 +588,9 @@ result](#the-parts-of-a-result) takes that part alone, with what is left out in 
   with what is left out here`. An entry of the history [has less
   room](#the-largest-frame) than the result, so it can say this of a value that the
   result shows whole.
+- A number in [another notation](#how-numbers-are-shown) is copied as the exact integer
+  or fraction. The `≈` before a rounded one says already that it is rounded, so nothing
+  is said below the input unless digits are left out of what is shown.
 - Once the line has changed after its result, the line is copied, and the stale
   result only while the line is empty. A part of it that is selected is copied all the
   same.
@@ -596,6 +611,53 @@ comparison yet. All of that inequality is copied too, because it is an expressio
 part that is no formula for another reason, such as the `x+` of `x+1`, is copied as
 plain text.
 
+### How numbers are shown
+
+kalyx gives exact results, and a number comes as an integer or a fraction. The submenu
+`Display` of the context menu and the command palette choose how the calculator writes
+it:
+
+| Command | `calc.` | `2/3` |
+| --- | --- | --- |
+| `Fraction Notation`, at the start | `NotationFraction` | `2/3` |
+| `Decimal Notation` | `NotationDecimal` | `≈ 0.6666666667` |
+| `Scientific Notation` | `NotationScientific` | `≈ 6.666666667×10⁻¹` |
+| `Engineering Notation`, whose power of ten is a multiple of 3 | `NotationEngineering` | `≈ 666.6666667×10⁻³` |
+| `Next Notation`, the key `Ctrl+E` | `NextNotation` | The next one in this order, and then the first |
+| `6 Digits`, `10 Digits`, `12 Digits`, `30 Digits`; 10 at the start | `Digits06`, `Digits10`, `Digits12`, `Digits30` | With 6 digits as a decimal `≈ 0.666667` |
+
+- The menu and the palette have a mark at the notation and at the number of digits that
+  are chosen. A fraction has no digits to choose, so a number of digits shows decimals
+  when fractions were shown. The number of digits stays when the notation changes, also
+  through fractions.
+- [Numbers in another
+  notation](../math/presentation-tree.md#numbers-in-another-notation) says how a number
+  is rounded and which one has a power of ten. A number that is rounded stands behind
+  `≈`, and what a screen reader says and the [record](#the-view-model-record) has the
+  word `approximately` before it, in the language of the interface. `5/4` is `1.25`, with
+  neither. In the history a rounded value stands behind `≈` and not behind `=`.
+- Only a value that is a number as a whole changes. A formula such as `x/3` keeps its
+  fractions, and so do a condition, a set, a list of roots and a state. Of a value with
+  a condition the number alone changes.
+- The result, also a stale one, and all entries of the history change at once, and what
+  comes later is shown in the same way. Nothing is computed again: no job is submitted,
+  and the versions of the line and of the settings stay as they are. The history stays
+  [where it is](#scrolling).
+- What is [copied](#copying) and what is used again, of [the
+  result](#the-parts-of-a-result) or of [an entry](#using-an-entry-again), is the exact
+  number in every notation: `1/3`, and never `0.3333333333`.
+- The settings hold until the calculator ends. They are not saved.
+
+The line above the history says the settings, such as `Fraction · 10 digits · Exact ·
+Radians`: the notation, the digits, that results are exact, and that angles are in
+radians. The last two cannot be changed yet. When the window is too narrow for the text,
+its last parts are not there, and when it is [too low](#scrolling), the whole line is
+not. Assistive technology always gets all four.
+
+Six commands of the submenu wait for a later release of kalyx and are
+[disabled](#disabled-commands) until then: `Show Exact and Approximate`, `Show Approximate
+Only`, `Show Polar Form`, `Use Degrees`, `Use Hexadecimal` and `Use Complex Domain`.
+
 ## The history list
 
 The list shows every entry of the Scratchpad's
@@ -608,7 +670,8 @@ last 32 accepted submissions, the newest at the top. An entry has these lines:
   dimensions;
 - its value, in two dimensions too. After `Evaluate`, `Factor in x`, `Expand in
   x` and `Show Condition` it stands behind a `=`, because it is equal to the line
-  above; a derivative, the roots and the solution of an inequality are not. For a
+  above; a derivative, the roots and the solution of an inequality are not. A [rounded
+  number](#how-numbers-are-shown) stands behind a `≈` instead. For a
   submission without a value it is a line of text: an error or a state as the
   result view writes it, for a job that ended without a result
   `internal error (source S, settings T): ` and the reason, such as `the job was
@@ -752,7 +815,9 @@ with `<n>` the number of the group, which is that of its first job,
 `<input>` the submitted line and `<outcome>` written as the history of the
 line-mode terminal writes it, for the entry's own versions: the first line
 of its result, such as `value (source 3, settings 0): 2*x`, with the lines
-of a condition and of assumptions below it, or how it ended without one. The text
+of a condition and of assumptions below it, or how it ended without one. A number is
+in the [notation that is chosen](#how-numbers-are-shown), which the terminal does not
+have, such as `value (source 3, settings 0): approximately 0.3333333333`. The text
 is bounded and escaped as the result view bounds and escapes its result:
 
 - The parts of the text have at most `MAX_ENTRY_BYTES`, 896, bytes together,
@@ -762,12 +827,14 @@ is bounded and escaped as the result view bounds and escapes its result:
   more when the other needs less. So a long input never pushes its outcome out of
   the text, and a long value never its condition. A part that is longer keeps its
   longest beginning that ends on a UTF-8 character boundary, followed by
-  ` ... (L bytes)` with the length `L` of the part.
+  ` ... (L bytes)` with the length `L` of the part. The word `approximately` counts and is
+  never cut.
 - Then every character outside 0x20 to 0x7E is written as `\u{h}`, its code
   point in lowercase hexadecimal digits, so a name with a control character
   or a character that changes the direction of text never reaches the list
-  item. An outcome or a formula that an entry shows as a line of text is escaped
-  in the same way.
+  item. Only the word `approximately` is there as the language of the interface writes
+  it, such as `ungefähr`. An outcome or a formula that an entry shows as a line of text
+  is escaped in the same way.
 
 ### The largest frame
 
@@ -788,8 +855,8 @@ as a whole:
 | The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 | 8,256 |
 | The result, [in two dimensions](../framework/controls.md#the-result-view), whole or with parts left out, which is more than one that is text can have | 16,384 | 4,096 |
 | The 32 entries of the history, all in view | 25,856 | 3,200 |
-| All else: the line of text below the input, the progress bar, what marks the selected place of the result, and the groups around the parts | 256 | 128 |
-| Together | 62,976 | 15,680 |
+| All else: the line of text below the input, the progress bar, what marks the selected place of the result, the line of the settings, and the groups around the parts | 384 | 128 |
+| Together | 63,104 | 15,680 |
 
 The build of `kosmo-calc` fails when a sum is more than a display list holds.
 An input line that would have more items than its bound, more than 8,192 nodes or
@@ -809,12 +876,19 @@ the other. In the view of the result is one along `Axis::X`, which is
   scroll view and no keys that scroll it: the formula is moved by whole pixels so
   that the cursor is in view. A formula that is wider than the window is moved to
   the left and to the right in the same way and never broken into lines.
+- The line of the [settings](#how-numbers-are-shown) is there when it leaves at least two
+  lines of text, one for the result and one for the history. Otherwise it is not there
+  at all, and neither is the gap beside it. A high formula, a text below the input, which
+  can be two lines long, and the progress bar leave less room, and so does a larger size
+  of the text. In this window the line is always there at 100%, in English and in German.
+  At 150% a fraction with a text below it is enough to take its place, and at 200% a
+  fraction alone.
 - The result is as high as its content while that leaves at least one line of
   text to the history. A higher one gets the height that remains but that line,
   or half of the height when less than two lines remain, and scrolls in it. The
-  input line and the result each have a [limit of the flex
+  input line, the line of the settings and the result each have a [limit of the flex
   container](../framework/layout.md#grids-flex-fixed-height-containers-bands-and-frames),
-  that of the input line first, so what it leaves is shared by the others.
+  in this order, so what one leaves is shared by the others.
 - The history gets the rest: it has the weight `1`. Each entry in it is a `Grid`
   of one column, with a margin.
 - The keys `PageUp` and `PageDown` scroll the history by its height, and `Scroll
@@ -825,8 +899,12 @@ the other. In the view of the result is one along `Axis::X`, which is
   `Alt+Shift+Right` scroll it to the side. The command palette has the [ten
   commands](#keys) of the result too; the context menu does not.
 - The result of a new submission starts at its top, at the left. An edit, which
-  makes the result stale, a change of the contrast and one of the text size leave
-  it where it is, as far as its new height allows.
+  makes the result stale, a change of the contrast, one of the text size and one of the
+  notation leave it where it is, as far as its new height allows. Only a selected mark
+  of what is [left out](#long-results) comes into view when the number has another form
+  in the new notation and still leaves something out. The history stays at its start in
+  another notation. Further down the entry at its top stays there, or the next one comes
+  there when that entry has become too low to reach into the view.
 
 `Part::scrolled` delegates `Control::scrolled` and `Part::listed` delegates
 `Control::listed`, so the offsets and the place of the list as the layout clamped
@@ -840,8 +918,8 @@ view do not add up.
 active-keymap shortcut state from the model as a single source of truth. The
 interactive popup context menu (`popup_menu_model`) exposes `Evaluate`,
 `Cancel`, `Undo`, `Redo`, `Clear Line` (enabled with non-empty input), the
-1-level `Operation` submenu with the seven [operations](#operations), `Insert
-Template` and `Insert Function`, which open [the
+1-level `Operation` submenu with the seven [operations](#operations), the `Display`
+submenu with [how numbers are shown](#how-numbers-are-shown), `Insert Template` and `Insert Function`, which open [the
 panels](../math/templates-and-catalog.md), `Scroll Up`, `Scroll Down` and `Clear
 History`, the same while a job runs;
 `Calculator::context_menu_model(profile)` gives it, or the menu of [the
@@ -865,7 +943,7 @@ characters together, as `Ctrl+Shift+Backspace` always has. The width
 grows with the font tier up to that of the main surface: 400 pixels at 125% and
 480 at the two largest tiers there. At the standard font tier `Evaluate`
 through `Clear Line` fit in `320×184` when none of them shows a reason. The
-`Operation` submenu opens beside the menu and takes half of the width. A popup
+`Operation` submenu, like `Display`, opens beside the menu and takes half of the width. A popup
 that is narrower than the menu asks for, as at the largest font tier in a window
 of 480 pixels, has no room for the two side by side: there the submenu opens
 below the menu, over the whole width, and gets two thirds of the height.
@@ -914,6 +992,7 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | `Reuse Result` | The selected [part of the result](#the-parts-of-a-result) is no operand, such as a sign or a condition | `The line cannot take this part` |
 | `Reuse Result` | The line refuses it | The text of the [refused edit](#refused-edits) |
 | `Clear History` | The history has no entry | `The history is empty` |
+| `Show Exact and Approximate`, `Show Approximate Only`, `Show Polar Form`, `Use Degrees`, `Use Hexadecimal`, `Use Complex Domain` | Always, until a later release of kalyx [supports it](#how-numbers-are-shown) | `Not supported by this version of kalyx` |
 
 - `Copy`, `Cut` and `Paste`, which depend on what they would copy or on the
   clipboard, show no reason when they are disabled. `Copy` and `Cut` stay enabled for
@@ -990,6 +1069,9 @@ from its own state alone, without the platform, the backend or a time:
   `denominator`, those of a root `radicand` and `degree`, that of an absolute
   value is `content`, and those of a function by cases are `condition`, `value`
   and `otherwise`;
+- `display <notation> <digits>`, such as `display decimal 6`, when the
+  [settings](#how-numbers-are-shown) are not those of the start; the notation is
+  `fraction`, `decimal`, `scientific` or `engineering`;
 - `result -` for an empty result view, or `result <text>` for each line of
   its text, which is the same when it is drawn in two dimensions, also when it is that
   of a result that is waited for;
@@ -1098,6 +1180,9 @@ records do not depend on the host that runs the check.
   server (`--display <path>`) or in script-driven tests.
 - It has the seven [operations](#operations) of the table and always takes `x`
   as their variable.
+- Results are exact. An approximate value is not computed, an angle is in radians, and
+  how numbers are shown is not saved. Digits that repeat without end have no mark of
+  their own.
 - Derivatives, integrals, sums and matrices are not typed in two dimensions: a
   call such as `derivative(u, x, 1)` stays in one line.
 - The input line is not broken into lines. No line of a result or of an entry ends
@@ -1336,7 +1421,7 @@ subprocess startup and shutdown timeouts.
     `tests/reconnect_kill.rs`, `tests/reconnect_call_relations.rs`, and in
     `framework/ui`, `shell::tests::run_rebuilds_main_surface_on_surface_lost_and_redraws_whole_frame`
     and `tests/golden.rs` (`surface_lost_rebuild_matches_its_pixel_golden`).
-20. Context menu (`Popup`), 1-level `Operation` submenu, modal application
+20. Context menu (`Popup`), 1-level `Operation` and `Display` submenus, modal application
     dialog (`Dialog::application` with modal focus trap and focus return),
     disabled-command refusal, focus-generation stale-menu closing, history
     keyboard scrolling (`PageUp`/`PageDown`), three-frontend
@@ -1396,7 +1481,7 @@ subprocess startup and shutdown timeouts.
     `every_name_title_and_reason_comes_from_the_message_catalog`;
     `app::tests::clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothing`.
 24. An entry at the beginning, one in the middle and the last one of the context
-    menu, of its `Operation` submenu, of the menu of a selected entry of the
+    menu, of its `Operation` and its `Display` submenu, of the menu of a selected entry of the
     history, of its `Scroll` submenu and of the command palette are in view with
     their whole height when they are selected, each with its reason, at every
     font tier, in English and in German, and no word is cut off; the submenu is
@@ -1779,6 +1864,7 @@ subprocess startup and shutdown timeouts.
     `a_result_without_parts_is_passed_by`,
     `a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line`,
     `a_mark_of_many_levels_goes_into_the_line_as_what_it_leaves_out`,
+    `a_part_of_a_number_is_exact_in_every_notation`,
     `a_result_that_comes_too_late_changes_neither_the_part_nor_what_is_reused`.
 55. `tests/scripts/result-reuse.script` puts the denominator of a fraction, and the base
     of a power from a stale result, into new lines and evaluates these, over a
@@ -1796,3 +1882,55 @@ subprocess startup and shutdown timeouts.
     `app::result_tests::a_result_that_is_waited_for_says_so_while_no_older_one_is_there`;
     `tests/resubmitted_line.rs`:
     `a_late_result_goes_only_to_its_entry_and_no_result_changes_the_line`.
+57. The menu and the palette choose a notation and a number of digits for the numbers
+    that are shown, and have a mark at each of the two that are chosen; `Ctrl+E` goes
+    through the notations with both key maps. A number of digits shows decimals when
+    fractions were shown, and stays when the notation changes. Tests:
+    `tests/display_settings.rs`:
+    `each_command_puts_the_mark_of_its_group_at_itself`,
+    `the_palette_has_the_digits_in_their_order_and_what_removes_something_last`,
+    `digits_turn_a_fraction_into_a_decimal_and_are_kept_for_the_next_notation`,
+    `ctrl_e_goes_through_the_notations_and_back_in_both_profiles`.
+58. Only a value that is a number has another notation, with a condition or without
+    one. A rounded one says so to assistive technology, in the record and in the
+    history, also when the text of the entry is cut. What is copied, and what the
+    history puts into the line, is exact. The label about a copy speaks of digits that
+    the notation leaves out, and not of rounding. Tests: `tests/display_settings.rs`:
+    `only_a_value_that_is_a_number_has_another_notation`,
+    `what_is_copied_and_inserted_is_exact_in_every_notation`;
+    `app::clipboard_tests::a_copy_of_a_number_is_exact_and_whole_in_every_notation`;
+    `app::tests::the_word_before_a_rounded_number_counts_in_the_text_of_an_entry`;
+    `history::tests::a_rounded_value_is_not_equal_to_the_formula_above`;
+    `tests/history.rs`:
+    `a_rounded_number_with_a_condition_that_is_too_deep_says_that_it_is_rounded`.
+59. Another notation submits no job and changes no version. In every order of up to five
+    changes of the digits, changes of the notation, submissions, results and edits, the
+    result and each entry are shown in the notation that is chosen; so is a stale result.
+    What was opened in a number is closed, and what was opened in a formula is not. The
+    history stays where it is, and so does the result unless a mark is selected in it.
+    Tests:
+    `app::tests::whatever_happens_before_and_after_everything_is_shown_in_the_chosen_notation`;
+    `tests/display_settings.rs`:
+    `a_change_before_the_result_shows_it_in_the_new_notation`,
+    `a_change_after_the_results_shows_all_of_them_anew_without_a_job`,
+    `another_notation_closes_what_was_opened_in_a_number_and_not_in_a_formula`,
+    `the_history_stays_where_it_is_when_the_notation_changes`,
+    `the_result_stays_where_it_is_when_the_notation_changes_but_for_a_mark`.
+60. Each of the six commands that wait for a later kalyx is disabled, says so in the menu
+    and in the palette, and changes nothing when it is chosen. Test:
+    `tests/display_settings.rs`:
+    `each_command_that_kalyx_does_not_support_says_why_and_does_nothing`.
+61. The line of the settings has a role, a name and all four settings for assistive
+    technology, in the language of the interface and also when it is not shown. It is
+    shown exactly when two more lines of text have room, at each size of the text, with
+    a low, a high and the highest input, with a text below it and with the progress bar.
+    With the longest text below the input it stays within what the [largest
+    frame](#the-largest-frame) has for both. Tests: `tests/display_settings.rs`:
+    `the_line_of_the_settings_has_its_role_its_name_and_all_settings`,
+    `the_line_of_the_settings_is_there_exactly_when_two_more_lines_are`;
+    `app::panel::tests::the_text_about_an_argument_draws_little`.
+62. `tests/scripts/display-settings.script` computes `1/3` with kalyx over a
+    `kosmo-server-headless` process and shows it with six digits, in scientific notation
+    and as a fraction again, twice with the same record and the same frames. Test: in
+    `desktop/kosmo`, `tests/structured_results.rs`:
+    `a_third_is_shown_with_six_digits_in_scientific_notation_and_as_a_fraction`.

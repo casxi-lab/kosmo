@@ -21,9 +21,10 @@ use kosmo_sdk::kosmo_ui::{
 
 use super::*;
 use crate::{
-    CalcAuxSurfaces, ClipboardOfferSource, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
-    main_surface, resources, run_to_idle, step_aux_surfaces,
+    CalcAuxSurfaces, ClipboardOfferSource, DIGITS_06, SURFACE_FORMAT, SURFACE_HEIGHT,
+    SURFACE_WIDTH, main_surface, resources, run_to_idle, step_aux_surfaces,
 };
+use kosmo_sdk::kosmo_math_model::number_format::NumberFormat;
 use kosmo_sdk::kosmo_math_model::{Completeness, EditBuffer, Item, MAX_ITEMS, MAX_PARSE_DEPTH};
 
 struct StillClock;
@@ -871,7 +872,7 @@ fn clipboard_command_states_track_clipboard_content() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(palette_ids.len(), 31);
+    assert_eq!(palette_ids.len(), 46);
     assert!(!palette_ids.contains(&COPY));
     assert!(!palette_ids.contains(&CUT));
     assert!(!palette_ids.contains(&PASTE));
@@ -1349,7 +1350,7 @@ fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
         let [entry] = app.scratchpad().history() else {
             panic!("{:?}", app.record());
         };
-        let shown = entry::text(entry);
+        let shown = entry::text(entry, NumberFormat::DEFAULT, "");
         assert!(shown.contains(&format!(" {line} => ")), "{shown}");
     }
 }
@@ -1379,7 +1380,7 @@ fn an_entry_is_shown_and_copied_as_its_own_operation_reads_it() {
     let [entry] = app.scratchpad().history() else {
         panic!("{:?}", app.record());
     };
-    let shown = entry::text(entry);
+    let shown = entry::text(entry, NumberFormat::DEFAULT, "");
     let shown = shown
         .strip_prefix("job 1: ineq x ")
         .and_then(|shown| shown.strip_suffix(" => pending"))
@@ -2003,6 +2004,46 @@ fn a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so() {
     }
 }
 
+/// The copy is the exact number in every notation, and the line below the input speaks
+/// of what is left out when the notation that is chosen leaves out something. That a
+/// number is rounded is not that.
+#[test]
+fn a_copy_of_a_number_is_exact_and_whole_in_every_notation() {
+    let note = "Copied in full, with what is left out here";
+    let [long, quotient] = ["7".repeat(45), format!("{}/7", "1".repeat(46))];
+    // As a fraction, as a decimal, in scientific and in engineering notation. The
+    // quotient has 45 digits before its point.
+    for (value, is_shortened) in [
+        ("1/3", [false; 4]),
+        (&long, [true, true, false, false]),
+        (&quotient, [true, true, false, false]),
+    ] {
+        let mut h = CalcHarness::new();
+        let id = h.submit_and_deliver_value("1+1", value);
+        for is_shortened in is_shortened {
+            let settings = h.shell.app().settings();
+            let own = is_shortened.then(|| note.to_string());
+            let copy = (value.to_string(), own);
+            assert_eq!(pressed(&mut h, 'c'), copy, "{settings:?}");
+            // The whole result when it is selected, and the entry.
+            h.press_char(h.main, ']', 0x01);
+            assert_eq!(h.shell.app().focused_place(), FocusPlace::Result);
+            assert_eq!(pressed(&mut h, 'c'), copy, "the part, {settings:?}");
+            h.press_char(h.main, ']', 0x01);
+            assert_eq!(h.shell.app().focused_history_entry(), Some(id));
+            assert_eq!(pressed(&mut h, 'c'), copy, "the entry, {settings:?}");
+            h.press_char(h.main, '[', 0x01);
+            h.press_char(h.main, '[', 0x01);
+            // The entry when it is not in view.
+            let app = h.shell.app_mut();
+            assert_eq!(app.history_entry_was_copied(id, &[]), is_shortened);
+            h.press_char(h.main, 'e', 0x01);
+            assert_ne!(h.shell.app().settings(), settings);
+        }
+        assert_eq!(h.shell.app().settings(), DisplaySettings::default());
+    }
+}
+
 #[test]
 fn a_stale_result_is_copied_when_the_line_is_empty() {
     let mut h = CalcHarness::new();
@@ -2094,7 +2135,8 @@ fn enter_in_a_palette_that_has_just_opened_removes_nothing() {
             let app = h.shell.app();
             let run = app.last_palette_command();
             if query.is_empty() {
-                assert_eq!(run, Some(NEXT_OMISSION));
+                // It changes only how numbers are shown, and can be chosen back.
+                assert_eq!(run, Some(DIGITS_06));
             }
             assert!(!run.is_some_and(|id| removing.contains(&id)), "{query:?}");
             assert_eq!(app.input().value(), "4*5", "{query:?}");

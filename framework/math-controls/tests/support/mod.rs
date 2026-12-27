@@ -28,8 +28,9 @@ use kosmo_controls::{
     TextInput,
 };
 use kosmo_math_controls::{
-    DrawBounds, Edit, Exact, Formula, InsertPanel, MathView, PanelAction, PanelChoice,
-    PanelOutcome, PanelPart, ReadingPlace, ReadingStep, ResultReading, ResultView,
+    DisplaySettings, DrawBounds, Edit, Exact, Formula, InsertPanel, MathView, PanelAction,
+    PanelChoice, PanelOutcome, PanelPart, ReadingPlace, ReadingStep, ResultReading, ResultView,
+    SettingsLine,
 };
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
@@ -43,11 +44,11 @@ use kosmo_types::{
     Size,
 };
 use kosmo_ui::{
-    App, Axis, Binding, CANCEL_JOB, CURSOR_LINE_BINDINGS, ColorToken, Command, CommandId, Context,
-    Control, DrawContext, EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort, Key, Kind,
-    LayoutInput, ListPlace, Locale, MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, Message, Node,
-    OPEN_FUNCTIONS, OPEN_TEMPLATES, Out, Output, Phase, ResultSlot, Runtime, Shown, Space, Stamp,
-    SurfaceId, TOKENS, Tagged, TextRunA11y, TimerLabel, Tokens, TreeBox, View, WidgetId,
+    App, Axis, Binding, CANCEL_JOB, CURSOR_LINE_BINDINGS, Catalog, ColorToken, Command, CommandId,
+    Context, Control, DrawContext, EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort,
+    Key, Kind, LayoutInput, ListPlace, Locale, MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, Message,
+    Node, OPEN_FUNCTIONS, OPEN_TEMPLATES, Out, Output, Phase, ResultSlot, Runtime, Shown, Space,
+    Stamp, SurfaceId, TOKENS, Tagged, TextRunA11y, TimerLabel, Tokens, TreeBox, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -120,6 +121,7 @@ pub enum Part {
     List(PaletteList),
     Option(PaletteOption),
     Label(Label),
+    Settings(SettingsLine),
 }
 
 impl From<PanelPart> for Part {
@@ -169,6 +171,7 @@ macro_rules! each {
             Part::List($control) => $call,
             Part::Option($control) => $call,
             Part::Label($control) => $call,
+            Part::Settings($control) => $call,
         }
     };
 }
@@ -344,6 +347,8 @@ pub enum Shows {
     /// The formula [`Calc::math`] alone in a column, which gives it the width of
     /// the surface.
     MathInColumn,
+    /// The line with the settings alone in a column, as wide as the surface.
+    Settings(DisplaySettings),
 }
 
 /// A formula in two dimensions with the top left corner of its box at a
@@ -600,6 +605,17 @@ impl App for Calc {
             Shows::FocusedChild => unfocused()
                 .child(View::new(Key::new(1), Part::Stack(Stack::column())).focused())
                 .region(),
+            Shows::Settings(settings) => {
+                let catalog = Catalog::builtin(self.locale).ok();
+                let line = catalog.map(|catalog| SettingsLine::new(settings, &catalog));
+                line.map(|line| View::new(Key::new(0), Part::Settings(line)))
+                    .into_iter()
+                    .fold(
+                        View::new(Key::new(0), Part::Stack(Stack::column())),
+                        View::child,
+                    )
+                    .region()
+            }
             Shows::Math => {
                 let math = self.math.as_ref();
                 math.map_or_else(unfocused, |math| placed(math, self.formula_view(math)))
@@ -864,9 +880,11 @@ impl Ran {
             | Shows::ResultInScrolls
             | Shows::ResultInFlex { scrolls: true } => last(last(root)?),
             Shows::Formula | Shows::Result => Ok(root),
-            Shows::FocusedChild | Shows::Math | Shows::MathInRow | Shows::MathInColumn => {
-                Err("the view shows no result view".to_string())
-            }
+            Shows::FocusedChild
+            | Shows::Math
+            | Shows::MathInRow
+            | Shows::MathInColumn
+            | Shows::Settings(_) => Err("the view shows no result view".to_string()),
         }
     }
 

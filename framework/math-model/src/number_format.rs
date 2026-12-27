@@ -29,13 +29,28 @@ use num_bigint::BigUint;
 /// // By default a fraction stays a fraction.
 /// assert_eq!(NumberFormat::default().write("1/3"), None);
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NumberFormat {
     /// The notation.
     pub notation: NumberNotation,
     /// The most significant digits of a number that is written with a point or a
     /// power of ten.
     pub digits: Digits,
+}
+
+impl NumberFormat {
+    /// The default: an exact number as its text has it, and 10 digits when another
+    /// notation is chosen.
+    pub const DEFAULT: NumberFormat = NumberFormat {
+        notation: NumberNotation::Fraction,
+        digits: Digits::DEFAULT,
+    };
+}
+
+impl Default for NumberFormat {
+    fn default() -> NumberFormat {
+        NumberFormat::DEFAULT
+    }
 }
 
 /// The notation of a number.
@@ -72,6 +87,9 @@ impl Digits {
     /// The most, 30.
     pub const MAX: Digits = Digits(30);
 
+    /// The default, 10.
+    pub const DEFAULT: Digits = Digits(10);
+
     /// `count` digits, or `None` when that is out of the range.
     pub const fn new(count: u8) -> Option<Digits> {
         if count < Digits::MIN.0 || count > Digits::MAX.0 {
@@ -88,7 +106,7 @@ impl Digits {
 
 impl Default for Digits {
     fn default() -> Digits {
-        Digits(10)
+        Digits::DEFAULT
     }
 }
 

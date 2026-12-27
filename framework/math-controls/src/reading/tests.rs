@@ -1,5 +1,6 @@
 use kosmo_math_layout::{MathSizes, layout};
-use kosmo_math_model::display::{Content, ValueKind};
+use kosmo_math_model::display::{Answer, Content, ValueKind};
+use kosmo_math_model::number_format::NumberNotation;
 use kosmo_math_model::presentation::{DisplayBlock, Node, NodeKind, Operator, Symbol};
 use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Fragment, Start};
@@ -323,6 +324,76 @@ fn a_selection_in_another_result_is_another_turn() {
     assert_eq!(reading.selected(), None);
     reading.select(place);
     assert!(reading.turn() > before);
+}
+
+/// The views go by the turn alone, so the result scrolls to what is selected only when
+/// that is another part in the new notation, or when a mark is selected with it.
+#[test]
+fn another_notation_is_another_turn_only_for_another_part_or_a_mark() {
+    let format = |notation| NumberFormat {
+        notation,
+        ..NumberFormat::DEFAULT
+    };
+    let item = |text: &str| DisplayItem {
+        versions: Versions::default(),
+        content: Content::Value(text.to_string()),
+    };
+    use NumberNotation::{Decimal, Fraction, Scientific};
+    let short = item("22/7");
+    let mut reading = ResultReading::new();
+    assert!(reading.select_value(&short));
+    let before = (reading.selected(), reading.turn());
+    for notation in [Decimal, Scientific, Fraction] {
+        reading.set_format(Some(&short), format(notation));
+        assert_eq!((reading.selected(), reading.turn()), before, "{notation:?}");
+    }
+    // The mark in the numerator, and then the one in the number.
+    let long = item(&format!("1{}1/3", "0".repeat(44)));
+    let mut reading = ResultReading::new();
+    assert!(reading.step(&long, OmissionStep::Next));
+    let turn = reading.turn();
+    reading.set_format(Some(&long), format(Decimal));
+    assert!(reading.omission().is_some());
+    assert_eq!(reading.turn(), turn + 1);
+}
+
+/// A condition with more nodes than are shown makes all of the result a text, in which
+/// a part of the number stays selected until it is not there.
+#[test]
+fn another_notation_of_a_number_that_is_shown_as_text_selects_the_whole_of_it() {
+    let role = ResultRole::Value(ValueKind::FunctionValue);
+    let of = |part| {
+        let (_, range) = read("22/7", part);
+        ResultRange { role, ..range }
+    };
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::FunctionValue,
+            text: "22/7".to_string(),
+            condition: Some(format!("{} != 0", vec!["x"; 5_000].join(" + "))),
+            assumptions: None,
+        }),
+    };
+    let mut reading = ResultReading::new();
+    assert!(
+        reading
+            .omissions
+            .shortened(&item, reading.format())
+            .is_none()
+    );
+    reading.select(ReadingPlace {
+        range: of("22"),
+        omission: None,
+    });
+    for notation in [NumberNotation::Decimal, NumberNotation::Fraction] {
+        let format = NumberFormat {
+            notation,
+            ..NumberFormat::DEFAULT
+        };
+        reading.set_format(Some(&item), format);
+        assert_eq!(reading.selected(), Some(of("22/7")), "{notation:?}");
+    }
 }
 
 #[test]

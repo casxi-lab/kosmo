@@ -1,0 +1,34 @@
+checkpoint exact
+calculator operation eval
+calculator input 1/3 cursor 0.denominator.1
+calculator result value (source 3, settings 0): 1/3
+calculator history 1
+calculator entry 1 job 1: eval 1/3 => value (source 3, settings 0): 1/3
+checkpoint choose
+calculator operation eval
+calculator input 1/3 cursor 0.denominator.1
+calculator result value (source 3, settings 0): 1/3
+calculator history 1
+calculator entry 1 job 1: eval 1/3 => value (source 3, settings 0): 1/3
+submenu Fraction Notation, Decimal Notation, Scientific Notation, Engineering Notation, Next Notation, [6 Digits], 10 Digits, 12 Digits, 30 Digits, Show Exact and Approximate, Show Approximate Only, Show Polar Form, Use Degrees, Use Hexadecimal, Use Complex Domain
+checkpoint digits
+calculator operation eval
+calculator input 1/3 cursor 0.denominator.1
+calculator display decimal 6
+calculator result value (source 3, settings 0): approximately 0.333333
+calculator history 1
+calculator entry 1 job 1: eval 1/3 => value (source 3, settings 0): approximately 0.333333
+checkpoint scientific
+calculator operation eval
+calculator input 1/3 cursor 0.denominator.1
+calculator display scientific 6
+calculator result value (source 3, settings 0): approximately 3.33333*10^(-1)
+calculator history 1
+calculator entry 1 job 1: eval 1/3 => value (source 3, settings 0): approximately 3.33333*10^(-1)
+checkpoint fraction
+calculator operation eval
+calculator input 1/3 cursor 0.denominator.1
+calculator display fraction 6
+calculator result value (source 3, settings 0): 1/3
+calculator history 1
+calculator entry 1 job 1: eval 1/3 => value (source 3, settings 0): 1/3

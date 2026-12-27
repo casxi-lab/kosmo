@@ -13,7 +13,8 @@ selection, and turns key presses into edits; the result view, which shows the
 current or stale result of a result slot, of which [a part can be
 selected](#the-selected-part); and the read-only formula control,
 which shows a formula in two dimensions. It also has the panels from which
-templates and functions are inserted. Both libraries build on the control
+templates and functions are inserted, and the [settings of how numbers are
+shown](#the-display-settings) with the line that says them. Both libraries build on the control
 interface of the framework core `kosmo-ui`, whose rounds lay the controls out,
 draw them and give them their accessibility nodes, as the [framework
 runtime](runtime.md), [layout](layout.md) and
@@ -66,7 +67,7 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `CommandPalette` | `CommandPalette::new(title)`; `scrolling`, `padding`, `spacing` | `command-palette` | A titled painted `Frame` over the query `TextInput` and a `PaletteList`; with `scrolling` a painted `Flex` column over the label of its title, the query and a scrolling list, which takes the height that is left | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `FocusRingWidth`; `TextSecondary`, `Surface`, `FocusRing` | `Role::Dialog`, modal, named by its title |
 | `Dialog` | `Dialog::application(title)` or `Dialog::system(cap, title)` | `dialog` | A framed modal dialog surface composing `GroupBox`, `Separator`, and `Button` | `M` for the padding and `S` for the spacing unless set; `Body`; `CornerRadius`; an application dialog also `BorderWidth`; `Text`, `Surface`, `Border`; a system dialog `FocusRingWidth`; `AccentText`, `Background`, `Accent`, `FocusRing` | `Role::Dialog` (`"application dialog"`) or `Role::AlertDialog` (`"system dialog"`), modal |
 | `FixedBox` | `FixedBox::lines(size, lines)` or `FixedBox::token(size_token)` | `fixed-box` | A `FixedHeight` container over its first child | The font size given to `lines`, or the size given to `token` | `Role::GenericContainer`, without a name |
-| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `limit`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children; each `limit` limits one more fixed child | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
+| `Flex` | `Flex::row()` or `Flex::column()`; `weights`, `limit`, `limit_whole`, `spacing`, `padding`, `align` | `flex` | A `Flex` container of fixed and weighted children; each `limit` limits one more fixed child, and each `limit_whole` shows one more as a whole or not at all | None unless set: a space each for `spacing` and `padding` | `Role::GenericContainer`, without a name |
 | `Grid` | `Grid::columns(n)` or `Grid::weighted(&[...])`; `with_name`, `col_gap`, `row_gap`, `padding` | `grid` | A weighted `Grid` of its children | None unless set: a space each for `col_gap`, `row_gap` and `padding` | `Role::Grid`, optionally named |
 | `GroupBox` | `GroupBox::new(title)`; `padding`, `spacing` | `group-box` | A titled, bordered painted `Frame` over its children | `M` for the padding and `S` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Group`, named by its title |
 | `Label` | `Label::new(text)`, in Fira Sans at `FontSize::Body` in `ColorToken::Text`; `font`, `size` and `color` change them, and `first_line` leaves out the words that do not fit on one line | `label` | A text leaf | `Body` and `Text` unless set | `Role::Label`, named by its whole text |
@@ -250,6 +251,7 @@ condition, assumptions or an explanation.
 | [`Formula`](#the-formula-editing-control) | `Body`; `Xs` for the width of the cursor; `BorderWidth`; `Text`, `TextSecondary`, `Error`, `Accent`, `Selection` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
 | [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error`, `Selection` | `Role::Status` | The name given to `ResultView::new` or `ResultView::reading` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
 | [`MathView`](#the-read-only-formula-control) | `Body`; `BorderWidth`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
+| [`SettingsLine`](#the-display-settings) | `Body`; `TextSecondary` | `Role::Status` | The message `display.settings`, `Display settings` in English | All settings, such as `Fraction · 10 digits · Exact · Radians` |
 
 ## The formula editing control
 
@@ -495,6 +497,9 @@ condition and the assumptions of a value that has them:
   bidirectional control character, such as U+202E, shows the escape and
   never reaches the text leaf; so does any other character outside ASCII.
   The display model and the reading of output lines do not change.
+- A value that is a number is written in the notation of the `ResultReading`, as
+  the [display settings](#the-display-settings) describe. `L` is then the length of
+  the number in that notation.
 
 A value, its condition and its assumptions are drawn in two dimensions. The
 head of each line, up to its colon, stays text, and the formula stands behind
@@ -585,6 +590,11 @@ or closed.
   that is larger than they are. They do so for a mark after each step that opens or
   closes a place. A reader who then scrolls away stays there, also when the window or
   the size of its text changes, or a place opens and another part stays selected.
+- A number that is rounded is one part, without the sign ≈ before it, since its
+  digits are none of the text of the result. While some of them are left out, their
+  mark is selected with it: the steps to the mark and the steps between the parts come
+  to the same place, the ground is behind the whole number, and `More` and `Less` open
+  and close it.
 - `ResultReading::select_value` selects the whole value and says whether there is one:
   a state and an error have nothing to select. `deselect` selects nothing, and `clear`
   forgets what was opened too. The application calls `clear` when another value is
@@ -645,6 +655,48 @@ look like this:
   and no later step shows more until this one is taken back.
 - None of this changes the text of the view, its accessibility value or what is
   copied, and nothing is computed again.
+
+### The display settings
+
+`DisplaySettings` holds how the user wants results to be shown. So far that is the
+notation of numbers and how many significant digits they have, the `NumberFormat` of
+[numbers in another
+notation](../math/presentation-tree.md#numbers-in-another-notation). The application keeps
+the settings and gives the format to the `ResultReading`. Nothing is computed again
+for another setting, no request is submitted, and the versions of the result stay. A
+setting that changes a result itself, such as a complex domain, does not belong here
+but to the settings of a request.
+
+- `with_digits` leads from a fraction to a decimal, because a fraction has no digits
+  to choose, and keeps every other notation. `with_notation` keeps the digits, also
+  through a fraction. `with_next_notation` goes from a fraction to a decimal, then to
+  scientific and to engineering notation, and back.
+- `ResultReading::set_format` writes the value of the result in another format. When
+  its formula becomes another one, all places in it are closed, and the smallest part
+  around the selected one that is still shown is selected, which of a numerator is the
+  whole number. When the formula is the same, as that of a sum is in every notation
+  and that of an integer as a decimal, what is opened and selected stays. `clear`
+  keeps the format for the next result.
+- In a formula ≈ stands before a number that is rounded, and in text the word of
+  `calc.approximately`, such as `value (source 0, settings 0): approximately
+  0.333333`. A number that is exact has neither, in no notation. The word is in the
+  language of the view and is not escaped, unlike the text of the result. The
+  accessibility value of the view has it too, so a reader who does not see ≈ hears
+  that the number is rounded.
+- `item_in` gives the result with its number in another notation and says whether it is
+  rounded, and `say_rounded` puts the word into its line. An application that writes a
+  result somewhere else uses both, so that no rounded number is taken for the exact
+  one. What it copies and inserts is the text of the result itself, which stays exact.
+- Only a value that is a number has another notation. Any other value, such as `x/3`,
+  a condition, the assumptions, a state, an error and the line of an [approximate
+  result](#waiting-and-approximate-results) are as they were.
+
+`SettingsLine::new(settings, catalog)` is the control that says them on one line: the
+notation, the digits, that results are exact, and the unit of angles, with a dot
+between two of them. The last two cannot be changed yet. The number of digits is there
+for a fraction as well, since it is the one that the next notation will have. When the
+line is too narrow, the last settings are missing, each as a whole and with the dot
+before it. The value of its accessibility node always has all four.
 
 ## The read-only formula control
 
@@ -845,6 +897,8 @@ describes the files and the commands that write and verify them.
   `Next` and `Previous` still go to the places, with the ground behind the whole value.
 - What is selected is only drawn. The accessibility node of the result says nothing
   about it.
+- When a rounded number of which digits are left out is wider than its scroll view,
+  the view shows where the number starts, and the mark can be outside.
 - An approximate line has the colour of the result above it, so it looks stale below
   one that is waited for, and like an error below an error.
 - The formula editing control has no key to delete forwards and does not react
@@ -1439,10 +1493,34 @@ clock.
     `each_of_the_five_looks_of_a_result_has_its_text_and_its_colour`,
     `nothing_can_be_selected_while_a_result_is_waited_for`,
     `the_exact_result_is_above_the_approximate_one`.
+35. A value that is a number is drawn and written in the notation of the
+    `ResultReading`, also when it is stale, with ≈ in the formula and the word in the
+    text exactly when it is rounded. A result whose text is cut off says how long the
+    number is in that notation. The mark in a rounded number, positive or negative,
+    alone or with a condition, is selected by the step to the marks and by the step
+    from the part beside it, and opens and closes there. Another notation closes the
+    places and selects the whole number when the formula is another one, and changes
+    nothing when it is the same. The line of the settings says what is chosen, in both
+    languages. At each of the four font sizes one pixel less than a setting takes
+    leaves out all of it. Tests: `kosmo-math-controls` `tests/display_settings.rs`:
+    `a_number_has_the_sign_and_the_word_exactly_when_it_is_rounded`,
+    `the_word_is_in_the_language_of_the_result_and_not_escaped`,
+    `a_result_that_is_out_of_date_is_written_in_the_same_way`,
+    `a_rounded_number_that_is_too_long_for_the_text_says_how_long_it_is`,
+    `the_mark_in_a_rounded_number_is_selected_and_opened_both_ways`,
+    `the_mark_is_selected_with_the_number_while_digits_are_left_out`,
+    `another_notation_closes_the_places_and_keeps_what_is_selected_in_sight`,
+    `the_format_is_kept_when_there_is_no_number_to_write`,
+    `settings_that_do_not_fit_on_the_line_are_missing_as_a_whole_from_the_last`,
+    `the_line_says_what_is_chosen`, `the_text_of_the_line_is_as_high_as_a_line`;
+    `reading::tests::`
+    `another_notation_is_another_turn_only_for_another_part_or_a_mark`,
+    `another_notation_of_a_number_that_is_shown_as_text_selects_the_whole_of_it`.
 
 The examples of the documentation of both crates, and of `ResultView`,
-`MathView`, `ResultReading`, `Formula`, `InsertPanel`, `Edit` and `DisplayItem::render_within`, are tests too, which
-`cargo test` runs.
+`MathView`, `ResultReading`, `DisplaySettings`, `SettingsLine`, `item_in`,
+`say_rounded`, `Formula`, `InsertPanel`, `Edit` and `DisplayItem::render_within`, are
+tests too, which `cargo test` runs.
 
 ## Running the tests
 

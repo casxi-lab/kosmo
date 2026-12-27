@@ -2,6 +2,7 @@
 //! which place is selected, and the text beside each mark.
 
 use kosmo_math_model::display::DisplayItem;
+use kosmo_math_model::number_format::NumberFormat;
 use kosmo_math_model::presentation::{
     Elided, Omission, OmissionId, Opened, ResultRole, Shortened, shorten_value,
 };
@@ -48,10 +49,10 @@ impl Omissions {
         }
     }
 
-    /// The places where parts of the value of `item` are left out, in reading
-    /// order. There are none when its lines are shown as text.
-    pub(crate) fn of(&self, item: &DisplayItem) -> Vec<Omission> {
-        let value = self.shortened(item);
+    /// The places where parts of the value of `item` in `format` are left out, in
+    /// reading order. There are none when its lines are shown as text.
+    pub(crate) fn of(&self, item: &DisplayItem, format: NumberFormat) -> Vec<Omission> {
+        let value = self.shortened(item, format);
         value.map_or_else(Vec::new, |(_, value)| value.omissions().to_vec())
     }
 
@@ -65,10 +66,15 @@ impl Omissions {
         self.selected = place;
     }
 
-    /// Does `step` in the result `item`, and tells whether there was a place for
-    /// it.
-    pub(crate) fn step(&mut self, item: &DisplayItem, step: OmissionStep) -> bool {
-        let places = self.of(item);
+    /// Does `step` in the result `item` in `format`, and tells whether there was a
+    /// place for it.
+    pub(crate) fn step(
+        &mut self,
+        item: &DisplayItem,
+        format: NumberFormat,
+        step: OmissionStep,
+    ) -> bool {
+        let places = self.of(item, format);
         let ids: Vec<OmissionId> = places.iter().map(Omission::id).collect();
         let at = |id| ids.iter().position(|other| *other == id);
         let selected = self.selected.and_then(at);
@@ -103,7 +109,7 @@ impl Omissions {
                 // A sum shows more on both sides of its mark, and what it shows
                 // can have places of its own in front of this one. When this one
                 // is gone, the places in front of it are the same as before.
-                let places = self.of(item);
+                let places = self.of(item, format);
                 let same = places.iter().find(|next| next.id() == place.id());
                 same.or(places.get(at)).map(Omission::id)
             }
@@ -122,10 +128,14 @@ impl Omissions {
         &self.opened
     }
 
-    /// The role of the value of `item`, and the value with parts of what is long
-    /// left out, or `None` when it has no formula within the bounds.
-    pub(crate) fn shortened(&self, item: &DisplayItem) -> Option<(ResultRole, Shortened)> {
-        let parts = item.parts().ok()?;
+    /// The role of the value of `item`, and the value in `format` with parts of what
+    /// is long left out, or `None` when it has no formula within the bounds.
+    pub(crate) fn shortened(
+        &self,
+        item: &DisplayItem,
+        format: NumberFormat,
+    ) -> Option<(ResultRole, Shortened)> {
+        let parts = item.parts_in(format).ok()?;
         let role = parts.iter().find(|part| is_value(part))?.role();
         Some((role, shorten_value(&parts, &self.opened)?))
     }

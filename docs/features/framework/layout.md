@@ -410,6 +410,15 @@ children in view, for many thousands, is not there yet.
   ones. A `Scroll` container as such a child is as long as its content while
   that fits, and scrolls it beyond that. A limit does nothing for a child with a
   weight and in a container without weighted children.
+  `Flex::whole` names those of them that are shown as a whole or not at all, such as
+  a line that can be missing in a low window. Such a child takes its turn among the
+  limited ones. When its natural length leaves its `rest`, it gets that length.
+  Otherwise its box is marked `TreeBox::skipped`, with those below it, as that of a
+  child of a scroll list that is not in view, and the spacing beside it goes to the
+  children that get their lengths after it. Those before it had all of the spacing
+  taken off, so they are shorter by at most this one than without the child. The
+  layout tries the child once in each round and does not try the others again, so the
+  same input always gives the same layout. A reader of the screen still comes to it.
 - **Fixed-height containers (`Node::FixedHeight`)**: resolve target height
   from `HeightSpec::Lines { size: FontSize, lines: u16 }` (multiples of
   `Tokens::line_height(size)`) or `HeightSpec::Token(SizeToken)` and pass that
@@ -878,13 +887,20 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     unbounded band sizing) across 1,000 fixed-seed random trees and all four
     font tiers, and match their layout tree goldens; and a scroll container
     with a limit is as long as its content up to that limit, which keeps the
-    rest for the weighted children and is not below half of the room. Tests:
+    rest for the weighted children and is not below half of the room; and a child
+    that is shown as a whole or not at all is there exactly when it leaves its rest,
+    and takes neither room nor spacing when it is not. Tests:
     `layout::tests::containers::container_property_suite_holds_across_all_font_tiers`,
     `layout::tests::containers::container_incremental_relayout_matches_whole_layout`,
     `layout::tests::single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_position`,
     `layout::tests::band_and_frame_layout_geometry_and_incremental_relayout`,
     `layout::tests::a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_the_rest`,
     `layout::tests::limited_children_get_their_lengths_in_the_order_of_the_limits`,
+    `layout::tests::a_child_that_does_not_fit_as_a_whole_takes_no_room`,
+    `layout::tests::a_child_that_is_not_shown_has_a_box_without_a_place`,
+    `layout::tests::a_child_without_a_size_is_not_taken_for_one_that_is_not_shown`,
+    `layout::tests::what_is_too_long_already_gets_no_room_from_a_child_that_is_not_shown`,
+    `layout::tests::a_child_is_shown_and_hidden_again_as_in_a_layout_of_everything`,
     `layout::tests::a_flex_container_draws_only_when_it_is_painted`;
     `tests/golden.rs`: `a_weighted_grid_matches_its_golden`,
     `a_vertical_flex_with_scroll_matches_its_golden`,

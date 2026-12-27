@@ -13,6 +13,7 @@
 //! | Below the input line, when there is something to say: why the line rejected an edit, which conditions a value left out, the operation that came back with an input or was chosen in the panel of functions, what is wrong with the line, or else which argument of a function is written at the cursor | `Role::Label`, named by its text |
 //! | The result scroll viewport | `Role::ScrollView`, named [`RESULT_SCROLL_NAME`] |
 //! | The result view inside the scroll viewport | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
+//! | The line of the display settings, which is not shown when there is no room for it | `Role::Status`, named by the message `display.settings`, with the settings as its value |
 //! | The history, a scroll list | `Role::List`, named [`HISTORY_NAME`], with one `Role::ListItem` for each entry, named by its text, in which its formulas are `Role::Math` |
 //!
 //! The model is a [`Calculator`]: the Scratchpad of `kosmo-scratchpad`,
@@ -28,8 +29,8 @@
 //! else the newest of the older submissions that still run; the
 //! application's binding table adds `Ctrl+D`, which switches from evaluating the
 //! line to differentiating it with respect to `x`, and from any other operation
-//! back to evaluating, the keys that scroll the result, `Shift+Enter`, which brings
-//! back the input of the selected entry, and `Ctrl+Shift+Backspace`, which clears
+//! back to evaluating, `Ctrl+E`, which writes numbers in the next notation, the keys
+//! that scroll the result, `Shift+Enter`, which brings back the input of the selected entry, and `Ctrl+Shift+Backspace`, which clears
 //! the history. The menu and the command palette select every [`Operation`]. The
 //! execution port [`Jobs`] submits, cancels and polls the jobs on a job layer of
 //! `kosmo-jobs`, over any backend of the job layer, and never waits for one: the
@@ -80,6 +81,8 @@
 //!   control, with U+25A1 for each hole, and the place of the cursor: its index
 //!   in the line, or in a part of a template a path to it, such as
 //!   `1.exponent.0`;
+//! - `display <notation> <digits>`, how numbers are written, such as `display decimal
+//!   6`, unless that is as fractions of 10 digits as at the start;
 //! - `result -` for an empty result view, or `result <text>` for each line
 //!   of the text that it shows;
 //! - `history <count>` with the number of entries of the history, and then
@@ -99,12 +102,14 @@
 //! The text of an entry, which names it and stands in the record, reads
 //! `job <n>: <operation> <input> => <outcome>`, its outcome written as the
 //! history of the line-mode terminal of `kosmo` writes it, current for its
-//! own versions: the first line of its result, with the lines of a condition
+//! own versions, but with a number as the display settings say and the word
+//! `approximately`, in the language of the interface, before a rounded one: the first
+//! line of its result, with the lines of a condition
 //! and of assumptions below it, or for a job that ended
 //! without one an internal error with its versions and the reason; or
 //! `pending` before its job has ended. It is
-//! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped, as the result view
-//! bounds and escapes its result.
+//! cut to [`MAX_ENTRY_BYTES`] bytes and then escaped but for that word, as the result
+//! view bounds and escapes its result.
 //!
 //! The crate has two features, off by default, which only the command line
 //! turns on: `call-probes` turns on the feature of the same name of the
@@ -214,6 +219,39 @@ pub const PREVIOUS_OMISSION: CommandId = CommandId::new("calc", "PreviousOmissio
 pub const SHOW_MORE: CommandId = CommandId::new("calc", "ShowMore", false);
 /// Takes the last [`SHOW_MORE`] back.
 pub const SHOW_LESS: CommandId = CommandId::new("calc", "ShowLess", false);
+/// Writes numbers as fractions and integers.
+pub const NOTATION_FRACTION: CommandId = CommandId::new("calc", "NotationFraction", false);
+/// Writes numbers as decimals.
+pub const NOTATION_DECIMAL: CommandId = CommandId::new("calc", "NotationDecimal", false);
+/// Writes numbers with a power of ten behind one digit before the point.
+pub const NOTATION_SCIENTIFIC: CommandId = CommandId::new("calc", "NotationScientific", false);
+/// Writes numbers with a power of a thousand.
+pub const NOTATION_ENGINEERING: CommandId = CommandId::new("calc", "NotationEngineering", false);
+/// Writes numbers in the next notation: a fraction, a decimal, scientific,
+/// engineering, and again a fraction.
+pub const NEXT_NOTATION: CommandId = CommandId::new("calc", "NextNotation", false);
+/// Writes numbers with 6 significant digits, as a decimal in place of a fraction.
+pub const DIGITS_06: CommandId = CommandId::new("calc", "Digits06", false);
+/// Writes numbers with 10 significant digits, as [`DIGITS_06`] does.
+pub const DIGITS_10: CommandId = CommandId::new("calc", "Digits10", false);
+/// Writes numbers with 12 significant digits, as [`DIGITS_06`] does.
+pub const DIGITS_12: CommandId = CommandId::new("calc", "Digits12", false);
+/// Writes numbers with 30 significant digits, as [`DIGITS_06`] does.
+pub const DIGITS_30: CommandId = CommandId::new("calc", "Digits30", false);
+/// Would show an approximate result below the exact one, which kalyx does not support
+/// yet. As the five commands after it, it is always disabled.
+pub const SHOW_EXACT_AND_APPROXIMATE: CommandId =
+    CommandId::new("calc", "ShowExactAndApproximate", false);
+/// Would show an approximate result alone.
+pub const SHOW_APPROXIMATE_ONLY: CommandId = CommandId::new("calc", "ShowApproximateOnly", false);
+/// Would show a complex number by its length and its angle.
+pub const SHOW_POLAR: CommandId = CommandId::new("calc", "ShowPolar", false);
+/// Would measure angles in degrees.
+pub const USE_DEGREES: CommandId = CommandId::new("calc", "UseDegrees", false);
+/// Would write integers with the base 16.
+pub const USE_HEXADECIMAL: CommandId = CommandId::new("calc", "UseHexadecimal", false);
+/// Would compute over the complex numbers.
+pub const USE_COMPLEX_DOMAIN: CommandId = CommandId::new("calc", "UseComplexDomain", false);
 /// Goes back to the calculation of the selected entry of the history: its input
 /// replaces the line, and its operation is the current one again.
 pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
@@ -283,7 +321,8 @@ pub const RESULT_BINDINGS: &[Binding] = &[
     },
 ];
 
-/// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`],
+/// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`], `Ctrl+E`
+/// gives [`NEXT_NOTATION`],
 /// `Alt+Shift+Up` and `Alt+Shift+Down` scroll the result by a line step,
 /// `Alt+PageUp` and `Alt+PageDown` by a page, and `Alt+Shift+Left` and
 /// `Alt+Shift+Right` to the side. In a result of which parts are left out,
@@ -298,6 +337,11 @@ pub const BINDINGS: &[Binding] = &[
         trigger: Trigger::Char('d'),
         mods: Mods::CTRL,
         command: SWITCH_OPERATION,
+    },
+    Binding {
+        trigger: Trigger::Char('e'),
+        mods: Mods::CTRL,
+        command: NEXT_NOTATION,
     },
     Binding {
         trigger: Trigger::Named(NamedKey::UP),
