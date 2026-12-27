@@ -99,17 +99,18 @@ const MAX_APPROXIMATE_BYTES: usize = 256;
 /// `ColorToken::TextSecondary`. An empty slot gives an empty leaf, which
 /// draws nothing and takes no room. A result that is not there yet is the line
 /// `pending (source S, settings T)` in `ColorToken::TextSecondary`, for when
-/// there is no older result to show: see [`ResultView::waiting`]. The place of an error is shown only as
-/// the text of the rendering, such as ` at items 3..6`, and never marked on
-/// the line being edited.
+/// there is no older result to show: see [`ResultView::waiting`]. The place of
+/// an error is shown only as the text of the rendering, such as
+/// ` at items 3..6`, and never marked on the line being edited.
 ///
 /// Its accessibility node is a `Role::Status` named by its name, whose
 /// value is the text of the view, whether or not it is drawn in two
 /// dimensions and whatever is left out, and which has no value for an empty
 /// slot. The view has no presentation state of its own and handles no
-/// command, so the control enum of an application that wants the arrow keys to go
-/// through a result handles them itself; it shares `kosmo_controls::State` with the basic controls so
-/// that one control enum of an application holds both.
+/// command, so the control enum of an application that wants keys to go
+/// through a result handles them itself. It shares `kosmo_controls::State`
+/// with the basic controls so that one control enum of an application holds
+/// both.
 ///
 /// ```
 /// use kosmo_math_controls::ResultView;
@@ -362,8 +363,7 @@ impl ResultView {
 
     /// The view with a line that explains its error behind the one with the error,
     /// when it shows an error that [`explanation_of`] explains; otherwise the view
-    /// as it is.
-    /// `text` gives the text of the message in the language of the
+    /// as it is. `text` gives the text of the message in the language of the
     /// interface, which is shown as it is.
     ///
     /// ```
