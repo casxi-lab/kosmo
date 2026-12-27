@@ -86,7 +86,8 @@ const fn is_number_char(c: char) -> bool {
     c.is_ascii_digit() || c == '.'
 }
 
-const fn is_name_char(c: char) -> bool {
+/// Whether `c` can stand in a name, though a digit cannot start one.
+pub(crate) const fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
@@ -217,6 +218,13 @@ pub(crate) fn needs_grouping(items: &Items<'_>) -> bool {
 /// Whether `items` hold no token, only spaces or nothing.
 pub(crate) fn is_blank(items: &[Item]) -> bool {
     items.iter().all(|&item| item == Item::Char(' '))
+}
+
+/// The fewest arguments that a call of `name` takes in a value. A name that is
+/// not in the table takes one.
+pub(crate) fn fewest_arguments(name: &str) -> usize {
+    let name: Vec<char> = name.chars().collect();
+    head(Place::Value, &name).unwrap_or(UNKNOWN).least
 }
 
 /// Reads the items of a block, with the slots of the templates in it, from a

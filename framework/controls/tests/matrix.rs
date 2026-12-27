@@ -333,6 +333,9 @@ fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Ch
             | MessageId::MathOmittedTerms => catalog
                 .format_count(id, ("count", 42), &[])
                 .map_err(|e| e.to_string())?,
+            MessageId::PanelInTerminal => catalog
+                .format(id, &[("command", ":diff <variable> <expression>")])
+                .map_err(|e| e.to_string())?,
             MessageId::ProgressPercent => catalog
                 .format(id, &[("percent", "75")])
                 .map_err(|e| e.to_string())?,

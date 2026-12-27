@@ -101,15 +101,16 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   unchanged, with the results that [one-line
   editing](../math/one-line-editing.md#editing-operations) and two-dimensional
   editing describe. A fragment of another line, such as a pasted one, comes in
-  through `insert_fragment_at`, and an entry or a part of it through reuse
-  (`reuse`, `reuse_at`, `reuse_whole_at`, `reuse_last_result_at` and
-  `recall_at`). Cursor and selection moves, `close_undo_group()`, selection
-  replacements and atomic edits close the active undo grouping window; `move_to`
-  and the moves to a hole do so only when something moves. An edit that adds a
-  template, takes one apart or leaves its slot closes it too, and so does a
-  character, a Backspace or a Delete that only moves the cursor out of a slot or
-  into one. The name of a function and its `(`, typed with `type_char_at`, are two
-  steps: the characters, and then [the
+  through `insert_fragment_at`, a template, a call of a function or a name from a
+  [panel](controls.md#the-panels-of-templates-and-functions) through `insert_at`,
+  as one step, and an entry or a part of it through reuse (`reuse`, `reuse_at`,
+  `reuse_whole_at`, `reuse_last_result_at` and `recall_at`). Cursor and selection
+  moves, `close_undo_group()`, selection replacements and atomic edits close the
+  active undo grouping window; `move_to` and the moves to a hole do so only when
+  something moves. An edit that adds a template, takes one apart or leaves its
+  slot closes it too, and so does a character, a Backspace or a Delete that only
+  moves the cursor out of a slot or into one. The name of a function and its
+  `(`, typed with `type_char_at`, are two steps: the characters, and then [the
   template](../math/two-dimensional-editing.md#typing).
 - `undo()` and `redo()` step the local undo stack, and [the deletions in the
   history](#one-undo-for-the-line-and-the-history) once it is empty, and return
@@ -708,6 +709,8 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `job_submitted_before_undo_arriving_early_stays_stale`,
     `job_submitted_before_undo_arriving_late_does_not_replace_current_result`,
     `accepted_submission_commits_local_undo_while_rejected_submissions_keep_it`,
+    `an_insertion_is_one_step_that_keeps_the_selection`,
+    `a_rejected_insertion_records_no_step`,
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
     `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`;
     `scratchpad::tests::going_to_a_hole_or_a_position_ends_the_undo_group_only_when_the_cursor_moves`.

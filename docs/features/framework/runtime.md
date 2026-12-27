@@ -423,9 +423,10 @@ fails with `LayoutError::InputOutOfRange`.
 
 The groups of the drawing pass count toward the limit of the display list,
 `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree of the
-layout pass only text, measured and fixed-size leaves, bands, frames and painted
-grids draw, so a frame in which `n` of them draw `c` commands in all and `m` boxes
-have a child visible on the surface holds `c + 2n + 2m` commands. A control
+layout pass only text, measured and fixed-size leaves, bands, frames, and painted
+grids and flex containers draw, so a frame in which `n` of them draw `c` commands
+in all and `m` boxes have a child visible on the surface holds `c + 2n + 2m`
+commands. A control
 tree within `MAX_WIDGETS` and `MAX_DEPTH` can exceed the limit: below a row,
 56 chains of 63 levels, each a leaf below 62 columns, are 3,529 controls and
 64 levels with `n = 56` and `m = 3,473`, so leaves that draw 166 rectangles
@@ -838,8 +839,8 @@ one item, and those that select:
 
 `check_table` passes on each table by itself, on each of the two key maps
 together with a binding of an application, and on the tables for editing text
-together with `PALETTE_NAV_BINDINGS`. It rejects overlapping triggers.
-`shortcut_for` and `shortcut_for_profile` derive displayed menu shortcut strings
+together with `PALETTE_NAV_BINDINGS` or `PALETTE_PAGE_BINDINGS`. It rejects
+overlapping triggers. `shortcut_for` and `shortcut_for_profile` derive displayed menu shortcut strings
 from the active `KeyMapProfile`.
 
 ### Clipboard offer tracking and media-type negotiation

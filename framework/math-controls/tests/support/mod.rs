@@ -7,7 +7,8 @@
 //! both in a column, or the formula editing control with a focused child
 //! below it, and it names both controls by the names that the model holds.
 //! Or it shows one formula in two dimensions, the read-only formula control
-//! at a place of the surface.
+//! at a place of the surface. While a panel of templates or functions is open, the
+//! view shows only the panel, and what is chosen goes into the line.
 //! The module also builds lines directly, runs rounds that lay a surface
 //! out and draw it with the table of design tokens and the font set of the
 //! bundled fonts, and gives key events. The module `script` runs the
@@ -23,8 +24,14 @@ pub mod golden;
 pub mod results;
 pub mod script;
 
-use kosmo_controls::{ScrollStep, ScrollView, Stack, State};
-use kosmo_math_controls::{DrawBounds, Edit, Formula, MathView, Omissions, ResultView};
+use kosmo_controls::{
+    CommandPalette, Label, PaletteList, PaletteOption, ScrollStep, ScrollView, Stack, State,
+    TextInput,
+};
+use kosmo_math_controls::{
+    DrawBounds, Edit, Formula, InsertPanel, MathView, Omissions, PanelAction, PanelChoice,
+    PanelOutcome, PanelPart, ResultView,
+};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
@@ -36,9 +43,10 @@ use kosmo_types::{
 };
 use kosmo_ui::{
     App, Axis, Binding, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext,
-    EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort, Key, Kind, LayoutInput, Locale,
-    MOVE_DOWN, MOVE_UP, Message, Node, Out, Output, Phase, ResultSlot, Runtime, Space, Stamp,
-    SurfaceId, TOKENS, Tagged, Tokens, TreeBox, View, WidgetId,
+    EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort, Key, Kind, LayoutInput,
+    ListPlace, Locale, MOVE_DOWN, MOVE_UP, Message, Mods, Node, Out, Output, Phase, ResultSlot,
+    Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, TextRunA11y, TimerLabel, Tokens, TreeBox,
+    Trigger, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -80,17 +88,41 @@ pub const HEIGHT: u32 = 24;
 pub const SMALLER: Fx =
     Fx::from_units((2 * 72 * TOKENS.font_size(FontSize::Body).units() + 100) / 200);
 
+/// Opens the panel of templates.
+pub const OPEN_TEMPLATES: CommandId = CommandId::new("test", "OpenTemplates", false);
+
+/// Opens the panel of functions.
+pub const OPEN_FUNCTIONS: CommandId = CommandId::new("test", "OpenFunctions", false);
+
+/// The keys that open the panels.
+const PANEL_KEYS: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Char('t'),
+        mods: Mods::CTRL,
+        command: OPEN_TEMPLATES,
+    },
+    Binding {
+        trigger: Trigger::Char('f'),
+        mods: Mods::CTRL,
+        command: OPEN_FUNCTIONS,
+    },
+];
+
+/// The operations that the application can choose in the panel of functions.
+pub const OPERATIONS_HERE: [&str; 2] = ["eval", "diff"];
+
 /// A message of the application: an edit that the formula editing control
-/// output, or a command that no control handled.
+/// output, an action in the open panel, or a command that no control handled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Msg {
     Edit(Edit),
+    Panel(PanelAction),
     Command(CommandId),
 }
 
 /// A control of the application: the formula editing control, the result
-/// view, the read-only formula control, a blank of a size, a scroll view, or
-/// the row or column that holds others.
+/// view, the read-only formula control, a blank of a size, a scroll view, the
+/// row or column that holds others, or a control of a panel.
 #[derive(Clone, Debug)]
 pub enum Part {
     Formula(Formula<Msg>),
@@ -99,6 +131,23 @@ pub enum Part {
     Blank(Blank),
     Scroll(ScrollView),
     Stack(Stack),
+    Palette(CommandPalette),
+    Query(TextInput),
+    List(PaletteList),
+    Option(PaletteOption),
+    Label(Label),
+}
+
+impl From<PanelPart> for Part {
+    fn from(part: PanelPart) -> Part {
+        match part {
+            PanelPart::Palette(control) => Part::Palette(control),
+            PanelPart::Query(control) => Part::Query(control),
+            PanelPart::List(control) => Part::List(control),
+            PanelPart::Option(control) => Part::Option(control),
+            PanelPart::Label(control) => Part::Label(control),
+        }
+    }
 }
 
 /// Room of this size, which draws nothing.
@@ -130,6 +179,11 @@ macro_rules! each {
             Part::Blank($control) => $call,
             Part::Scroll($control) => $call,
             Part::Stack($control) => $call,
+            Part::Palette($control) => $call,
+            Part::Query($control) => $call,
+            Part::List($control) => $call,
+            Part::Option($control) => $call,
+            Part::Label($control) => $call,
         }
     };
 }
@@ -151,11 +205,53 @@ impl Control<Calc> for Part {
         command: &Command,
         cx: &mut Context<'_, Calc, State>,
     ) -> Handling {
+        if let Part::Query(input) = self {
+            let message = |edit| Msg::Panel(PanelAction::Query(edit));
+            return input.handle_with(phase, command, cx, message);
+        }
+        if let Part::Palette(_) = self
+            && let Some(action) = PanelAction::of(command)
+        {
+            if action.waits() && cx.is_outdated() {
+                cx.defer();
+                return Handling::Unhandled;
+            }
+            cx.message(Msg::Panel(action));
+            return Handling::Handled;
+        }
         each!(self, control => Control::<Calc>::handle(control, phase, command, cx))
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        each!(self, control => Control::<Calc>::accepts_text_input(control))
+    }
+
+    fn receives_focused_notifications(&self) -> bool {
+        each!(self, control => Control::<Calc>::receives_focused_notifications(control))
+    }
+
+    fn isolates_background_commands(&self) -> bool {
+        each!(self, control => Control::<Calc>::isolates_background_commands(control))
+    }
+
+    fn focus(&self, holds: bool, cx: &mut Context<'_, Calc, State>) {
+        each!(self, control => Control::<Calc>::focus(control, holds, cx));
+    }
+
+    fn timer(&self, label: TimerLabel, cx: &mut Context<'_, Calc, State>) {
+        each!(self, control => Control::<Calc>::timer(control, label, cx));
     }
 
     fn layout(&self, state: &State) -> Node<'_> {
         each!(self, control => Control::<Calc>::layout(control, state))
+    }
+
+    fn listed(&self, place: ListPlace, state: &mut State) {
+        each!(self, control => Control::<Calc>::listed(control, place, state));
+    }
+
+    fn accessibility_text_run(&self, state: &State) -> Option<TextRunA11y> {
+        each!(self, control => Control::<Calc>::accessibility_text_run(control, state))
     }
 
     fn scrolled(&self, offset: Fx, state: &mut State) {
@@ -264,7 +360,7 @@ impl Default for Names {
 /// their outcomes, the commands that reached the application, the result
 /// slot of the line's region with the region's current versions and its
 /// latest accepted submission, the formula in two dimensions, what the view
-/// shows and the names of its controls.
+/// shows and the names of its controls, and the open panel.
 #[derive(Debug, Default)]
 pub struct Calc {
     pub line: EditBuffer,
@@ -288,6 +384,10 @@ pub struct Calc {
     pub locale: Locale,
     /// The scroll steps of the view up and down and of the one to the side.
     pub scrolls: [Vec<(u64, ScrollStep)>; 2],
+    /// The open panel.
+    pub panel: Option<InsertPanel>,
+    /// The operation that was chosen last in a panel.
+    pub operation: Option<&'static str>,
 }
 
 impl Calc {
@@ -344,6 +444,40 @@ impl Calc {
         }
     }
 
+    /// Opens the panel of the command `id` over the line.
+    fn open(&mut self, id: CommandId) {
+        let line = Some(&self.line);
+        let panel = match id {
+            OPEN_TEMPLATES => InsertPanel::templates(self.locale, line),
+            _ => InsertPanel::functions(self.locale, line, &OPERATIONS_HERE),
+        };
+        self.panel = panel.ok();
+    }
+
+    /// Does `action` in the open panel, and what is chosen there.
+    fn act(&mut self, action: PanelAction) {
+        let panel = self.panel.as_mut();
+        let Some(outcome) = panel.and_then(|panel| panel.apply(action, MonoTime::ZERO)) else {
+            return;
+        };
+        self.panel = None;
+        match outcome {
+            PanelOutcome::Chosen(PanelChoice::Insert(insertion)) => {
+                let edit = Edit::Insert(insertion);
+                self.edits.push((edit, edit.apply(&mut self.line)));
+            }
+            PanelOutcome::Chosen(PanelChoice::Operation(name)) => self.operation = Some(name),
+            PanelOutcome::Closed => {}
+        }
+    }
+
+    /// Tells the open panel where its list was laid out.
+    pub fn tell_panel(&mut self, list: Option<(PaletteList, ListPlace)>) {
+        if let (Some(panel), Some((list, place))) = (self.panel.as_mut(), list) {
+            panel.laid_out(&list, &place);
+        }
+    }
+
     /// The edits that `update` applied, without their outcomes.
     pub fn edits(&self) -> Vec<Edit> {
         self.edits.iter().map(|(edit, _)| *edit).collect()
@@ -361,12 +495,17 @@ impl App for Calc {
                 let outcome = edit.apply(&mut self.line);
                 self.edits.push((edit, outcome));
             }
+            Message::Own(Msg::Panel(action)) => self.act(action),
+            Message::Own(Msg::Command(id @ (OPEN_TEMPLATES | OPEN_FUNCTIONS))) => self.open(id),
             Message::Own(Msg::Command(id)) => self.commands.push(id),
             _ => {}
         }
     }
 
     fn view(&self) -> View<Part> {
+        if let Some(panel) = &self.panel {
+            return panel.view(Part::from);
+        }
         let unfocused = || {
             let start = self.start.unwrap_or(Start::Input);
             let formula = Formula::new(self.names.formula, &self.line, start, Msg::Edit);
@@ -435,10 +574,21 @@ impl App for Calc {
         }
     }
 
+    fn bindings(&self) -> &'static [Binding] {
+        PANEL_KEYS
+    }
+
     fn command(&self, command: &Command) -> Option<Msg> {
-        [EVALUATE_SELECTION, CANCEL_JOB, MOVE_UP, MOVE_DOWN]
-            .contains(&command.id)
-            .then_some(Msg::Command(command.id))
+        [
+            EVALUATE_SELECTION,
+            CANCEL_JOB,
+            MOVE_UP,
+            MOVE_DOWN,
+            OPEN_TEMPLATES,
+            OPEN_FUNCTIONS,
+        ]
+        .contains(&command.id)
+        .then_some(Msg::Command(command.id))
     }
 }
 
@@ -549,6 +699,17 @@ pub fn press(meaning: KeyMeaning) -> Event {
     key(meaning, 0, KeyAction::Press)
 }
 
+/// The list of the open panel, the last child of the root, and where `runtime`
+/// laid it out.
+pub fn list_of_panel(runtime: &Runtime<Calc>) -> Option<(PaletteList, ListPlace)> {
+    let tree = runtime.tree();
+    let id = tree.children(tree.root()?).last().copied()?;
+    let Part::List(list) = tree.control(id)? else {
+        return None;
+    };
+    Some((list.clone(), tree.state(id)?.list().place))
+}
+
 /// A runtime after its rounds, with the application, the size of the
 /// surface in pixels and the table of design tokens.
 pub struct Ran {
@@ -605,10 +766,10 @@ impl Ran {
         let layout = LayoutInput::new(fonts, 0, self.tokens).surface(SURFACE, size);
         let mut input = Input::new(MonoTime::ZERO);
         input.events = events;
-        Ok(self
-            .runtime
-            .round(&mut self.app, input)
-            .finish_with(&self.app, layout))
+        let round = self.runtime.round(&mut self.app, input);
+        let output = round.finish_with(&self.app, layout);
+        self.app.tell_panel(list_of_panel(&self.runtime));
+        Ok(output)
     }
 
     /// The formula editing control, the root of the tree.

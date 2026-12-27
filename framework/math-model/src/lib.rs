@@ -71,7 +71,7 @@ mod test_notation;
 mod tree;
 pub mod version;
 
-pub use buffer::{EditBuffer, EditState, Rejected, Snapshot};
+pub use buffer::{EditBuffer, EditState, Insertion, Rejected, Snapshot};
 pub use linear_text::{LinearText, PartKind, TextPart, Writing, linear_text};
 pub use parse::parse;
 pub use structure::{Fragment, Item, NodeId, Place, Position, Selection, Slot};

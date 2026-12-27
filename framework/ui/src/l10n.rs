@@ -3,8 +3,11 @@
 //! locale data without external dependencies or runtime file I/O.
 //!
 //! Shell user-interface strings live in `assets/l10n/{en,de}.msg` and are
-//! compiled into the binary via `include_str!`. Mathematical expressions and
-//! exact calculation results never pass through this module.
+//! compiled into the binary via `include_str!`. The texts that explain
+//! templates, functions and operations live in
+//! `assets/l10n/functions.{en,de}.msg` and are found by a key with the name
+//! of what they explain, since the names come from kalyx. Mathematical
+//! expressions and exact calculation results never pass through this module.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,6 +17,12 @@ const EN_RAW: &str = include_str!("../assets/l10n/en.msg");
 
 /// Raw compiled-in German catalog source.
 const DE_RAW: &str = include_str!("../assets/l10n/de.msg");
+
+/// Raw compiled-in English texts about templates, functions and operations.
+const EN_FUNCTIONS: &str = include_str!("../assets/l10n/functions.en.msg");
+
+/// Raw compiled-in German texts about templates, functions and operations.
+const DE_FUNCTIONS: &str = include_str!("../assets/l10n/functions.de.msg");
 
 /// Supported shell UI locales.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -250,6 +259,22 @@ pub enum MessageId {
     PaletteQueryPlaceholder,
     /// Command palette empty-result text (`palette.no_matches`).
     PaletteNoMatches,
+    /// The name of the list in a panel of templates or functions
+    /// (`panel.entries`).
+    PanelEntries,
+    /// The title of the panel of functions, constants and operations
+    /// (`panel.functions`).
+    PanelFunctions,
+    /// How an operation is written in the terminal (`panel.in_terminal`).
+    PanelInTerminal,
+    /// What a panel says when no entry matches the query (`panel.no_matches`).
+    PanelNoMatches,
+    /// The name of the query line of a panel (`panel.query`).
+    PanelQuery,
+    /// What the empty query line of a panel shows (`panel.query_placeholder`).
+    PanelQueryPlaceholder,
+    /// The title of the panel of templates (`panel.templates`).
+    PanelTemplates,
     /// Determinate percentage progress format (`progress.percent`).
     ProgressPercent,
     /// Determinate step progress format (`progress.step`).
@@ -270,6 +295,15 @@ pub enum MessageId {
     ReasonNothingToUndo,
     /// Disabled reason: there is no undone edit to redo (`reason.nothing_to_redo`).
     ReasonNothingToRedo,
+    /// Why an operation cannot be chosen: kosmo does not submit it
+    /// (`reason.cannot_run`).
+    ReasonCannotRun,
+    /// Why nothing can be inserted: the cursor is not in a formula
+    /// (`reason.no_formula`).
+    ReasonNoFormula,
+    /// Why an operation cannot be chosen: only the terminal runs it
+    /// (`reason.terminal_only`).
+    ReasonTerminalOnly,
     /// Disabled reason: no entry of the history is selected (`reason.no_entry`).
     ReasonNoEntry,
     /// Disabled reason: the entry has no result, or none yet (`reason.no_result`).
@@ -296,7 +330,8 @@ pub enum MessageId {
     /// Why an edit changed nothing: too much would stand inside one another
     /// (`refused.too_deep`).
     RefusedTooDeep,
-    /// Why a template was not taken apart: a bracket in it has no partner
+    /// Why an edit changed nothing: a bracket has no partner, in the template to
+    /// take apart or in the selection that would become the argument of a function
     /// (`refused.unpaired_bracket`).
     RefusedUnpairedBracket,
     /// What is wrong in the line: a right bracket without a left one
@@ -338,7 +373,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 121] = [
+    pub const ALL: [MessageId; 131] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -426,6 +461,13 @@ impl MessageId {
         MessageId::PaletteTitle,
         MessageId::PaletteQueryPlaceholder,
         MessageId::PaletteNoMatches,
+        MessageId::PanelEntries,
+        MessageId::PanelFunctions,
+        MessageId::PanelInTerminal,
+        MessageId::PanelNoMatches,
+        MessageId::PanelQuery,
+        MessageId::PanelQueryPlaceholder,
+        MessageId::PanelTemplates,
         MessageId::ProgressPercent,
         MessageId::ProgressStep,
         MessageId::ReasonLineEmpty,
@@ -435,6 +477,9 @@ impl MessageId {
         MessageId::ReasonNoRoom,
         MessageId::ReasonNothingToUndo,
         MessageId::ReasonNothingToRedo,
+        MessageId::ReasonCannotRun,
+        MessageId::ReasonNoFormula,
+        MessageId::ReasonTerminalOnly,
         MessageId::ReasonNoEntry,
         MessageId::ReasonNoResult,
         MessageId::ReasonResultError,
@@ -552,6 +597,13 @@ impl MessageId {
             MessageId::PaletteTitle => "palette.title",
             MessageId::PaletteQueryPlaceholder => "palette.query_placeholder",
             MessageId::PaletteNoMatches => "palette.no_matches",
+            MessageId::PanelEntries => "panel.entries",
+            MessageId::PanelFunctions => "panel.functions",
+            MessageId::PanelInTerminal => "panel.in_terminal",
+            MessageId::PanelNoMatches => "panel.no_matches",
+            MessageId::PanelQuery => "panel.query",
+            MessageId::PanelQueryPlaceholder => "panel.query_placeholder",
+            MessageId::PanelTemplates => "panel.templates",
             MessageId::ProgressPercent => "progress.percent",
             MessageId::ProgressStep => "progress.step",
             MessageId::ReasonLineEmpty => "reason.line_empty",
@@ -561,6 +613,9 @@ impl MessageId {
             MessageId::ReasonNoRoom => "reason.no_room",
             MessageId::ReasonNothingToUndo => "reason.nothing_to_undo",
             MessageId::ReasonNothingToRedo => "reason.nothing_to_redo",
+            MessageId::ReasonCannotRun => "reason.cannot_run",
+            MessageId::ReasonNoFormula => "reason.no_formula",
+            MessageId::ReasonTerminalOnly => "reason.terminal_only",
             MessageId::ReasonNoEntry => "reason.no_entry",
             MessageId::ReasonNoResult => "reason.no_result",
             MessageId::ReasonResultError => "reason.result_error",
@@ -606,6 +661,7 @@ impl MessageId {
             | MessageId::MathOmittedFactors
             | MessageId::MathOmittedLevels
             | MessageId::MathOmittedTerms => &["count"],
+            MessageId::PanelInTerminal => &["command"],
             MessageId::NoteLeftOut => &["conditions"],
             MessageId::NoteOperation => &["operation"],
             MessageId::ProgressPercent => &["percent"],
@@ -735,6 +791,9 @@ pub struct CompiledL10nSize {
     pub en_catalog_bytes: usize,
     /// Bytes of `assets/l10n/de.msg`.
     pub de_catalog_bytes: usize,
+    /// Bytes of `assets/l10n/functions.en.msg` and
+    /// `assets/l10n/functions.de.msg`.
+    pub function_text_bytes: usize,
     /// Bytes of the compiled-in [`LocaleData`] tables (structs + string data)
     /// across all three locales (`en`, `de`, `qps-ploc`).
     pub locale_data_bytes: usize,
@@ -747,6 +806,7 @@ pub struct CompiledL10nSize {
 pub const fn compiled_l10n_size() -> CompiledL10nSize {
     let en_catalog_bytes = EN_RAW.len();
     let de_catalog_bytes = DE_RAW.len();
+    let function_text_bytes = EN_FUNCTIONS.len() + DE_FUNCTIONS.len();
     let struct_bytes = 3 * std::mem::size_of::<LocaleData>();
     let str_bytes = LOCALE_DATA_EN.string_bytes()
         + LOCALE_DATA_DE.string_bytes()
@@ -755,8 +815,9 @@ pub const fn compiled_l10n_size() -> CompiledL10nSize {
     CompiledL10nSize {
         en_catalog_bytes,
         de_catalog_bytes,
+        function_text_bytes,
         locale_data_bytes,
-        total_bytes: en_catalog_bytes + de_catalog_bytes + locale_data_bytes,
+        total_bytes: en_catalog_bytes + de_catalog_bytes + function_text_bytes + locale_data_bytes,
     }
 }
 
@@ -900,11 +961,24 @@ impl Catalog {
 
     /// Builds the compiled-in catalog for `locale`.
     pub fn builtin(locale: Locale) -> Result<Catalog, L10nError> {
+        Catalog::compiled(locale, EN_RAW, DE_RAW)
+    }
+
+    /// Builds the compiled-in texts for `locale` that name the templates,
+    /// explain the functions, the constants and the operations and say where
+    /// they are defined. No [`MessageId`] names them: [`text`](Catalog::text)
+    /// finds each by its key, such as `function.sin`.
+    pub fn functions(locale: Locale) -> Result<Catalog, L10nError> {
+        Catalog::compiled(locale, EN_FUNCTIONS, DE_FUNCTIONS)
+    }
+
+    /// The catalog for `locale` of the source `en` and its translation `de`.
+    fn compiled(locale: Locale, en: &str, de: &str) -> Result<Catalog, L10nError> {
         match locale {
-            Locale::En => Catalog::parse(EN_RAW, Locale::En),
-            Locale::De => Catalog::parse(DE_RAW, Locale::De),
+            Locale::En => Catalog::parse(en, Locale::En),
+            Locale::De => Catalog::parse(de, Locale::De),
             Locale::QpsPloc => {
-                let en = Catalog::parse(EN_RAW, Locale::En)?;
+                let en = Catalog::parse(en, Locale::En)?;
                 let entries = en
                     .entries
                     .into_iter()
@@ -1001,6 +1075,16 @@ impl Catalog {
     /// The raw template for `id`, if present.
     pub fn raw(&self, id: MessageId) -> Option<&str> {
         self.entries.get(id.key()).map(String::as_str)
+    }
+
+    /// The text with the key `key`, if present.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(String::as_str)
+    }
+
+    /// The keys of the catalog in ascending order.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
     }
 
     /// Formats a simple or placeholder message `id` with `args`.
@@ -1293,7 +1377,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 108] = [
+        let simple_expected: [(MessageId, &str, &str); 117] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1494,6 +1578,24 @@ mod tests {
                 "Keine passenden Befehle",
             ),
             (
+                MessageId::PanelEntries,
+                "Matching entries",
+                "Passende Einträge",
+            ),
+            (
+                MessageId::PanelFunctions,
+                "Functions and Operations",
+                "Funktionen und Operationen",
+            ),
+            (MessageId::PanelNoMatches, "Nothing matches", "Nichts passt"),
+            (MessageId::PanelQuery, "Search", "Suche"),
+            (
+                MessageId::PanelQueryPlaceholder,
+                "Type a name or a word...",
+                "Name oder Wort eingeben...",
+            ),
+            (MessageId::PanelTemplates, "Templates", "Vorlagen"),
+            (
                 MessageId::ReasonLineEmpty,
                 "The line is empty",
                 "Die Zeile ist leer",
@@ -1527,6 +1629,21 @@ mod tests {
                 MessageId::ReasonNothingToRedo,
                 "Nothing to redo",
                 "Nichts zu wiederholen",
+            ),
+            (
+                MessageId::ReasonCannotRun,
+                "This version cannot run it",
+                "Diese Version kann das nicht ausführen",
+            ),
+            (
+                MessageId::ReasonNoFormula,
+                "The cursor is not in a formula",
+                "Der Cursor steht nicht in einer Formel",
+            ),
+            (
+                MessageId::ReasonTerminalOnly,
+                "It runs only in the terminal",
+                "Das läuft nur im Terminal",
             ),
             (
                 MessageId::ReasonNoEntry,
@@ -1687,8 +1804,9 @@ mod tests {
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
-        // Nine counts and two messages about progress have placeholders.
-        assert_eq!(simple_expected.len() + 9 + 4, MessageId::ALL.len());
+        // Nine counts, two messages about progress, one about the terminal and two
+        // notes have placeholders.
+        assert_eq!(simple_expected.len() + 9 + 2 + 1 + 2, MessageId::ALL.len());
         for (id, want_en, want_de) in simple_expected {
             assert_eq!(id.expected_placeholders(), &[] as &[&str]);
             assert_eq!(en.format(id, &[]), Ok(want_en.to_string()));
@@ -2043,6 +2161,11 @@ mod tests {
                         ));
                     }
                 }
+                MessageId::PanelInTerminal => pairs.push((
+                    id.key(),
+                    en.format(id, &[("command", ":at")]).unwrap(),
+                    qps.format(id, &[("command", ":at")]).unwrap(),
+                )),
                 MessageId::ProgressPercent => pairs.push((
                     id.key(),
                     en.format(id, &[("percent", "75")]).unwrap(),
@@ -2098,6 +2221,30 @@ mod tests {
         }
     }
 
+    /// No text about a function has a placeholder, both languages have the
+    /// same ones, and they use only the characters of ASCII and Latin-1, which
+    /// `tests/coverage.rs` of `kosmo-text` finds in both interface fonts.
+    #[test]
+    fn the_texts_about_functions_are_plain_and_translated() {
+        let en = Catalog::functions(Locale::En).unwrap();
+        let de = Catalog::functions(Locale::De).unwrap();
+        let qps = Catalog::functions(Locale::QpsPloc).unwrap();
+        assert_eq!(en.text("function.sqrt"), Some("The principal square root"));
+        assert_eq!(en.text("function.Sqrt"), None);
+        assert!(en.keys().eq(de.keys()) && en.keys().eq(qps.keys()));
+        assert!(en.keys().all(|key| MessageId::from_key(key).is_none()));
+        for (key, text) in &en.entries {
+            assert_ne!(de.text(key), Some(text.as_str()), "{key}");
+        }
+        for catalog in [&en, &de, &qps] {
+            for (key, text) in &catalog.entries {
+                let is_plain = |c| matches!(c, ' '..='~' | '\u{a1}'..='\u{ff}');
+                assert!(text.chars().all(is_plain), "{key}: {text}");
+                assert!(!text.contains(['{', '}']), "{key}: {text}");
+            }
+        }
+    }
+
     #[test]
     fn compiled_locale_data_covers_five_keys_and_forbids_external_files() {
         let en = LocaleData::for_locale(Locale::En);
@@ -2132,10 +2279,15 @@ mod tests {
         let size = compiled_l10n_size();
         assert_eq!(size.en_catalog_bytes, EN_RAW.len());
         assert_eq!(size.de_catalog_bytes, DE_RAW.len());
+        let functions = EN_FUNCTIONS.len() + DE_FUNCTIONS.len();
+        assert_eq!(size.function_text_bytes, functions);
         assert!(size.locale_data_bytes > 0);
         assert_eq!(
             size.total_bytes,
-            size.en_catalog_bytes + size.de_catalog_bytes + size.locale_data_bytes
+            size.en_catalog_bytes
+                + size.de_catalog_bytes
+                + size.function_text_bytes
+                + size.locale_data_bytes
         );
     }
 

@@ -8,7 +8,9 @@ use kosmo_jobs::{
 };
 use kosmo_math_kalyx::{LineNotConverted, OperandRole, RequestLines};
 use kosmo_math_model::version::{ContextVersion, SettingsVersion, Versions, judge};
-use kosmo_math_model::{EditBuffer, EditState, Fragment, Position, Rejected, Snapshot, Start};
+use kosmo_math_model::{
+    EditBuffer, EditState, Fragment, Insertion, Position, Rejected, Snapshot, Start,
+};
 use kosmo_types::MonoTime;
 use kosmo_ui::{DEFAULT_UNDO_BYTES, EditKind, Reading, UndoOutcome, UndoStack};
 
@@ -504,6 +506,13 @@ impl Scratchpad {
     /// `time`.
     pub fn insert_text_at(&mut self, text: &str, time: MonoTime) -> Result<(), Rejected> {
         self.record_edit(EditKind::Atomic, time, |line| line.insert_text(text))
+    }
+
+    /// Puts a template, a call of a function or a name in at the cursor, as
+    /// [`EditBuffer::insert`] does, and records an atomic local undo step at
+    /// `time`.
+    pub fn insert_at(&mut self, insertion: Insertion, time: MonoTime) -> Result<(), Rejected> {
+        self.record_edit(EditKind::Atomic, time, |line| line.insert(insertion))
     }
 
     /// Inserts a copy of `fragment` from `snapshot` at the cursor, adding
