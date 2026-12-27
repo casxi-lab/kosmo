@@ -570,17 +570,25 @@ copies its value.
   context menu. The [menu of the entry](#using-an-entry-again) leaves the entry
   selected.
 - Keys that are pressed so quickly that they come together act one after the
-  other, each where the one before it has led. Four things can differ then:
+  other, each where the one before it has led. The window does some things only
+  after all of these keys, so these can differ from keys that come one at a time:
   - The scroll place, and with it the first entry in view, where `Down` starts. An
     entry that is selected and left again at once does not come into view, and page
     steps add up beyond an end that was not in view before them.
   - What comes together with the Execute before it, because the submission is
     accepted only after these keys. `Ctrl+]` and `Ctrl+[` go round the entries
     without the new one, `Undo` still takes back an edit that was submitted, and
-    what is typed cannot be undone later. `Down`, the menus and `Clear History` wait
-    for the new entry.
-  - What comes together with the `Cut` or the `Paste` before it. When it changes the
-    line, the paste does nothing, and the cut only copies.
+    what is typed cannot be undone later. `Cancel` does not find the new
+    calculation: it cancels an older one that still runs, or nothing. `Down`, the
+    menus and `Clear History` wait for the new entry.
+  - `Copy`, `Cut` and `Paste`, which use the clipboard after these keys: the last
+    `Copy` or `Cut` of them, and then the last `Paste`. When the line, its cursor or
+    its selection has changed since the `Cut` or the `Paste`, that one changes
+    neither the clipboard nor the line.
+  - `Ctrl+,` and `Ctrl+.` behind a key that changes the operation. They look for the
+    holes that the line has for the operation of before.
+  - What comes behind the key that opens a menu or the command palette. It goes to
+    the window and not into what opens.
   - When the window loses the focus at that very moment, the keys that have not
     acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.
@@ -1505,7 +1513,7 @@ subprocess startup and shutdown timeouts.
 41. What is typed or pasted while an entry is selected goes into the input line,
     and no character is lost while the window keeps the focus. Three keys in one
     round select, scroll and type what they do in rounds of their own, and so do
-    three that edit the line, move the focus, copy or cut. Tests:
+    three that edit the line, move the focus or copy, or that cut last. Tests:
     `tests/history.rs`:
     `what_is_typed_with_an_entry_selected_goes_on_in_the_line`,
     `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`,
