@@ -10,7 +10,7 @@
 //! | --- | --- |
 //! | The flex column, the region's root | `Role::Window`, named [`WINDOW_NAME`] |
 //! | The input line, the formula editing control and the focused control | `Role::TextInput`, named [`INPUT_NAME`], with the line as its value and the place of the cursor as its description |
-//! | After an edit that the line rejected, until the next key: why | `Role::Label`, named by its text |
+//! | Below the input line, when there is something to say: why the line rejected an edit, which conditions a value left out, the operation that came back with an input, or what is wrong with the line | `Role::Label`, named by its text |
 //! | The result scroll viewport | `Role::ScrollView`, named [`RESULT_SCROLL_NAME`] |
 //! | The result view inside the scroll viewport | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
 //! | The history, a scroll list | `Role::List`, named [`HISTORY_NAME`], with one `Role::ListItem` for each entry, named by its text, in which its formulas are `Role::Math` |
@@ -27,12 +27,13 @@
 //! job of it runs, or else the newest of the older ones that still run; the
 //! application's binding table adds `Ctrl+D`, which switches from evaluating the
 //! line to differentiating it with respect to `x`, and from any other operation
-//! back to evaluating, and the keys that scroll the result. The menu and the
-//! command palette select every [`Operation`]. The execution port [`Jobs`]
-//! submits, cancels and polls the jobs on a job layer of `kosmo-jobs`, over any
-//! backend of the job layer, and never waits for one: the program `kosmo` runs
-//! the calculator with the host stub and the kalyx runner, and tests with the
-//! controllable backend.
+//! back to evaluating, the keys that scroll the result, `Shift+Enter`, which brings
+//! back the input of the selected entry, and `Ctrl+Shift+Backspace`, which clears
+//! the history. The menu and the command palette select every [`Operation`]. The
+//! execution port [`Jobs`] submits, cancels and polls the jobs on a job layer of
+//! `kosmo-jobs`, over any backend of the job layer, and never waits for one: the
+//! program `kosmo` runs the calculator with the host stub and the kalyx runner, and
+//! tests with the controllable backend.
 //!
 //! The crate is a core library: it reads no file, starts no thread and
 //! reads no clock of the host; the only time it reads is the platform's.

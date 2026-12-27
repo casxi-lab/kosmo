@@ -803,6 +803,59 @@ const REFUSALS: [Rejected; 6] = [
     Rejected::NotInSnapshot,
 ];
 
+/// A calculator in the language `locale` without an entry, and every text that a key
+/// can leave below the line, which the calculator shows once the line is as the test
+/// wants it: those reasons, the conditions of a value that has the longest text of
+/// them, and the operation with the longest name.
+fn notices(locale: Locale) -> (Calc, Jobs<ControllableBackend>, Vec<Notice>) {
+    let (mut app, mut jobs) = calculator();
+    app.set_locale(locale);
+    let conditions = answer("function-value\tx\tx + 1111111111 + 2222222222 + 33333 != 0\t-");
+    let id = submit(&mut app, &mut jobs, "x", conditions, None);
+    deliver(&mut app, &mut jobs);
+    // Its value stays while it can come back, and is no longer shown.
+    app.delete_entry(id);
+    app.slot = ResultSlot::new();
+    let mut notices = REFUSALS.map(Notice::Refused).to_vec();
+    notices.extend([
+        Notice::LeftOut(id),
+        Notice::Operation(app.pad.line().version()),
+    ]);
+    (app, jobs, notices)
+}
+
+/// How many [`notices`] there are.
+const NOTICES: usize = REFUSALS.len() + 2;
+
+/// Shows the notice `at` of `notices` below the line as it is now, or none.
+fn show(app: &mut Calc, notices: &[Notice], at: Option<usize>) {
+    app.notice = at.map(|at| match notices[at] {
+        Notice::Operation(_) => {
+            app.operation = Operation::IneqX;
+            Notice::Operation(app.pad.line().version())
+        }
+        ref other => other.clone(),
+    });
+    assert_eq!(app.notice().is_some(), at.is_some());
+}
+
+#[test]
+fn inputs_that_come_back_are_kept_as_long_as_undo_reaches_them() {
+    let (mut app, mut jobs) = calculator();
+    let ids = [Operation::DiffX, Operation::Eval].map(|operation| {
+        app.operation = operation;
+        let id = submit(&mut app, &mut jobs, "x", value("x"), None);
+        deliver(&mut app, &mut jobs);
+        id
+    });
+    let most = app.pad.undo_capacity();
+    (0..most + 2).for_each(|n| app.recall(ids[n % 2], MonoTime::ZERO));
+    assert_eq!((app.pad.undo_len(), app.recalls.len()), (most, most));
+    let last = app.operation;
+    app.undo();
+    assert_ne!(app.operation, last);
+}
+
 #[test]
 fn a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines() {
     // The least of this window's parts is left here: a job runs, too.
@@ -811,16 +864,15 @@ fn a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines() {
         let tokens = Tokens::for_appearance(Appearance::new(ContrastMode::Standard, tier));
         let line = tokens.line_height(FontSize::Body).unwrap().units();
         for locale in [Locale::En, Locale::De] {
-            for refusal in [None].into_iter().chain(REFUSALS.map(Some)) {
-                let (mut app, mut jobs) = calculator();
-                app.set_locale(locale);
+            for notice in [None].into_iter().chain((0..NOTICES).map(Some)) {
+                let (mut app, mut jobs, notices) = notices(locale);
                 submit(&mut app, &mut jobs, "y", value("y"), Some(Gate::Finished));
                 app.set_progress_phase(Some(40));
                 app.pad.clear().unwrap();
                 type_keys(&mut app, high);
-                app.notice = refusal.map(Notice::Refused);
+                show(&mut app, &notices, notice);
                 let (runtime, output) = first_round(&mut app, tier);
-                let what = format!("{refusal:?} at {tier:?} in {locale:?}");
+                let what = format!("{:?} at {tier:?} in {locale:?}", app.notice());
                 let (cursor, room) = cursor_and_its_room(&output);
                 assert!(cursor[1] >= room[1] && cursor[3] <= room[3], "{what}");
 
@@ -831,7 +883,7 @@ fn a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines() {
                     children.find(|laid| laid.key == Key::new(key)).unwrap()
                 };
                 let height = |key| of(key).size.height().units();
-                if refusal.is_some() {
+                if notice.is_some() {
                     let bottom = of(4).position.y.units() + height(4);
                     assert!(bottom <= crate::SURFACE_HEIGHT.cast_signed() * 64, "{what}");
                     continue;
@@ -1285,15 +1337,14 @@ fn an_entry_draws_no_more_than_its_share() {
 fn the_other_parts_of_the_window_draw_little() {
     let [.., [most_items, most_commands]] = LARGEST_PARTS;
     for locale in [Locale::En, Locale::De] {
-        for refusal in REFUSALS {
-            let (mut app, mut jobs) = calculator();
-            app.set_locale(locale);
+        for notice in 0..NOTICES {
+            let (mut app, mut jobs, notices) = notices(locale);
             submit(&mut app, &mut jobs, "x", value("x"), Some(Gate::Finished));
             app.set_progress_phase(Some(40));
             app.pad.clear().unwrap();
-            app.notice = Some(Notice::Refused(refusal));
+            show(&mut app, &notices, Some(notice));
             let (items, commands) = largest_frame(&mut app);
-            let what = format!("{refusal:?} in {locale:?}");
+            let what = format!("{:?} in {locale:?}", app.notice());
             assert!(items <= most_items, "{what}: {items} items");
             assert!(commands <= most_commands, "{what}: {commands} commands");
         }

@@ -1,9 +1,9 @@
 //! Call relations of the history: the two scripts that use its entries again,
 //! delete them and bring them back reach the public entries that submit a group of
-//! jobs and deliver its result, those that reuse, delete, clear and undo, the
-//! question whether an entry can be reused, the list that lays out only what is in
-//! view and the drawing of a formula that is only read. A script that only types
-//! reaches none of those that use an entry.
+//! jobs and deliver its result, those that reuse a part of an entry, bring back its
+//! input, delete, clear and undo, the question whether an entry can be reused, the
+//! list that lays out only what is in view and the drawing of a formula that is only
+//! read. A script that only types reaches none of those that use an entry.
 //!
 //! No script asks for a second column of an entry, such as an approximation,
 //! because the calculator has no command for it yet.
@@ -41,10 +41,11 @@ const SHOWN: [&str; 6] = [
 ];
 
 /// The public entries that use an entry of the history, by their probes.
-const USED: [&str; 5] = [
+const USED: [&str; 6] = [
     "kosmo-scratchpad::can_reuse",
     "kosmo-scratchpad::clear_history",
     "kosmo-scratchpad::delete_entry",
+    "kosmo-scratchpad::recall",
     "kosmo-scratchpad::reuse",
     "kosmo-scratchpad::undo",
 ];

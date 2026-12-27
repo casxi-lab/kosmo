@@ -1815,7 +1815,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  118 probes are these, each named after its crate and entry:
+  119 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1879,8 +1879,9 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-controls::argument_hint` | `argument_hint`, making the line about the argument that is being written |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at`, `insert_fragment_at` and `insert_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
+  | `kosmo-scratchpad::recall` | `Scratchpad::recall_at`, putting the input of a history entry in the place of the current line |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the deletion or the edit that was undone last |
-  | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), `Scratchpad::reuse_whole_at`, `Scratchpad::reuse_last_result_at` and `Scratchpad::recall_at`, copying the input or the result of a history entry, or a part of either, into the current line |
+  | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), `Scratchpad::reuse_whole_at` and `Scratchpad::reuse_last_result_at`, copying the input or the result of a history entry, or a part of either, into the current line |
   | `kosmo-scratchpad::can_reuse` | `Scratchpad::can_reuse`, saying whether the input or the result of a history entry can be copied into the current line |
   | `kosmo-scratchpad::delete_entry` | `Scratchpad::delete_entry`, deleting one entry of the history |
   | `kosmo-scratchpad::clear_history` | `Scratchpad::clear_history`, deleting every entry of the history |

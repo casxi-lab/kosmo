@@ -197,11 +197,12 @@ directory.
 
 ## Keys
 
-The calculator's binding table adds `Ctrl+D` and the ten keys for the result, all
-with `Alt`, to the [key map of the host or of the
-device](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands),
-and the formula editing control and an entry of the history bind `Up` and `Down`
-while they have the focus.
+The calculator's binding table adds `Ctrl+D`, the ten keys for the result, all
+with `Alt`, and the two keys `Shift+Execute` and `Ctrl+Shift+Delete` for the
+history to the [key map of the host or of the
+device](../framework/runtime.md#separate-host-and-device-key-maps-and-scroll-commands).
+The formula editing control and an entry of the history bind `Up` and `Down` while
+they have the focus, and the entry Execute and Delete too.
 Where the two key maps differ, the key of `Host` comes first:
 
 | Key | Command | What it does |
@@ -576,12 +577,19 @@ copies its value.
   context menu. The [menu of the entry](#using-an-entry-again) leaves the entry
   selected.
 - Keys that are pressed so quickly that they come together act one after the
-  other, each where the one before it has led. Only the scroll place can differ
-  then, and with it the first entry in view, where `Down` starts: an entry that is
-  selected and left again at once does not come into view, and page steps add up
-  beyond an end that was not in view before them. When the window loses the focus
-  at that very moment, the keys that have not acted yet are lost, typed characters
-  too.
+  other, each where the one before it has led. Four things can differ then:
+  - The scroll place, and with it the first entry in view, where `Down` starts. An
+    entry that is selected and left again at once does not come into view, and page
+    steps add up beyond an end that was not in view before them.
+  - What comes together with the Execute before it, because the submission is
+    accepted only after these keys. `Ctrl+]` and `Ctrl+[` go round the entries
+    without the new one, `Undo` still takes back an edit that was submitted, and
+    what is typed cannot be undone later. `Down`, the menus and `Clear History` wait
+    for the new entry.
+  - What comes together with the `Cut` or the `Paste` before it. When it changes the
+    line, the paste does nothing, and the cut only copies.
+  - When the window loses the focus at that very moment, the keys that have not
+    acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.
 
 ### Using an entry again
@@ -600,7 +608,8 @@ input line then, and one undo takes back what they did:
   [operation](#operations) becomes the current one. When that changes the
   operation, a line of text below the input names the new one, because nothing
   else in the window does: `Current operation: Differentiate x`. Execute then
-  submits the same calculation again.
+  submits the same calculation again. This is a step for undo also when the line
+  has the same formula already, as after a submission.
 
 The undo that takes the old line back takes the operation of before back with it,
 and the redo brings both again. An operation that you choose yourself in between
@@ -871,7 +880,9 @@ from its own state alone, without the platform, the backend or a time:
 - `history <count>` with the number of entries of the history, and then for
   each of them, newest first and whether it is in view or not, `entry <k> <text>`
   with its place in the list, from 1, for each line of its
-  [text](#the-text-of-an-entry).
+  [text](#the-text-of-an-entry);
+- `selected <k>` with the place of the [selected entry](#selecting-an-entry), and
+  no such line without one.
 
 No line holds a line feed, a tab or another control character. The record
 is the `view` part of the records that the [script
@@ -1520,9 +1531,12 @@ subprocess startup and shutdown timeouts.
     `a_result_goes_into_the_line_at_its_cursor_and_the_operation_stays`,
     `an_input_comes_back_with_its_operation_and_undo_takes_both_back`,
     `undo_changes_the_operation_only_with_the_step_that_brought_an_input_back`,
+    `an_input_that_the_line_holds_already_comes_back_in_a_step_of_its_own`,
+    `an_operation_that_comes_back_takes_the_mark_of_the_line_away`,
     `each_input_that_comes_back_takes_its_own_operation_away_again`,
     `a_deletion_that_is_made_again_leaves_the_operation_alone`,
     `a_value_that_is_reused_without_its_conditions_names_them`,
+    `what_an_entry_leaves_below_the_line_follows_the_language`,
     `the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it`.
 43. An entry is deleted, and the next older one is selected then; a key that is
     held deletes one entry and nothing in the line. The whole history is deleted
@@ -1531,15 +1545,18 @@ subprocess startup and shutdown timeouts.
     `tests/history.rs`:
     `a_deleted_entry_gives_the_selection_to_the_one_below_it`,
     `a_held_backspace_deletes_one_entry_and_nothing_in_the_line`,
+    `a_backspace_right_behind_the_key_that_selects_an_entry_deletes_only_that_one`,
     `the_whole_history_is_deleted_at_once_and_comes_back_at_once`,
     `undo_and_redo_say_what_they_change`.
 44. The commands of an entry say why they cannot run, for no entry, no result, an
-    error, a state and a result that is no formula, and their keys do nothing
-    then. Test: `tests/history.rs`:
+    error, a state, a result that is no formula and one that the line has no room
+    for, and their keys change nothing then. Test: `tests/history.rs`:
     `a_command_of_an_entry_says_why_it_cannot_run`.
 45. Every sequence of three of the six keys of the history, pressed together, does
-    what it does with a round for each key. Test: `tests/history.rs`:
-    `keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own`.
+    what it does with a round for each key. `Clear History` and the menu that come
+    together with Execute know its entry. Tests: `tests/history.rs`:
+    `keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own`,
+    `keys_right_behind_execute_find_the_history_with_its_entry`.
 46. `tests/scripts/history-reuse.script` and `history-undo.script` do the same
     over a `kosmo-server-headless` process, with results of kalyx, each twice with
     the same record and the same frames, and reach the public entries of the

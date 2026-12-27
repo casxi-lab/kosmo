@@ -722,7 +722,9 @@ fn handle(&self, _: Phase, command: &Command, cx: &mut Context<'_, A, usize>) ->
 A control without a measured leaf asks `Context::is_outdated` instead, which
 says whether the boxes may be out of date. An entry of the history of the
 calculator does so for every key: what the key does depends on what is in view
-and on where the keys before it have moved the focus.
+and on where the keys before it have moved the focus. `Context::messages` gives the
+messages that the earlier keys of the round have output, for a control that waits
+only for some of them, so that a key that repeats quickly does not wait for itself.
 
 - The key and the later keys of the round wait, those of other surfaces
   included. Focus changes and surface events do not wait. In the next round the
@@ -934,9 +936,9 @@ formula-editing frontends share the same stack contract:
   group. `undo(apply)` and `redo(apply)` return `Ok(UndoOutcome::Applied)` or
   `Ok(UndoOutcome::Empty)`; when `apply` fails with `Err`, neither queue nor
   the active group flag changes.
-- **Numbers of the steps**: `next_undo_step()` and `next_redo_step()` give the
-  number of the step that the next undo takes back and of the one that the next
-  redo makes again. A step keeps its number through every undo and redo, and no
+- **Numbers of the steps**: `record` returns the number of the step that the edit
+  is in. `next_undo_step()` and `next_redo_step()` give the number of the step that
+  the next undo takes back and of the one that the next redo makes again. A step keeps its number through every undo and redo, and no
   other step of the stack ever has the same one. So an application that changes
   something of its own together with an edit finds out when that edit is undone or
   made again.
@@ -1867,7 +1869,8 @@ wall clock.
     and on `commit()`, keeps exact depth up to `DEFAULT_UNDO_DEPTH` (100) and
     evicts the oldest entry on the 101st group, keeps states of exactly its byte
     limit together and evicts the oldest entry for one byte more, drops only the
-    redo queue on `drop_redo()`, leaves stacks unchanged on failed apply or
+    redo queue on `drop_redo()`, gives each step a number that it keeps through
+    undo and redo and that no other step has, also after `commit()`, leaves stacks unchanged on failed apply or
     rejected/no-op edits, and exposes the round's injected clock via
     `Out::time()` and `Context::time()`. In 1,000 fixed-seed
     (`0x6b6f_736d_6f02_0001`) random edit sequences of up to 64 steps checked
@@ -1883,6 +1886,7 @@ wall clock.
     `undo::tests::depth_limit_keeps_exact_cap_and_evicts_oldest_on_overflow`,
     `undo::tests::byte_limit_keeps_exactly_what_fits_and_evicts_the_oldest_on_overflow`,
     `undo::tests::dropping_the_redo_steps_keeps_the_undo_steps_and_the_open_group`,
+    `undo::tests::a_step_keeps_its_number_through_undo_and_redo_and_no_other_has_it`,
     `undo::tests::failed_apply_leaves_undo_and_redo_stacks_unchanged`;
     `tests/undo_sequences.rs`:
     `seeded_random_edit_sequences_roundtrip_undo_and_redo_deterministically`,
@@ -1895,7 +1899,7 @@ wall clock.
     `default_depth_cap_keeps_100_groups_and_evicts_oldest_on_101st`,
     `out_and_context_expose_the_round_injected_clock`.
 28. Two-level focus (`EffectiveGen`), held-key synthetic release and
-    suppression, multi-page `(RegionId, Key)` restoration and fallback,
+    suppression, also when the application ends the holding, multi-page `(RegionId, Key)` restoration and fallback,
     permission-filtered focus chains, `FocusTree` true preorder and Tab order
     (`tab_index` with `Some(0)` and preorder tie-breaks, `ScopeWrap`,
     `NavPolicy`), pure-integer `i128` four-way spatial navigation (scroll
@@ -1904,7 +1908,8 @@ wall clock.
     64-step random navigation sequences via `Runtime::attach_focus_nav`, and
     keyboard reachability of all 16 framework and calculator commands pass
     deterministically. Tests: `tests/focus_nav.rs` and
-    `desktop/calc/tests/focus_nav.rs`.
+    `desktop/calc/tests/focus_nav.rs`; `round::tests::`
+    `a_key_whose_holding_the_application_ends_does_nothing_until_it_is_pressed_again`.
 29. Bounded exhaustive interleaving of two-level focus generations across two
     surfaces (`s0` with regions `r0`/`r1`, `s1` parent `s0` with `r2`), two
     keys (`k0`/`k1`), 18 actions, up to 5 steps, and `MAX_EPOCH_BUMPS = 1`
@@ -2041,7 +2046,8 @@ wall clock.
     `a_key_that_waits_is_dropped_when_the_region_advanced_meanwhile`,
     `a_key_that_waits_is_dropped_when_its_surface_closed_or_was_lost_meanwhile`.
     A handler without a measured leaf learns from `Context::is_outdated` when a
-    leaf would have no boxes:
+    leaf would have no boxes, and from `Context::messages` what the earlier keys of
+    the round have output:
     `a_handler_learns_whether_the_boxes_may_be_out_of_date`.
 37. What is kept between rounds is counted by class: a new glyph counts one mask
     with its pixels, a new control one box and what it draws, in both the layout

@@ -10,7 +10,8 @@ use kosmo_jobs::{Limits, Operation, Request, TerminalState};
 use kosmo_math_kalyx::{NotConverted, convert};
 use kosmo_math_model::{HoleKind, Item, MAX_ITEMS, Rejected, Snapshot, Start, TemplateKind};
 use kosmo_scratchpad::{
-    BackColumn, BackInput, Destination, GroupId, MAX_HISTORY_ENTRIES, NotReused, Part, Scratchpad,
+    BackColumn, BackInput, Change, Destination, GroupId, MAX_HISTORY_ENTRIES, NotReused, Part,
+    Scratchpad,
 };
 use kosmo_types::MonoTime;
 use support::{Checked, DIVISION_BY_ZERO, EXPANDED, Jobs, SUM, answer, cases, linear, text};
@@ -308,6 +309,38 @@ fn the_longest_input_comes_back_in_place_of_a_line_as_long() -> Checked {
 }
 
 #[test]
+fn an_input_that_the_line_has_already_comes_back_as_a_step_too() -> Checked {
+    let (mut jobs, mut pad) = (Jobs::new()?, Scratchpad::new());
+    let older = submit(&mut jobs, &mut pad, "y", "y")?;
+    let id = submit(&mut jobs, &mut pad, "x", "x")?;
+    assert!(pad.delete_entry(older));
+    pad.undo()?;
+    pad.move_left();
+    let (state, version) = (pad.line().state(), pad.versions().source);
+    assert_eq!(pad.next_undo_step(), None);
+    assert_eq!(pad.next_redo(), Some(Change::Deletion(older)));
+    let step = pad.recall_at(id, MonoTime::ZERO)?;
+    // The line stays, so its version does, and the cursor is behind it. The step is
+    // a change all the same, after which nothing is redone.
+    assert_eq!(
+        (linear(&pad)?, pad.versions().source),
+        ("x".into(), version)
+    );
+    assert_eq!(pad.line().cursor().index, 1);
+    assert_eq!((pad.next_undo_step(), pad.next_redo()), (Some(step), None));
+    let next = pad.recall_at(id, MonoTime::ZERO)?;
+    assert!(next > step);
+    pad.undo()?;
+    pad.undo()?;
+    assert_eq!(
+        (pad.line().state(), pad.versions().source),
+        (state, version)
+    );
+    assert_eq!(pad.next_redo_step(), Some(step));
+    Ok(())
+}
+
+#[test]
 fn a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor() -> Checked {
     let (mut jobs, mut pad) = (Jobs::new()?, Scratchpad::new());
     let id = submit(&mut jobs, &mut pad, "1/2+x", "1/2 + x")?;
@@ -321,13 +354,17 @@ fn a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor() -> Check
     let (state, version) = (pad.line().state(), pad.versions().source.get());
     let steps = pad.undo_len();
 
-    pad.recall_at(id, MonoTime::ZERO)?;
+    let step = pad.recall_at(id, MonoTime::ZERO)?;
     assert_eq!(linear(&pad)?, submitted);
     assert!(pad.line().selection().is_none());
     assert_eq!(pad.line().cursor().index, pad.line().items().len());
     assert_eq!(pad.versions().source.get(), version + 1);
-    let step = pad.next_undo_step().ok_or("no step")?;
+    assert_eq!(pad.next_undo_step(), Some(step));
     assert_eq!(pad.undo_len(), steps + 1);
+    // What is typed next, however soon, is a step of its own.
+    pad.insert_char_at('1', MonoTime::ZERO)?;
+    assert_eq!(pad.undo_len(), steps + 2);
+    pad.undo()?;
 
     pad.undo()?;
     assert_eq!(pad.line().state(), state);
