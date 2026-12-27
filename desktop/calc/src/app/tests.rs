@@ -2602,18 +2602,13 @@ impl Driven {
 }
 
 /// The table of the documentation says for seven commands whether they work while a
-/// job runs, and each of them does as it says.
+/// job runs, and each of them does as it says. The page has the same table, which
+/// `tests/focus_nav.rs` checks, because a library reads no file.
 #[test]
-fn what_works_while_a_job_runs_is_what_the_page_says() {
-    let page = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/features/desktop/calculator.md"
-    );
-    let page = std::fs::read_to_string(page).unwrap();
-    let head = "| Command | While a submission runs | While only a back-computation runs |";
-    let rows = page.lines().skip_while(|line| *line != head).skip(2);
+fn what_works_while_a_job_runs_is_what_the_table_says() {
+    let table = include_str!("../../tests/data/while-a-job-runs.txt");
     let mut names = Vec::new();
-    for row in rows.take_while(|line| line.starts_with('|')) {
+    for row in table.lines().skip(2) {
         let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
         let name = cells[0].trim_matches('`');
         let columns = [Unfinished::Submission, Unfinished::BackComputation];

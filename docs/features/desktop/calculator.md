@@ -1590,8 +1590,10 @@ subprocess startup and shutdown timeouts.
     `the_scripts_of_the_history_reach_its_public_entries`.
 47. While the job of a submission runs, and while only a back-computation runs, the
     seven commands of the [table](#disabled-commands) do what it says, undo and
-    redo for the line and for the history; the test reads the table. Test:
-    `app::tests::what_works_while_a_job_runs_is_what_the_page_says`.
+    redo for the line and for the history. Tests:
+    `app::tests::what_works_while_a_job_runs_is_what_the_table_says`, which reads
+    `tests/data/while-a-job-runs.txt`; `tests/focus_nav.rs`:
+    `the_documentation_has_the_table_of_what_works_while_a_job_runs`.
 48. `Cancel` asks every job of the latest submission to end, then the
     back-computation that runs with those that wait, and then the newest of the
     older submissions. Tests: `app::tests::`

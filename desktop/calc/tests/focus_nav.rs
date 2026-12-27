@@ -856,3 +856,16 @@ fn the_documentation_has_the_bounds_of_the_largest_frame() {
         .collect();
     assert_eq!(numbers, [&LARGEST_PARTS[..], &[LARGEST_FRAME]].concat());
 }
+
+/// The documentation has the table by which a test of the library runs seven commands
+/// while a job runs.
+#[test]
+fn the_documentation_has_the_table_of_what_works_while_a_job_runs() {
+    let page = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/features/desktop/calculator.md"
+    );
+    let page = std::fs::read_to_string(page).unwrap();
+    let table = include_str!("data/while-a-job-runs.txt");
+    assert!(page.contains(&format!("\n\n{table}\n")), "{table}");
+}
