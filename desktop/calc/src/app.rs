@@ -1783,9 +1783,6 @@ impl<B: JobBackend> Calculator<B> {
 
     /// The write of the part `fragment` of the line, which is read from `start`, or
     /// why it is not written: it has a hole of the line, or its text is too long.
-    ///
-    /// Whether it is a formula is asked of the part and not of its text alone, which can
-    /// be that of another one: `x` beside a fraction misses a sign, and its text is a call.
     fn line_write_request(
         &self,
         fragment: Fragment,
@@ -1796,19 +1793,20 @@ impl<B: JobBackend> Calculator<B> {
         let line = self.pad.line().snapshot();
         let items = line.content_of(fragment).ok_or(CopyError::NothingToCopy)?;
         let text = formula_items_text(&items, start);
-        // A line without its comparison is an expression.
+        // This is asked of the part and not of its text, which can be that of another
+        // formula: `x` beside a fraction misses a sign, and its text is a call. A line
+        // without its comparison is an expression.
         let is_complete = [start, Start::Input]
             .iter()
             .any(|start| parse(&items, *start).completeness() == Completeness::Complete);
-        let is_formula = is_complete && is_formula(&text, start);
         if !is_complete && has_hole_of(&line, self.operation.start(), fragment, start) {
             return Err(CopyError::HasHole);
         }
         Ok(ClipboardWriteRequest {
             target: ClipboardTarget::Formula,
             snapshot: snapshot_of(&Copied {
+                is_formula: is_formula(&text, start),
                 text,
-                is_formula,
                 is_shortened: false,
             })?,
             cut_on_success: cut,
