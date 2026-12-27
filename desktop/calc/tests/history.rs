@@ -512,15 +512,8 @@ impl Window {
         // The backend holds only so many events.
         keys.chunks(500).for_each(|keys| self.together(keys));
         let source = self.shell.app().scratchpad().versions().source.get();
-        let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
-        let report = RequestReport::new(
-            OutcomeKind::Value,
-            ErrorClass::NoError,
-            Some(line.into_bytes()),
-            EchoedVersions::new(source, 0, 0),
-        );
         let jobs = self.shell.port_mut().layer_mut().controllable();
-        let mut plan = Plan::new().request(report);
+        let mut plan = outcome(source, head, rest);
         if let Some(gate) = gate {
             plan = plan.gate(gate, Release::Manual);
         }
@@ -646,6 +639,18 @@ impl Window {
     fn line(&self) -> String {
         self.shell.app().record()[1].clone()
     }
+}
+
+/// The plan of a job for the line of version `source` that ends with the outcome
+/// `head` and `rest`.
+fn outcome(source: u64, head: &str, rest: &str) -> Plan {
+    let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
+    Plan::new().request(RequestReport::new(
+        OutcomeKind::Value,
+        ErrorClass::NoError,
+        Some(line.into_bytes()),
+        EchoedVersions::new(source, 0, 0),
+    ))
 }
 
 /// The states of the commands among `items`, without those of submenus.
@@ -1226,6 +1231,19 @@ impl Twins {
             if window.shell.app().scratchpad().history().len() < least {
                 cases.iter().for_each(|case| window.submit(*case));
             }
+        }
+    }
+
+    /// Gives every job that keys have submitted the value 7, which ends it. Only a
+    /// few jobs can run, and while they do, what is submitted next is refused.
+    fn end_jobs(&mut self) {
+        for window in &mut self.0 {
+            let jobs = window.shell.port_mut().layer_mut().controllable();
+            for order in 0..jobs.received() {
+                let source = jobs.request(order).unwrap().versions().source.get();
+                jobs.plan(order, outcome(source, "value", "7"));
+            }
+            window.settle();
         }
     }
 
@@ -2073,24 +2091,39 @@ const OF_ENTRIES: [Press; 6] = [DOWN, UP, EXECUTE, SHIFT_EXECUTE, BACKSPACE, ONE
 #[test]
 fn keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own() {
     let ways = (0..216).map(|n| [n / 36, n / 6 % 6, n % 6].map(|key| OF_ENTRIES[key]));
+    let from_line: &[Press] = &[];
+    let mut cases: Vec<(&[Press], [Press; 3])> = Vec::new();
+    for from in [from_line, &[DOWN, DOWN]] {
+        cases.extend(ways.clone().map(|keys| (from, keys)));
+    }
+    // Enter acts where the keys that move the focus have led too: at the highest
+    // entry, at the line behind it, and at the entry below the second one.
+    cases.extend([
+        (from_line, [NEXT, EXECUTE, ONE]),
+        (&[DOWN], [PREVIOUS, EXECUTE, ONE]),
+        (&[DOWN, DOWN], [NEXT, EXECUTE, ONE]),
+    ]);
     let mut twins = Twins::new();
-    for from in [&[][..], &[DOWN, DOWN]] {
-        for (n, keys) in ways.clone().enumerate() {
-            for window in &mut twins.0 {
-                let calculator = window.shell.app();
-                if n % 6 == 0 || calculator.scratchpad().history().len() < 3 {
-                    // The two newest entries are of different operations.
-                    window.submit(MIXED[1]);
-                    window.command(OP_DIFF);
-                    window.submit(("x^2", "value", "2*x"));
-                    window.command(OP_EVAL);
-                    window.submit(MIXED[0]);
-                } else if calculator.record()[0] != "operation eval" {
-                    window.command(OP_EVAL);
+    for (n, (from, keys)) in cases.into_iter().enumerate() {
+        twins.end_jobs();
+        for window in &mut twins.0 {
+            let calculator = window.shell.app();
+            if n % 6 == 0 || calculator.scratchpad().history().len() < 3 {
+                if !window.entries().is_empty() {
+                    window.command(CLEAR_HISTORY);
                 }
+                // The two newest entries are of different operations.
+                window.submit(MIXED[1]);
+                window.command(OP_DIFF);
+                window.submit(("x^2", "value", "2*x"));
+                window.command(OP_EVAL);
+                window.submit(MIXED[0]);
+                assert_eq!(window.entries().len(), 3);
+            } else if calculator.record()[0] != "operation eval" {
+                window.command(OP_EVAL);
             }
-            let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE];
-            twins.step(&[&anew, from].concat(), &keys);
         }
+        let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE];
+        twins.step(&[&anew, from].concat(), &keys);
     }
 }
