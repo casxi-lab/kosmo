@@ -2673,6 +2673,11 @@ mod tests {
                             let line = opened.edges(Some(text)).expect(text);
                             assert!(opened.shows(line), "{case}: {text} at {line:?}");
                         }
+                        // `Clear History` has its long shortcut below it.
+                        if list == List::Menu && index == if at_entry { 3 } else { 11 } {
+                            let line = opened.edges(Some("Ctrl+Shift+Backspace"));
+                            assert!(opened.shows(line.expect("a shortcut")), "{case}");
+                        }
                     }
                 }
             }
@@ -2814,9 +2819,14 @@ mod tests {
     #[test]
     fn the_menu_popup_is_as_high_as_its_rows_and_as_wide_as_the_font_asks() {
         let bounds = PixelSize::new(1_024, 768).expect("valid size");
-        let size = |reasons: usize, tier: FontTier| {
+        let size = |long: usize, reasons: usize, tier: FontTier| {
             let command = |nth: usize| {
-                let state = CommandState::new(UNDO, "Undo");
+                let key = if nth < long {
+                    "Ctrl+Shift+Backspace"
+                } else {
+                    "Ctrl+Z"
+                };
+                let state = CommandState::new(UNDO, "Undo").shortcut(Some(key.to_owned()));
                 if nth < reasons {
                     MenuItem::action(state.disabled_because("Nothing to undo"))
                 } else {
@@ -2834,12 +2844,14 @@ mod tests {
             preferred_popup_size(&model, appearance, bounds)
         };
         // 26 pixels around the rows, 30 for each of the eight, 4 for each of the
-        // two separators, and 15 for each reason.
-        assert_eq!(size(0, FontTier::Standard), (320, 274));
-        assert_eq!(size(4, FontTier::Standard), (320, 334));
+        // two separators, and 15 for each reason and each long shortcut.
+        assert_eq!(size(0, 0, FontTier::Standard), (320, 274));
+        assert_eq!(size(0, 4, FontTier::Standard), (320, 334));
+        assert_eq!(size(5, 4, FontTier::Standard), (320, 409));
         // At twice the font size these are 40, 49, 4 and 29, and the popup is
         // twice as wide.
-        assert_eq!(size(0, FontTier::Double), (640, 440));
-        assert_eq!(size(4, FontTier::Double), (640, 556));
+        assert_eq!(size(0, 0, FontTier::Double), (640, 440));
+        assert_eq!(size(0, 4, FontTier::Double), (640, 556));
+        assert_eq!(size(1, 4, FontTier::Double), (640, 585));
     }
 }

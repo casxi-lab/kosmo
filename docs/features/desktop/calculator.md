@@ -1508,6 +1508,7 @@ subprocess startup and shutdown timeouts.
     `a_result_goes_into_the_line_at_its_cursor_and_the_operation_stays`,
     `an_input_comes_back_with_its_operation_and_undo_takes_both_back`,
     `undo_changes_the_operation_only_with_the_step_that_brought_an_input_back`,
+    `each_input_that_comes_back_takes_its_own_operation_away_again`,
     `a_deletion_that_is_made_again_leaves_the_operation_alone`,
     `a_value_that_is_reused_without_its_conditions_names_them`,
     `the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it`.

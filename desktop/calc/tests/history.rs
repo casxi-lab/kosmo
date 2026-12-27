@@ -1466,6 +1466,23 @@ fn undo_changes_the_operation_only_with_the_step_that_brought_an_input_back() {
 }
 
 #[test]
+fn each_input_that_comes_back_takes_its_own_operation_away_again() {
+    let mut window = three_entries();
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    window.together(&[DOWN, DOWN, DOWN, SHIFT_EXECUTE]);
+    let steps = [
+        ["operation eval", "input 1/2"],
+        ["operation diff x", "input x^2"],
+        ["operation eval", "input 7"],
+    ];
+    assert_eq!(window.calculation(), steps[0]);
+    for (key, at) in [(UNDO_KEY, 1), (UNDO_KEY, 2), (REDO_KEY, 1), (REDO_KEY, 0)] {
+        window.press(key);
+        assert_eq!(window.calculation(), steps[at]);
+    }
+}
+
+#[test]
 fn a_deletion_that_is_made_again_leaves_the_operation_alone() {
     let mut window = three_entries();
     let before = window.calculation();
@@ -1625,7 +1642,7 @@ fn a_command_of_an_entry_says_why_it_cannot_run() {
 #[test]
 fn a_value_that_is_reused_without_its_conditions_names_them() {
     let mut window = Window::new(FontTier::Standard);
-    let cases: [(Case, &str); 3] = [
+    let cases: [(Case, &str); 4] = [
         (
             ("log(x-1)*0", "answer", "function-value\t0\tx > 1\t-"),
             "Not in the line: if x > 1",
@@ -1645,6 +1662,15 @@ fn a_value_that_is_reused_without_its_conditions_names_them() {
                 "function-value\tx\tx + 1111111111 + 2222222222 != 0\t-",
             ),
             "Not in the line: if x + 1111111111 + 2222222222 != 0",
+        ),
+        // Of a longer text the beginning.
+        (
+            (
+                "x",
+                "answer",
+                "function-value\tx\tx + 1111111111 + 2222222222 + 33333 != 0\t-",
+            ),
+            "Not in the line: if x + 1111111111 + 2222222222 + 333 ...",
         ),
     ];
     for (case, note) in cases {
@@ -1686,7 +1712,15 @@ fn the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it
         REDO,
     ];
     assert_eq!(ids(&window), of_entry);
-    for id in [SCROLL_UP, SCROLL_DOWN, SCROLL_PAGE_UP, SCROLL_PAGE_DOWN] {
+    let scroll = [SCROLL_UP, SCROLL_DOWN, SCROLL_PAGE_UP, SCROLL_PAGE_DOWN];
+    // The keys Up and Down select an entry, so no item names them.
+    let states = window.shell.app().command_states(KeyMapProfile::Host);
+    let keys = scroll.map(|id| {
+        let state = states.iter().find(|state| state.id == id).unwrap();
+        state.shortcut.as_deref()
+    });
+    assert_eq!(keys, [None, None, Some("PageUp"), Some("PageDown")]);
+    for id in scroll {
         window.together(&[UP, DOWN]);
         assert!(window.selected().is_some());
         window.choose(id);
