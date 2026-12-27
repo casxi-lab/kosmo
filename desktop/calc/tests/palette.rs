@@ -36,9 +36,9 @@ use kosmo_sdk::kosmo_types::{
 };
 use kosmo_sdk::kosmo_ui::{
     App, Appearance, Binding, CANCEL_JOB, COPY, CUT, CYCLE_FONT_TIER, Catalog, Command, CommandId,
-    CommandState, Context, ContrastMode, Control, DEVICE_KEY_MAP, DISMISS_OVERLAY, DrawContext,
-    EVALUATE_SELECTION, Effect, Event, FontSize, FontTier, HOST_KEY_MAP, Handling, Input,
-    JobPort as _, Key, KeyMapProfile, Kind, LayoutTree, Locale, MENU_ACTIVATE, MENU_NEXT,
+    CommandState, Context, ContrastMode, Control, CopyError, DEVICE_KEY_MAP, DISMISS_OVERLAY,
+    DrawContext, EVALUATE_SELECTION, Effect, Event, FontSize, FontTier, HOST_KEY_MAP, Handling,
+    Input, JobPort as _, Key, KeyMapProfile, Kind, LayoutTree, Locale, MENU_ACTIVATE, MENU_NEXT,
     MENU_OPEN_SUBMENU, MENU_PREV, MIME_TEXT_PLAIN, MenuExecError, MenuItem, MenuModel, MenuTarget,
     Message, MessageId, Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OPEN_FUNCTIONS,
     OPEN_TEMPLATES, OpenPalette, Out, PASTE, PaletteNavOutcome, Phase, REDO, RoundEnd, Runtime,
@@ -771,9 +771,13 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
                 }
             }
 
-            // The command does something exactly when they show it enabled.
+            // The command does something exactly when they show it enabled. What a copy
+            // would have is known only then, so one with a hole is refused then too.
             let taken = takes(&mut calc, &mut rt, |calc, rt| press(calc, rt, id));
-            assert_eq!(taken, enabled, "{case:?}: {id}");
+            let has_hole = matches!((case, id), (Case::Incomplete, COPY | CUT));
+            assert_eq!(taken, enabled && !has_hole, "{case:?}: {id}");
+            let refused = calc.last_copy_error() == Some(CopyError::HasHole);
+            assert_eq!(refused, has_hole, "{case:?}: {id}");
             let selects = matches!(
                 id,
                 OP_EVAL | OP_DIFF | OP_ROOTS | OP_FACTOR | OP_EXPAND | OP_FEXPR | OP_INEQ

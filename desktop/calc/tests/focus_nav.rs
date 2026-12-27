@@ -10,9 +10,9 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CalcAuxSurfaces, Calculator, Jobs, LARGEST_FRAME, LARGEST_PARTS, SCROLL_RESULT_DOWN,
-    SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP, SURFACE_FORMAT,
-    SWITCH_OPERATION, headless_backend, main_surface, resources, run_to_idle,
+    BINDINGS, CalcAuxSurfaces, Calculator, FocusPlace, Jobs, LARGEST_FRAME, LARGEST_PARTS,
+    SCROLL_RESULT_DOWN, SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_UP,
+    SURFACE_FORMAT, SWITCH_OPERATION, headless_backend, main_surface, resources, run_to_idle,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::ControllableBackend;

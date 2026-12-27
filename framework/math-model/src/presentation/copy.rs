@@ -83,10 +83,8 @@ impl DisplayItem {
         let text = self.content.copied_text().filter(|text| !text.is_empty())?;
         let start = match &self.content {
             Content::Value(_) => Some(Start::Input),
-            Content::Answer(answer) => {
-                let is_alone = answer.condition.is_none() && answer.assumptions.is_none();
-                answer.kind.start().filter(|_| is_alone)
-            }
+            // The lines of a condition and of the assumptions are in no formula.
+            Content::Answer(answer) => answer.kind.start(),
             _ => None,
         };
         Some(CopiedText::new(text.into_owned(), start))

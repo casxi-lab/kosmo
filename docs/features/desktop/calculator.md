@@ -858,8 +858,9 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 | `Clear History` | The history has no entry | `The history is empty` |
 
 - `Copy`, `Cut` and `Paste`, which depend on what they would copy or on the
-  clipboard, show no reason when they are disabled. No other command is ever
-  disabled.
+  clipboard, show no reason when they are disabled. `Copy` and `Cut` stay enabled for
+  a text that is too long or has a hole, and [say so](#copying) when they are used. No
+  other command is ever disabled.
 - A running job by itself disables no command: the line can be edited, and
   submitted again, while it runs. Only when every one of the 8 places of the job
   layer is taken can the line not be evaluated, until a job has ended. A job
@@ -1323,7 +1324,8 @@ subprocess startup and shutdown timeouts.
     `desktop/kosmo/tests/clipboard_call_relations.rs`.
 23. In nine states of the line and its jobs, a command runs by its key, from
     the context menu and from the command palette exactly when they show it
-    enabled, and one running job disables none and changes no list; each reason
+    enabled, but `Copy` and `Cut` of a line with a hole are enabled and refused; one
+    running job disables none and changes no list; each reason
     of a disabled command shows in both lists, where choosing the command is
     refused; and in the pseudo-locale every name of a command, title of a menu
     and reason comes from the message catalog. Tests: `tests/palette.rs`:
@@ -1674,6 +1676,7 @@ subprocess startup and shutdown timeouts.
     `app::clipboard_tests`:
     `a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so`,
     `a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so`,
+    `a_query_that_is_too_long_says_nothing_below_the_input`,
     `a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so`,
     `a_stale_result_is_copied_when_the_line_is_empty`,
     `a_value_of_each_kind_that_is_read_back_is_offered_as_mathematics`.

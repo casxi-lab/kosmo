@@ -1647,6 +1647,8 @@ fn a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() 
         h.submit_and_deliver_value("1+2", &more);
         assert_eq!(pressed(&mut h, 'c'), refused, "the result");
         assert_eq!(h.shell.app().last_copy_error(), error);
+        let color = h.shell.app().notice().map(|(_, color)| color);
+        assert_eq!(color, Some(ColorToken::Error));
         h.switch_to_history();
         assert!(h.shell.app().focused_history_entry().is_some());
         assert_eq!(explained(&h), None);
@@ -1688,6 +1690,26 @@ fn a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() 
 }
 
 #[test]
+fn a_query_that_is_too_long_says_nothing_below_the_input() {
+    let mut h = CalcHarness::new();
+    let palette = h.open_palette();
+    let long = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
+    let insert = |query: &mut TextModel| query.try_replace_selection(&long, MonoTime::ZERO);
+    let app = h.shell.app_mut();
+    assert_eq!(
+        app.edit_open_query(|query| insert(query).unwrap()),
+        Some(true)
+    );
+    h.press_char(palette, 'c', 0x01);
+    let error = CopyError::TooLarge {
+        bytes: 4_097,
+        limit: 4_096,
+    };
+    assert_eq!(h.shell.app().last_copy_error(), Some(error));
+    assert_eq!(h.shell.app().notice(), None);
+}
+
+#[test]
 fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
     const REASON: [&str; 2] = [
         "Not copied: something is missing in the formula",
@@ -1719,9 +1741,24 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
                 assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
             }
             assert_eq!(h.shell.app().pad.line().snapshot(), line);
+            let color = h.shell.app().notice().map(|(_, color)| color);
+            assert_eq!(color, Some(ColorToken::Error));
             h.press_named(h.main, NamedKey::RIGHT, 0);
             assert_eq!(explained(&h), None);
         }
+    }
+    // A part behind the start of the line, with a hole in its own block and with one
+    // in a slot.
+    for (text, items) in [("y*(x+)", 4), ("y+1/", 1)] {
+        let mut h = CalcHarness::new();
+        h.type_text(h.main, text);
+        let pad = &mut h.shell.app_mut().pad;
+        pad.move_to_end();
+        for _ in 0..items {
+            pad.extend_left();
+        }
+        assert_eq!(pressed(&mut h, 'c').0, "keep", "{text}");
+        assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
     }
     // What stands beside a hole has none.
     let mut h = typed(Locale::En);
