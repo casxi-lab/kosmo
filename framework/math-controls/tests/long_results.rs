@@ -479,11 +479,12 @@ fn a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula() -> Chec
     // place for a cursor of its own. It is also a glyph in what the control keeps
     // to draw, and an item of the display list.
     let digit = 64 + 40 + 4 + 16 + 32;
-    // The result and the read-only formula keep their text too.
+    // The result keeps its text and the line that shows it, which can be in another
+    // notation, and the read-only formula keeps its text.
     let result = |text| Calc::with_result(value(text), Versions::default(), Shows::Result);
-    assert_eq!(bytes(result("1/234"))? - bytes(result("1/23"))?, digit + 1);
+    assert_eq!(bytes(result("1/234"))? - bytes(result("1/23"))?, digit + 2);
     // The head of a result is a paragraph beside its formula. One more digit
-    // there is a glyph of it and an item of the display list.
+    // there is a glyph of it, an item of the display list and a byte of the line.
     let headed = |settings| {
         let versions = Versions {
             settings: SettingsVersion::new(settings),
@@ -495,7 +496,7 @@ fn a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula() -> Chec
         };
         Calc::with_result(item, versions, Shows::Result)
     };
-    assert_eq!(bytes(headed(10))? - bytes(headed(1))?, 16 + 32);
+    assert_eq!(bytes(headed(10))? - bytes(headed(1))?, 16 + 32 + 1);
     let formula = |text| {
         let parts = value(text).parts().map_err(failed)?;
         Ok(Calc::with_math(parts[0].tree().clone(), Point::default()))
