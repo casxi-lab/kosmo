@@ -18,10 +18,11 @@ use kosmo_ui::{
     HOST_TEXT_EDIT_BINDINGS, INSERT_TEXT, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
     MENU_NAV_BINDINGS, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MIME_TEXT_PLAIN, MINIMAL_KEY_MAP,
     MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_TO_END, MOVE_TO_START, MOVE_UP, MessageId, Mods,
-    NEXT_HOLE, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OVERLAY_BINDINGS, PALETTE_NAV_BINDINGS,
-    PASTE, PREVIOUS_HOLE, PasteError, REDO, SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN,
-    SCROLL_PAGE_UP, SCROLL_UP, SELECT_ALL, TextModel, Trigger, UNDO, UndoOutcome, check_table,
-    copy_text_model, cut_text_model, paste_text_model, resolve, shortcut_for_profile,
+    NEXT_HOLE, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OPEN_FUNCTIONS, OPEN_TEMPLATES,
+    OVERLAY_BINDINGS, PALETTE_NAV_BINDINGS, PASTE, PREVIOUS_HOLE, PasteError, REDO,
+    SCROLL_BINDINGS, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, SELECT_ALL,
+    TextModel, Trigger, UNDO, UndoOutcome, check_table, copy_text_model, cut_text_model,
+    paste_text_model, resolve, shortcut_for_profile,
 };
 use support::{ALL, Calc, Driver, Shape, UNRELATED, focus_in, key, key_on, stamp};
 
@@ -183,6 +184,8 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
         SCROLL_PAGE_DOWN,
         OPEN_CONTEXT_MENU,
         OPEN_COMMAND_PALETTE,
+        OPEN_TEMPLATES,
+        OPEN_FUNCTIONS,
         INSERT_TEXT,
         EXTEND_LEFT,
         EXTEND_RIGHT,
@@ -229,6 +232,8 @@ fn host_and_device_key_maps_share_exact_command_set_without_conflict() {
         (REDO, "Ctrl+Y", "Alt+Y", false),
         (OPEN_CONTEXT_MENU, "Ctrl+M", "Alt+M", false),
         (OPEN_COMMAND_PALETTE, "Ctrl+P", "Alt+P", false),
+        (OPEN_TEMPLATES, "Ctrl+T", "Alt+T", false),
+        (OPEN_FUNCTIONS, "Ctrl+F", "Alt+F", false),
         (EXTEND_LEFT, "Shift+Left", "Shift+Left", true),
         (EXTEND_RIGHT, "Shift+Right", "Shift+Right", true),
         (SELECT_ALL, "Ctrl+A", "Alt+A", false),

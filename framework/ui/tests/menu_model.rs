@@ -23,9 +23,9 @@ use kosmo_ui::{
     FocusTree, Input, JobPort, Key, KeyMapProfile, Kind, LayoutBox, LayoutResult, MENU_ACTIVATE,
     MENU_CLOSE_SUBMENU, MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MenuExecError, MenuItem,
     MenuModel, MenuModelError, MenuNavOutcome, MenuPath, MenuTarget, Mods, NavDirection,
-    OPEN_CONTEXT_MENU, OpenMenu, Out, PageId, REDO, RegionGen, RegionId, Runtime, SCROLL_DOWN,
-    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, ScopeId, ScopeWrap, Stamp, SurfaceError,
-    SurfaceId, SurfaceManager, Trigger, UNDO, View,
+    OPEN_CONTEXT_MENU, OPEN_FUNCTIONS, OPEN_TEMPLATES, OpenMenu, Out, PageId, REDO, RegionGen,
+    RegionId, Runtime, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, ScopeId,
+    ScopeWrap, Stamp, SurfaceError, SurfaceId, SurfaceManager, Trigger, UNDO, View,
 };
 
 const SNAPSHOT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/command-states");
@@ -135,6 +135,8 @@ fn calc_idle_menu(p: KeyMapProfile) -> MenuModel {
                     chk(CALC_OP_INEQ, "Solve Inequality in x", false),
                 ],
             ),
+            act(OPEN_TEMPLATES, "Insert Template", true, p, CALC_EXTRA),
+            act(OPEN_FUNCTIONS, "Insert Function", true, p, CALC_EXTRA),
             MenuItem::Separator,
             plain(SCROLL_UP, "Scroll Up", true),
             plain(SCROLL_DOWN, "Scroll Down", true),
@@ -173,6 +175,8 @@ fn calc_running_menu(p: KeyMapProfile) -> MenuModel {
                     chk(CALC_OP_INEQ, "Solve Inequality in x", false),
                 ],
             ),
+            act(OPEN_TEMPLATES, "Insert Template", true, p, CALC_EXTRA),
+            act(OPEN_FUNCTIONS, "Insert Function", true, p, CALC_EXTRA),
             MenuItem::Separator,
             plain(SCROLL_UP, "Scroll Up", true),
             plain(SCROLL_DOWN, "Scroll Down", true),

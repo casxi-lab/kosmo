@@ -1,0 +1,44 @@
+checkpoint opened
+calculator operation eval
+calculator input □ cursor 0
+calculator result -
+calculator history 0
+panel "" matches=6 selected=Fraction
+checkpoint moved
+calculator operation eval
+calculator input □ cursor 0
+calculator result -
+calculator history 0
+panel "" matches=6 selected=Square root
+checkpoint closed
+calculator operation eval
+calculator input □ cursor 0
+calculator result -
+calculator history 0
+checkpoint found
+calculator operation eval
+calculator input □ cursor 0
+calculator result -
+calculator history 0
+panel "frac" matches=1 selected=Fraction
+checkpoint inserted
+calculator operation eval
+calculator input □/□ cursor 0.numerator.0
+calculator result -
+calculator history 0
+checkpoint filled
+calculator operation eval
+calculator input 1/3 cursor 1
+calculator result -
+calculator history 0
+checkpoint raised
+calculator operation eval
+calculator input (1/3)^□ cursor 1.exponent.0
+calculator result -
+calculator history 0
+checkpoint submitted
+calculator operation eval
+calculator input (1/3)^2 cursor 1.exponent.1
+calculator result value (source 5, settings 0): 1/9
+calculator history 1
+calculator entry 1 job 1: eval (1/3)^2 => value (source 5, settings 0): 1/9

@@ -147,7 +147,9 @@ or `Font::Mono`, Fira Mono, at the `FontSize` token `size`, and
 `color(color)` names its `ColorToken`, by default `ColorToken::Text`. The
 paragraph breaks its lines at the largest width of the leaf's constraint
 and at the line breaks of its text, and its natural size is the size of the
-paragraph. The layout tree keeps the paragraph, as a `LaidText`, for the
+paragraph. With `first_line()` it is only the first line of this paragraph: the
+leaf is one line high whatever its width is, and the words that do not fit are
+not shown, while the accessibility node still has them. The layout tree keeps the paragraph, as a `LaidText`, for the
 drawing pass, and `DrawContext::text` hands it to the control.
 
 ## Measured leaves

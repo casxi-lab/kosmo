@@ -45,7 +45,9 @@ with a row for each `TemplateKind`:
 - Each slot has a role, `SlotRole`, whose name is used in records.
   `EditBuffer::slot` gives the role of a block and where its template stands, and
   `EditBuffer::cursor_path` where the cursor is, such as `1.exponent.0` for the
-  start of the exponent of item 1.
+  start of the exponent of item 1. `EditBuffer::call_at_cursor` gives the function
+  whose argument the cursor is in, typed in brackets or as a slot, and the number of
+  this argument.
 - `/` and `^` are the keys of the first two, and the other four are
   [typed](#typing) as their name and a `(`. Every kind also comes from
   `insert_template` and from a text that is [read into

@@ -38,12 +38,13 @@ use support::{MAIN, NEW_LINE, OLD_LINE, backend, reporting};
 /// The public framework entries reached when submitting a gated calculation,
 /// stepping the running-job progress indicator across `FrameClock` ticks,
 /// completing and cancelling jobs, and querying the accessibility tree.
-const ENTRIES: [&str; 41] = [
+const ENTRIES: [&str; 42] = [
     "kosmo-jobs::cancel",
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
+    "kosmo-math-controls::argument_hint",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",

@@ -40,11 +40,11 @@ use kosmo_sdk::kosmo_ui::{
     EVALUATE_SELECTION, Effect, Event, FontSize, FontTier, HOST_KEY_MAP, Handling, Input,
     JobPort as _, Key, KeyMapProfile, Kind, LayoutTree, Locale, MENU_ACTIVATE, MENU_NEXT,
     MENU_OPEN_SUBMENU, MENU_PREV, MIME_TEXT_PLAIN, MenuExecError, MenuItem, MenuModel, MenuTarget,
-    Message, MessageId, Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OpenPalette, Out, PASTE,
-    PaletteNavOutcome, Phase, REDO, RoundEnd, Runtime, SCROLL_DOWN, SCROLL_PAGE_DOWN,
-    SCROLL_PAGE_UP, SCROLL_UP, Shell, SizeToken, Space, Stamp, SurfaceId, TOGGLE_HIGH_CONTRAST,
-    TOKENS, TextModel, TextRunA11y, TimerLabel, UNDO, View, check_table, execute,
-    shortcut_for_profile,
+    Message, MessageId, Node, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OPEN_FUNCTIONS,
+    OPEN_TEMPLATES, OpenPalette, Out, PASTE, PaletteNavOutcome, Phase, REDO, RoundEnd, Runtime,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, SizeToken, Space, Stamp,
+    SurfaceId, TOGGLE_HIGH_CONTRAST, TOKENS, TextModel, TextRunA11y, TimerLabel, UNDO, View,
+    check_table, execute, shortcut_for_profile,
 };
 
 struct ZeroClock;
@@ -119,8 +119,8 @@ fn assert_palette_consistent_with_states_and_menus(
 
     // Every palette entry matches the owning command_states entry and
     // shortcut_for_profile (app BINDINGS searched before profile key map).
-    assert_eq!(palette_cmds.len(), 29);
-    assert_eq!(palette_model.commands().len(), 29);
+    assert_eq!(palette_cmds.len(), 31);
+    assert_eq!(palette_model.commands().len(), 31);
     for st in palette_model.commands() {
         let from_table = states
             .iter()
@@ -517,6 +517,8 @@ fn press(
         PASTE => ctrl(0x19, 'v'),
         OPEN_CONTEXT_MENU => ctrl(0x10, 'm'),
         SWITCH_OPERATION => ctrl(0x07, 'd'),
+        OPEN_TEMPLATES => ctrl(0x17, 't'),
+        OPEN_FUNCTIONS => ctrl(0x09, 'f'),
         _ => {
             let without = [
                 CLEAR_LINE, OP_EVAL, OP_DIFF, OP_ROOTS, OP_FACTOR, OP_EXPAND, OP_FEXPR, OP_INEQ,
@@ -548,7 +550,9 @@ fn takes(
 ) -> bool {
     let before = calc.record();
     let effects = give(calc, rt);
-    let opens = calc.take_menu_open_request() || calc.take_dialog_open_request();
+    let opens = calc.take_menu_open_request()
+        || calc.take_dialog_open_request()
+        || calc.take_panel_open_request().is_some();
     let writes = calc.take_clipboard_write_request().is_some();
     let reads = calc
         .take_clipboard_paste_request()
@@ -667,7 +671,7 @@ fn a_disabled_command_says_why_in_both_lists_and_does_not_run_there_or_by_key() 
 
 #[test]
 fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled() {
-    const COMMANDS: [CommandId; 17] = [
+    const COMMANDS: [CommandId; 19] = [
         EVALUATE_SELECTION,
         CANCEL_JOB,
         UNDO,
@@ -678,6 +682,8 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         OPEN_CONTEXT_MENU,
         SWITCH_OPERATION,
         CLEAR_LINE,
+        OPEN_TEMPLATES,
+        OPEN_FUNCTIONS,
         OP_EVAL,
         OP_DIFF,
         OP_ROOTS,
@@ -691,6 +697,8 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         PASTE,
         OPEN_CONTEXT_MENU,
         SWITCH_OPERATION,
+        OPEN_TEMPLATES,
+        OPEN_FUNCTIONS,
         OP_EVAL,
         OP_DIFF,
         OP_ROOTS,
@@ -880,7 +888,7 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
     assert!(focused);
     let target = MenuTarget::new(surface, Some(opener), eff_gen);
 
-    // Empty query lists exact 29 commands in CommandId Ord order, those that remove
+    // Empty query lists exact 31 commands in CommandId Ord order, those that remove
     // something behind the others, and excludes meta-commands and every shell
     // command.
     let model = calc.palette_model(KeyMapProfile::Host);
@@ -891,6 +899,8 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         UNDO,
         REDO,
         SWITCH_OPERATION,
+        OPEN_TEMPLATES,
+        OPEN_FUNCTIONS,
         REUSE_RESULT,
         REUSE_INPUT,
         OP_EVAL,

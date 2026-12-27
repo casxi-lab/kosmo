@@ -5,7 +5,7 @@ use kosmo_sdk::kosmo_controls::{
     PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu, TextInput,
 };
 use kosmo_sdk::kosmo_jobs::JobBackend;
-use kosmo_sdk::kosmo_math_controls::{Formula, MathView, ResultView};
+use kosmo_sdk::kosmo_math_controls::{Formula, MathView, PanelAction, PanelPart, ResultView};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
@@ -82,6 +82,23 @@ pub enum Part {
     PaletteOption(PaletteOption),
     /// Single-line query input inside the command palette.
     PaletteQuery(TextInput),
+    /// A panel of templates or functions, which takes the keys that its query does
+    /// not take.
+    Panel(CommandPalette),
+    /// The query in it.
+    PanelQuery(TextInput),
+}
+
+impl From<PanelPart> for Part {
+    fn from(part: PanelPart) -> Part {
+        match part {
+            PanelPart::Palette(control) => Part::Panel(control),
+            PanelPart::Query(control) => Part::PanelQuery(control),
+            PanelPart::List(control) => Part::PaletteList(control),
+            PanelPart::Option(control) => Part::PaletteOption(control),
+            PanelPart::Label(control) => Part::Label(control),
+        }
+    }
 }
 
 /// Calls `$call` with `$control` bound to the control inside `$part`.
@@ -112,6 +129,8 @@ macro_rules! each {
             Part::PaletteList($control) => $call,
             Part::PaletteOption($control) => $call,
             Part::PaletteQuery($control) => $call,
+            Part::Panel($control) => $call,
+            Part::PanelQuery($control) => $call,
         }
     };
 }
@@ -149,6 +168,20 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
     ) -> Handling {
         if let Part::PaletteQuery(input) = self {
             return input.handle_with(phase, command, cx, Action::PaletteQueryEdit);
+        }
+        if let Part::PanelQuery(input) = self {
+            let message = |edit| Action::Panel(PanelAction::Query(edit));
+            return input.handle_with(phase, command, cx, message);
+        }
+        if let Part::Panel(_) = self
+            && let Some(action) = PanelAction::of(command)
+        {
+            if action.waits() && cx.is_outdated() {
+                cx.defer();
+                return Handling::Unhandled;
+            }
+            cx.message(Action::Panel(action));
+            return Handling::Handled;
         }
         if let Part::Input(_, is_selected) = self {
             // A key goes on from where the earlier keys of the round lead. They can

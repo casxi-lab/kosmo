@@ -13,6 +13,7 @@ use kosmo_sdk::kosmo_jobs::{
     EchoedVersions, ErrorClass, JobClock, JobLayer, Operation, OutcomeKind, RequestReport,
     SerializeFailure, StopReason, TerminalState,
 };
+use kosmo_sdk::kosmo_math_controls::OPERATIONS;
 use kosmo_sdk::kosmo_math_kalyx::convert;
 use kosmo_sdk::kosmo_math_model::presentation::Charset;
 use kosmo_sdk::kosmo_math_model::{Completeness, EditBuffer, Item, Position};
@@ -934,4 +935,21 @@ fn a_failed_read_stops_the_terminal_with_exit_code_one() {
     assert_eq!(ended, Ended::Failed);
     assert_eq!(output, HALF.as_bytes());
     assert_eq!(layer.backend().live_threads(), 0);
+}
+
+/// The panel of functions shows each command as the table of the documentation has
+/// it.
+#[test]
+fn the_documentation_has_each_command_that_the_panel_of_functions_shows() {
+    let page = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/features/desktop/line-mode-terminal.md"
+    );
+    let page = std::fs::read_to_string(page).unwrap();
+    let forms = OPERATIONS.iter().filter_map(|row| row.terminal);
+    let commands: Vec<&str> = forms.filter(|form| form.starts_with(':')).collect();
+    assert_eq!(commands.len(), 11);
+    for form in commands {
+        assert!(page.contains(&format!("\n| `{form}` |")), "{form}");
+    }
 }

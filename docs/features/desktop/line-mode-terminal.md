@@ -105,6 +105,8 @@ inside an expression, words such as `diff` and `roots` are ordinary names.
 | `:history` | Lists the history, oldest first | The lines of each entry, and nothing when the history is empty |
 | `:quit` | Ends the terminal | Nothing |
 
+- The [panel of functions](../math/templates-and-catalog.md#the-operations) of the
+  calculator shows these lines too, each at its operation.
 - A result is one line, with a line for its condition and one for its
   assumptions if it has them, and above each of them its [formula in two
   dimensions](#formulas-in-two-dimensions) if that has more than one row.

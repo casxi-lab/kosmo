@@ -103,8 +103,9 @@ order and stops at the first one that fails:
    `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
    `tests/logical_outputs_call_relations.rs`,
    `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`,
-   `tests/two_dimensional_input_call_relations.rs`, and
-   `tests/history_call_relations.rs` of `kosmo`, alongside VM suites including
+   `tests/two_dimensional_input_call_relations.rs`,
+   `tests/history_call_relations.rs`, and `tests/insert_call_relations.rs` of
+   `kosmo`, alongside VM suites including
    `tests/clipboard_vm.rs`), as [call probes](#call-probes) describes, and those
    of the counts of layout visits (`tests/layout_visits.rs` of `kosmo-ui`), of
    shaping and line breaking (`tests/layout_counts.rs` of `kosmo-text`) and of
@@ -1766,8 +1767,9 @@ build turns them on. kosmo uses no coverage tools, neither
   `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
   `tests/palette_call_relations.rs`, `tests/logical_outputs_call_relations.rs`,
   `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`,
-  `tests/two_dimensional_input_call_relations.rs`, and
-  `tests/history_call_relations.rs` of `kosmo` do with
+  `tests/two_dimensional_input_call_relations.rs`,
+  `tests/history_call_relations.rs`, and `tests/insert_call_relations.rs` of
+  `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - The count of layout visits: the feature of `kosmo-ui` also compiles the
@@ -1813,7 +1815,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  118 probes are these, each named after its crate and entry:
+  119 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1874,6 +1876,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
   | `kosmo-math-controls::math_view` | `<MathView as Control>::draw`, painting the read-only formula control |
   | `kosmo-math-controls::insert_panel` | `InsertPanel::view`, building the view of an open panel of templates or functions |
+  | `kosmo-math-controls::argument_hint` | `argument_hint`, making the line about the argument that is being written |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at`, `insert_fragment_at` and `insert_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
   | `kosmo-scratchpad::recall` | `Scratchpad::recall_at`, putting the input of a history entry in the place of the current line |

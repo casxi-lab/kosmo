@@ -13,6 +13,8 @@ menu "Calculator" profile=Host
     action calc.OpExpand "Expand in x" enabled=true checked=false shortcut=none
     action calc.OpFexpr "Show Condition" enabled=true checked=false shortcut=none
     action calc.OpIneq "Solve Inequality in x" enabled=true checked=false shortcut=none
+  action kosmo.OpenTemplates "Insert Template" enabled=true checked=none shortcut=Ctrl+T
+  action kosmo.OpenFunctions "Insert Function" enabled=true checked=none shortcut=Ctrl+F
   separator
   action kosmo.ScrollUp "Scroll Up" enabled=true checked=none shortcut=none
   action kosmo.ScrollDown "Scroll Down" enabled=true checked=none shortcut=none

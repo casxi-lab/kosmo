@@ -157,7 +157,7 @@ A control's node starts from its layout node:
 
 | Layout node | Role | Name |
 | --- | --- | --- |
-| A text leaf | `Role::Label` | The leaf's text, as the drawing pass draws it |
+| A text leaf | `Role::Label` | The leaf's text, all of it also when only its first line is drawn |
 | A scroll container | `Role::ScrollView` | None |
 | A scroll list | `Role::List` | None |
 | A row, a column, a grid, a flex container, a fixed-height container, a band or a frame | `Role::GenericContainer` | None |

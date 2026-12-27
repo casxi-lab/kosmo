@@ -811,7 +811,9 @@ active popup/overlay controls, where it intentionally shadows `CANCEL_JOB` on
 while sharing one exact `CommandId` set — adding `SCROLL_UP`, `SCROLL_DOWN`,
 `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN`, `OPEN_CONTEXT_MENU` (`Ctrl+M` on `Host`,
 `Alt+M` on `Device`), `OPEN_COMMAND_PALETTE` (`Ctrl+P` on `Host`, `Alt+P` on
-`Device`), and clipboard commands `COPY`, `CUT`, and `PASTE` (`Ctrl+C`/`X`/`V`
+`Device`), `OPEN_TEMPLATES` and `OPEN_FUNCTIONS` (`Ctrl+T` and `Ctrl+F` on `Host`,
+`Alt+T` and `Alt+F` on `Device`), which open an application's [panels of templates
+and functions](controls.md#the-panels-of-templates-and-functions), and clipboard commands `COPY`, `CUT`, and `PASTE` (`Ctrl+C`/`X`/`V`
 on `Host`, `Alt+C`/`X`/`V` on `Device`, non-repeating, localized via
 `MessageId::{CmdCopy, CmdCut, CmdPaste}` across `en`, `de`, and `qps-ploc`),
 with `DEVICE_KEY_MAP` also binding `Shift+Up`/`Shift+Down` to page scrolling

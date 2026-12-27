@@ -22,6 +22,8 @@ cmd.cycle_font_tier = Next Font Size
 cmd.context_menu = Context Menu
 cmd.switch_operation = Switch Operation
 cmd.clear_line = Clear Line
+cmd.insert_template = Insert Template
+cmd.insert_function = Insert Function
 cmd.differentiate_x = Differentiate x
 cmd.roots_x = Find Roots in x
 cmd.factor_x = Factor in x
@@ -70,6 +72,8 @@ error.variable_mismatch = The operands do not belong together, such as elements 
 error.invalid_interval = The operation cannot use this interval or width, for example because the ends are in the wrong order
 error.contradictory_assumptions = The assumptions contradict each other
 error.invalid_binding = A name is given a value twice or cannot have one, or the value is not written as name = value
+hint.argument = {function}, argument {number} ({name}): {explanation}
+hint.call = {signature}: {explanation}
 math.full_digits = {count|one:1 more digit does not fit|other:{count} more digits do not fit}
 math.full_factors = {count|one:1 more factor does not fit|other:{count} more factors do not fit}
 math.full_levels = {count|one:1 more level does not fit|other:{count} more levels do not fit}

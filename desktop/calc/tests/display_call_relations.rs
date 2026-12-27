@@ -88,11 +88,12 @@ const ALL_DISPLAY_ENTRIES: [&str; 12] = [
 
 /// The framework call probes exercised by the calculator over the display
 /// server, in lexicographical order.
-const CLIENT_FRAMEWORK_ENTRIES: [&str; 37] = [
+const CLIENT_FRAMEWORK_ENTRIES: [&str; 38] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
+    "kosmo-math-controls::argument_hint",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",
@@ -130,13 +131,14 @@ const CLIENT_FRAMEWORK_ENTRIES: [&str; 37] = [
 
 /// All client-side call probes, those of the display stack and of the
 /// framework, in lexicographical order.
-const ALL_CLIENT_ENTRIES: [&str; 39] = [
+const ALL_CLIENT_ENTRIES: [&str; 40] = [
     "kosmo-backend-display::present",
     "kosmo-client::call",
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
+    "kosmo-math-controls::argument_hint",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",

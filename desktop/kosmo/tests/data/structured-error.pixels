@@ -1,2 +1,2 @@
-checkpoint choose frame 480x200 stride=1920 xrgb8888 sha256=8afb992fc9ae780f2ef057c76066f5e68e683d0982d123efc7e57690dd1a11a1
+checkpoint choose frame 480x200 stride=1920 xrgb8888 sha256=747b5b60e0c024998d113e11aad8e77485aa308b57d13b2db1fa5d08a02b5de5
 checkpoint result frame 480x200 stride=1920 xrgb8888 sha256=01bc88cd263c246b0ae26de0fca7acba9391c264c36e908047ec021f1fbc7d42

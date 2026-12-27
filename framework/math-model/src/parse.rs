@@ -49,6 +49,7 @@ use crate::tree::{
     BinaryOp, Brackets, Items, OpId, OpKind, OperationTree, Parts, Reading, RelationOp, Start,
 };
 use crate::{Fragment, HoleKind, InvalidKind, TokenKind};
+pub(crate) use heads::function;
 use heads::{Head, Place, UNKNOWN, head};
 
 /// What a token is.

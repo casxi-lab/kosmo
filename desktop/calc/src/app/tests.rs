@@ -43,7 +43,7 @@ pub(super) fn calculator() -> (Calc, Jobs<ControllableBackend>) {
 }
 
 /// Types `text` into an empty line and submits it as [`submit_line`] does.
-fn submit(
+pub(super) fn submit(
     app: &mut Calc,
     jobs: &mut Jobs<ControllableBackend>,
     text: &str,
@@ -397,6 +397,15 @@ fn the_steps_of_the_line_and_of_the_query_of_the_palette_are_counted_together() 
     };
     assert_eq!(undo(&app), both);
     app.close_command_palette();
+    assert_eq!(undo(&app), line);
+    // The query of a panel counts as that of the palette does.
+    let panel = app.new_panel(PanelKind::Templates).unwrap();
+    app.attach_panel(SurfaceId::new(2), target, panel);
+    assert_eq!(undo(&app), line);
+    let typed = app.edit_open_query(|query| query.insert("root", MonoTime::ZERO));
+    assert!(typed.is_some());
+    assert_eq!(undo(&app), both);
+    app.close_panel();
     assert_eq!(undo(&app), line);
 }
 
@@ -1873,7 +1882,7 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
 /// At the standard font tier 51 pixels are above the first option and 4 below
 /// the last, an option and the gap after it take 26, and a reason 15. In the order of
 /// the ids, which the palette of the calculator changes, the options 0, 1, 2, 12, 13,
-/// 23, 25, 26 and 28 have a reason on a new calculator.
+/// 23, 25, 28 and 30 have a reason on a new calculator.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
@@ -1889,10 +1898,10 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (23, 495), (28, 625)]),
+        (without, [(0, 0), (3, 0), (4, 1), (23, 495), (30, 677)]),
         (
             with_reasons,
-            [(0, 0), (2, 0), (3, 20), (13, 310), (28, 760)],
+            [(0, 0), (2, 0), (3, 20), (13, 310), (30, 812)],
         ),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);

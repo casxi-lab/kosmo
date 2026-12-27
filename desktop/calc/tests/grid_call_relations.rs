@@ -30,11 +30,12 @@ use support::{CalcDriver, MAIN, OLD_LINE, backend, reporting};
 
 /// The public framework entries that laying out the calculator's view,
 /// evaluating a submission, and querying the accessibility tree reach, in lexicographical order.
-const ENTRIES: [&str; 39] = [
+const ENTRIES: [&str; 40] = [
     "kosmo-jobs::open_session",
     "kosmo-jobs::poll",
     "kosmo-jobs::submit_group",
     "kosmo-jobs::take",
+    "kosmo-math-controls::argument_hint",
     "kosmo-math-controls::formula",
     "kosmo-math-controls::math_view",
     "kosmo-math-controls::result_view",

@@ -44,9 +44,9 @@ use kosmo_types::{
 use kosmo_ui::{
     App, Axis, Binding, CANCEL_JOB, Command, CommandId, Context, Control, DrawContext,
     EVALUATE_SELECTION, Event, FontSize, Handling, Input, JobPort, Key, Kind, LayoutInput,
-    ListPlace, Locale, MOVE_DOWN, MOVE_UP, Message, Mods, Node, Out, Output, Phase, ResultSlot,
-    Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, TextRunA11y, TimerLabel, Tokens, TreeBox,
-    Trigger, View, WidgetId,
+    ListPlace, Locale, MOVE_DOWN, MOVE_UP, Message, Node, OPEN_FUNCTIONS, OPEN_TEMPLATES, Out,
+    Output, Phase, ResultSlot, Runtime, Space, Stamp, SurfaceId, TOKENS, Tagged, TextRunA11y,
+    TimerLabel, Tokens, TreeBox, View, WidgetId,
 };
 
 /// The result of a helper; the error says what went wrong.
@@ -87,26 +87,6 @@ pub const HEIGHT: u32 = 24;
 /// of the body size, to the nearest 1/64 pixel.
 pub const SMALLER: Fx =
     Fx::from_units((2 * 72 * TOKENS.font_size(FontSize::Body).units() + 100) / 200);
-
-/// Opens the panel of templates.
-pub const OPEN_TEMPLATES: CommandId = CommandId::new("test", "OpenTemplates", false);
-
-/// Opens the panel of functions.
-pub const OPEN_FUNCTIONS: CommandId = CommandId::new("test", "OpenFunctions", false);
-
-/// The keys that open the panels.
-const PANEL_KEYS: &[Binding] = &[
-    Binding {
-        trigger: Trigger::Char('t'),
-        mods: Mods::CTRL,
-        command: OPEN_TEMPLATES,
-    },
-    Binding {
-        trigger: Trigger::Char('f'),
-        mods: Mods::CTRL,
-        command: OPEN_FUNCTIONS,
-    },
-];
 
 /// The operations that the application can choose in the panel of functions.
 pub const OPERATIONS_HERE: [&str; 2] = ["eval", "diff"];
@@ -587,10 +567,6 @@ impl App for Calc {
                     .region()
             }
         }
-    }
-
-    fn bindings(&self) -> &'static [Binding] {
-        PANEL_KEYS
     }
 
     fn command(&self, command: &Command) -> Option<Msg> {

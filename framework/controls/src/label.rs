@@ -25,6 +25,7 @@ pub struct Label {
     font: Font,
     size: FontSize,
     color: ColorToken,
+    first_line: bool,
 }
 
 impl Label {
@@ -36,6 +37,7 @@ impl Label {
             font: Font::Sans,
             size: FontSize::Body,
             color: ColorToken::Text,
+            first_line: false,
         }
     }
 
@@ -54,6 +56,16 @@ impl Label {
         Label { color, ..self }
     }
 
+    /// The label that shows only the first line of its text, and leaves out the
+    /// words that do not fit on it. Its accessibility node still has the whole
+    /// text.
+    pub fn first_line(self) -> Label {
+        Label {
+            first_line: true,
+            ..self
+        }
+    }
+
     /// The label's text.
     pub fn text(&self) -> &str {
         &self.text
@@ -68,7 +80,12 @@ impl<A: App> Control<A> for Label {
     }
 
     fn layout(&self, _: &State) -> Node<'_> {
-        Node::Text(Text::new(&self.text, self.font, self.size).color(self.color))
+        let text = Text::new(&self.text, self.font, self.size).color(self.color);
+        Node::Text(if self.first_line {
+            text.first_line()
+        } else {
+            text
+        })
     }
 
     fn draw(&self, cx: &mut DrawContext<'_, State>) {

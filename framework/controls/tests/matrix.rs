@@ -333,6 +333,26 @@ fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Ch
             | MessageId::MathOmittedTerms => catalog
                 .format_count(id, ("count", 42), &[])
                 .map_err(|e| e.to_string())?,
+            MessageId::HintArgument => catalog
+                .format(
+                    id,
+                    &[
+                        ("function", "rootn"),
+                        ("number", "2"),
+                        ("name", "n"),
+                        ("explanation", "The principal nth root"),
+                    ],
+                )
+                .map_err(|e| e.to_string())?,
+            MessageId::HintCall => catalog
+                .format(
+                    id,
+                    &[
+                        ("signature", "sin(z)"),
+                        ("explanation", "The sine of an angle in radians"),
+                    ],
+                )
+                .map_err(|e| e.to_string())?,
             MessageId::PanelInTerminal => catalog
                 .format(id, &[("command", ":diff <variable> <expression>")])
                 .map_err(|e| e.to_string())?,

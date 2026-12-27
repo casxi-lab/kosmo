@@ -10,7 +10,7 @@
 //! | --- | --- |
 //! | The flex column, the region's root | `Role::Window`, named [`WINDOW_NAME`] |
 //! | The input line, the formula editing control and the focused control | `Role::TextInput`, named [`INPUT_NAME`], with the line as its value and the place of the cursor as its description |
-//! | Below the input line, when there is something to say: why the line rejected an edit, which conditions a value left out, the operation that came back with an input, or what is wrong with the line | `Role::Label`, named by its text |
+//! | Below the input line, when there is something to say: why the line rejected an edit, which conditions a value left out, the operation that came back with an input or was chosen in the panel of functions, what is wrong with the line, or else which argument of a function is written at the cursor | `Role::Label`, named by its text |
 //! | The result scroll viewport | `Role::ScrollView`, named [`RESULT_SCROLL_NAME`] |
 //! | The result view inside the scroll viewport | `Role::Status`, named [`RESULT_NAME`], with the shown result as its value |
 //! | The history, a scroll list | `Role::List`, named [`HISTORY_NAME`], with one `Role::ListItem` for each entry, named by its text, in which its formulas are `Role::Math` |
@@ -129,9 +129,9 @@ mod port;
 mod run;
 
 pub use app::{
-    Action, ActiveDialog, ActiveMenu, ActivePalette, Calculator, ClipboardPasteRequest,
-    ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget, ClipboardWriteRequest,
-    HistoryMove, Operation, ResultMove,
+    Action, ActiveDialog, ActiveMenu, ActivePalette, ActivePanel, Calculator,
+    ClipboardPasteRequest, ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget,
+    ClipboardWriteRequest, HistoryMove, Operation, PanelKind, ResultMove,
 };
 pub use entry::{
     LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS,
