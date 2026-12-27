@@ -1,11 +1,13 @@
 //! Helpers shared by the integration tests: building lines, reading text
 //! with kalyx 0.2.0 as its command-line program does, the answer vectors
-//! of kalyx 0.2.0, in [`heads`] the heads of calls and how kalyx reads a
-//! text, in [`jobs`] running jobs with the kalyx runner, in [`random`] random
-//! numbers from a seed, and in [`values`] values of every kind.
+//! of kalyx 0.2.0, in [`again`] reading the display text of a value, in
+//! [`heads`] the heads of calls and how kalyx reads a text, in [`jobs`]
+//! running jobs with the kalyx runner, in [`random`] random numbers from a
+//! seed, and in [`values`] values of every kind.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
+pub mod again;
 pub mod heads;
 pub mod jobs;
 pub mod random;
