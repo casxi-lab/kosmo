@@ -18,8 +18,8 @@ use kosmo_sdk::kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_B
 use kosmo_sdk::kosmo_types::{DamageRect, Fx, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
     AnimationId, AnimationSpec, Appearance, ExitReason, ExitStatus, FocusManager, FocusNode,
-    FocusTree, FontTier, Key, LayoutTree, MenuItem, MenuModel, MenuTarget, PageId, PasteError,
-    RegionId, RoundEnd, ScopeId, Shell, ShellError, SurfaceManager, Tree, WidgetId,
+    FocusTree, FontTier, Key, LayoutTree, ListPlace, MenuItem, MenuModel, MenuTarget, PageId,
+    PasteError, RegionId, RoundEnd, ScopeId, Shell, ShellError, SurfaceManager, Tree, WidgetId,
 };
 
 use crate::app::{Calculator, ClipboardTarget, MenuHeights};
@@ -213,6 +213,7 @@ pub struct CalcAuxSurfaces {
     registered_main: Option<SurfaceId>,
     popup_surface: Option<SurfaceId>,
     palette_surface: Option<SurfaceId>,
+    panel_surface: Option<SurfaceId>,
     dialog_surface: Option<SurfaceId>,
     dialog_buttons: Option<(WidgetId, WidgetId)>,
     focus_places: Option<FocusPlaces>,
@@ -229,6 +230,7 @@ impl CalcAuxSurfaces {
             registered_main: None,
             popup_surface: None,
             palette_surface: None,
+            panel_surface: None,
             dialog_surface: None,
             dialog_buttons: None,
             focus_places: None,
@@ -243,7 +245,8 @@ impl CalcAuxSurfaces {
         self.popup_size_override = Some((width, height));
     }
 
-    /// Overrides the pixel size requested when opening a command palette popup.
+    /// Overrides the pixel size requested when opening the popup of a command
+    /// palette or of a panel of templates or functions.
     pub fn set_palette_size(&mut self, width: u32, height: u32) {
         self.palette_size_override = Some((width, height));
     }
@@ -263,9 +266,19 @@ impl CalcAuxSurfaces {
         self.palette_surface
     }
 
+    /// The popup surface of the open panel of templates or functions, if any.
+    pub const fn panel_surface(&self) -> Option<SurfaceId> {
+        self.panel_surface
+    }
+
     /// Currently active modal application dialog surface, if any.
     pub const fn dialog_surface(&self) -> Option<SurfaceId> {
         self.dialog_surface
+    }
+
+    /// The surface with an open query: that of the palette or of the panel.
+    fn query_surface(&self) -> Option<SurfaceId> {
+        self.palette_surface.or(self.panel_surface)
     }
 
     /// Registers `main` in the internal [`SurfaceManager`] if not already tracked.
@@ -306,6 +319,12 @@ impl CalcAuxSurfaces {
                 .destroy_surface(platform, shell.runtime_mut(), palette_id);
             shell.forget_surface(palette_id);
         }
+        if let Some(panel_id) = self.panel_surface.take() {
+            let _ = self
+                .surface_manager
+                .destroy_surface(platform, shell.runtime_mut(), panel_id);
+            shell.forget_surface(panel_id);
+        }
         if let Some(dlg_id) = self.dialog_surface.take() {
             let _ = self
                 .surface_manager
@@ -325,6 +344,7 @@ impl CalcAuxSurfaces {
 /// - `PlatformEvent::SurfaceClosed` teardown (such as server `PopupDismissed`);
 /// - main-surface `EffectiveGen` freshness checks via [`Calculator::sync_focus`];
 /// - opening and destroying context menu `Popup` surfaces (`OPEN_CONTEXT_MENU`);
+/// - opening and destroying the popup of a panel of templates or functions;
 /// - opening, modal focus-tree attaching, button focus-ring syncing, and
 ///   destroying modal `"Clear Input"` `Dialog` surfaces (`CLEAR_LINE`);
 /// - moving the focus of the main surface to the selected entry of the history
@@ -356,6 +376,9 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
             if let Some(palette_id) = aux.palette_surface.take() {
                 shell.forget_surface(palette_id);
             }
+            if let Some(panel_id) = aux.panel_surface.take() {
+                shell.forget_surface(panel_id);
+            }
             if let Some(dlg_id) = aux.dialog_surface.take() {
                 shell.forget_surface(dlg_id);
             }
@@ -377,6 +400,13 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
             shell.forget_surface(lost);
             let _ = shell.app_mut().clear_lost_surface(lost);
             aux.palette_surface = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
+        } else if aux.panel_surface == Some(lost) {
+            let _ = aux.surface_manager.on_surface_lost(lost);
+            shell.forget_surface(lost);
+            let _ = shell.app_mut().clear_lost_surface(lost);
+            aux.panel_surface = None;
             shell.runtime_mut().mark_view_dirty();
             progress = true;
         } else if aux.dialog_surface == Some(lost) {
@@ -412,6 +442,14 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
             aux.palette_surface = None;
             shell.runtime_mut().mark_view_dirty();
             progress = true;
+        } else if aux.panel_surface == Some(closed) {
+            let _ = aux.surface_manager.on_surface_closed(closed);
+            shell.forget_surface(closed);
+            shell.app_mut().close_panel();
+            let _ = shell.app_mut().take_panel_close_request(closed);
+            aux.panel_surface = None;
+            shell.runtime_mut().mark_view_dirty();
+            progress = true;
         } else if aux.dialog_surface == Some(closed) {
             let _ = aux.surface_manager.on_surface_closed(closed);
             shell.forget_surface(closed);
@@ -437,7 +475,8 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
 
     // 3b. Synchronize live clipboard offer metadata and execute any pending
     //     Copy/Cut/Paste against `ClipboardPort` on the active focused surface
-    //     (`palette_surface` when CommandPalette holds focus, else `main_surface`).
+    //     (that of the open query when a palette or a panel holds the focus, else
+    //     `main_surface`).
     let _ = shell
         .app_mut()
         .sync_clipboard_offer(platform.clipboard_offer_types());
@@ -446,7 +485,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         && shell.app_mut().validate_clipboard_write(&write_req).is_ok()
     {
         let target_surface = match write_req.target {
-            ClipboardTarget::PaletteQuery => aux.palette_surface.unwrap_or(main_surface),
+            ClipboardTarget::PaletteQuery => aux.query_surface().unwrap_or(main_surface),
             _ => main_surface,
         };
         let res = platform.set_clipboard(target_surface, write_req.snapshot);
@@ -469,7 +508,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         && let Ok(read_req) = shell.app_mut().prepare_clipboard_read(paste_req)
     {
         let target_surface = match read_req.target {
-            ClipboardTarget::PaletteQuery => aux.palette_surface.unwrap_or(main_surface),
+            ClipboardTarget::PaletteQuery => aux.query_surface().unwrap_or(main_surface),
             _ => main_surface,
         };
         let res = platform.get_clipboard(target_surface, &read_req.wanted_type);
@@ -496,7 +535,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
     // 4. Open a Popup surface when `OPEN_CONTEXT_MENU` was triggered.
     if shell.app_mut().take_menu_open_request()
         && aux.popup_surface.is_none()
-        && aux.palette_surface.is_none()
+        && aux.query_surface().is_none()
         && let Some((main_eff, _)) = shell.runtime().effective_gen(main_surface)
     {
         let input_widget = shell
@@ -563,7 +602,7 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
 
     // 5b. Open a Popup surface when `OPEN_COMMAND_PALETTE` was triggered.
     if shell.app_mut().take_palette_open_request()
-        && aux.palette_surface.is_none()
+        && aux.query_surface().is_none()
         && aux.popup_surface.is_none()
         && let Some((main_eff, _)) = shell.runtime().effective_gen(main_surface)
     {
@@ -625,6 +664,10 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
         shell.runtime_mut().mark_view_dirty();
         progress = true;
     }
+
+    // 5d. Open and close the popup of a panel of templates or functions, and tell
+    //     the panel where its list is.
+    progress |= step_panel(aux, shell, platform, main_surface);
 
     // 6. Open modal `"Clear Input"` Dialog surface when `CLEAR_LINE` was triggered.
     if shell.app_mut().take_dialog_open_request() && aux.dialog_surface.is_none() {
@@ -752,6 +795,76 @@ pub fn step_aux_surfaces<B: JobBackend, P: Platform + ClipboardOfferSource>(
     }
 
     progress
+}
+
+/// Opens the popup of the panel of templates or functions that the calculator
+/// asks for, destroys that of a closed one, and tells the open one where its list
+/// was laid out. Returns `true` when a surface came or went.
+fn step_panel<B: JobBackend, P: Platform>(
+    aux: &mut CalcAuxSurfaces,
+    shell: &mut Shell<Calculator<B>>,
+    platform: &mut P,
+    main_surface: SurfaceId,
+) -> bool {
+    let mut progress = false;
+    if let Some(surface) = aux.panel_surface
+        && shell.app_mut().take_panel_close_request(surface)
+    {
+        let _ = aux
+            .surface_manager
+            .destroy_surface(platform, shell.runtime_mut(), surface);
+        shell.forget_surface(surface);
+        aux.panel_surface = None;
+        progress = true;
+    }
+    if let Some(kind) = shell.app_mut().take_panel_open_request()
+        && aux.query_surface().is_none()
+        && aux.popup_surface.is_none()
+        && let Some((focus, _)) = shell.runtime().effective_gen(main_surface)
+        && let Some(panel) = shell.app().new_panel(kind)
+    {
+        let tree = shell.runtime().tree();
+        let input = tree.root().and_then(|root| tree.children(root).first());
+        let target = MenuTarget::new(main_surface, input.copied(), focus);
+        let bounds = shell.size(main_surface);
+        let bounds = bounds.unwrap_or_else(|| platform.caps().output());
+        let appearance = shell.app().appearance();
+        let (width, height) = aux
+            .palette_size_override
+            .unwrap_or_else(|| preferred_palette_size(appearance, bounds));
+        if let (Some(anchor), Some(size)) =
+            (DamageRect::new(8, 8, 80, 8), PixelSize::new(width, height))
+            && let Ok(surface) = aux.surface_manager.open_popup(
+                platform,
+                shell.runtime_mut(),
+                main_surface,
+                anchor,
+                size,
+                PixelFormat::Rgba8Premul,
+            )
+        {
+            shell.app_mut().attach_panel(surface, target, panel);
+            aux.panel_surface = Some(surface);
+            progress = true;
+        }
+    }
+    if progress {
+        shell.runtime_mut().mark_view_dirty();
+    } else if let Some(place) = panel_list_place(aux, shell) {
+        shell.app_mut().panel_laid_out(&place);
+    }
+    progress
+}
+
+/// Where the latest layout put the list of the open panel.
+fn panel_list_place<B: JobBackend>(
+    aux: &CalcAuxSurfaces,
+    shell: &Shell<Calculator<B>>,
+) -> Option<ListPlace> {
+    let tree = shell.runtime().surface_tree(aux.panel_surface?)?;
+    let mut parts = tree.children(tree.root()?).iter();
+    let list = parts.find(|&&id| matches!(tree.control(id), Some(Part::PaletteList(_))))?;
+    Some(tree.state(*list)?.list().place)
 }
 
 /// The controls of the main surface that can have the focus: the input line and

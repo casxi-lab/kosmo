@@ -10,7 +10,8 @@ use kosmo_sdk::kosmo_controls::{
 };
 use kosmo_sdk::kosmo_jobs::{JobBackend, Limits, SessionId, Terminal};
 use kosmo_sdk::kosmo_math_controls::{
-    Edit, Formula, OmissionStep, Omissions, ResultView, explanation_of, explanation_of_invalid,
+    Edit, Formula, OmissionStep, Omissions, PanelAction, ResultView, argument_hint, explanation_of,
+    explanation_of_invalid, message_of_rejection,
 };
 use kosmo_sdk::kosmo_math_kalyx::{NotConverted, convert_from, input_start};
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, TextPlace};
@@ -33,16 +34,22 @@ use kosmo_sdk::kosmo_ui::{
     FontSize, HeightSpec, Key, KeyMapProfile, ListPlace, Locale, MENU_ACTIVATE, MENU_CLOSE_SUBMENU,
     MENU_NEXT, MENU_OPEN_SUBMENU, MENU_PREV, MIME_KOSMO_MATH_V1, MIME_TEXT_PLAIN, MenuExecError,
     MenuItem, MenuModel, MenuNavOutcome, MenuTarget, MessageId, OPEN_COMMAND_PALETTE,
-    OPEN_CONTEXT_MENU, OpenMenu, OpenPalette, Out, PASTE, PaletteNavOutcome, PasteError, REDO,
-    Reading, ResultSlot, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shown, Space,
-    StoreClass, SurfaceId, TOGGLE_HIGH_CONTRAST, Tagged, TextModel, TextSelection, TextVersion,
-    Tokens, UNDO, View, commit_text_model_cut, negotiate_paste_type, text_model_copy_snapshot,
+    OPEN_CONTEXT_MENU, OPEN_FUNCTIONS, OPEN_TEMPLATES, OpenMenu, OpenPalette, Out, PASTE,
+    PaletteNavOutcome, PasteError, REDO, Reading, ResultSlot, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, Shown, Space, StoreClass, SurfaceId, TOGGLE_HIGH_CONTRAST, Tagged,
+    TextModel, TextSelection, TextVersion, Tokens, UNDO, View, commit_text_model_cut,
+    negotiate_paste_type, text_model_copy_snapshot,
 };
 
 use crate::entry::{self, shown_item};
 use crate::history::{self, HistoryList, Selection, ShownEntry, history_move};
 use crate::part::Part;
 use crate::port::{JobReport, Jobs};
+use panel::Panels;
+pub use panel::{ActivePanel, PanelKind};
+
+mod panel;
+
 use crate::{
     BINDINGS, CLEAR_HISTORY, CLEAR_LINE, DELETE_ENTRY, HISTORY_ENTRY_BINDINGS, INPUT_NAME,
     NEXT_OMISSION, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS,
@@ -266,6 +273,10 @@ pub enum Action {
     OpenCommandPalette,
     /// An editing operation applied to the active command palette query input.
     PaletteQueryEdit(TextEdit),
+    /// Open the panel of templates or that of functions on a popup surface.
+    OpenPanel(PanelKind),
+    /// What a key in the open panel of templates or functions asks for.
+    Panel(PanelAction),
     /// Copy the active focused control's selection or value to the clipboard.
     Copy,
     /// Cut the active editable control's selection or content to the clipboard.
@@ -282,7 +293,8 @@ pub enum Action {
 pub enum ClipboardTarget {
     /// The formula input control of the main surface.
     Formula,
-    /// Active command palette query single-line `TextInput`.
+    /// The query of the open command palette, or of the open panel of templates or
+    /// functions.
     PaletteQuery,
     /// Read-only current `ResultView` exact value.
     ResultView,
@@ -423,7 +435,7 @@ impl Blocked {
                 "The line cannot take this result",
             ),
             Blocked::Refused(rejected) => (
-                refusal_message(rejected),
+                message_of_rejection(rejected),
                 "The line cannot be changed in this way",
             ),
             Blocked::HistoryEmpty => (MessageId::ReasonHistoryEmpty, "The history is empty"),
@@ -776,6 +788,8 @@ pub struct Calculator<B> {
     last_palette_error: Option<MenuExecError>,
     /// Most recent command executed through the interactive command palette.
     last_palette_command: Option<CommandId>,
+    /// The panel of templates or functions.
+    panels: Panels,
     /// Active modal application dialog mounted on a dialog surface, if any.
     active_dialog: Option<ActiveDialog>,
     /// Set when `CLEAR_LINE` requests opening the modal Clear Input dialog.
@@ -790,6 +804,9 @@ pub struct Calculator<B> {
     locale: Locale,
     /// The messages of the locale, because every view asks for many of them.
     messages: Option<Catalog>,
+    /// The texts about the functions, for the line about the argument at the
+    /// cursor.
+    functions: Option<Catalog>,
     /// The selected entry of the history, if any.
     selection: Selection,
     /// What the window shows of the entries of the history, the newest first.
@@ -844,6 +861,7 @@ impl<B: JobBackend> Calculator<B> {
             active_palette: None,
             palette_open_requested: false,
             palette_close_request: None,
+            panels: Panels::default(),
             last_palette_error: None,
             last_palette_command: None,
             active_dialog: None,
@@ -853,6 +871,7 @@ impl<B: JobBackend> Calculator<B> {
             appearance: Appearance::STANDARD,
             locale: Locale::En,
             messages: Catalog::builtin(Locale::En).ok(),
+            functions: Catalog::functions(Locale::En).ok(),
             selection: Selection::default(),
             entries: Vec::new(),
             clipboard_offer: ClipboardOfferState::new(),
@@ -899,6 +918,7 @@ impl<B: JobBackend> Calculator<B> {
     pub fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
         self.messages = Catalog::builtin(locale).ok();
+        self.functions = Catalog::functions(locale).ok();
         self.show_entries();
     }
 
@@ -926,7 +946,7 @@ impl<B: JobBackend> Calculator<B> {
     /// by `PlatformEvent::SurfaceLost` (without queueing a teardown RPC for the
     /// already-lost surface). Returns `true` if any auxiliary state was cleared.
     pub fn clear_lost_surface(&mut self, lost: SurfaceId) -> bool {
-        let mut cleared = false;
+        let mut cleared = self.forget_panel_on(lost);
         if self.active_menu.as_ref().is_some_and(|m| m.surface == lost) {
             self.active_menu = None;
             self.menu_open_requested = false;
@@ -945,19 +965,7 @@ impl<B: JobBackend> Calculator<B> {
             if self.palette_close_request == Some(lost) {
                 self.palette_close_request = None;
             }
-            if self
-                .pending_clipboard_write
-                .as_ref()
-                .is_some_and(|w| w.target == ClipboardTarget::PaletteQuery)
-            {
-                self.pending_clipboard_write = None;
-            }
-            if self
-                .pending_clipboard_paste
-                .is_some_and(|p| p.target == ClipboardTarget::PaletteQuery)
-            {
-                self.pending_clipboard_paste = None;
-            }
+            self.forget_clipboard_of_query();
             cleared = true;
         }
         if self
@@ -975,6 +983,19 @@ impl<B: JobBackend> Calculator<B> {
         cleared
     }
 
+    /// Drops what is still to be copied from the query of a palette or a panel, or
+    /// to be pasted into it, because its surface is gone.
+    fn forget_clipboard_of_query(&mut self) {
+        let write = self.pending_clipboard_write.as_ref();
+        if write.is_some_and(|write| write.target == ClipboardTarget::PaletteQuery) {
+            self.pending_clipboard_write = None;
+        }
+        let paste = self.pending_clipboard_paste;
+        if paste.is_some_and(|paste| paste.target == ClipboardTarget::PaletteQuery) {
+            self.pending_clipboard_paste = None;
+        }
+    }
+
     /// Clears all auxiliary menu, palette, and dialog state when the main
     /// surface itself is lost across a display-server restart.
     pub fn clear_all_aux_on_main_lost(&mut self) {
@@ -984,6 +1005,7 @@ impl<B: JobBackend> Calculator<B> {
         self.active_palette = None;
         self.palette_open_requested = false;
         self.palette_close_request = None;
+        self.panels = Panels::default();
         self.active_dialog = None;
         self.dialog_open_requested = false;
         self.dialog_close_request = None;
@@ -1163,7 +1185,7 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Updates the observed main-surface focus generation and immediately
-    /// closes any open context menu or command palette whose captured
+    /// closes any open context menu, command palette or panel whose captured
     /// [`MenuTarget`] is now stale. Returns `true` when any open overlay was
     /// closed by focus invalidation.
     pub fn sync_focus(&mut self, surface: SurfaceId, effective_gen: EffectiveGen) -> bool {
@@ -1199,6 +1221,13 @@ impl<B: JobBackend> Calculator<B> {
                 invalidated = true;
             }
         }
+        if self
+            .active_panel()
+            .is_some_and(|active| active.is_stale(surface, effective_gen))
+        {
+            self.close_panel();
+            invalidated = true;
+        }
         invalidated
     }
 
@@ -1229,6 +1258,54 @@ impl<B: JobBackend> Calculator<B> {
     pub fn close_command_palette(&mut self) {
         if let Some(palette) = self.active_palette.take() {
             self.palette_close_request = Some(palette.surface);
+        }
+    }
+
+    /// Whether a menu, a palette, a panel or a dialog is open over the window.
+    fn has_overlay(&self) -> bool {
+        self.active_menu.is_some()
+            || self.active_palette.is_some()
+            || self.active_panel().is_some()
+            || self.active_dialog.is_some()
+    }
+
+    /// The query of the open command palette or panel.
+    fn open_query(&self) -> Option<&TextModel> {
+        let palette = self.active_palette.as_ref().map(|palette| &palette.query);
+        palette.or_else(|| Some(self.active_panel()?.panel().query()))
+    }
+
+    /// Edits this query with `edit`, which says whether it changed anything, and
+    /// filters with the new one. `None` when no query is open.
+    fn edit_open_query(&mut self, edit: impl FnOnce(&mut TextModel) -> bool) -> Option<bool> {
+        if let Some(palette) = self.active_palette.as_mut() {
+            let changed = edit(&mut palette.query);
+            if changed {
+                palette.open.set_query(palette.query.text());
+            }
+            return Some(changed);
+        }
+        self.panels.edit_query(edit)
+    }
+
+    /// Asks the driver to copy, cut or paste in this query.
+    fn use_clipboard_in_query(&mut self, edit: TextEdit, time: MonoTime) {
+        if edit == TextEdit::Paste {
+            if let Some(guard) = self.capture_clipboard_guard(ClipboardTarget::PaletteQuery) {
+                self.pending_clipboard_paste = Some(ClipboardPasteRequest {
+                    target: ClipboardTarget::PaletteQuery,
+                    guard,
+                    time,
+                });
+            }
+            return;
+        }
+        match self.build_clipboard_write(edit == TextEdit::Cut, true, time) {
+            Ok(request) => {
+                self.pending_clipboard_write = Some(request);
+                self.last_copy_error = None;
+            }
+            Err(error) => self.last_copy_error = Some(error),
         }
     }
 
@@ -1461,11 +1538,10 @@ impl<B: JobBackend> Calculator<B> {
                 cursor: self.pad.line().cursor(),
             }),
             ClipboardTarget::PaletteQuery => {
-                self.active_palette
-                    .as_ref()
-                    .map(|p| ClipboardSourceGuard::PaletteQuery {
-                        version: p.query.version(),
-                        selection: p.query.selection(),
+                self.open_query()
+                    .map(|query| ClipboardSourceGuard::PaletteQuery {
+                        version: query.version(),
+                        selection: query.selection(),
                     })
             }
             ClipboardTarget::ResultView | ClipboardTarget::HistoryEntry(_) => None,
@@ -1496,9 +1572,8 @@ impl<B: JobBackend> Calculator<B> {
                 ClipboardTarget::PaletteQuery,
                 Some(ClipboardSourceGuard::PaletteQuery { version, selection }),
             ) => self
-                .active_palette
-                .as_ref()
-                .is_some_and(|p| p.query.version() == version && p.query.selection() == selection),
+                .open_query()
+                .is_some_and(|query| query.version() == version && query.selection() == selection),
             (ClipboardTarget::ResultView | ClipboardTarget::HistoryEntry(_), None) => true,
             _ => false,
         }
@@ -1554,8 +1629,8 @@ impl<B: JobBackend> Calculator<B> {
 
     /// Whether `COPY` is currently enabled for the active source control.
     pub fn can_copy(&self) -> bool {
-        if let Some(palette) = self.active_palette.as_ref() {
-            return !palette.query.is_empty();
+        if let Some(query) = self.open_query() {
+            return !query.is_empty();
         }
         if let Some(id) = self.selection.entry()
             && self.pad.entry(id).is_some()
@@ -1579,8 +1654,8 @@ impl<B: JobBackend> Calculator<B> {
     /// Whether `CUT` is currently enabled (active source is editable and
     /// non-empty).
     pub fn can_cut(&self) -> bool {
-        if let Some(palette) = self.active_palette.as_ref() {
-            return !palette.query.is_empty();
+        if let Some(query) = self.open_query() {
+            return !query.is_empty();
         }
         if let Some(id) = self.selection.entry()
             && self.pad.entry(id).is_some()
@@ -1604,7 +1679,7 @@ impl<B: JobBackend> Calculator<B> {
     /// Whether `PASTE` is currently enabled (the live clipboard offer includes
     /// a media type supported by the active target control).
     pub fn can_paste(&self) -> bool {
-        if self.active_palette.is_some() {
+        if self.open_query().is_some() {
             self.clipboard_offer.supports_any(&[MIME_TEXT_PLAIN])
         } else {
             self.clipboard_offer
@@ -1618,14 +1693,14 @@ impl<B: JobBackend> Calculator<B> {
         explicit_palette: bool,
         time: MonoTime,
     ) -> Result<ClipboardWriteRequest, CopyError> {
-        if explicit_palette || self.active_palette.is_some() {
-            let Some(palette) = self.active_palette.as_ref() else {
+        if explicit_palette || self.open_query().is_some() {
+            let Some(query) = self.open_query() else {
                 return Err(CopyError::NothingToCopy);
             };
-            let snapshot = text_model_copy_snapshot(&palette.query)?;
+            let snapshot = text_model_copy_snapshot(query)?;
             let guard = Some(ClipboardSourceGuard::PaletteQuery {
-                version: palette.query.version(),
-                selection: palette.query.selection(),
+                version: query.version(),
+                selection: query.selection(),
             });
             return Ok(ClipboardWriteRequest {
                 target: ClipboardTarget::PaletteQuery,
@@ -1739,15 +1814,14 @@ impl<B: JobBackend> Calculator<B> {
                 refused || self.pad.line().version() != before
             }
             ClipboardTarget::PaletteQuery => {
-                let Some(palette) = self.active_palette.as_mut() else {
+                let cut = |query: &mut TextModel| {
+                    let had_selection = query.has_selection();
+                    commit_text_model_cut(query, had_selection, time)
+                };
+                let Some(changed) = self.edit_open_query(cut) else {
                     self.last_copy_error = Some(CopyError::Stale);
                     return false;
                 };
-                let had_selection = palette.query.has_selection();
-                let changed = commit_text_model_cut(&mut palette.query, had_selection, time);
-                if changed {
-                    palette.open.set_query(palette.query.text());
-                }
                 changed
             }
             ClipboardTarget::ResultView | ClipboardTarget::HistoryEntry(_) => false,
@@ -1818,19 +1892,19 @@ impl<B: JobBackend> Calculator<B> {
         };
         match target {
             ClipboardTarget::PaletteQuery => {
-                let Some(palette) = self.active_palette.as_mut() else {
+                let mut is_taken = true;
+                let pasted = self.edit_open_query(|query| {
+                    let done = query.try_replace_selection(text, time);
+                    is_taken = done.is_ok();
+                    done.unwrap_or(false)
+                });
+                let Some(changed) = pasted else {
                     self.last_paste_error = Some(PasteError::Stale);
                     return Err(PasteError::Stale);
                 };
-                let changed = match palette.query.try_replace_selection(text, time) {
-                    Ok(changed) => changed,
-                    Err(_) => {
-                        self.last_paste_error = Some(PasteError::Rejected);
-                        return Err(PasteError::Rejected);
-                    }
-                };
-                if changed {
-                    palette.open.set_query(palette.query.text());
+                if !is_taken {
+                    self.last_paste_error = Some(PasteError::Rejected);
+                    return Err(PasteError::Rejected);
                 }
                 self.last_paste_error = None;
                 self.last_clipboard_media_type = Some(wanted_type.to_owned());
@@ -1971,6 +2045,14 @@ impl<B: JobBackend> Calculator<B> {
             ),
             state(CLEAR_LINE, text(MessageId::CmdClearLine, "Clear Line")),
             state(
+                OPEN_TEMPLATES,
+                text(MessageId::CmdInsertTemplate, "Insert Template"),
+            ),
+            state(
+                OPEN_FUNCTIONS,
+                text(MessageId::CmdInsertFunction, "Insert Function"),
+            ),
+            state(
                 REUSE_RESULT,
                 text(MessageId::CmdReuseResult, "Reuse Result"),
             ),
@@ -2047,9 +2129,10 @@ impl<B: JobBackend> Calculator<B> {
     /// states stay identical.
     ///
     /// Includes the calculator's user-invocable semantic commands, the commands
-    /// that move in the result and the appearance commands, excluding openers,
-    /// the scroll commands of the history, row-bound history actions, and shell
-    /// commands.
+    /// that move in the result, those that open the panels of templates and
+    /// functions and the appearance commands, excluding the openers of menus and
+    /// of the palette, the scroll commands of the history, row-bound history
+    /// actions, and shell commands.
     pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
         self.command_states(profile)
             .into_iter()
@@ -2064,6 +2147,8 @@ impl<B: JobBackend> Calculator<B> {
                             | REDO
                             | SWITCH_OPERATION
                             | CLEAR_LINE
+                            | OPEN_TEMPLATES
+                            | OPEN_FUNCTIONS
                             | TOGGLE_HIGH_CONTRAST
                             | CYCLE_FONT_TIER
                     )
@@ -2092,6 +2177,8 @@ impl<B: JobBackend> Calculator<B> {
             act(OPEN_CONTEXT_MENU),
             MenuItem::Separator,
             operation_submenu(text(MessageId::MenuOperation, "Operation"), &states),
+            act(OPEN_TEMPLATES),
+            act(OPEN_FUNCTIONS),
             MenuItem::Separator,
             act(SCROLL_UP),
             act(SCROLL_DOWN),
@@ -2117,6 +2204,8 @@ impl<B: JobBackend> Calculator<B> {
             act(CLEAR_LINE),
             MenuItem::Separator,
             operation_submenu(text(MessageId::MenuOperation, "Operation"), &states),
+            act(OPEN_TEMPLATES),
+            act(OPEN_FUNCTIONS),
             MenuItem::Separator,
             act(SCROLL_UP),
             act(SCROLL_DOWN),
@@ -2282,14 +2371,20 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// The line below the input: the latest notice, or else what is wrong with the
-    /// line.
+    /// line, or else which argument of a function is written at the cursor. The
+    /// last one takes no more than one line of the window.
     fn below_input(&self) -> Option<Label> {
         let wrong = || {
             let wrong = explanation_of_invalid(self.wrong()?.kind);
             Some((self.text(wrong, ""), ColorToken::Error))
         };
-        let (text, color) = self.notice().or_else(wrong)?;
-        Some(Label::new(text).color(color))
+        if let Some((text, color)) = self.notice().or_else(wrong) {
+            return Some(Label::new(text).color(color));
+        }
+        let (messages, functions) = (self.messages.as_ref()?, self.functions.as_ref()?);
+        let hint = argument_hint(self.pad.line(), messages, functions);
+        let hint = Label::new(hint.ok()??).first_line();
+        Some(hint.color(ColorToken::TextSecondary))
     }
 
     /// The text of the latest notice, if it still holds, and its color.
@@ -2298,7 +2393,7 @@ impl<B: JobBackend> Calculator<B> {
         let catalog = self.messages.as_ref()?;
         let with = |id, name, value: &str| catalog.format(id, &[(name, value)]).ok();
         Some(match self.notice.as_ref()? {
-            Notice::Refused(rejected) => (text(refusal_message(*rejected)), ColorToken::Error),
+            Notice::Refused(rejected) => (text(message_of_rejection(*rejected)), ColorToken::Error),
             Notice::LeftOut(conditions) => (
                 with(MessageId::NoteLeftOut, "conditions", conditions)?,
                 ColorToken::Text,
@@ -2706,51 +2801,23 @@ impl<B: JobBackend> App for Calculator<B> {
             }
             kosmo_ui::Message::Own(Action::OpenCommandPalette) => {
                 self.selection.clear();
-                if self.active_palette.is_none()
-                    && self.active_menu.is_none()
-                    && self.active_dialog.is_none()
-                {
+                if !self.has_overlay() {
                     self.palette_open_requested = true;
                 }
             }
             kosmo_ui::Message::Own(Action::PaletteQueryEdit(edit)) => match edit {
-                TextEdit::Copy => match self.build_clipboard_write(false, true, time) {
-                    Ok(req) => {
-                        self.pending_clipboard_write = Some(req);
-                        self.last_copy_error = None;
-                    }
-                    Err(err) => {
-                        self.last_copy_error = Some(err);
-                    }
-                },
-                TextEdit::Cut => match self.build_clipboard_write(true, true, time) {
-                    Ok(req) => {
-                        self.pending_clipboard_write = Some(req);
-                        self.last_copy_error = None;
-                    }
-                    Err(err) => {
-                        self.last_copy_error = Some(err);
-                    }
-                },
-                TextEdit::Paste => {
-                    if let Some(guard) = self.capture_clipboard_guard(ClipboardTarget::PaletteQuery)
-                    {
-                        self.pending_clipboard_paste = Some(ClipboardPasteRequest {
-                            target: ClipboardTarget::PaletteQuery,
-                            guard,
-                            time,
-                        });
-                    }
+                TextEdit::Copy | TextEdit::Cut | TextEdit::Paste => {
+                    self.use_clipboard_in_query(edit, time);
                 }
                 other => {
-                    if let Some(palette) = self.active_palette.as_mut() {
-                        if other.apply(&mut palette.query, time) {
-                            palette.open.set_query(palette.query.text());
-                        }
+                    if self.active_palette.is_some() {
+                        self.edit_open_query(|query| other.apply(query, time));
                         self.last_palette_error = None;
                     }
                 }
             },
+            kosmo_ui::Message::Own(Action::OpenPanel(kind)) => self.request_panel(kind),
+            kosmo_ui::Message::Own(Action::Panel(action)) => self.act_in_panel(action, time),
             kosmo_ui::Message::Own(Action::Copy) => {
                 match self.build_clipboard_write(false, false, time) {
                     Ok(req) => {
@@ -2774,7 +2841,7 @@ impl<B: JobBackend> App for Calculator<B> {
                 }
             }
             kosmo_ui::Message::Own(Action::Paste) => {
-                let target = if self.active_palette.is_some() {
+                let target = if self.open_query().is_some() {
                     ClipboardTarget::PaletteQuery
                 } else {
                     // What is pasted goes into the input line, as what is typed.
@@ -2974,6 +3041,11 @@ impl<B: JobBackend> App for Calculator<B> {
         {
             return Some(build_palette_view(palette, self.appearance, self.locale));
         }
+        if let Some(active) = self.active_panel()
+            && active.surface() == surface
+        {
+            return Some(active.panel().view(Part::from));
+        }
         if let Some(menu) = self.active_menu.as_ref()
             && menu.surface == surface
         {
@@ -3000,6 +3072,8 @@ impl<B: JobBackend> App for Calculator<B> {
             SWITCH_OPERATION => Some(Action::SwitchOperation),
             OPEN_CONTEXT_MENU => Some(Action::OpenContextMenu),
             OPEN_COMMAND_PALETTE => Some(Action::OpenCommandPalette),
+            OPEN_TEMPLATES => Some(Action::OpenPanel(PanelKind::Templates)),
+            OPEN_FUNCTIONS => Some(Action::OpenPanel(PanelKind::Functions)),
             MENU_PREV => Some(Action::MenuPrev),
             MENU_NEXT => Some(Action::MenuNext),
             MENU_OPEN_SUBMENU => Some(Action::MenuOpenSubmenu),
@@ -3032,10 +3106,9 @@ impl<B: JobBackend> App for Calculator<B> {
         match class {
             StoreClass::History => self.pad.history_reading(),
             StoreClass::Undo => {
-                // The bounds are those of both stacks also while no palette is
-                // open.
-                let query = self.active_palette.as_ref();
-                let query = query.map(|palette| palette.query.undo_reading());
+                // The bounds are those of both stacks also while no palette and no
+                // panel is open.
+                let query = self.open_query().map(TextModel::undo_reading);
                 let query = query.unwrap_or_else(|| {
                     let empty: TextModel = TextModel::new();
                     empty.undo_reading()
@@ -3088,13 +3161,12 @@ impl<B: JobBackend> Calculator<B> {
                 }
             }
             OPEN_CONTEXT_MENU => {
-                if self.active_menu.is_none()
-                    && self.active_palette.is_none()
-                    && self.active_dialog.is_none()
-                {
+                if !self.has_overlay() {
                     self.menu_open_requested = true;
                 }
             }
+            OPEN_TEMPLATES => self.request_panel(PanelKind::Templates),
+            OPEN_FUNCTIONS => self.request_panel(PanelKind::Functions),
             SCROLL_UP => self.scroll_history(ScrollStep::LineUp),
             SCROLL_DOWN => self.scroll_history(ScrollStep::LineDown),
             SCROLL_PAGE_UP => self.scroll_history(ScrollStep::PageUp),
@@ -3570,18 +3642,6 @@ const fn redo_label(change: Option<Change>) -> (MessageId, &'static str) {
         Some(Change::Deletion(_)) => (MessageId::CmdRedoDeletion, "Redo Delete Entry"),
         Some(Change::Clearing(_)) => (MessageId::CmdRedoClearing, "Redo Clear History"),
         _ => (MessageId::CmdRedo, "Redo"),
-    }
-}
-
-/// The message that says why the line rejected an edit.
-const fn refusal_message(rejected: Rejected) -> MessageId {
-    match rejected {
-        Rejected::Character(_) => MessageId::RefusedCharacter,
-        Rejected::InsertTooLong => MessageId::RefusedTextTooLong,
-        Rejected::TooManyItems => MessageId::RefusedLineTooLong,
-        Rejected::TooDeep => MessageId::RefusedTooDeep,
-        Rejected::UnpairedBracket => MessageId::RefusedUnpairedBracket,
-        _ => MessageId::RefusedOther,
     }
 }
 

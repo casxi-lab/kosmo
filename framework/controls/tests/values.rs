@@ -11,7 +11,7 @@ use kosmo_controls::{
     PaletteOption, ProgressIndicator, ScrollView, Separator, Stack,
 };
 use kosmo_render::{Color, Command, Path, PathElement};
-use kosmo_text::FontSet;
+use kosmo_text::{FontSet, Paragraph};
 use kosmo_types::{Fx, Point, Size};
 use kosmo_ui::{
     Appearance, Axis, ColorToken, CommandState, ContrastMode, EVALUATE_SELECTION, Font, FontSize,
@@ -89,6 +89,30 @@ fn a_label_lays_out_and_draws_in_its_font_size_and_colour() -> Checked {
     let (large, _) = in_a_row(Label::new("1+2 = 3").size(FontSize::Large), &mut fonts)?;
     assert_ne!(size, mono, "the font size of the label has no effect");
     assert_ne!(size, large, "the font of the label has no effect");
+    Ok(())
+}
+
+#[test]
+fn a_label_of_the_first_line_leaves_out_the_words_that_do_not_fit_on_it() -> Checked {
+    let mut fonts = font_set()?;
+    let mut laid = |label: Label| -> Checked<Paragraph> {
+        let view = node(0, Piece::Label(label));
+        let (ran, _) = Ran::first(view, WIDTH, HEIGHT, Vec::new(), &mut fonts)?;
+        let text = ran.laid()?.boxes()[0].text.clone().ok_or("no text")?;
+        Ok(text.paragraph)
+    };
+    let text = "sin(x): The sine of an angle";
+    let all = laid(Label::new(text))?;
+    assert!(all.lines().len() > 1);
+    let first = text[all.lines()[0].text()].trim_end();
+    assert!(first.starts_with("sin(x): The"), "{first}");
+    let one = laid(Label::new(text).first_line())?;
+    assert_eq!(one, laid(Label::new(first))?);
+    // A text that fits is as it is without this.
+    assert_eq!(
+        laid(Label::new("1+2").first_line())?,
+        laid(Label::new("1+2"))?
+    );
     Ok(())
 }
 

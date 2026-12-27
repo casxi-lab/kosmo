@@ -111,6 +111,10 @@ pub enum MessageId {
     CmdSwitchOperation,
     /// Clear input line command label (`cmd.clear_line`).
     CmdClearLine,
+    /// Open the panel of templates command label (`cmd.insert_template`).
+    CmdInsertTemplate,
+    /// Open the panel of functions command label (`cmd.insert_function`).
+    CmdInsertFunction,
     /// Differentiate with respect to `x` command label (`cmd.differentiate_x`).
     CmdDifferentiateX,
     /// Find the roots in `x` command label (`cmd.roots_x`).
@@ -378,7 +382,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 133] = [
+    pub const ALL: [MessageId; 135] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -402,6 +406,8 @@ impl MessageId {
         MessageId::CmdContextMenu,
         MessageId::CmdSwitchOperation,
         MessageId::CmdClearLine,
+        MessageId::CmdInsertTemplate,
+        MessageId::CmdInsertFunction,
         MessageId::CmdDifferentiateX,
         MessageId::CmdRootsX,
         MessageId::CmdFactorX,
@@ -540,6 +546,8 @@ impl MessageId {
             MessageId::CmdContextMenu => "cmd.context_menu",
             MessageId::CmdSwitchOperation => "cmd.switch_operation",
             MessageId::CmdClearLine => "cmd.clear_line",
+            MessageId::CmdInsertTemplate => "cmd.insert_template",
+            MessageId::CmdInsertFunction => "cmd.insert_function",
             MessageId::CmdDifferentiateX => "cmd.differentiate_x",
             MessageId::CmdRootsX => "cmd.roots_x",
             MessageId::CmdFactorX => "cmd.factor_x",
@@ -1388,7 +1396,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 117] = [
+        let simple_expected: [(MessageId, &str, &str); 119] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1423,6 +1431,16 @@ mod tests {
                 "Operation wechseln",
             ),
             (MessageId::CmdClearLine, "Clear Line", "Zeile leeren"),
+            (
+                MessageId::CmdInsertTemplate,
+                "Insert Template",
+                "Vorlage einfügen",
+            ),
+            (
+                MessageId::CmdInsertFunction,
+                "Insert Function",
+                "Funktion einfügen",
+            ),
             (
                 MessageId::CmdDifferentiateX,
                 "Differentiate x",
@@ -2176,11 +2194,12 @@ mod tests {
                     }
                 }
                 MessageId::HintArgument | MessageId::HintCall => {
+                    // Short ones, because only the words of the message grow.
                     let all = [
-                        ("signature", "rootn(x, n)"),
+                        ("signature", "f"),
                         ("number", "2"),
                         ("name", "n"),
-                        ("explanation", "The principal root of degree n"),
+                        ("explanation", "e"),
                     ];
                     let is_expected =
                         |(name, _): &&(&str, &str)| id.expected_placeholders().contains(name);

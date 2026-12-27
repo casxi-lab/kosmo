@@ -391,6 +391,7 @@ pub struct Text<'a> {
     size: FontSize,
     color: ColorToken,
     single_line: bool,
+    first_line: bool,
     selection_bytes: Option<(usize, usize)>,
 }
 
@@ -403,6 +404,7 @@ impl<'a> Text<'a> {
             size,
             color: ColorToken::Text,
             single_line: false,
+            first_line: false,
             selection_bytes: None,
         }
     }
@@ -410,6 +412,17 @@ impl<'a> Text<'a> {
     /// The text leaf in `color`.
     pub const fn color(self, color: ColorToken) -> Text<'a> {
         Text { color, ..self }
+    }
+
+    /// The text leaf with only the first line of the paragraph, so that it is one
+    /// line high whatever its width is. The words that do not fit on this line are
+    /// not shown. The accessibility node still has the whole text. The title of a
+    /// frame shows all of its lines.
+    pub const fn first_line(self) -> Text<'a> {
+        Text {
+            first_line: true,
+            ..self
+        }
     }
 
     /// Configures unwrapped single-line shaping (`max_width = None`) and
@@ -1102,6 +1115,7 @@ struct OwnedText {
     size: FontSize,
     color: ColorToken,
     single_line: bool,
+    first_line: bool,
     selection_bytes: Option<(usize, usize)>,
 }
 
@@ -1113,12 +1127,16 @@ impl OwnedText {
             size: text.size,
             color: text.color,
             single_line: text.single_line,
+            first_line: text.first_line,
             selection_bytes: text.selection_bytes,
         }
     }
 
     fn as_text(&self) -> Text<'_> {
-        let base = Text::new(&self.text, self.font, self.size).color(self.color);
+        let base = Text {
+            first_line: self.first_line,
+            ..Text::new(&self.text, self.font, self.size).color(self.color)
+        };
         match self.selection_bytes {
             Some((anchor, focus)) => base.single_line_selection(anchor, focus),
             None => Text {
@@ -2113,8 +2131,16 @@ impl<A: App> Pass<'_, '_, A> {
         } else {
             Some(constraint.wrap_width())
         };
-        let paragraph = TextShaper::shape_paragraph(self.fonts, text.text, style, max_width)
+        let mut paragraph = TextShaper::shape_paragraph(self.fonts, text.text, style, max_width)
             .map_err(|_| LayoutError::Overflow)?;
+        if text.first_line
+            && let [first, _, ..] = paragraph.lines()
+        {
+            self.work.texts += 1;
+            let first = text.text.get(first.text()).unwrap_or_default().trim_end();
+            paragraph = TextShaper::shape_paragraph(self.fonts, first, style, None)
+                .map_err(|_| LayoutError::Overflow)?;
+        }
         let selection_x = match text.selection_bytes {
             Some((anchor, focus)) => {
                 let ax = TextShaper::caret_x(self.fonts, text.text, style, anchor)

@@ -121,6 +121,11 @@ pub const MENU_CLOSE_SUBMENU: CommandId = CommandId::new("kosmo", "MenuCloseSubm
 pub const MENU_ACTIVATE: CommandId = CommandId::new("kosmo", "MenuActivate", false);
 /// Open the command palette for the active application or shell.
 pub const OPEN_COMMAND_PALETTE: CommandId = CommandId::new("kosmo", "OpenCommandPalette", false);
+/// Open the panel of templates for the formula of the active application.
+pub const OPEN_TEMPLATES: CommandId = CommandId::new("kosmo", "OpenTemplates", false);
+/// Open the panel of functions, constants and operations for the formula of the
+/// active application.
+pub const OPEN_FUNCTIONS: CommandId = CommandId::new("kosmo", "OpenFunctions", false);
 /// Toggle between standard and high-contrast appearance tokens.
 pub const TOGGLE_HIGH_CONTRAST: CommandId = CommandId::new("kosmo", "ToggleHighContrast", false);
 /// Advance the font-size scaling tier through [`FontTier::ALL`](crate::FontTier::ALL).
@@ -658,6 +663,8 @@ pub const HOST_KEY_MAP: &[Binding] = &[
     ),
     bind(Trigger::Char('m'), Mods::CTRL, OPEN_CONTEXT_MENU),
     bind(Trigger::Char('p'), Mods::CTRL, OPEN_COMMAND_PALETTE),
+    bind(Trigger::Char('t'), Mods::CTRL, OPEN_TEMPLATES),
+    bind(Trigger::Char('f'), Mods::CTRL, OPEN_FUNCTIONS),
     bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
 ];
 
@@ -716,6 +723,8 @@ pub const DEVICE_KEY_MAP: &[Binding] = &[
     ),
     bind(Trigger::Char('m'), Mods::ALT, OPEN_CONTEXT_MENU),
     bind(Trigger::Char('p'), Mods::ALT, OPEN_COMMAND_PALETTE),
+    bind(Trigger::Char('t'), Mods::ALT, OPEN_TEMPLATES),
+    bind(Trigger::Char('f'), Mods::ALT, OPEN_FUNCTIONS),
     bind(Trigger::AnyChar, Mods::NONE, INSERT_TEXT),
 ];
 

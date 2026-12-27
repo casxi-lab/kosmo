@@ -5,10 +5,13 @@
 
 mod support;
 
-use kosmo_controls::{MenuRow, PaletteOption};
+use kosmo_controls::{Label, MenuRow, PaletteOption};
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeUpdate};
 use kosmo_ui::{CommandState, UNDO, WidgetId};
-use support::{Checked, Ran, SURFACE, font_set, menu_row_view, palette_option_view, scene};
+use support::{
+    Checked, HEIGHT, Piece, Ran, SURFACE, WIDTH, font_set, menu_row_view, palette_option_view,
+    scene,
+};
 
 /// The scene of `kind` after its first round and the round's one
 /// accessibility update, which holds the whole tree.
@@ -52,6 +55,12 @@ fn a_label_is_a_label_named_by_its_text() -> Checked {
     let node = node_of(&update, ran.control(&[])?)?;
     assert_eq!(node.role(), Role::Label);
     assert_eq!(node.label(), Some("1+2 = 3"));
+    // Also when only its first line is shown.
+    let text = "sin(x): The sine of an angle in radians, which can be any real number";
+    let view = support::node(0, Piece::Label(Label::new(text).first_line()));
+    let (ran, output) = Ran::first(view, WIDTH, HEIGHT, Vec::new(), &mut font_set()?)?;
+    let update = &output.accessibility.first().ok_or("no update")?.1;
+    assert_eq!(node_of(update, ran.control(&[])?)?.label(), Some(text));
     Ok(())
 }
 

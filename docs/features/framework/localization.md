@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 133
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 135
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -65,6 +65,8 @@ functions](controls.md#the-panels-of-templates-and-functions):
 | `CmdContextMenu` | `cmd.context_menu` | — | `Context Menu` | `Kontextmenü` |
 | `CmdSwitchOperation` | `cmd.switch_operation` | — | `Switch Operation` | `Operation wechseln` |
 | `CmdClearLine` | `cmd.clear_line` | — | `Clear Line` | `Zeile leeren` |
+| `CmdInsertTemplate` | `cmd.insert_template` | — | `Insert Template` | `Vorlage einfügen` |
+| `CmdInsertFunction` | `cmd.insert_function` | — | `Insert Function` | `Funktion einfügen` |
 | `CmdDifferentiateX` | `cmd.differentiate_x` | — | `Differentiate x` | `Nach x ableiten` |
 | `CmdRootsX` | `cmd.roots_x` | — | `Find Roots in x` | `Nullstellen in x finden` |
 | `CmdFactorX` | `cmd.factor_x` | — | `Factor in x` | `In x faktorisieren` |
@@ -113,6 +115,8 @@ functions](controls.md#the-panels-of-templates-and-functions):
 | `ErrorInvalidInterval` | `error.invalid_interval` | — | `The operation cannot use this interval or width, for example because the ends are in the wrong order` | `Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind` |
 | `ErrorContradictoryAssumptions` | `error.contradictory_assumptions` | — | `The assumptions contradict each other` | `Die Annahmen widersprechen einander` |
 | `ErrorInvalidBinding` | `error.invalid_binding` | — | `A name is given a value twice or cannot have one, or the value is not written as name = value` | `Ein Name erhält zweimal einen Wert oder kann keinen erhalten, oder der Wert steht nicht als Name = Wert` |
+| `HintArgument` | `hint.argument` | `signature`, `number`, `name`, `explanation` | `{signature}, argument {number} ({name}): {explanation}` | `{signature}, Argument {number} ({name}): {explanation}` |
+| `HintCall` | `hint.call` | `signature`, `explanation` | `{signature}: {explanation}` | `{signature}: {explanation}` |
 | `MathFullDigits` | `math.full_digits` | `count` | `1 more digit does not fit` / `{count} more digits do not fit` | `1 weitere Ziffer passt nicht` / `{count} weitere Ziffern passen nicht` |
 | `MathFullFactors` | `math.full_factors` | `count` | `1 more factor does not fit` / `{count} more factors do not fit` | `1 weiterer Faktor passt nicht` / `{count} weitere Faktoren passen nicht` |
 | `MathFullLevels` | `math.full_levels` | `count` | `1 more level does not fit` / `{count} more levels do not fit` | `1 weitere Ebene passt nicht` / `{count} weitere Ebenen passen nicht` |
@@ -222,7 +226,7 @@ and is never translated.
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-133 pseudo-localized messages inside a `640 × 360` viewport across all four font
+135 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -256,13 +260,13 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `5,686` bytes |
-| `framework/ui/assets/l10n/de.msg` | `6,209` bytes |
+| `framework/ui/assets/l10n/en.msg` | `5,762` bytes |
+| `framework/ui/assets/l10n/de.msg` | `6,290` bytes |
 | `framework/ui/assets/l10n/functions.en.msg` and `functions.de.msg` | `22,140` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `34,050` bytes |
+| Architecture-independent raw asset + string payload | `34,207` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `34,242` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `34,399` bytes |
 
 ## Requirements
 
@@ -270,7 +274,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 133 messages (including cardinal plural counts `0`,
+   other, and format all 135 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -284,9 +288,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 133 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 135 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 133 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 135 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

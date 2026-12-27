@@ -127,9 +127,9 @@ mod port;
 mod run;
 
 pub use app::{
-    Action, ActiveDialog, ActiveMenu, ActivePalette, Calculator, ClipboardPasteRequest,
-    ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget, ClipboardWriteRequest,
-    HistoryMove, Operation, ResultMove,
+    Action, ActiveDialog, ActiveMenu, ActivePalette, ActivePanel, Calculator,
+    ClipboardPasteRequest, ClipboardReadRequest, ClipboardSourceGuard, ClipboardTarget,
+    ClipboardWriteRequest, HistoryMove, Operation, PanelKind, ResultMove,
 };
 pub use entry::{
     LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS,
