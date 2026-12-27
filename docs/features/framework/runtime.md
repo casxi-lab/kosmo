@@ -998,11 +998,11 @@ round draws a text that fits in its box up to half an em behind that line, and
 from there to the next whole pixel, because an edge inside a pixel dims what is
 drawn in it. The boxes around the text that end before that let it through, such
 as a scroll view that is as wide as the text. The boxes stay as they are, so
-nothing is laid out, hit or read out differently, and what stands beside the text
-keeps its place. A text that does not fit is cut at its box, and a box that ends
-before anything in it does, such as a scroll view that is not at its end or a row
-that is too narrow, cuts all that is in it. No glyph of the interface fonts that
-has an advance reaches half an em beyond it.
+nothing is laid out, hit or read out differently, and what stands beside the
+text keeps its place. A text that does not fit is cut at its box, and a box that
+ends before one of its children does, such as a scroll view that is not at its
+end or a row that is too narrow, cuts all that is in it. No glyph of the
+interface fonts that has an advance reaches half an em beyond it.
 
 `paint(tree, layout, damage, tokens)` returns the display list of a
 surface's controls for the damage region `damage` of the surface, with the

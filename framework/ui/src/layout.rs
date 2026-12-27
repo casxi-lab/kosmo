@@ -946,10 +946,11 @@ impl LayoutTree {
     /// For each box, how far beyond its right edge what is in it is drawn: the
     /// [overhang](LaidText::overhang) of a text, and what of it reaches out of the
     /// boxes around the text that end where it ends, such as a scroll view of its
-    /// width. A box that ends before a box in it does cuts all that is in it.
+    /// width. A box that ends before one of its children does cuts all that is
+    /// in it.
     pub(crate) fn overhangs(&self) -> Result<Vec<Fx>, LayoutError> {
         let own = |laid: &TreeBox| laid.text.as_ref().map_or(Fx::ZERO, |text| text.overhang);
-        // None for a box that ends before a box in it does.
+        // None for a box that ends before one of its children does.
         let mut overhangs: Vec<Option<Fx>> =
             self.boxes.iter().map(|laid| Some(own(laid))).collect();
         // The boxes in a box come after it.

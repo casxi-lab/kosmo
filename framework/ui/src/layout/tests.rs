@@ -865,6 +865,10 @@ fn a_box_that_ends_before_a_box_in_it_does_lets_no_text_out() {
     // The box around the row ends where the row does.
     let held = column(Column::new(), vec![beside(body("W"))]);
     assert_eq!(overhangs(held, 10), [0, 0, 8, 8]);
+    // That row cuts what does not fit, so another line in the column is still whole.
+    let lines = vec![beside(body("W")), body("f")];
+    let lines = column(Column::new().align(Align::End), lines);
+    assert_eq!(overhangs(lines, 10), [8, 0, 8, 8, 8]);
 }
 
 #[test]
