@@ -1725,8 +1725,9 @@ impl<B: JobBackend> Calculator<B> {
                 } else {
                     self.pad.clear_at(time)
                 };
+                let refused = done.is_err();
                 self.show_refusal(done);
-                self.pad.line().version() != before || self.notice.is_some()
+                refused || self.pad.line().version() != before
             }
             ClipboardTarget::PaletteQuery => {
                 let Some(palette) = self.active_palette.as_mut() else {
