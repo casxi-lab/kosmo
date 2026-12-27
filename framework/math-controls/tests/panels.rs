@@ -293,6 +293,8 @@ fn a_query_finds_names_first_and_then_words_of_the_explanations() -> Checked {
         (Locale::En, "arctan", "atan(x)"),
         (Locale::De, "arctan", "atan(x)"),
         (Locale::De, "wurzel", "sqrt(z)"),
+        (Locale::En, "nth root", "rootn(x, n)"),
+        (Locale::De, "n-te wurzel", "rootn(x, n)"),
         // A constant is explained too.
         (Locale::En, "circumference", "pi"),
     ] {
@@ -448,6 +450,11 @@ fn the_keys_select_one_entry() -> Checked {
         (plain(NamedKey::PAGE_UP), Some("Fraction")),
         (shift(NamedKey::DOWN), Some("Two cases")),
         (shift(NamedKey::UP), Some("Fraction")),
+        (plain(NamedKey::DOWN), Some("Superscript (power)")),
+        // A page that reaches beyond an end stops there.
+        (plain(NamedKey::PAGE_DOWN), Some("Two cases")),
+        (plain(NamedKey::UP), Some("Absolute value")),
+        (plain(NamedKey::PAGE_UP), Some("Fraction")),
         (plain(NamedKey::DOWN), Some("Superscript (power)")),
         // Moving in the query leaves the entry.
         (typed('s'), Some("Superscript (power)")),
@@ -700,6 +707,30 @@ fn the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list() -> Chec
     assert_eq!(selected(&ran), first);
     press_named(&mut ran, NamedKey::UP, &mut fonts)?;
     assert_ne!(selected(&ran), first);
+    Ok(())
+}
+
+/// In a list that has room for an entry, an arrow key moves the list only when the
+/// entry is not in view as a whole.
+#[test]
+fn an_arrow_key_moves_a_list_no_further_than_it_has_to() -> Checked {
+    let mut fonts = font_set()?;
+    let mut ran = opened(EditBuffer::new(), 'f', &mut fonts)?;
+    let tops = |ran: &Ran| -> Checked<Vec<i32>> {
+        let boxes = ran.runtime.layout(SURFACE).ok_or("no layout")?.boxes();
+        let options = (0..boxes.len()).filter(|&at| boxes[at].kind.name() == "palette-option");
+        Ok(options.map(|at| top(boxes, at)).collect())
+    };
+    // Two entries fit, and the third one only in part.
+    for (named, moves) in [
+        (NamedKey::DOWN, false),
+        (NamedKey::DOWN, true),
+        (NamedKey::UP, false),
+    ] {
+        let before = tops(&ran)?;
+        press_named(&mut ran, named, &mut fonts)?;
+        assert_eq!(tops(&ran)? != before, moves, "{named:?}");
+    }
     Ok(())
 }
 

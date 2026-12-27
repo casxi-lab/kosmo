@@ -197,9 +197,10 @@ own constraint.
   the query in place while the list scrolls below them, and binds
   `PALETTE_PAGE_BINDINGS`: beside `Up`, `Down`, Execute and Cancel also `PageUp`
   and `PageDown`, and `Shift+Up` and `Shift+Down` for a keyboard without them.
-  `PaletteList::scrolling` names the option to keep in view, and where its top is
-  when it is higher than the list. `PaletteOption::details` are lines below the
-  title, at `FontSize::Small`, which an option has whether it is disabled or not.
+  `PaletteList::scrolling` names the option to keep in view and, to show its start
+  or its end or to scroll through it, where its top is. `PaletteOption::details` are
+  lines below the title, at `FontSize::Small`, which an option has whether it is
+  disabled or not.
 - **`Dialog`** composes `GroupBox`, `Separator`, and `Button` with a modal
   focus trap (`ModalFocusTrap` / `ScopeWrap::Wrap`) returning focus to the
   opener on Cancel or close. `DialogKind::Application` (`Dialog::application`)
@@ -702,10 +703,11 @@ fn choose_the_second() -> Result<(), L10nError> {
 - `Up` and `Down` select the entry above or below and go round at the ends.
   `PageUp` and `PageDown`, or `Shift+Up` and `Shift+Down`, select the fifth entry
   above or below, stop at the first and the last one, and show the start of the
-  entry. In an entry that is higher than the list `Down` first scrolls by lines to
-  its end, and `Up` to its start. For this the application tells the panel after
-  each layout where the list is (`InsertPanel::laid_out`), and puts off a key whose
-  action `waits` when another one came before it in the round.
+  entry, at the top of the list unless the list ends before. In an entry that is
+  higher than the list `Down` first scrolls by lines to its end, and `Up` to its
+  start. For this the application tells the panel after each layout where the list
+  is (`InsertPanel::laid_out`), and puts off a key whose action `waits` when another
+  one came before it in the round.
 - All entries are in the accessibility tree, also those out of view: a modal
   `Role::Dialog` with the title, a `Role::TextInput`, and a `Role::ListBox` of
   `Role::ListBoxOption` nodes, of which exactly one is selected while any matches.
@@ -1279,10 +1281,10 @@ clock.
     entry that is higher than the list is scrolled through by lines, also with keys
     that come together. Another query, a page and going round to the first entry
     show the start of the entry, and going round to the last one its end. The nodes
-    have their roles, names, descriptions, number and places. In each language and at each of the four
-    font sizes no text is cut off across, and a frame with every entry in view is
-    within the bounds of a display list. An event script writes the same record
-    twice. Tests: `kosmo-math-controls` `tests/panels.rs`:
+    have their roles, names, descriptions, number and places. In each language and
+    at each of the four font sizes no text is cut off across, and a frame with every
+    entry in view is within the bounds of a display list. An event script writes the
+    same record twice. Tests: `kosmo-math-controls` `tests/panels.rs`:
     `each_template_is_inserted_with_the_cursor_in_the_first_empty_slot`,
     `a_function_is_inserted_with_its_brackets`,
     `escape_closes_a_panel_and_leaves_the_line_as_it_was`,
@@ -1291,6 +1293,7 @@ clock.
     `a_query_finds_names_first_and_then_words_of_the_explanations`,
     `a_panel_is_a_dialog_with_a_query_and_a_list_of_options`,
     `the_keys_select_one_entry`,
+    `an_arrow_key_moves_a_list_no_further_than_it_has_to`,
     `a_filtered_list_counts_the_entries_that_match`,
     `the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list`,
     `a_key_shows_the_start_of_an_entry_that_is_higher_than_the_list`,
