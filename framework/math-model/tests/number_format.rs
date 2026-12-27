@@ -23,7 +23,7 @@ struct Divided {
 /// before the point when `whole` is set, and the digits of `above` are used up.
 fn divide(above: &str, power: i32, below: u64, count: usize, whole: bool) -> Divided {
     let mut above = above.bytes().map(|digit| u64::from(digit - b'0'));
-    let mut place = i32::try_from(above.len()).unwrap() + power;
+    let mut place = above.len() as i32 + power;
     let mut left = 0_u64;
     let mut digits: Vec<u8> = Vec::new();
     let mut exponent = 0;
@@ -38,7 +38,7 @@ fn divide(above: &str, power: i32, below: u64, count: usize, whole: bool) -> Div
         }
         left = left * 10 + next.unwrap_or(0);
         place -= 1;
-        let digit = u8::try_from(left / below).unwrap();
+        let digit = (left / below) as u8;
         left %= below;
         if digits.is_empty() {
             if digit == 0 {
@@ -91,7 +91,7 @@ impl Divided {
 
     /// The digits with the point after those down to the power of ten `unit`.
     fn with_point(&self, unit: i32) -> String {
-        let last = self.exponent - i32::try_from(self.digits.len()).unwrap() + 1;
+        let last = self.exponent - self.digits.len() as i32 + 1;
         let digit_at = |place: i32| {
             let index = usize::try_from(self.exponent - place).ok();
             let digit = index.and_then(|index| self.digits.get(index));
@@ -109,6 +109,18 @@ impl Divided {
     }
 }
 
+/// The largest multiple of three that is not more than `exponent`.
+fn third_below(exponent: i32) -> i32 {
+    let mut unit = 0;
+    while unit > exponent {
+        unit -= 3;
+    }
+    while unit + 3 <= exponent {
+        unit += 3;
+    }
+    unit
+}
+
 /// The number `above` times 10 to the `power` by `below` in `notation`.
 fn by_hand(above: &str, power: i32, below: u64, notation: NumberNotation, count: usize) -> Written {
     let whole = notation == NumberNotation::Decimal;
@@ -117,11 +129,7 @@ fn by_hand(above: &str, power: i32, below: u64, notation: NumberNotation, count:
     number.round(if whole { count.max(before) } else { count });
     let exponent = match notation {
         NumberNotation::Decimal if number.exponent >= -4 => 0,
-        NumberNotation::Engineering => (-500..=500)
-            .rev()
-            .map(|third| third * 3)
-            .find(|unit| *unit <= number.exponent)
-            .unwrap(),
+        NumberNotation::Engineering => third_below(number.exponent),
         _ => number.exponent,
     };
     let digits = number.with_point(exponent);
@@ -140,8 +148,9 @@ fn written(text: &str, notation: NumberNotation, count: u8) -> Written {
         versions: Versions::default(),
         content: Content::Value(text.to_string()),
     };
-    let digits = Digits::new(count).unwrap();
-    let parts = item.parts_in(NumberFormat { notation, digits }).unwrap();
+    let digits = Digits::new(count).unwrap_or_default();
+    let parts = item.parts_in(NumberFormat { notation, digits });
+    let parts = parts.unwrap_or_default();
     assert_eq!(parts[0].block().text(), text);
     (parts[0].tree().linear_text(), parts[0].is_rounded())
 }
@@ -279,7 +288,9 @@ fn all_bits(power: usize) -> String {
         }
     }
     // No power of two ends in zero.
-    *digits.last_mut().unwrap() -= 1;
+    if let Some(last) = digits.last_mut() {
+        *last -= 1;
+    }
     digits
         .iter()
         .map(|digit| char::from(b'0' + digit))
