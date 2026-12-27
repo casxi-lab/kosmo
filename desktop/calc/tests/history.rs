@@ -135,10 +135,11 @@ struct Window {
 }
 
 impl Window {
-    /// A window whose frames are display lists. Its buffer has one pixel, because
-    /// drawing all of them takes longer than everything else.
+    /// A window whose frames are display lists. Its buffer has only the pixels in
+    /// the corner where a menu opens, because drawing all of them takes longer than
+    /// everything else.
     fn new(tier: FontTier) -> Window {
-        Window::with_buffer(tier, PixelSize::new(1, 1).unwrap())
+        Window::with_buffer(tier, PixelSize::new(88, 16).unwrap())
     }
 
     /// A window that is drawn.
