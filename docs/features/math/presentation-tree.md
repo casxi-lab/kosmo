@@ -146,13 +146,15 @@ changes it. It says from which start symbol kalyx reads it by itself, when it do
 | What is copied | Text | Read from |
 | --- | --- | --- |
 | The whole value | With a line for its condition and one for its assumptions, when it has them | The start symbol of its [kind](formula-conversion.md#value-kinds), if it is one of the seven that are read back and has neither line |
-| An operand of a value of these seven kinds, such as `(x + 1)` or `abs(y)` in `(x + 1)/abs(y)`, or the levels that a mark leaves out | Its characters, with the brackets around it if they are in the part | The start symbol of its place: `field_input` for the first argument of `field_element`, `set_input` for a set in a set, and `input` for most |
-| Any other part: a sign, the name of a function, the brackets with its arguments, the digits beside a mark, or the terms, factors or digits that a mark leaves out | Its characters | None |
+| An operand of a value of these seven kinds, such as `(x + 1)` or `abs(y)` in `(x + 1)/abs(y)`, or the levels that a mark leaves out, when they are one operand | Its characters, with the brackets around it if they are in the part | The start symbol of its place: `field_input` for the first argument of `field_element`, `set_input` for a set in a set, and `input` for most |
+| Any other part: a sign, the name of a function, the brackets with its arguments, the digits beside a mark, or what else a mark leaves out, such as terms, factors or digits | Its characters | None |
 | A condition or a part of one, and the assumptions | Its characters | None |
 
-A copy that has a start symbol goes back to its place in brackets, which gives the
-same value again. One that no line can hold, such as a text of more than 4,096
-bytes, has no start symbol.
+In a value that is read from `input`, an operand goes back to its place in brackets,
+which gives the same value again. Only the variable of `derivative` has no brackets
+there, and neither has a set in a set or the first argument of `field_element`. A copy
+that no line can hold, such as a text of more than 4,096 bytes, has no start symbol,
+and no part has one of a value of more than 65,536 bytes.
 
 ## Limits
 
@@ -395,14 +397,15 @@ with kalyx 0.2.0.
     `a_mark_is_the_part_around_what_it_leaves_out`,
     `every_part_of_many_formulas_is_reached_once`.
 25. A copy of a value or of an operand in it has the characters that kalyx wrote,
-    and kalyx alone reads them as the same value or operand. In brackets the operand
-    goes back to its place. This holds for two values of each kind that is read back,
-    26 parts of them and every other part that is a formula; a copy that is cut in the
-    middle of an operand fails it. The other 16 kinds, values with a condition, digits
-    and the mark of a sum or a number are text, and the mark of many levels is the
-    operand that it leaves out. Of the values in the two [replay
-    corpora](formula-conversion.md#requirements), 7 of 211 and 1 of 428 have a copy of
-    more than 4,096 bytes. Tests in `copy::tests`:
+    and kalyx alone reads them as the same value or operand. This holds for two values
+    of each kind that is read back, for 26 listed parts of these and three more values,
+    and for every other part of them that is a formula. In the values that are read from
+    `input`, the parts go back to their places in brackets, 17 of the 26 among them; a
+    copy that is cut in the middle of an operand fails it. The other 16 kinds, values
+    with a condition, digits and the mark of a sum or a number are text, and the mark of
+    many levels is a formula when it leaves out one operand. Of the values in the two
+    [replay corpora](formula-conversion.md#requirements), 7 of 211 and 1 of 428 have a
+    copy of more than 4,096 bytes. Tests in `copy::tests`:
     `an_operand_is_a_formula_with_and_without_its_brackets`,
     `a_part_is_read_from_the_start_symbol_of_its_place`,
     `a_condition_and_a_binding_are_text`, `the_whole_value_is_the_whole_result`,
