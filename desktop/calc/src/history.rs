@@ -562,11 +562,11 @@ impl Selection {
         self.go(self.entry, None);
     }
 
-    /// The focus came to `place`, which is told after all keys of the round.
-    pub(crate) fn focus_came(&mut self, place: Option<GroupId>) {
-        if !self.left.contains(&place) {
-            self.entry = place;
-        }
+    /// The focus came to `place`, which is told after all keys of the round. No
+    /// earlier key of the round has led away from there: a key that moves the focus
+    /// waits for the next round when one before it did something.
+    pub(crate) const fn focus_came(&mut self, place: Option<GroupId>) {
+        self.entry = place;
     }
 
     /// The focus is where the selection is.
