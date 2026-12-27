@@ -293,7 +293,7 @@ impl InsertPanel {
             PanelAction::Next if selected == last => self.select(0, START),
             PanelAction::Next => self.select(selected + 1, None),
             PanelAction::PageUp => self.select(selected.saturating_sub(PAGE), START),
-            PanelAction::PageDown => self.select((selected + PAGE).min(last), None),
+            PanelAction::PageDown => self.select((selected + PAGE).min(last), START),
             PanelAction::Choose => {
                 let entry = self.selected().filter(|entry| entry.reason().is_none())?;
                 return Some(PanelOutcome::Chosen(entry.choice()));

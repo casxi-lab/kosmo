@@ -267,11 +267,11 @@ Runtime loading of external locale files is disallowed:
 | --- | --- |
 | `framework/ui/assets/l10n/en.msg` | `5,761` bytes |
 | `framework/ui/assets/l10n/de.msg` | `6,289` bytes |
-| `framework/ui/assets/l10n/functions.en.msg` and `functions.de.msg` | `22,801` bytes |
+| `framework/ui/assets/l10n/functions.en.msg` and `functions.de.msg` | `22,799` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `34,866` bytes |
+| Architecture-independent raw asset + string payload | `34,864` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `35,058` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `35,056` bytes |
 
 ## Requirements
 
@@ -310,8 +310,8 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    Test: `l10n::tests::mathematical_expressions_are_never_localized_across_locales`.
 7. The texts about functions have the same keys in `en` and `de`, no
    placeholders, and only characters of ASCII and Latin-1; there is one for each
-   row of the tables of functions, constants and operations, one for the name of
-   each template, and none beside them.
+   row of the tables of functions, constants and operations, one for each domain
+   that a row names, one for the name of each template, and none beside them.
    Tests: `l10n::tests::the_texts_about_functions_are_plain_and_translated`;
    `kosmo-math-controls` `catalog::tests::each_row_is_explained`.
 

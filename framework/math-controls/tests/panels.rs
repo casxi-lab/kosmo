@@ -573,6 +573,9 @@ fn a_key_shows_the_start_of_an_entry_that_is_higher_than_the_list() -> Checked {
         (NamedKey::DOWN, Some("sin(z)"), start),
         (NamedKey::PAGE_DOWN, Some("atan(x)"), start),
         (NamedKey::PAGE_UP, Some("sin(z)"), start),
+        (NamedKey::UP, last, end),
+        // There is no entry further down.
+        (NamedKey::PAGE_DOWN, last, start),
     ] {
         press_named(&mut ran, named, &mut fonts)?;
         assert_eq!(selected(&ran).as_deref(), title, "{named:?}");
@@ -581,28 +584,49 @@ fn a_key_shows_the_start_of_an_entry_that_is_higher_than_the_list() -> Checked {
     Ok(())
 }
 
-/// Keys that come together do what they do one after another: each waits for the
-/// layout after the one before it.
+/// Keys that come together do what they do one after another: one that goes through
+/// an entry waits for the layout after the key before it.
 #[test]
 fn keys_that_come_together_go_through_an_entry_too() -> Checked {
     let mut fonts = font_set()?;
     let double = tokens(FontTier::Double);
-    let keys = [NamedKey::DOWN; 6].map(|down| press(KeyMeaning::Named(down)));
-    let mut ends = Vec::new();
-    for at_once in [1, 2, 6] {
-        let (mut ran, _) = opened_as(Calc::default(), 'f', (464, 184), double, &mut fonts)?;
-        for keys in keys.chunks(at_once) {
-            ran.round(keys.to_vec(), &mut fonts)?;
-            // Those that were put off come first in the next rounds.
-            for _ in 1..at_once {
-                ran.round(Vec::new(), &mut fonts)?;
+    let up = [NamedKey::UP; 14];
+    let down = [NamedKey::DOWN; 6];
+    // From the end of the last entry round to the first one and on by a page.
+    let page = [NamedKey::UP, NamedKey::DOWN, NamedKey::PAGE_DOWN];
+    for (keys, shows) in [
+        (&up[..], None),
+        (&down[..], None),
+        (&page[..], Some("atan(x)")),
+    ] {
+        let keys: Vec<_> = keys
+            .iter()
+            .map(|&key| press(KeyMeaning::Named(key)))
+            .collect();
+        let (mut first, mut ends) = (None, Vec::new());
+        for at_once in [1, 2, keys.len()] {
+            let (mut ran, _) = opened_as(Calc::default(), 'f', (464, 184), double, &mut fonts)?;
+            // The first key alone, so that the others come where it led.
+            ran.round(vec![keys[0]], &mut fonts)?;
+            first = selected(&ran);
+            for keys in keys[1..].chunks(at_once) {
+                ran.round(keys.to_vec(), &mut fonts)?;
+                // Those that were put off come first in the next rounds.
+                for _ in 1..at_once {
+                    ran.round(Vec::new(), &mut fonts)?;
+                }
             }
+            if let Some(title) = shows {
+                assert_eq!(selected(&ran).as_deref(), Some(title));
+                assert_eq!(in_view(&ran)?, (true, false), "{at_once} at once");
+            }
+            ends.push((selected(&ran), top_of_selected(&ran)?));
         }
-        ends.push((selected(&ran), top_of_selected(&ran)?));
+        // They led out of an entry, not only through it.
+        assert_ne!(ends[0].0, first);
+        assert_eq!(ends[1], ends[0]);
+        assert_eq!(ends[2], ends[0]);
     }
-    assert_ne!(ends[0].0.as_deref(), Some("sin(z)"));
-    assert_eq!(ends[1], ends[0]);
-    assert_eq!(ends[2], ends[0]);
     Ok(())
 }
 
