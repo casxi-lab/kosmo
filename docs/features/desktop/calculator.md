@@ -568,10 +568,10 @@ A result that is an error or a state has no parts, so these keys pass it by too.
 - `Alt+N`, `Alt+B`, `Alt+Enter` and `Alt+Shift+Enter` go through [what is left
   out](#long-results) in the result too, and with the focus in the line they select
   nothing else.
-- Delete, `Shift+Execute` and `Ctrl+X` do nothing in the result. `Alt+Left` and `Alt+Right`
-  are for places beside each other, which this window does not have. They go from the line
-  or the result to a place that reaches further to that side, if there is one, so
-  `Alt+Right` can leave the result, and `Alt+Left` does not go back.
+- Delete, `Shift+Execute` and `Ctrl+X` do nothing in the result. `Alt+Left` and
+  `Alt+Right` are for places beside each other, which this window does not have. They go
+  from the line or the result to a place that reaches further to that side, if there is
+  one, so `Alt+Right` can leave the result, and `Alt+Left` does not go back.
 
 ### Copying
 
@@ -906,17 +906,18 @@ the other. In the view of the result is one along `Axis::X`, which is
   `Alt+Shift+Right` scroll it to the side. The command palette has the [ten
   commands](#keys) of the result too. Of the menus only the one of [the
   result](#the-parts-of-a-result) has some, the four for what is left out.
-- The result of a new submission starts at its top, at the left. An edit, which
-  makes the result stale, a change of the contrast, one of the text size and one of the
+- The result of a new submission starts at its top, at the left. An edit, which makes
+  the result stale, a change of the contrast, one of the text size and one of the
   notation leave it where it is, as far as its new height allows. In another notation
-  only what is newly selected comes into view: the whole number in the place of a [part
-  of it](#the-parts-of-a-result), such as the `1` of `1/3`, or a mark of what is [left
-  out](#long-results), when the number has another form in which a mark is still
-  selected. So it is from a long fraction to its decimal, but not back. The history stays at its start in another notation. Further
-  down the entry at its top stays there, or the next one comes there when that entry has
-  become too low to reach into the view. When the entries from there to the last one no
-  longer fill the view, the history shows its end, and the entries above come further
-  into view. A [selected entry](#selecting-an-entry) stays in view.
+  only what is newly selected comes into view: the whole number in the place of a
+  [part of it](#the-parts-of-a-result), such as the `1` of `1/3`, or a mark of what is
+  [left out](#long-results), when the number has another form in which a mark is still
+  selected. So it is from a long fraction to its decimal, but not back. The history
+  stays at its start in another notation. Further down the entry at its top stays there,
+  or the next one comes there when that entry has become too low to reach into the view.
+  When the entries from there to the last one no longer fill the view, the history shows
+  its end, and the entries above come further into view. A
+  [selected entry](#selecting-an-entry) stays in view.
 
 `Part::scrolled` delegates `Control::scrolled` and `Part::listed` delegates
 `Control::listed`, so the offsets and the place of the list as the layout clamped
@@ -1863,10 +1864,11 @@ subprocess startup and shutdown timeouts.
     the cursor or in the place of a selection, in brackets where the line needs them, as
     one step for undo and with the result and the history as they were. The conditions
     that it leaves behind are named. For a value, a sign, the terms behind a mark and a
-    condition that the line does not take, and for a line without room, `Reuse Result` is disabled, and
-    the key says the same reason and changes nothing. A result that differs in its
-    source, its context, its settings or its submission from the one of the line changes
-    neither the part nor what is copied and reused, whether it comes first or late.
+    condition that the line does not take, and for a line without room, `Reuse Result`
+    is disabled, and the key says the same reason and changes nothing. A result that
+    differs in its source, its context, its settings or its submission from the one of
+    the line changes neither the part nor what is copied and reused, whether it comes
+    first or late.
     Tests: `app::result_tests::`
     `a_part_goes_to_the_cursor_in_brackets_where_it_needs_them`,
     `a_part_takes_the_place_of_what_is_selected_in_the_line`,
