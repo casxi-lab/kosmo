@@ -600,8 +600,8 @@ copies its value.
   - What comes behind the key that opens a menu, the command palette or a panel. It
     does not go into what opens: it acts in the window, or it is lost, because what
     opens takes the focus. `Up`, `Down`, `Ctrl+]` and `Ctrl+[` are lost with all keys
-    behind them, and so is every key behind `Ctrl+M` or `Ctrl+P` at a selected
-    entry.
+    behind them, and so is every key behind `Ctrl+M`, `Ctrl+P`, `Ctrl+T` or `Ctrl+F` at
+    a selected entry.
   - When the window loses the focus at that very moment, the keys that have not
     acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.
@@ -641,10 +641,10 @@ There is one line of text below the input. It is a label in the language of the
 interface, a new one takes the place of the one before, and leaving the window
 does not remove it. A [refused edit](#refused-edits) and the conditions stay until
 the next key that does something in the calculator, and the operation until the
-line or the operation changes or the line is submitted. Without any of these it
-says what is [wrong with the line](#errors-in-the-line), or else which
-[argument](../math/templates-and-catalog.md#the-argument-at-the-cursor) is being
-written.
+line or the operation changes, or until Execute submits the line or finds it wrong.
+Without any of these it says what is [wrong with the line](#errors-in-the-line), or
+else which [argument](../math/templates-and-catalog.md#the-argument-at-the-cursor)
+is being written.
 
 ### Deleting entries
 

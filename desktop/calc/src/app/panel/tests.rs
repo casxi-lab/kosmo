@@ -475,8 +475,8 @@ fn a_panel_closes_without_a_choice_when_the_focus_or_its_surface_goes() {
     assert!(app.active_panel().is_none());
 }
 
-/// The characters typed right behind the key that closes a panel go into the line, as
-/// they do a round later. Any other key is lost.
+/// The characters that come together with the key that closes a panel go into the line.
+/// Any other key is lost.
 #[test]
 fn a_character_that_comes_with_the_key_that_closes_a_panel_is_not_lost() {
     for (closes, expected) in [
@@ -596,6 +596,18 @@ fn the_argument_at_the_cursor_is_explained_below_the_input() {
     assert_eq!(window.below().as_deref(), Some(note));
     window.typed("+");
     assert!(window.below().unwrap().starts_with("sin, argument 1 (z): "));
+
+    // Execute says what is wrong with the line in the place of this name.
+    let mut window = Window::new();
+    window.typed("1+!");
+    window.key(KeyMeaning::Char('f'), CTRL);
+    window.typed("factor");
+    window.named(NamedKey::EXECUTE);
+    let note = "Current operation: Factor in x";
+    assert_eq!(window.below().as_deref(), Some(note));
+    window.named(NamedKey::EXECUTE);
+    let wrong = "This character cannot be read";
+    assert_eq!(window.below().as_deref(), Some(wrong));
 }
 
 /// At the largest font size some entries are higher than the list. The calculator

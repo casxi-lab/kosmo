@@ -98,7 +98,7 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
   line](../desktop/calculator.md#errors-in-the-line), what [an entry of the history
   left out](../desktop/calculator.md#using-an-entry-again), and which operation was
   just chosen here or came back with an entry. The last one stays until the line or
-  the operation changes or the line is submitted.
+  the operation changes, or until `Enter` submits the line or finds it wrong.
 
 ## Limits
 
@@ -112,10 +112,13 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
 - The operations take their other operands, such as the width of `refine`, only in the
   terminal.
 - A key that comes together with the one that opens a panel does not go into the panel:
-  it [acts in the window or is lost](../desktop/calculator.md#selecting-an-entry), so a
-  character goes into the line.
+  it [acts in the window or is lost](../desktop/calculator.md#selecting-an-entry). A
+  character right behind `Ctrl+T` or `Ctrl+F` goes into the line, unless an entry of the
+  history was selected.
 - Keys other than characters that come together with the `Enter` or `Escape` that
-  closes a panel, such as `Backspace`, an arrow key or the one that pastes, are lost.
+  closes a panel, such as `Backspace`, an arrow key or the one that pastes, are lost. So
+  is every key, also a character, that comes a moment later while the panel is still
+  closing, as when a menu or the command palette closes.
 - The entries are those of the kalyx version that kosmo is built with. A function that
   you define yourself is not among them, and neither are programs.
 
@@ -126,7 +129,7 @@ end of `rootn(8, ` it is `rootn, argument 2 (n): The principal nth root`.
    alone. Opened over a selected entry of the history it goes back to the line. It
    closes without a choice when the focus or its surface goes, and opens alone when keys
    come together. The keys go through an entry that is higher than the list. The
-   characters typed right behind `Enter` or `Escape` go into the line. Tests: in
+   characters that come together with the `Enter` or `Escape` go into the line. Tests: in
    `desktop/calc`, `app::panel::tests`:
    `a_key_of_each_profile_opens_each_panel_and_escape_leaves_the_line_alone`,
    `a_panel_that_opens_over_a_selected_entry_goes_back_to_the_line`,

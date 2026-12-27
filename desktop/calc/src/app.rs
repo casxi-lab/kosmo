@@ -469,8 +469,8 @@ enum Notice {
     /// The conditions of the value of this entry, which was put into the line
     /// without them, until the next key.
     LeftOut(GroupId),
-    /// The current operation, which came back with an input, as long as it stays
-    /// and the line has this version.
+    /// The current operation, which came back with an input or was chosen in the
+    /// panel of functions, as long as it stays and the line has this version.
     Operation(SourceVersion),
 }
 
@@ -2550,7 +2550,11 @@ impl<B: JobBackend> Calculator<B> {
         let version = line.version();
         match convert_from(&line.snapshot(), start) {
             Err(NotConverted::Incomplete(_)) => _ = self.pad.move_to_first_hole(start),
-            Err(NotConverted::Invalid(invalid)) => self.wrong = Some((version, invalid)),
+            Err(NotConverted::Invalid(invalid)) => {
+                // What is wrong is newer than the name of the operation.
+                self.notice = None;
+                self.wrong = Some((version, invalid));
+            }
             _ => {}
         }
         self.dispatch_menu_command(EVALUATE_SELECTION, time, out);
