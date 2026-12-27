@@ -1086,8 +1086,9 @@ line.
   the end. One that fits is exact: it has no ≈ and no needless zeros.
 - A decimal has all digits before its point, however many were chosen: a zero in
   the place of a digit would look like one. So an integer is never rounded in a
-  decimal, and another number is rounded to an integer at most. A number that
-  rounds to less than 0.0001 has a power of ten in a decimal too.
+  decimal, and another number is rounded to an integer at most. A number
+  other than zero whose magnitude rounds to less than 0.0001 has a power of ten in
+  a decimal too.
 - 10⁰ is not written.
 - Only a value that is [read back](features/math/formula-conversion.md#value-kinds)
   as an expression, and whose whole text is an integer or a fraction, is
@@ -1098,10 +1099,11 @@ line.
   is the ≈ before the number. What is copied or put into the line is the text at
   the origin, the exact number.
 - Parts of a long number are [left out](#what-a-long-formula-leaves-out) of what
-  is shown, after it is written in its notation. The digits that are missing are
-  then none of the exact text, so their mark is `Frame` too. An opened place is
-  one of a tree, and another notation is another tree: whoever changes the
-  notation closes the places.
+  is shown, after it is written in its notation. The digits that are missing in a
+  number that is written in another way are none of the exact text, so their mark
+  is `Frame` too. An opened place is one of a tree: whoever changes the notation
+  closes the places when the tree is another one. An integer has the same tree as a
+  decimal and as a fraction, so its places stay open.
 
 ### What a long formula leaves out
 

@@ -183,8 +183,8 @@ impl DisplayItem {
     /// what is copied is the exact number.
     ///
     /// The places that are [opened](crate::presentation::Opened) in a long value
-    /// are those of one tree. In another format it can be another tree, so whoever
-    /// changes the format closes them.
+    /// are those of one tree. Whoever changes the format closes them when the tree
+    /// is another one.
     ///
     /// ```
     /// use kosmo_math_model::display::{Content, DisplayItem};

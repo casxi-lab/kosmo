@@ -152,8 +152,13 @@ fn written(text: &str, notation: NumberNotation, count: u8) -> Written {
     let parts = item.parts_in(NumberFormat { notation, digits });
     let parts = parts.unwrap_or_default();
     assert_eq!(parts[0].block().text(), text);
+    let shown = parts[0].tree().linear_text();
+    if let Some(number) = parts[0].number() {
+        let without_sign = shown.strip_prefix("~ ").unwrap_or(&shown);
+        assert_eq!(number.linear_text(), without_sign);
+    }
     let is_rounded = parts[0].number().is_some_and(DecimalNumber::is_rounded);
-    (parts[0].tree().linear_text(), is_rounded)
+    (shown, is_rounded)
 }
 
 /// The notations that can round.
