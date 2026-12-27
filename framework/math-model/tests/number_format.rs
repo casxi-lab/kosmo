@@ -297,21 +297,19 @@ fn all_bits(power: usize) -> String {
         .collect()
 }
 
-#[test]
-fn an_integer_of_4096_bits() {
-    let text = all_bits(4_096);
-    assert_eq!(text.len(), 1_234);
-    assert!(text.starts_with("10443888814131525"));
+/// Compares the integer `text`, whose first digits make up `rounded` in scientific
+/// notation and `in_thousands` in engineering notation, and its quotients.
+fn compare_long(text: &str, rounded: &str, in_thousands: &str) {
     // It has no digits after the point, so all are written.
-    let decimal = written(&text, NumberNotation::Decimal, 6);
-    assert_eq!(decimal, (text.clone(), false));
-    let scientific = written(&text, NumberNotation::Scientific, 6);
-    assert_eq!(scientific, ("~ 1.04439*10^1233".to_string(), true));
-    let engineering = written(&text, NumberNotation::Engineering, 6);
-    assert_eq!(engineering, ("~ 1.04439*10^1233".to_string(), true));
+    let decimal = written(text, NumberNotation::Decimal, 6);
+    assert_eq!(decimal, (text.to_owned(), false));
+    let scientific = written(text, NumberNotation::Scientific, 6);
+    assert_eq!(scientific, (rounded.to_owned(), true));
+    let engineering = written(text, NumberNotation::Engineering, 6);
+    assert_eq!(engineering, (in_thousands.to_owned(), true));
     for (below, count) in [(7, 3), (11, 30), (1_000_003, 6)] {
         for notation in DECIMAL {
-            let expected = by_hand(&text, 0, below, notation, count.into());
+            let expected = by_hand(text, 0, below, notation, count.into());
             let fraction = format!("{text}/{below}");
             assert_eq!(
                 written(&fraction, notation, count),
@@ -320,4 +318,22 @@ fn an_integer_of_4096_bits() {
             );
         }
     }
+}
+
+#[test]
+fn an_integer_of_4096_bits() {
+    let text = all_bits(4_096);
+    assert_eq!(text.len(), 1_234);
+    assert!(text.starts_with("10443888814131525"));
+    compare_long(&text, "~ 1.04439*10^1233", "~ 1.04439*10^1233");
+}
+
+#[test]
+fn an_integer_of_4096_decimal_digits() {
+    // All nines, so that rounding makes it one digit longer.
+    let text = "9".repeat(4_096);
+    compare_long(&text, "~ 1.00000*10^4096", "~ 10.0000*10^4095");
+    let text = format!("{}123456", "1234567890".repeat(409));
+    assert_eq!(text.len(), 4_096);
+    compare_long(&text, "~ 1.23457*10^4095", "~ 1.23457*10^4095");
 }

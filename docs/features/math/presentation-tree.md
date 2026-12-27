@@ -373,13 +373,14 @@ with kalyx 0.2.0.
 24. A number in another notation has the digits of a long division, rounded to
     nearest with ties to even, for each of the 12,232 fractions up to 1 with a
     denominator up to 200 with 3, 6 and 10 digits, for numbers from 10⁻¹¹ to
-    10¹² of both signs and for an integer of 4,096 bits. Tests:
-    `tests/number_format.rs`:
+    10¹² of both signs and for integers of 4,096 bits and of 4,096 decimal
+    digits. Tests: `tests/number_format.rs`:
     `fractions_with_three_digits_are_those_of_a_long_division`,
     `fractions_with_six_digits_are_those_of_a_long_division`,
     `fractions_with_ten_digits_are_those_of_a_long_division`,
     `numbers_of_every_size_are_those_of_a_long_division`,
-    `an_integer_of_4096_bits`; in `number_format::tests`:
+    `an_integer_of_4096_bits`, `an_integer_of_4096_decimal_digits`; in
+    `number_format::tests`:
     `a_tie_goes_to_the_even_digit`, `a_carry_can_add_a_digit`,
     `a_negative_number_is_rounded_like_a_positive_one`,
     `zero_is_zero_in_every_notation`, `an_integer_is_whole_in_a_decimal`,
