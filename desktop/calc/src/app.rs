@@ -3776,16 +3776,23 @@ fn value_copy(item: &DisplayItem, reading: &ResultReading) -> Option<Copied> {
     })
 }
 
-/// Whether the part `fragment` of `line` has a hole that the line has in the same
-/// place. The part is read from `part_start` and the line from `start`. A part that
-/// ends beside a hole misses nothing by itself, such as the `2` of `2x`, or it misses
-/// something else, such as the `(2` of `(2x)`.
+/// Whether the part `fragment` of `line` has a hole of the line, which is read from
+/// `start`: one between its ends, or one at an end where the part, read from
+/// `part_start`, misses the same. A part that ends beside a hole misses nothing by
+/// itself, such as the `2` of `2x`, or it misses something else, such as the `(2` of
+/// `(2x)`.
 fn has_hole_of(line: &Snapshot, start: Start, fragment: Fragment, part_start: Start) -> bool {
     let Some(part) = line.content_of(fragment) else {
         return false;
     };
     let whole = parse(&line.content(), start);
     let holes = whole.holes();
+    let is_inside = |at: Position| {
+        at.block == fragment.block() && fragment.start() < at.index && at.index < fragment.end()
+    };
+    if holes.iter().any(|own| is_inside(own.position)) {
+        return true;
+    }
     let kind = |kind| match kind {
         // A part of spaces has no token, and the line misses an operand there.
         HoleKind::EmptyLine => HoleKind::MissingOperand,
@@ -3795,9 +3802,12 @@ fn has_hole_of(line: &Snapshot, start: Start, fragment: Fragment, part_start: St
         let mut at = hole.position;
         if at.block == fragment.block() {
             at.index += fragment.start();
-            // The comparison is that of the whole line, which can be missing behind any
-            // part at its end, such as the `+1` of `x+1`.
-            if hole.kind == HoleKind::MissingRelation && at.index == fragment.end() {
+            // The comparison is that of all that stands before it, so a part that begins
+            // later does not miss it, such as the `+1` of `x+1`.
+            if hole.kind == HoleKind::MissingRelation
+                && at.index == fragment.end()
+                && fragment.start() > 0
+            {
                 return false;
             }
         }

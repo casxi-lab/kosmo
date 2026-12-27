@@ -1730,23 +1730,38 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
     }
     // A part behind the start of the line, with a hole in its own block and with one
     // in a slot, a space where an operand is missing, and a condition without its
-    // comparison among others.
-    for (operation, text, items) in [
-        (Operation::Eval, "y*(x+)", 4),
-        (Operation::Eval, "y+1/", 1),
-        (Operation::Eval, "y+ ", 1),
-        (Operation::IneqX, "and(x,y>0)", 10),
+    // comparison among others. A hole that only the line has there: the second argument
+    // of `root`, and the comparison before a comma. And a line that is no expression and
+    // misses only its comparison, without a selection and with all of it selected.
+    for (operation, text, [after, items]) in [
+        (Operation::Eval, "y*(x+)", [0, 4]),
+        (Operation::Eval, "y+1/", [0, 1]),
+        (Operation::Eval, "y+ ", [0, 1]),
+        (Operation::IneqX, "and(x,y>0)", [0, 10]),
+        (Operation::Eval, "root(8)", [0, 2]),
+        (Operation::IneqX, "and(x,y)", [1, 3]),
+        (Operation::IneqX, "x=2", [0, 0]),
+        (Operation::IneqX, "x=2", [0, 3]),
+        (Operation::IneqX, "x+1)", [0, 0]),
+        (Operation::IneqX, "x+1)", [0, 4]),
     ] {
         let mut h = CalcHarness::new();
         h.shell.app_mut().operation = operation;
         h.type_text(h.main, text);
         let pad = &mut h.shell.app_mut().pad;
         pad.move_to_end();
+        for _ in 0..after {
+            pad.move_left();
+        }
         for _ in 0..items {
             pad.extend_left();
         }
-        assert_eq!(pressed(&mut h, 'c').0, "keep", "{text}");
-        assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
+        let line = pad.line().snapshot();
+        for key in ['c', 'x'] {
+            assert_eq!(pressed(&mut h, key).0, "keep", "{text} {items} {key}");
+            assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
+            assert_eq!(h.shell.app().pad.line().snapshot(), line);
+        }
     }
     // What stands beside a hole has none.
     let mut h = typed(Locale::En);
@@ -1809,6 +1824,7 @@ fn a_part_beside_the_hole_of_the_line_is_copied_and_cut() {
         (Operation::Eval, "x+1", [1, 2], "+1", "x"),
         // The part misses its right bracket, and the line a sign.
         (Operation::Eval, "(2x)", [0, 2], "(2", "x)"),
+        (Operation::Eval, "(2x)", [2, 2], "x)", "(2\u{25a1}"),
     ] {
         for key in ['c', 'x'] {
             let mut h = CalcHarness::new();
@@ -1875,6 +1891,23 @@ fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
     h.submit_and_deliver_value(&numbers, "2");
     h.press_char(h.main, ']', 0x01);
     assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
+    // Nor is it below the name of an operation, and nor is another entry. A condition
+    // that is too long is spoken of, also when the value is not.
+    let mut h = CalcHarness::new();
+    h.shell.app_mut().operation = Operation::FactorX;
+    h.submit_and_deliver_value(&numbers, "2");
+    h.shell.app_mut().operation = Operation::Eval;
+    let condition = format!("x != {}", "1234567890".repeat(20));
+    h.submit_and_deliver(
+        "1+1",
+        "answer",
+        &format!("function-value\t3\t{condition}\t-"),
+    );
+    let with_condition = format!("3\ncondition: {condition}");
+    for copy in [(with_condition, note.clone()), ("2".to_string(), None)] {
+        h.press_char(h.main, ']', 0x01);
+        assert_eq!(pressed(&mut h, 'c'), copy);
+    }
     // An entry that is not in view leaves out what a new result does.
     for (value, is_shortened) in [("2", false), (joined("x", 41).as_str(), true)] {
         let id = h.submit_and_deliver_value("1+1", value);

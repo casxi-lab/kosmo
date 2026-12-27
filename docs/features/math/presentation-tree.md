@@ -177,7 +177,7 @@ In a value that is read from `input`, an operand goes back to its place in brack
 which gives the same value again. Only the variable of `derivative` has no brackets
 there, and neither has a set in a set or the first argument of `field_element`. A copy
 that no line can hold, such as a text of more than 4,096 bytes, has no start symbol,
-and no part has one of a value of more than 65,536 bytes.
+and no part has one of a value that is [cut](#limits).
 
 ## Limits
 
