@@ -17,10 +17,11 @@ mod support;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use kalyx::syntax::{parse_binding, parse_condition, parse_real_set};
-use kalyx::{ErrorKind, FaultKind, Limits, Request, execute, parse};
+use kalyx::{ErrorKind, FaultKind, Limits, Request, execute};
 use kosmo_math_kalyx::{convert, convert_from};
 use kosmo_math_model::{Completeness, HoleKind, InvalidKind, Start};
+use support::heads::Form::{Binding, Condition, Name, Set, Value};
+use support::heads::{Form, SYNTAX, VALUE_HEADS, call, reading};
 use support::random::SplitMix64;
 use support::{Checked, context, line};
 
@@ -40,46 +41,13 @@ const MAX_OPERANDS: usize = 16;
 /// the parse depth limit of a line.
 const MAX_NESTING: usize = 6;
 
-/// What an argument has to be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
-    Value,
-    Condition,
-    /// A bare name.
-    Name,
-    Binding,
-    /// A set of real numbers, only as a whole line.
-    Set,
-}
-use Form::{Binding, Condition, Name, Set, Value};
-
 /// The version of kalyx against whose grammar the heads of
-/// `kosmo-math-model` and the three tables below were checked last.
+/// `kosmo-math-model`, [`VALUE_HEADS`], the two tables below and the table of
+/// the catalog, which `tests/catalog.rs` checks, were checked last.
 const CHECKED_VERSION: &str = "0.2.0";
 
-/// The functions and operators of kalyx 0.2.0 that stand in a value, with
-/// their arguments.
-const VALUE_HEADS: [(&str, &[Form]); 17] = [
-    ("sin", &[Value]),
-    ("cos", &[Value]),
-    ("tan", &[Value]),
-    ("asin", &[Value]),
-    ("acos", &[Value]),
-    ("atan", &[Value]),
-    ("exp", &[Value]),
-    ("log", &[Value]),
-    ("sqrt", &[Value]),
-    ("abs", &[Value]),
-    ("rootn", &[Value, Value]),
-    ("root", &[Value, Value]),
-    ("croot", &[Value, Value]),
-    ("piecewise", &[Condition, Value, Value]),
-    ("derivative", &[Value, Name, Value]),
-    ("substitute", &[Value, Binding]),
-    ("substitute", &[Value, Binding, Binding]),
-];
-
-/// Those that stand in a condition.
+/// The functions and operators that stand in a condition, with their
+/// arguments.
 const CONDITION_HEADS: [(&str, &[Form]); 15] = [
     ("not", &[Condition]),
     ("and", &[Condition, Condition]),
@@ -343,24 +311,6 @@ impl Generator<'_> {
     }
 }
 
-/// How kalyx's reading of `text` as `form` ends.
-fn reading(text: &str, form: Form) -> Result<(), (ErrorKind, Option<Range<usize>>)> {
-    let mut context = context(Limits::new());
-    let read = match form {
-        // kalyx reads a bare name as a value.
-        Value | Name => parse(text, &mut context).map(drop),
-        Condition => parse_condition(text, &mut context).map(drop),
-        Binding => parse_binding(text, &mut context).map(drop),
-        Set => parse_real_set(text, &mut context).map(drop),
-    };
-    read.map_err(|error| {
-        let span = error.span().map(|span| span.start()..span.end());
-        (error.kind(), span)
-    })
-}
-
-const SYNTAX: ErrorKind = ErrorKind::Fault(FaultKind::Syntax);
-
 /// The start symbol of a line that is a `form`.
 fn start(form: Form) -> Start {
     match form {
@@ -387,22 +337,10 @@ fn the_heads_were_checked_against_the_locked_kalyx() -> Checked {
     let version = format!("\nversion = \"{CHECKED_VERSION}\"\n");
     assert!(
         locked.contains(&version),
-        "check the heads in kosmo-math-model against the grammar of{locked}"
+        "check the heads in kosmo-math-model against the grammar, and each row of \
+         math-controls/src/catalog/table.rs against the contract, of{locked}"
     );
     Ok(())
-}
-
-/// A call of `head` with an argument of each of `forms`, which has a comma
-/// only between two of them.
-fn call(head: &str, forms: &[Form]) -> String {
-    let argument = |(index, form): (usize, &Form)| match form {
-        Condition => "1 > 0".to_string(),
-        Name => "x".to_string(),
-        Binding => format!("x_{index} = 1"),
-        Value | Set => "1".to_string(),
-    };
-    let arguments: Vec<String> = forms.iter().enumerate().map(argument).collect();
-    format!("{head}({})", arguments.join(", "))
 }
 
 /// Checks that `typed` has the state `expected` and is a syntax error for

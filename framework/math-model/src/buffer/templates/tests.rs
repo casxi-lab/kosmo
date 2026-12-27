@@ -650,7 +650,7 @@ fn templates_inside_keep_their_identities() {
 fn a_rejected_template_says_why() {
     assert_eq!(
         Rejected::UnpairedBracket.to_string(),
-        "a bracket in the template has no partner; add the partner or delete the bracket first"
+        "a bracket has no partner; add the partner or delete the bracket first"
     );
     let line = buffer("@");
     for c in [';', 'π'] {

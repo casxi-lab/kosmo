@@ -169,6 +169,7 @@ fn random_flex(rng: &mut SplitMix64) -> Part {
         spacing: space(rng),
         padding: space(rng),
         align: [Align::Start, Align::Center, Align::End][rng.below(3)],
+        painted: count % 2 == 1,
     }
 }
 
@@ -576,11 +577,15 @@ fn check_flex(
         ref weights,
         spacing,
         padding,
+        painted,
         ..
     } = part
     else {
         return Err("not a flex container".to_string());
     };
+    if laid.draws != painted {
+        return Err("a flex container draws only when it is painted".to_string());
+    }
     check_lane(laid, kids, axis, spacing, padding, false, tokens)?;
     let units = |s: Option<Space>| s.map_or(0, |s| i64::from(tokens.space(s).units()));
     let (spacing, padding) = (units(spacing), units(padding));

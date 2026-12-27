@@ -476,6 +476,36 @@ pub const PALETTE_NAV_BINDINGS: &[Binding] = &[
     ),
 ];
 
+/// The table of a command palette whose list scrolls: that of
+/// [`PALETTE_NAV_BINDINGS`], and `PageUp` and `PageDown` for several entries at a
+/// time, which are also `Shift+Up` and `Shift+Down` for a keyboard without them.
+pub const PALETTE_PAGE_BINDINGS: &[Binding] = &[
+    bind(Trigger::Named(NamedKey::UP), Mods::NONE, MENU_PREV),
+    bind(Trigger::Named(NamedKey::DOWN), Mods::NONE, MENU_NEXT),
+    bind(
+        Trigger::Named(NamedKey::PAGE_UP),
+        Mods::NONE,
+        SCROLL_PAGE_UP,
+    ),
+    bind(
+        Trigger::Named(NamedKey::PAGE_DOWN),
+        Mods::NONE,
+        SCROLL_PAGE_DOWN,
+    ),
+    bind(Trigger::Named(NamedKey::UP), Mods::SHIFT, SCROLL_PAGE_UP),
+    bind(
+        Trigger::Named(NamedKey::DOWN),
+        Mods::SHIFT,
+        SCROLL_PAGE_DOWN,
+    ),
+    bind(Trigger::Named(NamedKey::EXECUTE), Mods::NONE, MENU_ACTIVATE),
+    bind(
+        Trigger::Named(NamedKey::CANCEL),
+        Mods::NONE,
+        DISMISS_OVERLAY,
+    ),
+];
+
 /// Host-profile text-editing binding subset for focused single-line text
 /// inputs (`Left`, `Right`, `Delete`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`,
 /// `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, and unmodified character input).
@@ -832,15 +862,17 @@ mod tests {
         assert_eq!(check_table(FOCUS_NAV_BINDINGS), Ok(()));
         assert_eq!(check_table(OVERLAY_BINDINGS), Ok(()));
         assert_eq!(check_table(PALETTE_NAV_BINDINGS), Ok(()));
+        assert_eq!(check_table(PALETTE_PAGE_BINDINGS), Ok(()));
         assert_eq!(check_table(HOST_TEXT_EDIT_BINDINGS), Ok(()));
         assert_eq!(check_table(DEVICE_TEXT_EDIT_BINDINGS), Ok(()));
         let mut combined = MINIMAL_KEY_MAP.to_vec();
         combined.extend_from_slice(FOCUS_NAV_BINDINGS);
         assert_eq!(check_table(&combined), Ok(()));
         for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
-            let mut palette_combo = profile.text_edit_bindings().to_vec();
-            palette_combo.extend_from_slice(PALETTE_NAV_BINDINGS);
-            assert_eq!(check_table(&palette_combo), Ok(()));
+            for palette in [PALETTE_NAV_BINDINGS, PALETTE_PAGE_BINDINGS] {
+                let combined = [profile.text_edit_bindings(), palette].concat();
+                assert_eq!(check_table(&combined), Ok(()));
+            }
         }
     }
 

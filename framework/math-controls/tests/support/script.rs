@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kosmo_backend_headless::HeadlessBackend;
+use kosmo_math_controls::PanelEntry;
 use kosmo_math_model::EditBuffer;
 use kosmo_platform::{PixelSize, PlatformCaps, ResourceId, Stamp, SurfaceId, WaitEnd};
 use kosmo_render::DisplayList;
@@ -20,7 +21,7 @@ use kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
 use kosmo_types::{MonoTime, PixelFormat};
 use kosmo_ui::Shell;
 
-use super::{Calc, Checked, MATH_BYTES, MONO_BYTES, NoJobs, SANS_BYTES, text_of};
+use super::{Calc, Checked, MATH_BYTES, MONO_BYTES, NoJobs, SANS_BYTES, list_of_panel, text_of};
 
 /// The main surface of a script on a new headless backend, which numbers
 /// its surfaces from 1.
@@ -67,6 +68,8 @@ impl Driver<HeadlessBackend> for LineDriver {
             .shell
             .run_round(platform, deadline)
             .map_err(|error| error.to_string())?;
+        let list = list_of_panel(self.shell.runtime());
+        self.shell.app_mut().tell_panel(list);
         self.record
             .extend(end.output.record.lines().iter().cloned());
         for (surface, list, _) in &end.output.frames {
@@ -97,6 +100,13 @@ impl Driver<HeadlessBackend> for LineDriver {
             format!("version {}", app.line.version().get()),
             format!("edits {}", app.edits.len()),
         ]);
+        if let Some(panel) = &app.panel {
+            let selected = panel.selected().map(PanelEntry::title);
+            out.extend([
+                format!("query {:?}", panel.query().text()),
+                format!("matches {} selected {selected:?}", panel.matches().len()),
+            ]);
+        }
     }
 
     fn display(&self, surface: SurfaceId, out: &mut String) {
@@ -108,18 +118,17 @@ impl Driver<HeadlessBackend> for LineDriver {
     }
 }
 
-/// A headless backend for a 160 by 24 output in `Xrgb8888`, with the three
+/// A headless backend for an output of `output` in `Xrgb8888`, with the three
 /// fonts of `kosmo-text` from its asset directory as resources, which the
 /// shell fetches before its first round.
-pub fn backend() -> Checked<HeadlessBackend> {
-    let output = PixelSize::new(160, 24).ok_or("no output size")?;
+fn backend(output: PixelSize) -> HeadlessBackend {
     let caps = PlatformCaps::new(vec![PixelFormat::Xrgb8888], output);
     let fonts = BTreeMap::from([
         (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
         (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
         (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
     ]);
-    Ok(HeadlessBackend::new(caps, fonts))
+    HeadlessBackend::new(caps, fonts)
 }
 
 /// Runs the script `name` of the script directory on a new headless
@@ -130,7 +139,7 @@ pub fn run(name: &str, line: EditBuffer) -> Checked<(LineDriver, Record)> {
     let script = Script::read(Path::new(&path)).map_err(|error| error.to_string())?;
     let mut driver = LineDriver::over(line);
     let record = script
-        .run(&mut backend()?, &mut driver)
+        .run(&mut backend(script.header().size), &mut driver)
         .map_err(|error| error.to_string())?;
     Ok((driver, record))
 }

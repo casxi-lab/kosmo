@@ -41,6 +41,12 @@ refused-de = Dieses Zeichen kann hier nicht eingegeben werden Die Zeile würde z
 wrong-en = This bracket closes nothing This character cannot be read This comma is one too many A condition cannot be used as a value An = cannot stand here; == compares two values Only a name can stand here This is not a number This name already has a value This cannot stand here
 wrong-de = Diese Klammer schließt nichts Dieses Zeichen ist nicht lesbar Dieses Komma ist zu viel Eine Bedingung ist kein Wert Ein = passt hier nicht; == vergleicht zwei Werte Hier kann nur ein Name stehen Das ist keine Zahl Dieser Name hat schon einen Wert Das kann hier nicht stehen
 
+# What the panels of templates and functions say, in English and in German. The
+# texts about each function use only characters of the groups `ascii` and
+# `latin-1`, which a unit test of `kosmo-ui` checks.
+panel-en = Matching entries Functions and Operations In the terminal: Nothing matches Search Type a name or a word... Templates This version cannot run it The cursor is not in a formula It runs only in the terminal
+panel-de = Passende Einträge Funktionen und Operationen Im Terminal: Nichts passt Suche Name oder Wort eingeben... Vorlagen Diese Version kann das nicht ausführen Der Cursor steht nicht in einer Formel Das läuft nur im Terminal
+
 [firamono/FiraMono-Regular.ttf]
 
 # The characters of the interface, by Unicode block. Fira Mono has no

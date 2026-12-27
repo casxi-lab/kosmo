@@ -89,8 +89,9 @@ are:
 | `Node::Fixed(Size)` | A leaf of this size |
 | `Node::Empty` | A leaf of size zero, the node of a control that gives none |
 
-Text, measured, fixed-size, band and frame nodes draw, and so does a grid with
-`Grid::painted`; rows, columns, other grids, flex containers, fixed-height
+Text, measured, fixed-size, band and frame nodes draw, and so do a grid with
+`Grid::painted` and a flex container with `Flex::painted`; rows, columns, other
+grids and flex containers, fixed-height
 containers, scroll containers, scroll lists and empty leaves do not, so the
 drawing pass does not call their `Control::draw` and hit testing never finds
 them. A leaf's children, and the children of a scroll or
@@ -393,6 +394,8 @@ children in view, for many thousands, is not there yet.
   main-axis room proportionally among positive-weight children. A vertical
   `Flex` passes its weighted child a bounded maximum height, enabling a nested
   vertical `Scroll` container to scroll independently below fixed headers.
+  With `Flex::painted` its control draws, below its children, such as the ground
+  of a panel whose list takes the height that is left.
   `Flex::limits` limits fixed children, each given as its index with a length
   `rest`, a `HeightSpec`, that it leaves for the others however long its content
   is: it gets at most the room that is left, less `rest`, or half of this room
@@ -622,7 +625,7 @@ errors.
 - Pure layout containers (`Row`, `Column`, `Grid`, `Flex`, `FixedHeight`,
   `Scroll`, `ScrollList`) do not draw themselves; painted controls use
   `Node::Frame`, `Node::Band`, `Node::Text`, `Node::Measured`, `Node::Fixed`, or a
-  `Node::Grid` that is `painted`.
+  `Node::Grid` or `Node::Flex` that is `painted`.
 - A round compares the content of every measured leaf with the content of the
   layout before, by `Eq`, unless both share one allocation, so an application
   keeps the `Leaf` in its model and gives clones of it in its views rather than
@@ -658,12 +661,11 @@ errors.
   `xtask/src/layout/tokens.rs` ([controls](controls.md)).
 - The groups of the drawing pass count toward the limit of the display list,
   `MAX_COMMANDS` of `kosmo-render`, 16,384 commands. In a layout tree only
-  `Text`, `Measured`, `Fixed`, `Band` and `Frame` nodes and painted grids draw, so
-  a frame in
-  which `n` drawing nodes emit `c` commands in all and `m` boxes have a
-  child visible on the surface holds `c + 2n + 2m` commands; beyond the limit
-  the round gives the surface no frame and records `too-many-commands`, as
-  [rounds](runtime.md#rounds) state.
+  `Text`, `Measured`, `Fixed`, `Band` and `Frame` nodes and painted grids and flex
+  containers draw, so a frame in which `n` drawing nodes emit `c` commands in all
+  and `m` boxes have a child visible on the surface holds `c + 2n + 2m` commands;
+  beyond the limit the round gives the surface no frame and records
+  `too-many-commands`, as [rounds](runtime.md#rounds) state.
 - A round finds the update region of a surface by comparing its display list
   with the one before, as [rounds](runtime.md#rounds) state, but it looks for
   a change only after a handler took a presentation state through
@@ -877,7 +879,8 @@ is tested in `xtask/`. No test sleeps or reads the wall clock.
     `layout::tests::single_kind_control_switching_from_flex_to_fixed_height_resets_cached_child_position`,
     `layout::tests::band_and_frame_layout_geometry_and_incremental_relayout`,
     `layout::tests::a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_the_rest`,
-    `layout::tests::limited_children_get_their_lengths_in_the_order_of_the_limits`;
+    `layout::tests::limited_children_get_their_lengths_in_the_order_of_the_limits`,
+    `layout::tests::a_flex_container_draws_only_when_it_is_painted`;
     `tests/golden.rs`: `a_weighted_grid_matches_its_golden`,
     `a_vertical_flex_with_scroll_matches_its_golden`,
     `a_fixed_height_container_with_scroll_matches_its_golden`.

@@ -19,12 +19,12 @@ through `Locale::tag` and `Locale::from_tag`:
 
 | Variant | BCP 47 tag | Source |
 | --- | --- | --- |
-| `Locale::En` | `en` | Compiled in from `framework/ui/assets/l10n/en.msg` (reference catalog) |
-| `Locale::De` | `de` | Compiled in from `framework/ui/assets/l10n/de.msg` |
+| `Locale::En` | `en` | Compiled in from `framework/ui/assets/l10n/en.msg` (reference catalog) and `functions.en.msg` |
+| `Locale::De` | `de` | Compiled in from `framework/ui/assets/l10n/de.msg` and `functions.de.msg` |
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 121
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 131
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -41,7 +41,9 @@ edits](../desktop/calculator.md#refused-edits) describes. The messages `wrong.*`
 say what is wrong with a line that cannot be submitted, as [errors in the
 line](../desktop/calculator.md#errors-in-the-line) describes, and `note.*` what an
 entry of the history left out or brought back, as [using an entry
-again](../desktop/calculator.md#using-an-entry-again) describes:
+again](../desktop/calculator.md#using-an-entry-again) describes. The messages
+`panel.*` are the words of the [panels of templates and
+functions](controls.md#the-panels-of-templates-and-functions):
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
 | --- | --- | --- | --- | --- |
@@ -132,6 +134,13 @@ again](../desktop/calculator.md#using-an-entry-again) describes:
 | `PaletteTitle` | `palette.title` | — | `Command Palette` | `Befehlspalette` |
 | `PaletteQueryPlaceholder` | `palette.query_placeholder` | — | `Type a command...` | `Befehl eingeben...` |
 | `PaletteNoMatches` | `palette.no_matches` | — | `No matching commands` | `Keine passenden Befehle` |
+| `PanelEntries` | `panel.entries` | — | `Matching entries` | `Passende Einträge` |
+| `PanelFunctions` | `panel.functions` | — | `Functions and Operations` | `Funktionen und Operationen` |
+| `PanelInTerminal` | `panel.in_terminal` | `command` | `In the terminal: {command}` | `Im Terminal: {command}` |
+| `PanelNoMatches` | `panel.no_matches` | — | `Nothing matches` | `Nichts passt` |
+| `PanelQuery` | `panel.query` | — | `Search` | `Suche` |
+| `PanelQueryPlaceholder` | `panel.query_placeholder` | — | `Type a name or a word...` | `Name oder Wort eingeben...` |
+| `PanelTemplates` | `panel.templates` | — | `Templates` | `Vorlagen` |
 | `ProgressPercent` | `progress.percent` | `percent` | `{percent}%` | `{percent} %` |
 | `ProgressStep` | `progress.step` | `current`, `total` | `Step {current} of {total}` | `Schritt {current} von {total}` |
 | `ReasonLineEmpty` | `reason.line_empty` | — | `The line is empty` | `Die Zeile ist leer` |
@@ -141,6 +150,9 @@ again](../desktop/calculator.md#using-an-entry-again) describes:
 | `ReasonNoRoom` | `reason.no_room` | — | `Too many calculations at once` | `Zu viele Berechnungen gleichzeitig` |
 | `ReasonNothingToUndo` | `reason.nothing_to_undo` | — | `Nothing to undo` | `Nichts rückgängig zu machen` |
 | `ReasonNothingToRedo` | `reason.nothing_to_redo` | — | `Nothing to redo` | `Nichts zu wiederholen` |
+| `ReasonCannotRun` | `reason.cannot_run` | — | `This version cannot run it` | `Diese Version kann das nicht ausführen` |
+| `ReasonNoFormula` | `reason.no_formula` | — | `The cursor is not in a formula` | `Der Cursor steht nicht in einer Formel` |
+| `ReasonTerminalOnly` | `reason.terminal_only` | — | `It runs only in the terminal` | `Das läuft nur im Terminal` |
 | `ReasonNoEntry` | `reason.no_entry` | — | `No entry is selected` | `Kein Eintrag ist ausgewählt` |
 | `ReasonNoResult` | `reason.no_result` | — | `There is no result` | `Es gibt kein Ergebnis` |
 | `ReasonResultError` | `reason.result_error` | — | `The result is an error` | `Das Ergebnis ist ein Fehler` |
@@ -188,6 +200,17 @@ again](../desktop/calculator.md#using-an-entry-again) describes:
   branch via `LocaleData::plural_rule` and verifies that `name` matches the
   template's selector variable before substituting placeholders.
 
+### Texts about functions
+
+`Catalog::functions(locale)` gives another catalog, of the texts that name the
+templates, explain the functions, the constants and the operations of kalyx, and
+say where they are defined. They are in `functions.en.msg` and `functions.de.msg`,
+in the same format and without placeholders. No `MessageId` names them, because
+the names in their keys come from kalyx: `Catalog::text(key)` finds one, such as
+`function.sin`, `operation.diff` or `domain.every_number`, and `Catalog::keys()`
+lists the keys. How something is typed, such as `rootn(x, n)`, is in no catalog
+and is never translated.
+
 ## Pseudo-localization
 
 `pseudo_localize(template)` deterministically transforms English templates into
@@ -204,7 +227,7 @@ again](../desktop/calculator.md#using-an-entry-again) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-121 pseudo-localized messages inside a `640 × 360` viewport across all four font
+131 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -238,12 +261,13 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `5,168` bytes |
-| `framework/ui/assets/l10n/de.msg` | `5,675` bytes |
+| `framework/ui/assets/l10n/en.msg` | `5,576` bytes |
+| `framework/ui/assets/l10n/de.msg` | `6,099` bytes |
+| `framework/ui/assets/l10n/functions.en.msg` and `functions.de.msg` | `22,857` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `10,858` bytes |
+| Architecture-independent raw asset + string payload | `34,547` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `11,050` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `34,739` bytes |
 
 ## Requirements
 
@@ -251,7 +275,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 121 messages (including cardinal plural counts `0`,
+   other, and format all 131 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -265,9 +289,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 121 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 131 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 121 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 131 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;
@@ -280,6 +304,12 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 6. Mathematical expressions remain byte-identical across `en`, `de`, and
    `qps-ploc` while shell UI decimal formatting follows the active locale.
    Test: `l10n::tests::mathematical_expressions_are_never_localized_across_locales`.
+7. The texts about functions have the same keys in `en` and `de`, no
+   placeholders, and only characters of ASCII and Latin-1; there is one for each
+   row of the tables of functions, constants and operations, one for each domain
+   that a row names, one for the name of each template, and none beside them.
+   Tests: `l10n::tests::the_texts_about_functions_are_plain_and_translated`;
+   `kosmo-math-controls` `catalog::tests::each_row_is_explained`.
 
 ## Running the tests
 

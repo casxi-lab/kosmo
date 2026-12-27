@@ -26,6 +26,23 @@ its error cases. A change that moves kosmo to another kalyx version replaces
 the copy with the file of that version's package and updates the SHA-256
 here.
 
+`operation-index-0.2.0.txt` is a byte-for-byte copy of the index of the 65
+operations in kalyx's contract, with the two lines of its table header:
+
+| | |
+| --- | --- |
+| Source | the package `kalyx` 0.2.0 on crates.io, the lines 446 to 512 of the file `docs/components/command/contract.md` in it |
+| SHA-256 | `ae50e650fc4f6c4f5408968ec02f63d6760213498783b7b577d9427f69d182c3`, of these lines |
+| License | MIT, Copyright (c) 2026 The casξ Authors, the same as kosmo's |
+
+`tests/catalog.rs` compares the names in it, in order, with those of the
+table of operations in `kosmo-math-controls`, and tries every word that the
+signatures write as code as a role of each operation. The links in the copy
+lead to other files of kalyx's package. No test compares the copy with that
+package. A change that moves kosmo to another kalyx version replaces it with
+the index of that version, under a name with that version, and updates the
+line numbers and the SHA-256 here.
+
 `long-value.txt` is the expected rendering of the long value in
 `tests/bounded_display.rs`, followed by a line feed. Under the raised limits
 of that test, kalyx 0.2.0 computes `expand x (x+1)^600` and writes a value
