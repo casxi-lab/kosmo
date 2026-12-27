@@ -1452,6 +1452,14 @@ fn undo_changes_the_operation_only_with_the_step_that_brought_an_input_back() {
     window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
     assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
     assert_eq!(window.notes(), Vec::<String>::new());
+    // The same line comes back with another operation, which is a step too.
+    window.command(OP_EVAL);
+    assert_eq!(window.calculation(), ["operation eval", "input x^2"]);
+    window.together(&[DOWN, DOWN, SHIFT_EXECUTE]);
+    assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
+    assert_eq!(window.notes(), ["Current operation: Differentiate x"]);
+    window.press(UNDO_KEY);
+    assert_eq!(window.calculation(), ["operation eval", "input x^2"]);
 }
 
 #[test]
