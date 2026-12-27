@@ -3,6 +3,15 @@
 # commits after CHECK_BASE: the base of the pull request, or the commit before
 # the push. Actions are pinned to full commit SHAs; the comment names the
 # release.
+#
+# The check runs in the jobs that JOBS in xtask/src/jobs.rs lists, one of the
+# matrix for each. The branch rules of main require only the job named
+# `cargo xtask check`, which gathers their results. It always runs, since a
+# required job that is skipped counts as passed. A matrix gives the last word
+# of its name: a job that is skipped keeps the expression in its name, so the
+# required name then reports nothing, and nothing can be merged. `cargo xtask
+# check` holds this file to that form, and each step of the parts to what
+# xtask/src/jobs.rs lists, but for a script that prepares for a listed one.
 name: check
 
 on:
@@ -12,10 +21,14 @@ on:
     branches: [main]
 
 jobs:
-  check:
-    name: cargo xtask check
+  part:
+    name: cargo xtask check --job ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [repository, display, framework, desktop]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -29,12 +42,13 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
-      - name: Run cargo xtask check
+      - name: Run the part of the check
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: cargo xtask check --receipt artifacts/check-receipt.json
+        run: cargo xtask check --job ${{ matrix.job }} --receipt artifacts/check-receipt.json
 
-      - name: Run Linux Xvfb host backend smoke test
+      - name: Install what the smoke test of the host backend needs
+        if: ${{ matrix.job == 'display' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -68,14 +82,40 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends "${MISSING[@]}"
           fi
-          CARGO_NET_OFFLINE=true xvfb-run -a -s "-screen 0 800x480x24" \
-            cargo test --locked --offline --manifest-path display/Cargo.toml \
-            -p kosmo-server-host --test d3_xvfb_smoke -- --ignored --nocapture
+
+      - name: Run Linux Xvfb host backend smoke test
+        if: ${{ matrix.job == 'display' }}
+        run: >-
+          CARGO_NET_OFFLINE=true xvfb-run -a -s "-screen 0 800x480x24"
+          cargo test --locked --offline --manifest-path display/Cargo.toml
+          -p kosmo-server-host --test d3_xvfb_smoke -- --ignored --nocapture
 
       - name: Upload the receipt
-        if: always()
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: check-receipt-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          name: check-receipt-${{ matrix.job }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: artifacts/check-receipt.json
           if-no-files-found: error
+
+  check:
+    name: cargo xtask ${{ matrix.check }}
+    needs: [part]
+    if: ${{ always() }}
+    strategy:
+      matrix:
+        check: [check]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results of the jobs: $RESULTS"
+          set -- $RESULTS
+          if [ $# -eq 0 ]; then exit 1; fi
+          for result in "$@"; do
+            if [ "$result" != success ]; then exit 1; fi
+          done
