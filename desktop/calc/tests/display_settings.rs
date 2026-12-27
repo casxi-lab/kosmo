@@ -701,11 +701,17 @@ fn the_history_stays_where_it_is_when_the_notation_changes() {
             assert_eq!(window.history().anchor.key, after.key, "{what}");
         }
         assert!(stayed > went_on, "{tier:?}: {stayed} {went_on}");
+        // At its end it shows its end.
+        while !window.history().at_end {
+            window.run(SCROLL_DOWN);
+        }
+        window.run(DIGITS_06);
+        assert!(window.history().at_end, "{tier:?}");
     }
 }
 
-/// So does the result, but a mark that is selected in it comes into view when the number
-/// is another formula with a mark.
+/// So does the result, but a mark that is selected in it comes into view when one is
+/// still selected in another formula of the number.
 #[test]
 fn the_result_stays_where_it_is_when_the_notation_changes_but_for_a_mark() {
     // A number of which digits are left out, and a condition of twelve lines.
@@ -738,6 +744,13 @@ fn the_result_stays_where_it_is_when_the_notation_changes_but_for_a_mark() {
         window.run(NOTATION_DECIMAL);
         assert!(window.app().result_reading().omission().is_some());
         assert!(window.result_offset() < below, "{tier:?}");
+        // The mark in the fraction is not that of the number, so nothing is selected.
+        let below = down(&mut window);
+        window.run(NOTATION_FRACTION);
+        assert_eq!(window.app().result_reading().selected(), None);
+        assert_eq!(window.result_offset(), below, "{tier:?}");
+        window.run(NOTATION_DECIMAL);
+        window.press(KeyMeaning::Char('n'), ALT);
         // Without a mark in the new one nothing is selected, and nothing moves.
         let below = down(&mut window);
         window.run(NOTATION_SCIENTIFIC);
