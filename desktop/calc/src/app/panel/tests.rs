@@ -410,8 +410,8 @@ fn a_panel_closes_without_a_choice_when_the_focus_or_its_surface_goes() {
     assert!(app.active_panel().is_none());
 }
 
-/// What is typed right behind the key that closes a panel goes into the line, as it
-/// does a round later.
+/// The characters typed right behind the key that closes a panel go into the line, as
+/// they do a round later. Any other key is lost.
 #[test]
 fn a_character_that_comes_with_the_key_that_closes_a_panel_is_not_lost() {
     for (closes, expected) in [
@@ -423,6 +423,7 @@ fn a_character_that_comes_with_the_key_that_closes_a_panel_is_not_lost() {
         window.press(KeyMeaning::Named(closes), 0);
         window.press(KeyMeaning::Char('1'), 0);
         window.press(KeyMeaning::Char('2'), 0);
+        window.press(KeyMeaning::Named(NamedKey::DELETE), 0);
         window.settle();
         assert!(window.app().active_panel().is_none());
         assert_eq!(window.line(), expected, "{closes:?}");
