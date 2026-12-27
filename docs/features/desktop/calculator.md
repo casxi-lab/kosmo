@@ -610,10 +610,10 @@ says what is [wrong with the line](#errors-in-the-line).
 
 ### Deleting entries
 
-- `Delete Entry`, the key Delete, deletes the selected entry. The next older entry
-  is selected then, or else the next newer one. When none is left, the focus goes
-  to the input line. Holding the key deletes one entry only, and nothing in the
-  line after it.
+- `Delete Entry`, the key Delete, which the menus show as `Backspace`, deletes the
+  selected entry. The next older entry is selected then, or else the next newer
+  one. When none is left, the focus goes to the input line. Holding the key
+  deletes one entry only, and nothing in the line after it.
 - `Clear History`, the key `Ctrl+Shift+Delete`, deletes every entry, from
   anywhere, and the focus goes to the input line. It does not ask first, because
   undo brings the entries back.
