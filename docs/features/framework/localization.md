@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 105
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 121
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -39,7 +39,9 @@ control](controls.md#its-accessibility-node) describes, and `refused.*` say why
 an edit of the line changed nothing, as [refused
 edits](../desktop/calculator.md#refused-edits) describes. The messages `wrong.*`
 say what is wrong with a line that cannot be submitted, as [errors in the
-line](../desktop/calculator.md#errors-in-the-line) describes:
+line](../desktop/calculator.md#errors-in-the-line) describes, and `note.*` what an
+entry of the history left out or brought back, as [using an entry
+again](../desktop/calculator.md#using-an-entry-again) describes:
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
 | --- | --- | --- | --- | --- |
@@ -51,6 +53,9 @@ line](../desktop/calculator.md#errors-in-the-line) describes:
 | `CalcHistoryCount` | `calc.history_count` | `count` (plural) | `{count\|one:1 entry\|other:{count} entries}` | `{count\|one:1 Eintrag\|other:{count} Einträge}` |
 | `CalcStatusRunning` | `calc.status_running` | — | `Running` | `Wird ausgeführt` |
 | `CalcStatusCancelled` | `calc.status_cancelled` | — | `Cancelled` | `Abgebrochen` |
+| `CalcConditionIf` | `calc.condition_if` | — | `if` | `wenn` |
+| `CalcConditionAnd` | `calc.condition_and` | — | `and` | `und` |
+| `CalcAssuming` | `calc.assuming` | — | `assuming` | `unter der Annahme` |
 | `CmdEvaluate` | `cmd.evaluate` | — | `Evaluate` | `Berechnen` |
 | `CmdCancel` | `cmd.cancel` | — | `Cancel` | `Abbrechen` |
 | `CmdCopy` | `cmd.copy` | — | `Copy` | `Kopieren` |
@@ -85,6 +90,14 @@ line](../desktop/calculator.md#errors-in-the-line) describes:
 | `CmdShowLess` | `cmd.show_less` | — | `Show Less` | `Weniger zeigen` |
 | `CmdReuseInput` | `cmd.reuse_input` | — | `Reuse Input` | `Eingabe übernehmen` |
 | `CmdReuseResult` | `cmd.reuse_result` | — | `Reuse Result` | `Ergebnis übernehmen` |
+| `CmdDeleteEntry` | `cmd.delete_entry` | — | `Delete Entry` | `Eintrag löschen` |
+| `CmdClearHistory` | `cmd.clear_history` | — | `Clear History` | `Verlauf löschen` |
+| `CmdUndoEdit` | `cmd.undo_edit` | — | `Undo Edit` | `Eingabe rückgängig machen` |
+| `CmdUndoDeletion` | `cmd.undo_deletion` | — | `Undo Delete Entry` | `Löschen des Eintrags rückgängig machen` |
+| `CmdUndoClearing` | `cmd.undo_clearing` | — | `Undo Clear History` | `Löschen des Verlaufs rückgängig machen` |
+| `CmdRedoEdit` | `cmd.redo_edit` | — | `Redo Edit` | `Eingabe wiederholen` |
+| `CmdRedoDeletion` | `cmd.redo_deletion` | — | `Redo Delete Entry` | `Löschen des Eintrags wiederholen` |
+| `CmdRedoClearing` | `cmd.redo_clearing` | — | `Redo Clear History` | `Löschen des Verlaufs wiederholen` |
 | `CursorAtHole` | `cursor.at_hole` | — | `Something is missing here` | `Hier fehlt etwas` |
 | `CursorInAbsolute` | `cursor.in_absolute` | — | `In the absolute value` | `Im Betrag` |
 | `CursorInCondition` | `cursor.in_condition` | — | `In the condition` | `In der Bedingung` |
@@ -128,12 +141,20 @@ line](../desktop/calculator.md#errors-in-the-line) describes:
 | `ReasonNoRoom` | `reason.no_room` | — | `Too many calculations at once` | `Zu viele Berechnungen gleichzeitig` |
 | `ReasonNothingToUndo` | `reason.nothing_to_undo` | — | `Nothing to undo` | `Nichts rückgängig zu machen` |
 | `ReasonNothingToRedo` | `reason.nothing_to_redo` | — | `Nothing to redo` | `Nichts zu wiederholen` |
+| `ReasonNoEntry` | `reason.no_entry` | — | `No entry is selected` | `Kein Eintrag ist ausgewählt` |
+| `ReasonNoResult` | `reason.no_result` | — | `There is no result` | `Es gibt kein Ergebnis` |
+| `ReasonResultError` | `reason.result_error` | — | `The result is an error` | `Das Ergebnis ist ein Fehler` |
+| `ReasonResultState` | `reason.result_state` | — | `The result is not a value` | `Das Ergebnis ist kein Wert` |
+| `ReasonResultKind` | `reason.result_kind` | — | `The line cannot take this result` | `Die Zeile kann dieses Ergebnis nicht aufnehmen` |
+| `ReasonHistoryEmpty` | `reason.history_empty` | — | `The history is empty` | `Der Verlauf ist leer` |
 | `RefusedCharacter` | `refused.character` | — | `This character cannot be typed here` | `Dieses Zeichen kann hier nicht eingegeben werden` |
 | `RefusedLineTooLong` | `refused.line_too_long` | — | `The line would be too long` | `Die Zeile würde zu lang` |
 | `RefusedOther` | `refused.other` | — | `The line cannot be changed in this way` | `Die Zeile kann so nicht geändert werden` |
 | `RefusedTextTooLong` | `refused.text_too_long` | — | `The text is too long to insert` | `Der Text ist zum Einfügen zu lang` |
 | `RefusedTooDeep` | `refused.too_deep` | — | `The formula is nested too deep` | `Die Formel ist zu tief verschachtelt` |
 | `RefusedUnpairedBracket` | `refused.unpaired_bracket` | — | `Bracket without a partner: add one or delete it first` | `Klammer ohne Gegenstück: erst ergänzen oder löschen` |
+| `NoteLeftOut` | `note.left_out` | `conditions` | `Not in the line: {conditions}` | `Nicht in der Zeile: {conditions}` |
+| `NoteOperation` | `note.operation` | `operation` | `Current operation: {operation}` | `Aktuelle Operation: {operation}` |
 | `ShellStop` | `shell.stop` | — | `Stop` | `Stopp` |
 | `ShellSwitch` | `shell.switch` | — | `Switch` | `Wechseln` |
 | `WrongBracket` | `wrong.bracket` | — | `This bracket closes nothing` | `Diese Klammer schließt nichts` |
@@ -183,7 +204,7 @@ line](../desktop/calculator.md#errors-in-the-line) describes:
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-105 pseudo-localized messages inside a `640 × 360` viewport across all four font
+121 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -217,12 +238,12 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `4,534` bytes |
-| `framework/ui/assets/l10n/de.msg` | `4,893` bytes |
+| `framework/ui/assets/l10n/en.msg` | `5,168` bytes |
+| `framework/ui/assets/l10n/de.msg` | `5,675` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `9,442` bytes |
+| Architecture-independent raw asset + string payload | `10,858` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `9,634` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `11,050` bytes |
 
 ## Requirements
 
@@ -230,7 +251,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 105 messages (including cardinal plural counts `0`,
+   other, and format all 121 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -244,9 +265,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 105 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 121 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 105 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 121 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

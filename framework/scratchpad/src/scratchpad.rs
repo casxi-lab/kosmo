@@ -166,6 +166,20 @@ impl Scratchpad {
         self.removed.next_redo().or(edit)
     }
 
+    /// The number of the edit of the current line that the next
+    /// [`undo`](Scratchpad::undo) takes back, as
+    /// [`UndoStack::next_undo_step`] gives it, or `None` when that is no edit.
+    pub fn next_undo_step(&self) -> Option<u64> {
+        self.undo.next_undo_step()
+    }
+
+    /// The number of the edit of the current line that the next
+    /// [`redo`](Scratchpad::redo) makes again, or `None` when that is no edit.
+    pub fn next_redo_step(&self) -> Option<u64> {
+        let is_edit = self.next_redo() == Some(Change::Edit);
+        self.undo.next_redo_step().filter(|_| is_edit)
+    }
+
     /// The number of edits of the current line that can be undone.
     pub fn undo_len(&self) -> usize {
         self.undo.undo_len()
@@ -279,7 +293,9 @@ impl Scratchpad {
     /// Applies `edit` to the line and records an undo step at `time` when it
     /// changed the content. An edit that does more than type or delete
     /// characters where the cursor stood is a step of its own, whatever its
-    /// `kind`. Every editing operation of the Scratchpad goes through here.
+    /// `kind`. Every editing operation of the Scratchpad goes through here but
+    /// [`recall_at`](Scratchpad::recall_at), which is a step also when the content
+    /// stays the same.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::edit` of
@@ -374,7 +390,13 @@ impl Scratchpad {
     /// the [next one](Scratchpad::next_back_computation) again. The current
     /// line, the versions and the latest submission stay as they are, and so
     /// does a result slot that shows the entry.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::delete_entry` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn delete_entry(&mut self, id: GroupId) -> bool {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::delete_entry");
         let entries = self.history.extract_if(.., |entry| entry.id() == id);
         let entries = entries.collect();
         self.remove(entries, false) > 0
@@ -383,7 +405,13 @@ impl Scratchpad {
     /// Deletes every entry of the history, as
     /// [`delete_entry`](Scratchpad::delete_entry) deletes one, and gives their
     /// number. [`undo`](Scratchpad::undo) brings all of them back at once.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::clear_history` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
     pub fn clear_history(&mut self) -> usize {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::clear_history");
         let entries = core::mem::take(&mut self.history);
         self.remove(entries, true)
     }
@@ -664,6 +692,57 @@ impl Scratchpad {
         self.copy(id, part, None, time)
     }
 
+    /// Replaces the whole line by a copy of the input of the entry of the group
+    /// `id`, templates included, and puts the cursor behind it.
+    ///
+    /// It is always one step for undo, also when the line has the same formula
+    /// already, so that a caller can change something of its own with it. It
+    /// returns the number of the step, which
+    /// [`next_undo_step`](Scratchpad::next_undo_step) and
+    /// [`next_redo_step`](Scratchpad::next_redo_step) give when it is next. Undo
+    /// brings back the line with its cursor and its selection. When the entry is
+    /// not there, the reason says why and nothing changes.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::recall` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    pub fn recall_at(&mut self, id: GroupId, time: MonoTime) -> Result<u64, NotReused> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::recall");
+        let input = self.source(id, Part::Input)?;
+        let mut whole = self.line.clone();
+        whole.select_all();
+        insert(&mut whole, &input, None)?;
+        let before = self.line.state();
+        self.line = whole;
+        self.removed.drop_redo();
+        let after = self.line.state();
+        Ok(self.undo.record(before, after, EditKind::Atomic, time))
+    }
+
+    /// Whether the whole input or the whole result of the entry of the group `id`
+    /// can be reused now, and the reason why not, which is that of
+    /// [`reuse_whole_at`](Scratchpad::reuse_whole_at). It changes nothing.
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-scratchpad::can_reuse` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    pub fn can_reuse(&self, id: GroupId, part: Part) -> Result<(), NotReused> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-scratchpad::can_reuse");
+        let snapshot = self.source(id, part)?;
+        insert(&mut self.line.clone(), &snapshot, None)
+    }
+
+    /// The line that `part` of the entry of the group `id` is reused from.
+    fn source(&self, id: GroupId, part: Part) -> Result<Snapshot, NotReused> {
+        let entry = self.entry(id).ok_or_else(|| self.missing(id))?;
+        match part {
+            Part::Input => Ok(entry.input().clone()),
+            Part::Result => read_result(entry),
+        }
+    }
+
     /// Inserts a copy of a history entry's input or result fragment and
     /// records an atomic local undo step at `time`.
     ///
@@ -690,23 +769,9 @@ impl Scratchpad {
     ) -> Result<(), NotReused> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-scratchpad::reuse");
-        let entry = self.entry(id).ok_or_else(|| self.missing(id))?;
-        let read;
-        let snapshot = match part {
-            Part::Input => entry.input().clone(),
-            Part::Result => {
-                read = read_result(entry)?;
-                read
-            }
-        };
-        let fragment = match items {
-            None => snapshot.line(),
-            Some(items) => Fragment::new(snapshot.root(), items)
-                .ok_or(NotReused::Rejected(Rejected::NotInSnapshot))?,
-        };
+        let snapshot = self.source(id, part)?;
         self.record_edit(EditKind::Atomic, time, |line| {
-            line.insert_fragment(&snapshot, fragment)
-                .map_err(NotReused::Rejected)
+            insert(line, &snapshot, items)
         })
     }
 
@@ -1271,6 +1336,22 @@ impl Scratchpad {
     pub const fn set_unreported(&mut self, jobs: usize) {
         self.unreported = jobs;
     }
+}
+
+/// Inserts the items `items` of the line of `snapshot`, or all of them, into
+/// `line`.
+fn insert(
+    line: &mut EditBuffer,
+    snapshot: &Snapshot,
+    items: Option<Range<usize>>,
+) -> Result<(), NotReused> {
+    let fragment = items.map_or(Some(snapshot.line()), |items| {
+        Fragment::new(snapshot.root(), items)
+    });
+    fragment
+        .ok_or(Rejected::NotInSnapshot)
+        .and_then(|fragment| line.insert_fragment(snapshot, fragment))
+        .map_err(NotReused::Rejected)
 }
 
 /// The entry of the group `id` in `history`.

@@ -8,9 +8,10 @@ mod support;
 use kosmo_jobs::controllable::{Gate, Release};
 use kosmo_jobs::{Limits, Operation, Request, TerminalState};
 use kosmo_math_kalyx::{NotConverted, convert};
-use kosmo_math_model::{HoleKind, Item, Snapshot, Start, TemplateKind};
+use kosmo_math_model::{HoleKind, Item, MAX_ITEMS, Rejected, Snapshot, Start, TemplateKind};
 use kosmo_scratchpad::{
-    BackColumn, BackInput, Destination, GroupId, MAX_HISTORY_ENTRIES, NotReused, Part, Scratchpad,
+    BackColumn, BackInput, Change, Destination, GroupId, MAX_HISTORY_ENTRIES, NotReused, Part,
+    Scratchpad,
 };
 use kosmo_types::MonoTime;
 use support::{Checked, DIVISION_BY_ZERO, EXPANDED, Jobs, SUM, answer, cases, linear, text};
@@ -78,6 +79,7 @@ fn refused(pad: &mut Scratchpad, id: GroupId) -> Checked<NotReused> {
     pad.insert_text("1/")?;
     let before = pad.clone();
     let reason = pad.reuse(id, Part::Result, 0..1).err().ok_or("reused")?;
+    assert_eq!(pad.can_reuse(id, Part::Result), Err(reason.clone()));
     assert_eq!(text(pad), "1/");
     assert_eq!(pad.line().cursor(), before.line().cursor());
     assert_eq!(pad.versions(), before.versions());
@@ -182,11 +184,14 @@ fn a_whole_input_comes_back_with_its_templates() -> Checked {
 /// of the last entry, after checking that the refusal changed nothing.
 fn refused_whole(pad: &mut Scratchpad, id: Option<GroupId>) -> Checked<NotReused> {
     let before = pad.clone();
+    let expected = id.map(|id| pad.can_reuse(id, Part::Result));
     let refusal = match id {
         Some(id) => pad.reuse_whole_at(id, Part::Result, MonoTime::ZERO),
         None => pad.reuse_last_result_at(MonoTime::ZERO),
     };
     assert_eq!(*pad, before);
+    // Whoever asks first, such as a menu, is told the same.
+    assert!(expected.is_none_or(|expected| expected == refusal));
     Ok(refusal.err().ok_or("reused")?)
 }
 
@@ -277,5 +282,106 @@ fn a_fragment_need_not_be_an_operand() -> Checked {
     };
     assert_eq!(holes.len(), 1);
     assert_eq!(holes[0].kind, HoleKind::MissingOperand);
+    Ok(())
+}
+
+#[test]
+fn the_longest_input_comes_back_in_place_of_a_line_as_long() -> Checked {
+    let (mut jobs, mut pad) = (Jobs::new()?, Scratchpad::new());
+    let longest = "1".repeat(MAX_ITEMS);
+    let id = submit(&mut jobs, &mut pad, &longest, "1")?;
+    // The items of the slots of a template count too.
+    pad.clear()?;
+    pad.type_char_at('/', MonoTime::ZERO)?;
+    pad.insert_text(&"2".repeat(MAX_ITEMS - 1))?;
+    assert!(matches!(pad.line().items(), [Item::Template(..)]));
+    let full = pad.clone();
+    assert_eq!(
+        pad.can_reuse(id, Part::Input),
+        Err(NotReused::Rejected(Rejected::TooManyItems))
+    );
+    assert_eq!(pad.line(), full.line());
+    pad.recall_at(id, MonoTime::ZERO)?;
+    assert_eq!(linear(&pad)?, longest);
+    pad.undo()?;
+    assert_eq!(pad.line().state(), full.line().state());
+    Ok(())
+}
+
+#[test]
+fn an_input_that_the_line_has_already_comes_back_as_a_step_too() -> Checked {
+    let (mut jobs, mut pad) = (Jobs::new()?, Scratchpad::new());
+    let older = submit(&mut jobs, &mut pad, "y", "y")?;
+    let id = submit(&mut jobs, &mut pad, "x", "x")?;
+    assert!(pad.delete_entry(older));
+    pad.undo()?;
+    pad.move_left();
+    let (state, version) = (pad.line().state(), pad.versions().source);
+    assert_eq!(pad.next_undo_step(), None);
+    assert_eq!(pad.next_redo(), Some(Change::Deletion(older)));
+    let step = pad.recall_at(id, MonoTime::ZERO)?;
+    // The line stays, so its version does, and the cursor is behind it. The step is
+    // a change all the same, after which nothing is redone.
+    assert_eq!(
+        (linear(&pad)?, pad.versions().source),
+        ("x".into(), version)
+    );
+    assert_eq!(pad.line().cursor().index, 1);
+    assert_eq!((pad.next_undo_step(), pad.next_redo()), (Some(step), None));
+    let next = pad.recall_at(id, MonoTime::ZERO)?;
+    assert!(next > step);
+    pad.undo()?;
+    pad.undo()?;
+    assert_eq!(
+        (pad.line().state(), pad.versions().source),
+        (state, version)
+    );
+    assert_eq!(pad.next_redo_step(), Some(step));
+    Ok(())
+}
+
+#[test]
+fn a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor() -> Checked {
+    let (mut jobs, mut pad) = (Jobs::new()?, Scratchpad::new());
+    let id = submit(&mut jobs, &mut pad, "1/2+x", "1/2 + x")?;
+    let submitted = linear(&pad)?;
+    assert_eq!(pad.can_reuse(id, Part::Input), Ok(()));
+    assert_eq!(pad.can_reuse(id, Part::Result), Ok(()));
+    pad.select_all();
+    pad.insert_text("3*y")?;
+    pad.move_left();
+    pad.extend_left();
+    let (state, version) = (pad.line().state(), pad.versions().source.get());
+    let steps = pad.undo_len();
+
+    let step = pad.recall_at(id, MonoTime::ZERO)?;
+    assert_eq!(linear(&pad)?, submitted);
+    assert!(pad.line().selection().is_none());
+    assert_eq!(pad.line().cursor().index, pad.line().items().len());
+    assert_eq!(pad.versions().source.get(), version + 1);
+    assert_eq!(pad.next_undo_step(), Some(step));
+    assert_eq!(pad.undo_len(), steps + 1);
+    // What is typed next, however soon, is a step of its own.
+    pad.insert_char_at('1', MonoTime::ZERO)?;
+    assert_eq!(pad.undo_len(), steps + 2);
+    pad.undo()?;
+
+    pad.undo()?;
+    assert_eq!(pad.line().state(), state);
+    assert_eq!(pad.next_redo_step(), Some(step));
+    assert_ne!(pad.next_undo_step(), Some(step));
+    pad.redo()?;
+    assert_eq!(linear(&pad)?, submitted);
+    assert_eq!(pad.next_undo_step(), Some(step));
+
+    // An entry that is gone changes nothing.
+    assert!(pad.delete_entry(id));
+    let before = pad.clone();
+    assert_eq!(
+        pad.recall_at(id, MonoTime::ZERO),
+        Err(NotReused::Deleted(id))
+    );
+    assert_eq!(pad.line(), before.line());
+    assert_eq!(pad.undo_len(), before.undo_len());
     Ok(())
 }

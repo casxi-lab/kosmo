@@ -1523,7 +1523,7 @@ fn a_pasted_text_has_a_fraction_for_a_division_and_brackets_where_it_needs_them(
         assert_eq!(h.shell.app().last_paste_error(), Some(error));
         assert_eq!(h.shell.app().input().value(), "2*(x+1)");
         let explained = error == PasteError::Rejected;
-        assert_eq!(h.shell.app().refusal.is_some(), explained);
+        assert_eq!(h.shell.app().notice.is_some(), explained);
     }
 }
 

@@ -1158,6 +1158,46 @@ fn a_key_held_when_the_focus_leaves_does_nothing_until_it_is_pressed_again() {
     assert_eq!(runtime.held_keys(SURFACE).len(), 1);
 }
 
+/// An application ends the keys that are held when it takes the focus away from a
+/// control that is gone.
+#[test]
+fn a_key_whose_holding_the_application_ends_does_nothing_until_it_is_pressed_again() {
+    let mut app = TestApp {
+        view: Some(focused_view(Reply::Message)),
+        ..TestApp::default()
+    };
+    let mut runtime = Runtime::new();
+    let key = |action| Event::Key {
+        surface: SURFACE,
+        stamp: stamp(1, 1),
+        event: key_event(KeyMeaning::Named(NamedKey::LEFT), action),
+    };
+    let enter = Event::FocusIn {
+        surface: SURFACE,
+        stamp: stamp(1, 1),
+    };
+    round(&mut runtime, &mut app, 0, vec![enter]);
+    round(&mut runtime, &mut app, 1, vec![key(KeyAction::Press)]);
+    let region = runtime.region_gen(SURFACE);
+    runtime.end_held_keys(SURFACE);
+    assert!(runtime.held_keys(SURFACE).is_empty());
+    assert_eq!(runtime.region_gen(SURFACE), region);
+
+    let late = [KeyAction::Repeat, KeyAction::LongPress, KeyAction::Release];
+    let output = round(&mut runtime, &mut app, 2, late.map(key).to_vec());
+    let released = "synthetic-release surface 1 usage 7:4".to_string();
+    assert!(output.record.lines().contains(&released));
+    assert_eq!(runtime.counts().dropped_region_generation, 3);
+    let handled = |app: &TestApp| {
+        let is_it = |entry: &&Logged| **entry == Logged::Own(Note::Handled(MOVE_LEFT));
+        app.log.iter().filter(is_it).count()
+    };
+    assert_eq!(handled(&app), 1);
+    let again = [KeyAction::Press, KeyAction::Repeat];
+    round(&mut runtime, &mut app, 3, again.map(key).to_vec());
+    assert_eq!(handled(&app), 3);
+}
+
 #[test]
 fn surface_closed_records_parent_region_saturation_without_wrapping() {
     let mut app = TestApp::default();

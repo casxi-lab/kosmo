@@ -690,6 +690,18 @@ impl<A: App, S> Context<'_, A, S> {
         self.state
     }
 
+    /// The messages that the earlier keys of the round and this one have output for
+    /// `update`, in their order, for a handler whose key depends on what an earlier
+    /// one does: `update` handles them only after the keys. This is for
+    /// [`Control::handle`]; in the other functions of a control the messages are not
+    /// those of the keys alone, or not all of them.
+    pub fn messages(&self) -> impl Iterator<Item = &A::Message> {
+        self.messages.iter().filter_map(|message| match message {
+            Message::Own(message) => Some(message),
+            _ => None,
+        })
+    }
+
     /// Outputs a message for `update`, queued after the messages already
     /// output in this round.
     pub fn message(&mut self, message: A::Message) {

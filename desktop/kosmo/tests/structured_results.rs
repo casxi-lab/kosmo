@@ -1,8 +1,9 @@
 //! Results that are more than one line of an expression, end to end: roots, a
 //! factorization, a value with its condition, an error with its explanation,
 //! values that are drawn in two dimensions, also long ones, of which parts are
-//! left out, the solutions of an inequality, and a formula that is typed and
-//! edited in two dimensions.
+//! left out, the solutions of an inequality, a formula that is typed and edited in
+//! two dimensions, and the entries of the history, which are used again, deleted
+//! and brought back.
 //!
 //! Each script gives its keys to a calculator that is a client of a
 //! `kosmo-server-headless` process, where the context menu chooses the
@@ -29,7 +30,7 @@ use std::fs;
 use shell_support::script::{Ran, execute, file};
 
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 12] = [
+const SCRIPTS: [&str; 14] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
@@ -42,6 +43,8 @@ const SCRIPTS: [&str; 12] = [
     "long-expand",
     "long-scroll",
     "two-dimensional-input",
+    "history-reuse",
+    "history-undo",
 ];
 
 /// Runs the script `stem` twice and compares what it gave with the expected
@@ -350,4 +353,54 @@ fn a_formula_is_typed_and_edited_in_two_dimensions() {
         result_at(&ran, "result"),
         ["value (source 17, settings 0): 7/12"]
     );
+}
+
+#[test]
+fn a_result_and_a_calculation_of_the_history_are_used_again() {
+    let ran = check("history-reuse");
+    // The oldest entry is the lowest one. Its value goes behind the product sign as
+    // one fraction, which has brackets in the text of the line, and then the
+    // calculation of the derivative takes the whole line.
+    for (label, shown) in [
+        ("oldest", ["operation eval", "input 2*\u{25a1} cursor 2"]),
+        ("reused", ["operation eval", "input 2*(1/2) cursor 3"]),
+        ("recalled", ["operation diff x", "input x^3 cursor 2"]),
+    ] {
+        assert_eq!(shown_at(&ran, label)[..2], shown, "{label}");
+    }
+    assert_eq!(shown_at(&ran, "oldest").last(), Some(&"selected 3"));
+    for label in ["reused", "recalled"] {
+        let last = shown_at(&ran, label).last().copied().unwrap();
+        assert!(!last.starts_with("selected"), "{label}: {last}");
+    }
+    let values = ["changed", "submitted-again"].map(|label| result_at(&ran, label)[0]);
+    assert!(values[0].ends_with(": 1/2"), "{values:?}");
+    assert!(values[1].ends_with(": 3*x^2"), "{values:?}");
+    let entries = shown_at(&ran, "submitted-again");
+    assert!(entries.contains(&"history 5"), "{entries:?}");
+}
+
+#[test]
+fn a_cleared_history_and_a_deleted_entry_come_back() {
+    let ran = check("history-undo");
+    let two = shown_at(&ran, "two");
+    let entries = |label| {
+        let shown = shown_at(&ran, label).into_iter();
+        shown
+            .skip_while(|line| !line.starts_with("history "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(entries("cleared"), ["history 0"]);
+    assert_eq!(entries("two").len(), 3);
+    // The menu of the entry is open, and the entry stays selected.
+    assert_eq!(entries("menu").last(), Some(&"selected 2"));
+    // The older of the two is deleted, and the other one is selected.
+    let left = entries("deleted");
+    assert_eq!((left[0], left.len()), ("history 1", 3), "{left:?}");
+    assert_eq!(left[1], entries("two")[1]);
+    assert_eq!(left[2], "selected 1");
+    // Neither changes the line or the result.
+    for label in ["cleared", "menu", "deleted"] {
+        assert_eq!(shown_at(&ran, label)[..3], two[..3], "{label}");
+    }
 }

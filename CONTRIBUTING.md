@@ -102,12 +102,13 @@ order and stops at the first one that fails:
    interactive controls and the terminal (`tests/desktop_call_relations.rs`,
    `tests/menus_dialogs_call_relations.rs`, `tests/palette_call_relations.rs`,
    `tests/logical_outputs_call_relations.rs`,
-   `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`, and
-   `tests/two_dimensional_input_call_relations.rs` of `kosmo`, alongside VM
-   suites including `tests/clipboard_vm.rs`), as [call probes](#call-probes) describes, and those of the counts of layout
-   visits (`tests/layout_visits.rs` of `kosmo-ui`), of shaping and line
-   breaking (`tests/layout_counts.rs` of `kosmo-text`) and of laying a formula
-   out again (`tests/math_relayout.rs` of `kosmo-math-layout`);
+   `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`,
+   `tests/two_dimensional_input_call_relations.rs`, and
+   `tests/history_call_relations.rs` of `kosmo`, alongside VM suites including
+   `tests/clipboard_vm.rs`), as [call probes](#call-probes) describes, and those
+   of the counts of layout visits (`tests/layout_visits.rs` of `kosmo-ui`), of
+   shaping and line breaking (`tests/layout_counts.rs` of `kosmo-text`) and of
+   laying a formula out again (`tests/math_relayout.rs` of `kosmo-math-layout`);
 5. `docs`: relative links and anchors in the Markdown files;
 6. `commits`: the header of every commit message in `<base>..HEAD` keeps to
    the rules of the commit message hook. The base is the commit that the
@@ -1764,8 +1765,9 @@ build turns them on. kosmo uses no coverage tools, neither
   `tests/reconnect_call_relations.rs` of `kosmo-calc`, and
   `tests/desktop_call_relations.rs`, `tests/menus_dialogs_call_relations.rs`,
   `tests/palette_call_relations.rs`, `tests/logical_outputs_call_relations.rs`,
-  `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`, and
-  `tests/two_dimensional_input_call_relations.rs` of `kosmo` do with
+  `tests/clipboard_call_relations.rs`, `tests/result_call_relations.rs`,
+  `tests/two_dimensional_input_call_relations.rs`, and
+  `tests/history_call_relations.rs` of `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
 - The count of layout visits: the feature of `kosmo-ui` also compiles the
@@ -1811,7 +1813,7 @@ build turns them on. kosmo uses no coverage tools, neither
 
   The directions of the layout step reject a dependency of a pure-core
   crate on `kosmo-testkit` and of `display/` on `framework/`. So far the
-  112 probes are these, each named after its crate and entry:
+  116 probes are these, each named after its crate and entry:
 
   | Probe | Entry |
   | --- | --- |
@@ -1872,8 +1874,12 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-controls::math_view` | `<MathView as Control>::draw`, painting the read-only formula control |
   | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at` and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
+  | `kosmo-scratchpad::recall` | `Scratchpad::recall_at`, putting the input of a history entry in the place of the current line |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the deletion or the edit that was undone last |
   | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), `Scratchpad::reuse_whole_at` and `Scratchpad::reuse_last_result_at`, copying the input or the result of a history entry, or a part of either, into the current line |
+  | `kosmo-scratchpad::can_reuse` | `Scratchpad::can_reuse`, saying whether the input or the result of a history entry can be copied into the current line |
+  | `kosmo-scratchpad::delete_entry` | `Scratchpad::delete_entry`, deleting one entry of the history |
+  | `kosmo-scratchpad::clear_history` | `Scratchpad::clear_history`, deleting every entry of the history |
   | `kosmo-scratchpad::prepare` | `Scratchpad::prepare_with_operands`, which `Scratchpad::prepare` calls: the first step of a submission, which converts the current line and the operands beside it into a job |
   | `kosmo-scratchpad::accept` | `Scratchpad::accept`, the second step of a submission, which takes the job layer's answer |
   | `kosmo-scratchpad::deliver` | `Scratchpad::deliver`, the delivery of a job's terminal state into its history entry |

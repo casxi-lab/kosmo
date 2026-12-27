@@ -808,7 +808,7 @@ fn calc_palette_query_exec_filters_executes_undo_and_returns_focus() {
     assert!(cp_query.calc_main_overflow.is_none() && cp_query.calc_palette_overflow.is_none());
     assert_eq!(
         cp_query.calc_palette_selected,
-        Some((0, "Undo".to_owned())),
+        Some((0, "Undo Edit".to_owned())),
         "initial query 'u' match must select Undo at index 0"
     );
     assert_eq!(
@@ -823,7 +823,7 @@ fn calc_palette_query_exec_filters_executes_undo_and_returns_focus() {
     );
     assert_eq!(
         cp_undo.calc_palette_selected,
-        Some((0, "Undo".to_owned())),
+        Some((0, "Undo Edit".to_owned())),
         "the last Down must wrap back to index 0 (Undo)"
     );
     assert_ne!(
@@ -841,7 +841,10 @@ fn calc_palette_query_exec_filters_executes_undo_and_returns_focus() {
         cp_query.calc_palette_matches
     );
     assert!(
-        cp_query.calc_palette_matches.iter().any(|l| l == "Undo"),
+        cp_query
+            .calc_palette_matches
+            .iter()
+            .any(|l| l == "Undo Edit"),
         "query 'u' must match Undo, got {:?}",
         cp_query.calc_palette_matches
     );
@@ -853,7 +856,7 @@ fn calc_palette_query_exec_filters_executes_undo_and_returns_focus() {
         "focus must return specifically to the calculator's Role::TextInput opener"
     );
     assert!(cp_done.calc_main_overflow.is_none());
-    assert!(run1.record_text.contains("selected=Undo"));
+    assert!(run1.record_text.contains("selected=Undo Edit"));
     assert!(run1.record_text.contains("last_palette_cmd=kosmo.Undo"));
     assert!(run1.record_text.contains("input 1+2+5 cursor 5"));
     assert!(cp_undo.calc_palette_overflow.is_none());

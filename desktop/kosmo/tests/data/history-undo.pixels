@@ -1,0 +1,4 @@
+checkpoint two frame 480x200 stride=1920 xrgb8888 sha256=1e373975a0e4a62c1a0885f7df5f67fab0d026cd661eed2e77315f8d7f650344
+checkpoint cleared frame 480x200 stride=1920 xrgb8888 sha256=ddd7fadbd16a3df53889149916595c826a62706c351b9c1b75f7dd836554cf99
+checkpoint menu frame 480x200 stride=1920 xrgb8888 sha256=7b4229978bb47318c1196b8e0b4a6a0b00c499af9476492ca61eb08b1f98474e
+checkpoint deleted frame 480x200 stride=1920 xrgb8888 sha256=b0c7e65e147ae8a549a0ad52f34d93bbbbdd756b8dfdf6f0bb157c46a5dd2e59
