@@ -217,7 +217,7 @@ pub enum Action {
     /// Execute: submit the line with the operation.
     Execute,
     /// Cancel: cancel the latest submission while its job runs, or else the
-    /// newest of the older ones that still run.
+    /// back-computations, or else the newest of the older submissions that still run.
     Cancel,
     /// Undo: take back the last edit of the input line, with the operation when an
     /// input came back with one, or the last deletion of entries.
@@ -724,7 +724,8 @@ impl ScrollSteps {
 ///   refusal, to the Scratchpad, which adds an entry for an accepted one;
 /// - Cancel cancels what the Scratchpad gives as the target of a
 ///   cancellation, which is the latest accepted submission while a job of it
-///   runs, or else the newest of the older ones that still run. It does nothing
+///   runs, or else the back-computation that runs with those that wait, or else
+///   the newest of the older submissions that still run. It does nothing
 ///   when there is none, or when all of them are being cancelled;
 /// - the terminal state of a job goes to the Scratchpad, which writes the
 ///   outcome into the entry of its submission. The result that the entry then

@@ -13,9 +13,9 @@
 )]
 
 use kosmo_calc::{
-    CLEAR_HISTORY, CalcAuxSurfaces, Calculator, DELETE_ENTRY, HISTORY_NAME, Jobs, OP_DIFF, OP_EVAL,
-    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT, SURFACE_FORMAT,
-    headless_backend, main_surface, resources, step_aux_surfaces,
+    CLEAR_HISTORY, CLEAR_LINE, CalcAuxSurfaces, Calculator, DELETE_ENTRY, HISTORY_NAME, Jobs,
+    OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT,
+    SURFACE_FORMAT, headless_backend, main_surface, resources, step_aux_surfaces,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
@@ -36,9 +36,10 @@ use kosmo_sdk::kosmo_types::{
 };
 use kosmo_sdk::kosmo_ui::{
     Appearance, ColorToken, Command, CommandId, CommandState, ContrastMode, DISMISS_OVERLAY,
-    FontTier, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_NEXT, MENU_OPEN_SUBMENU, MenuItem,
-    OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, REDO, RoundEnd, SCROLL_DOWN, SCROLL_PAGE_DOWN,
-    SCROLL_PAGE_UP, SCROLL_UP, Shell, Space, Stamp, SurfaceId, Tokens, UNDO,
+    EVALUATE_SELECTION, EffectiveGen, FontTier, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_NEXT,
+    MENU_OPEN_SUBMENU, MenuItem, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, REDO, RegionGen,
+    RoundEnd, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Space, Stamp,
+    SurfaceId, Tokens, UNDO,
 };
 
 /// A clock that always reads 0.
@@ -355,6 +356,7 @@ impl Window {
                     _ => {}
                 }
             }
+            assert!(depth.is_some() || seen.in_view.is_empty(), "{seen:?}");
             // What an entry draws itself is a group before that of its lines.
             let entries = groups.len() - grounds.len();
             assert!(entries <= seen.in_view.len(), "{groups:?} for {seen:?}");
@@ -2097,6 +2099,36 @@ fn the_command_palette_acts_on_the_entry_that_stays_selected_below_it() {
     assert_eq!((window.entries(), window.selected()), (vec![3, 1], Some(1)));
     window.choose_in_palette(CLEAR_HISTORY);
     assert_eq!((window.entries(), window.selected()), (vec![], None));
+}
+
+/// The commands of the line return the focus to it from the palette, as their keys
+/// do. A palette that closes without a command leaves the entry selected.
+#[test]
+fn the_command_palette_leaves_an_entry_only_with_a_command_of_the_line() {
+    for id in [EVALUATE_SELECTION, CLEAR_LINE] {
+        let mut window = three_entries();
+        window.press(DOWN);
+        assert_eq!(window.selected(), Some(3));
+        window.choose_in_palette(id);
+        assert_eq!(window.selected(), None, "{id}");
+    }
+    let mut window = three_entries();
+    window.together(&[DOWN, DOWN]);
+    // The user clicks beside the palette, and the focus goes to another window.
+    let clicks: fn(&mut Calculator<ControllableBackend>) = |app| app.close_command_palette();
+    let leaves: fn(&mut Calculator<ControllableBackend>) = |app| {
+        let elsewhere = Stamp::new(Epoch::new(1), FocusGen::new(9));
+        let elsewhere = EffectiveGen::from_stamp(elsewhere, RegionGen::default());
+        assert!(app.sync_focus(SurfaceId::new(99), elsewhere));
+    };
+    for closes in [clicks, leaves] {
+        window.command(OPEN_COMMAND_PALETTE);
+        assert!(window.shell.app().active_palette().is_some());
+        closes(window.shell.app_mut());
+        window.settle();
+        assert!(window.shell.app().active_palette().is_none());
+        assert_eq!(window.selected(), Some(2));
+    }
 }
 
 /// The keys that do one thing at the input line and another at an entry, or that

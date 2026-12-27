@@ -223,6 +223,7 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
 | `Ctrl+D` | `calc.SwitchOperation`, `SWITCH_OPERATION` | Switches the [operation](#operations) from evaluating the line to differentiating it with respect to `x`, and from any other operation back to evaluating |
 | `Ctrl+M` (`Alt+M` on `Device`) | `OPEN_CONTEXT_MENU` | Opens the calculator context menu (`Popup`) with `Evaluate`, `Cancel`, `Undo`, `Redo`, `Clear Line`, `Operation` submenu, `Scroll Up`, `Scroll Down` and `Clear History`, or while an entry of the history is selected the [menu of the entry](#using-an-entry-again) |
+| `Ctrl+P` (`Alt+P` on `Device`) | `OPEN_COMMAND_PALETTE` | Opens the command palette, which finds the commands of the menus and those of the result and the appearance by their names. The commands that remove something [are the last ones](#using-an-entry-again) |
 | `PageUp`, `PageDown` (`Shift+Up`, `Shift+Down` too on `Device`) | `SCROLL_PAGE_UP`, `SCROLL_PAGE_DOWN` | Scrolls the history by the height that it is shown in. A selected entry is then no longer selected |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | `calc.ScrollResultUp`, `calc.ScrollResultDown`; `SCROLL_RESULT_UP`, `SCROLL_RESULT_DOWN` | Scrolls the result by a line step, and does not move the focus |
 | `Alt+PageUp`, `Alt+PageDown` | `calc.ScrollResultPageUp`, `calc.ScrollResultPageDown`; `SCROLL_RESULT_PAGE_UP`, `SCROLL_RESULT_PAGE_DOWN` | Scrolls the result by the height that it is shown in |
@@ -231,7 +232,7 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Alt+Enter`, `Alt+Shift+Enter` | `calc.ShowMore`, `calc.ShowLess`; `SHOW_MORE`, `SHOW_LESS` | Shows more at the selected place, or takes the last step back |
 | Execute | `EVALUATE_SELECTION`; at an entry `calc.ReuseResult`, `REUSE_RESULT` | Submits the line with the operation. While an entry of the history is selected it [puts its result into the line](#using-an-entry-again) |
 | `Shift+Execute` | `calc.ReuseInput`, `REUSE_INPUT` | [Goes back to the calculation](#using-an-entry-again) of the selected entry |
-| Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else the newest of the older ones that still run (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
+| Cancel | `CANCEL_JOB` | Cancels the latest submission while a job of it runs, or else what [comes after it](#disabled-commands) (or dismisses an open menu/dialog via `DISMISS_OVERLAY`) |
 
 Execute and Cancel are the named keys `NamedKey::EXECUTE` and
 `NamedKey::CANCEL`; the scripts of the tests give them as the keys with the
@@ -272,10 +273,10 @@ HID usages 7:28 and 7:29, Enter and Escape on a PC keyboard, and `Ctrl+D`,
   can run at once, up to the 8 places of the job layer. While no place is free,
   the line is not submitted and stays as it is.
 - Cancel cancels the latest accepted submission, every job of its group, while
-  any of them has not ended, and otherwise the newest of the older submissions
-  that still run. A submission that is being cancelled already does not count, so
-  pressing Cancel again goes to the next older one. A job that is cancelled shows
-  no result. Which submission it is and whether there is one [comes from the
+  any of them has not ended, otherwise the back-computation that runs with those
+  that wait, and otherwise the newest of the older submissions that still run. A
+  submission that is being cancelled already does not count, so pressing Cancel
+  again goes to the next older one. A job that is cancelled shows no result. Which submission it is and whether there is one [comes from the
   Scratchpad](../framework/scratchpad.md#cancelling-and-free-places).
 - The operation is the calculator's own state: choosing it changes neither
   the line nor its source version, and submits nothing.
@@ -670,9 +671,9 @@ of its result, such as `value (source 3, settings 0): 2*x`, with the lines
 of a condition and of assumptions below it, or how it ended without one. The text
 is bounded and escaped as the result view bounds and escapes its result:
 
-- The text has at most `MAX_ENTRY_BYTES`, 896, bytes. The condition and the
-  assumptions together take at most half of them, and the first line takes the
-  rest. In that line what stands before `=>` and what stands behind it have half
+- The parts of the text have at most `MAX_ENTRY_BYTES`, 896, bytes together,
+  without the notes on what was cut. The condition and the assumptions together
+  take at most half of them, and the first line takes the rest. In that line what stands before `=>` and what stands behind it have half
   each, and one of them more when the other needs less. So a long input never
   pushes its outcome out of the text, and a long value never its condition. A part
   that is longer keeps its longest beginning that ends on a UTF-8 character
@@ -1611,10 +1612,10 @@ subprocess startup and shutdown timeouts.
     `tests/palette.rs`:
     `calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearance_commands`;
     `app::clipboard_tests::enter_in_a_palette_that_has_just_opened_removes_nothing`.
-50. The history is a list whose entries each have the role of a list item, their
-    place in it and their number, whether they are selected, and a name in which
-    both the input and the outcome have a share of the bytes; an entry that is not
-    in view has no place on the surface. Their formulas, values and conditions
+50. The history is a list that has the number of its entries. Each entry has the
+    role of a list item, its place, counted from 0, whether it is selected, and a
+    name in which both the input and the outcome have a share of the bytes; an
+    entry that is not in view has no place on the surface. Their formulas, values and conditions
     are named by their whole text. After every key exactly the selected entry
     counts as selected and has the focus. In the trees of the scripts of the
     history every node has a role and a name, as under criterion 31. Tests:

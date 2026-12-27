@@ -1871,8 +1871,9 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
 }
 
 /// At the standard font tier 51 pixels are above the first option and 4 below
-/// the last, an option and the gap after it take 26, and a reason 15. On a new
-/// calculator the options 0, 1, 2, 12, 13, 23, 25, 26 and 28 have a reason.
+/// the last, an option and the gap after it take 26, and a reason 15. In the order of
+/// the ids, which the palette of the calculator changes, the options 0, 1, 2, 12, 13,
+/// 23, 25, 26 and 28 have a reason on a new calculator.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
