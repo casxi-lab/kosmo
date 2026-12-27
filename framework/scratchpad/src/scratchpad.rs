@@ -705,8 +705,11 @@ impl Scratchpad {
         kosmo_testkit::probe!("kosmo-scratchpad::reuse");
         let input = self.source(id, Part::Input)?;
         self.record_edit(EditKind::Atomic, time, |line| {
-            line.select_all();
-            insert(line, &input, None)
+            let mut whole = line.clone();
+            whole.select_all();
+            insert(&mut whole, &input, None)?;
+            *line = whole;
+            Ok(())
         })
     }
 

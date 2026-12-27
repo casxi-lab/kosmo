@@ -8,7 +8,7 @@ mod support;
 use kosmo_jobs::controllable::{Gate, Release};
 use kosmo_jobs::{Limits, Operation, Request, TerminalState};
 use kosmo_math_kalyx::{NotConverted, convert};
-use kosmo_math_model::{HoleKind, Item, Snapshot, Start, TemplateKind};
+use kosmo_math_model::{HoleKind, Item, MAX_ITEMS, Rejected, Snapshot, Start, TemplateKind};
 use kosmo_scratchpad::{
     BackColumn, BackInput, Destination, GroupId, MAX_HISTORY_ENTRIES, NotReused, Part, Scratchpad,
 };
@@ -281,6 +281,29 @@ fn a_fragment_need_not_be_an_operand() -> Checked {
     };
     assert_eq!(holes.len(), 1);
     assert_eq!(holes[0].kind, HoleKind::MissingOperand);
+    Ok(())
+}
+
+#[test]
+fn the_longest_input_comes_back_in_place_of_a_line_as_long() -> Checked {
+    let (mut jobs, mut pad) = (Jobs::new()?, Scratchpad::new());
+    let longest = "1".repeat(MAX_ITEMS);
+    let id = submit(&mut jobs, &mut pad, &longest, "1")?;
+    // The items of the slots of a template count too.
+    pad.clear()?;
+    pad.type_char_at('/', MonoTime::ZERO)?;
+    pad.insert_text(&"2".repeat(MAX_ITEMS - 1))?;
+    assert!(matches!(pad.line().items(), [Item::Template(..)]));
+    let full = pad.clone();
+    assert_eq!(
+        pad.can_reuse(id, Part::Input),
+        Err(NotReused::Rejected(Rejected::TooManyItems))
+    );
+    assert_eq!(pad.line(), full.line());
+    pad.recall_at(id, MonoTime::ZERO)?;
+    assert_eq!(linear(&pad)?, longest);
+    pad.undo()?;
+    assert_eq!(pad.line().state(), full.line().state());
     Ok(())
 }
 
