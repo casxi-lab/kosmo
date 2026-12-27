@@ -15,8 +15,8 @@
 )]
 
 use kosmo_calc::{
-    CalcAuxSurfaces, Calculator, Jobs, RESULT_NAME, SURFACE_FORMAT, headless_backend, main_surface,
-    resources, run_to_idle,
+    CalcAuxSurfaces, Calculator, Jobs, RESULT_NAME, SURFACE_FORMAT, SURFACE_HEIGHT,
+    headless_backend, main_surface, resources, run_to_idle,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Plan};
@@ -74,7 +74,7 @@ const PAGE_UP: (KeyMeaning, u16) = (KeyMeaning::Named(NamedKey::PAGE_UP), ALT);
 
 /// The child of the window that shows the result, and the one with the history.
 const RESULT: usize = 1;
-const HISTORY: usize = 2;
+const HISTORY: usize = 3;
 
 /// The calculator in its window, over jobs that report the lines that they are
 /// given.
@@ -181,6 +181,20 @@ impl Window {
     fn pixels(&self) -> Vec<u8> {
         let shown = self.backend.read_back(self.main).unwrap().unwrap();
         shown.bytes.to_vec()
+    }
+
+    /// The pixels of the window down to the end of the result.
+    fn pixels_to_the_result(&self) -> Vec<u8> {
+        let tree = self.shell.runtime().tree();
+        let result = tree.children(tree.root().unwrap())[RESULT];
+        let laid = self.shell.runtime().layout(self.main).unwrap();
+        let mut boxes = laid.boxes().iter();
+        let result = boxes.find(|own| own.widget == result).unwrap();
+        let end = (result.position.y.units() + result.size.height().units()) / 64;
+        let mut pixels = self.pixels();
+        let row = pixels.len() / usize::try_from(SURFACE_HEIGHT).unwrap();
+        pixels.truncate(usize::try_from(end).unwrap() * row);
+        pixels
     }
 
     /// The accessibility value of the result, and what is copied of it.
@@ -453,7 +467,7 @@ fn what_is_left_out_is_said_in_the_language_of_the_interface() {
         let mut window = Window::new(FontTier::Standard);
         window.shell.app_mut().set_locale(locale);
         window.submit(content);
-        window.pixels()
+        window.pixels_to_the_result()
     };
     let [short, long] = [value("1/2"), value(expansion())];
     assert!(pixels(Locale::En, &short) == pixels(Locale::De, &short));

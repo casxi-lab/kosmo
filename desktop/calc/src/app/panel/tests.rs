@@ -4,7 +4,8 @@
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_controls::{Label, TextEdit};
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate};
-use kosmo_sdk::kosmo_math_controls::{FUNCTIONS, PanelAction};
+use kosmo_sdk::kosmo_math_controls::{DisplaySettings, FUNCTIONS, PanelAction, SettingsLine};
+use kosmo_sdk::kosmo_math_model::number_format::{Digits, NumberNotation};
 use kosmo_sdk::kosmo_platform::{
     Capabilities as _, ClipboardPort as _, Clock as _, PlatformCaps, PlatformEvent,
     SurfacePort as _,
@@ -14,9 +15,9 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, ColorToken, Command, ContrastMode, FontSize, FontTier, KeyMapProfile, Locale,
-    MenuItem, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OPEN_FUNCTIONS, OPEN_TEMPLATES, Runtime,
-    Shell, Stamp, SurfaceId, Tokens, TreeBox,
+    Appearance, Catalog, ColorToken, Command, ContrastMode, FontSize, FontTier, KeyMapProfile,
+    Locale, MenuItem, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, OPEN_FUNCTIONS, OPEN_TEMPLATES,
+    Runtime, Shell, Stamp, SurfaceId, Tokens, TreeBox,
 };
 
 use super::super::tests::{calculator, deliver, largest_frame, submit, value};
@@ -711,6 +712,21 @@ fn the_text_about_an_argument_draws_little() {
     for locale in [Locale::En, Locale::De, Locale::QpsPloc] {
         let (mut app, mut jobs) = calculator();
         app.set_locale(locale);
+        // The longest line of the settings too.
+        let catalog = Catalog::builtin(locale).unwrap();
+        let widest = DisplaySettings::default().with_digits(Digits::MAX);
+        let settings = [
+            NumberNotation::Fraction,
+            NumberNotation::Decimal,
+            NumberNotation::Scientific,
+            NumberNotation::Engineering,
+        ]
+        .map(|notation| widest.with_notation(notation));
+        let length = |own: &DisplaySettings| {
+            let line = SettingsLine::new(*own, &catalog);
+            line.text().chars().count()
+        };
+        app.set_settings(settings.into_iter().max_by_key(length).unwrap());
         submit(&mut app, &mut jobs, "x", value("x"), Some(Gate::Finished));
         app.set_progress_phase(Some(40));
         let mut with = |line: &str| {

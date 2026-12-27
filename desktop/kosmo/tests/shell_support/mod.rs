@@ -72,6 +72,7 @@ pub const SHELL_PEER_ID: u64 = 3;
 pub const HID_PAGE_KEYBOARD: u16 = 0x07;
 pub const HID_KEY_A: u16 = 0x0004;
 pub const HID_KEY_C: u16 = 0x0006;
+pub const HID_KEY_E: u16 = 0x0008;
 pub const HID_KEY_F: u16 = 0x0009;
 pub const HID_KEY_M: u16 = 0x0010;
 pub const HID_KEY_N: u16 = 0x0011;

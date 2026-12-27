@@ -6,9 +6,11 @@ use std::fmt::Write as _;
 use kosmo_sdk::kosmo_jobs::{StopReason, TerminalState};
 use kosmo_sdk::kosmo_math_controls::{
     MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_VIEW_BYTES,
+    item_in, say_rounded,
 };
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
+use kosmo_sdk::kosmo_math_model::number_format::NumberFormat;
 use kosmo_sdk::kosmo_math_model::{Place, Writing, linear_text};
 use kosmo_sdk::kosmo_render::{MAX_COMMANDS, MAX_ITEMS};
 use kosmo_sdk::kosmo_scratchpad::{Entry, MAX_HISTORY_ENTRIES};
@@ -32,7 +34,8 @@ pub const MAX_ENTRY_COMMANDS: usize = 100;
 /// outcome each have half of it, and more when the other needs less, so neither
 /// hides the other. A longer text keeps its longest beginning that ends on a UTF-8
 /// character boundary within its part, followed by ` ... (L bytes)` with its length
-/// `L`, as the result view bounds the texts of its result.
+/// `L`, as the result view bounds the texts of its result. The word before a rounded
+/// number counts too, and is never cut.
 pub const MAX_ENTRY_BYTES: usize = 896;
 
 /// The most glyphs of `bytes` bytes of an escaped text: a character of two
@@ -62,13 +65,13 @@ pub const LARGEST_PARTS: [[usize; 2]; 4] = [
         MAX_HISTORY_ENTRIES * MAX_ENTRY_COMMANDS,
     ],
     // The line of text below the input, the progress bar, what marks the selected
-    // place of the result, and all other groups.
+    // place of the result, the line of the settings, and all other groups.
     [REST_ITEMS, REST_COMMANDS],
 ];
 
 /// More items than all other parts of the window draw together. Most of them are
-/// the glyphs of the line of text below the input.
-const REST_ITEMS: usize = 256;
+/// the glyphs of the line of text below the input and of that of the settings.
+const REST_ITEMS: usize = 384;
 
 /// More commands than they draw together.
 const REST_COMMANDS: usize = 128;
@@ -89,8 +92,10 @@ const _: () = assert!(LARGEST_FRAME[0] <= MAX_ITEMS && LARGEST_FRAME[1] <= MAX_C
 /// The text of `entry`, which names it and stands in the record: the line
 /// `job <n>: <operation> <input> => <outcome>`, then the lines of the
 /// condition and the assumptions of its result, cut to
-/// [`MAX_ENTRY_BYTES`] together, each escaped and separated by line feeds.
-pub(crate) fn text(entry: &Entry) -> String {
+/// [`MAX_ENTRY_BYTES`] together, each escaped and separated by line feeds. A result
+/// that is a number is written in `format`, after `word` when it is rounded, which is
+/// not escaped.
+pub(crate) fn text(entry: &Entry, format: NumberFormat, word: &str) -> String {
     let operation = entry.operation();
     let start = input_start(operation);
     let input = linear_text(&entry.input().content(), start, Writing::Shown);
@@ -103,8 +108,16 @@ pub(crate) fn text(entry: &Entry) -> String {
     let details = shown_item(entry).map_or_else(Vec::new, |item| {
         item.details_within(Freshness::Current, MAX_ENTRY_BYTES / 2)
     });
-    let left = MAX_ENTRY_BYTES.saturating_sub(details.iter().map(String::len).sum());
-    let mut text = escape(&line_within(&asked, &outcome(entry), left));
+    let (outcome, is_rounded) = outcome(entry, format);
+    let of_details: usize = details.iter().map(String::len).sum();
+    // The word stands before the number with a space.
+    let of_word = if is_rounded { word.len() + 1 } else { 0 };
+    let left = MAX_ENTRY_BYTES.saturating_sub(of_details + of_word);
+    let [asked, mut outcome] = line_within(&asked, &outcome, left).map(|part| escape(&part));
+    if is_rounded {
+        outcome = say_rounded(&outcome, word);
+    }
+    let mut text = format!("{asked}{ARROW}{outcome}");
     for line in &details {
         text.push('\n');
         text.push_str(&escape(line));
@@ -116,13 +129,16 @@ pub(crate) fn text(entry: &Entry) -> String {
 /// the history of the line-mode terminal of `kosmo` writes it: the first
 /// line of its result; for a job that ended without one,
 /// `internal error (source S, settings T): ` with its versions and the
-/// reason, by its terminal state; or `pending` before its job has ended.
-pub(crate) fn outcome(entry: &Entry) -> String {
+/// reason, by its terminal state; or `pending` before its job has ended. A result that
+/// is a number is written in `format`, which the terminal does not do, and the second
+/// value says whether it is rounded, for whoever shows it to say so.
+pub(crate) fn outcome(entry: &Entry, format: NumberFormat) -> (String, bool) {
     let Some(outcome) = entry.outcome() else {
-        return "pending".to_string();
+        return ("pending".to_string(), false);
     };
     if let Some(item) = shown_item(entry) {
-        return item.render(Freshness::Current);
+        let (item, is_rounded) = item_in(&item, format).unwrap_or((item, false));
+        return (item.render(Freshness::Current), is_rounded);
     }
     let reason = if outcome.internal_error() {
         "the job failed with an internal error"
@@ -135,11 +151,12 @@ pub(crate) fn outcome(entry: &Entry) -> String {
         }
     };
     let versions = entry.versions();
-    format!(
+    let text = format!(
         "internal error (source {}, settings {}): {reason}",
         versions.source.get(),
         versions.settings.get()
-    )
+    );
+    (text, false)
 }
 
 /// The result of the outcome of `entry` as a display item: the item read
@@ -161,19 +178,17 @@ pub(crate) fn shown_item(entry: &Entry) -> Option<DisplayItem> {
     })
 }
 
-/// The line `asked => outcome` within `bound` bytes: each of the two is
+/// What stands between what was asked and its outcome.
+const ARROW: &str = " => ";
+
+/// The two parts of the line `asked => outcome` within `bound` bytes: each of them is
 /// [`cut`] to half of what `=>` leaves, or to what the other does not need when
 /// that is more.
-fn line_within(asked: &str, outcome: &str, bound: usize) -> String {
-    const ARROW: &str = " => ";
+fn line_within(asked: &str, outcome: &str, bound: usize) -> [String; 2] {
     let bound = bound.saturating_sub(ARROW.len());
     let of_asked = (bound / 2).max(bound.saturating_sub(outcome.len()));
     let of_outcome = bound - asked.len().min(of_asked);
-    format!(
-        "{}{ARROW}{}",
-        cut(asked, of_asked),
-        cut(outcome, of_outcome)
-    )
+    [cut(asked, of_asked), cut(outcome, of_outcome)]
 }
 
 /// `text` within `bound` bytes: as it is when it fits, or else its longest
@@ -219,7 +234,7 @@ mod tests {
     #[test]
     fn what_was_asked_and_its_outcome_each_have_a_share_of_the_line() {
         let shown = |asked: usize, outcome: usize| {
-            let line = line_within(&"a".repeat(asked), &"b".repeat(outcome), 24);
+            let line = line_within(&"a".repeat(asked), &"b".repeat(outcome), 24).join(ARROW);
             let count = |c: char| line.chars().take_while(|found| *found == c).count();
             let (_, after) = line.split_once(" => ").unwrap();
             let after = after.chars().take_while(|found| *found == 'b').count();
@@ -237,7 +252,7 @@ mod tests {
         assert_eq!(shown(11, 10), (10, 10, true));
         assert_eq!(
             line_within("abc", "d", 0),
-            " ... (3 bytes) =>  ... (1 bytes)"
+            [" ... (3 bytes)", " ... (1 bytes)"]
         );
     }
 

@@ -11,7 +11,7 @@ key enter
 checkpoint inserted
 type x
 key ctrl+m
-key down 7
+key down 8
 key enter
 type simplify
 key enter

@@ -21,9 +21,10 @@ use kosmo_sdk::kosmo_ui::{
 
 use super::*;
 use crate::{
-    CalcAuxSurfaces, ClipboardOfferSource, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
-    main_surface, resources, run_to_idle, step_aux_surfaces,
+    CalcAuxSurfaces, ClipboardOfferSource, DIGITS_06, SURFACE_FORMAT, SURFACE_HEIGHT,
+    SURFACE_WIDTH, main_surface, resources, run_to_idle, step_aux_surfaces,
 };
+use kosmo_sdk::kosmo_math_model::number_format::NumberFormat;
 use kosmo_sdk::kosmo_math_model::{
     Completeness, EditBuffer, Item, MAX_ITEMS, MAX_PARSE_DEPTH, parse,
 };
@@ -853,7 +854,7 @@ fn clipboard_command_states_track_clipboard_content() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(palette_ids.len(), 31);
+    assert_eq!(palette_ids.len(), 46);
     assert!(!palette_ids.contains(&COPY));
     assert!(!palette_ids.contains(&CUT));
     assert!(!palette_ids.contains(&PASTE));
@@ -1332,7 +1333,7 @@ fn a_history_entry_with_templates_is_shown_and_copied_as_its_characters() {
         let [entry] = app.scratchpad().history() else {
             panic!("{:?}", app.record());
         };
-        let shown = entry::text(entry);
+        let shown = entry::text(entry, NumberFormat::DEFAULT, "");
         assert!(shown.contains(&format!(" {line} => ")), "{shown}");
     }
 }
@@ -1362,7 +1363,7 @@ fn an_entry_is_shown_and_copied_as_its_own_operation_reads_it() {
     let [entry] = app.scratchpad().history() else {
         panic!("{:?}", app.record());
     };
-    let shown = entry::text(entry);
+    let shown = entry::text(entry, NumberFormat::DEFAULT, "");
     let shown = shown
         .strip_prefix("job 1: ineq x ")
         .and_then(|shown| shown.strip_suffix(" => pending"))
@@ -1635,7 +1636,8 @@ fn enter_in_a_palette_that_has_just_opened_removes_nothing() {
             let app = h.shell.app();
             let run = app.last_palette_command();
             if query.is_empty() {
-                assert_eq!(run, Some(NEXT_OMISSION));
+                // It changes only how numbers are shown, and can be chosen back.
+                assert_eq!(run, Some(DIGITS_06));
             }
             assert!(!run.is_some_and(|id| removing.contains(&id)), "{query:?}");
             assert_eq!(app.input().value(), "4*5", "{query:?}");

@@ -5,7 +5,9 @@ use kosmo_sdk::kosmo_controls::{
     PaletteOption, ProgressIndicator, ScrollView, Separator, Stack, State, Submenu, TextInput,
 };
 use kosmo_sdk::kosmo_jobs::JobBackend;
-use kosmo_sdk::kosmo_math_controls::{Formula, MathView, PanelAction, PanelPart, ResultView};
+use kosmo_sdk::kosmo_math_controls::{
+    Formula, MathView, PanelAction, PanelPart, ResultView, SettingsLine,
+};
 use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
@@ -47,6 +49,8 @@ pub enum Part {
     ResultSideScroll(ScrollView),
     /// The vertical scroll viewport bounding an interactive context menu popup.
     MenuScroll(ScrollView),
+    /// The line that says how results are shown.
+    Settings(SettingsLine),
     /// The list of the history.
     History(HistoryList),
     /// An entry in it.
@@ -112,6 +116,7 @@ macro_rules! each {
             Part::ResultScroll($control) => $call,
             Part::ResultSideScroll($control) => $call,
             Part::MenuScroll($control) => $call,
+            Part::Settings($control) => $call,
             Part::History($control) => $call,
             Part::Entry($control) => $call,
             Part::Math($control) => $call,

@@ -1,14 +1,16 @@
 //! The history as the window shows it: the list, which lays out only the
 //! entries in view, and an entry, whose formulas are set in two dimensions.
 
+use core::cell::OnceCell;
 use std::sync::Arc;
 
 use kosmo_sdk::kosmo_controls::{Label, ListState, ScrollStep, State};
 use kosmo_sdk::kosmo_jobs::JobBackend;
-use kosmo_sdk::kosmo_math_controls::{DrawBounds, Edit, MathView};
+use kosmo_sdk::kosmo_math_controls::{DrawBounds, Edit, MathView, say_rounded};
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::Origin;
 use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, Freshness};
+use kosmo_sdk::kosmo_math_model::number_format::NumberFormat;
 use kosmo_sdk::kosmo_math_model::presentation::{
     self, NodeKind, Operator, PresentationTree, ResultPart, ResultRole, Symbol, TooDeep,
 };
@@ -60,13 +62,15 @@ const _: () = {
 };
 
 /// What the window shows of an entry of the history. It is made once for each
-/// state of the entry and each language, not in every round.
+/// state of the entry, each language and each format of numbers, not in every round.
 #[derive(Clone, Debug)]
 pub(crate) struct ShownEntry {
     id: GroupId,
     /// Whether the job of the entry had ended. How it ended never changes.
     has_ended: bool,
     locale: Locale,
+    /// How a value that is a number is written.
+    format: NumberFormat,
     name: Arc<str>,
     lines: Vec<Line>,
 }
@@ -85,20 +89,25 @@ enum Line {
 pub(crate) fn shown_entries(
     history: &[Entry],
     locale: Locale,
+    format: NumberFormat,
     mut before: Vec<ShownEntry>,
 ) -> Vec<ShownEntry> {
+    let word = OnceCell::new();
+    let word = || word.get_or_init(|| approximately(locale)).as_str();
     let shown = history.iter().rev().map(|entry| {
         let has_ended = entry.outcome().is_some();
         let known = before.iter().position(|shown| {
-            (shown.id, shown.has_ended, shown.locale) == (entry.id(), has_ended, locale)
+            (shown.id, shown.has_ended) == (entry.id(), has_ended)
+                && (shown.locale, shown.format) == (locale, format)
         });
         known.map_or_else(
             || ShownEntry {
                 id: entry.id(),
                 has_ended,
                 locale,
-                name: entry::text(entry).into(),
-                lines: lines_of(entry, locale),
+                format,
+                name: entry::text(entry, format, word()).into(),
+                lines: lines_of(entry, locale, format),
             },
             |known| before.swap_remove(known),
         )
@@ -145,9 +154,15 @@ pub(crate) const fn entry_key(id: GroupId) -> Key {
     Key::new(id.first().get())
 }
 
+/// The word before a rounded number in the language `locale`.
+pub(crate) fn approximately(locale: Locale) -> String {
+    texts(locale)(MessageId::CalcApproximately, "approximately")
+}
+
 /// The lines of `entry`: what it computed unless that is a plain evaluation, its
-/// formula, and its value with the conditions or, without a value, how it ended.
-fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
+/// formula, and its value with the conditions or, without a value, how it ended. A
+/// value that is a number is written in `format`.
+fn lines_of(entry: &Entry, locale: Locale, format: NumberFormat) -> Vec<Line> {
     let text = texts(locale);
     let mut lines = Vec::new();
     let operation = Operation::of(entry);
@@ -184,7 +199,7 @@ fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
     );
     let value = item
         .as_ref()
-        .and_then(|item| value_lines(item, is_equal, locale));
+        .and_then(|item| value_lines(item, is_equal, locale, format));
     lines.extend(value.unwrap_or_else(|| {
         let color = match item.as_ref().map(|item| &item.content) {
             Some(Content::Error { .. } | Content::ErrorAt { .. } | Content::Unreadable(_)) => {
@@ -194,15 +209,20 @@ fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
             None => ColorToken::Error,
             Some(_) => ColorToken::Text,
         };
-        let line = |text: &str, most| Line::Text(within(&entry::escape(text), most), color);
+        let line = |text: &str, most| Line::Text(within(text, most), color);
         // A value that is too deep to be set with its conditions has them too.
         let each = MOST_OF_CONDITIONS.items / 2;
         let details = item
             .iter()
             .flat_map(|item| item.details_within(Freshness::Current, each));
-        let first = line(&entry::outcome(entry), MOST_OF_FORMULA.items);
+        let (outcome, is_rounded) = entry::outcome(entry, format);
+        let mut outcome = entry::escape(&outcome);
+        if is_rounded {
+            outcome = say_rounded(&outcome, &approximately(locale));
+        }
+        let first = line(&outcome, MOST_OF_FORMULA.items);
         core::iter::once(first)
-            .chain(details.map(|text| line(&text, each)))
+            .chain(details.map(|text| line(&entry::escape(&text), each)))
             .collect()
     }));
     lines
@@ -214,12 +234,20 @@ fn formula(tree: PresentationTree, name: String, locale: Locale) -> Line {
 }
 
 /// The lines of the value that `item` has, after the sign `=` when it
-/// `is_equal` to the formula above, and of the conditions of the value. `None`
-/// for an item that is no value.
-fn value_lines(item: &DisplayItem, is_equal: bool, locale: Locale) -> Option<Vec<Line>> {
-    let parts = item.parts().ok()?;
+/// `is_equal` to the formula above, and of the conditions of the value. A number is
+/// written in `format`, and a rounded one stands after ≈ in place of the sign, since it
+/// is not equal. `None` for an item that is no value.
+fn value_lines(
+    item: &DisplayItem,
+    is_equal: bool,
+    locale: Locale,
+    format: NumberFormat,
+) -> Option<Vec<Line>> {
+    let parts = item.parts_in(format).ok()?;
     let (value, conditions) = parts.split_first()?;
     let tree = value.tree();
+    let rounded = value.number().filter(|number| number.is_rounded());
+    let is_equal = is_equal && rounded.is_none();
     let sign = if is_equal { "= " } else { "" };
     let name = |text: &str| format!("{sign}{text}");
     let mut lines = vec![match tree.root().kind() {
@@ -229,7 +257,10 @@ fn value_lines(item: &DisplayItem, is_equal: bool, locale: Locale) -> Option<Vec
             Line::Text(within(&text, MOST_OF_FORMULA.items), ColorToken::Text)
         }
         _ => {
-            let name = name(&tree.linear_text());
+            let name = rounded.map_or_else(
+                || name(&tree.linear_text()),
+                |number| format!("{} {}", approximately(locale), number.linear_text()),
+            );
             let tree = if is_equal {
                 after_equals(tree).ok()?
             } else {

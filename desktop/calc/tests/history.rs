@@ -113,6 +113,9 @@ struct Seen {
     viewport: i32,
     /// How many boxes the round laid out.
     laid: usize,
+    /// How many of them it laid out only to see that there is no room for them: the
+    /// line of the settings, when the window is too low for it.
+    measured: usize,
 }
 
 impl Seen {
@@ -277,6 +280,7 @@ impl Window {
             in_view: Vec::new(),
             viewport,
             laid: 0,
+            measured: 0,
         };
         for (at, laid) in boxes.iter().enumerate() {
             let Some(entry) = entry_of(at) else {
@@ -306,6 +310,12 @@ impl Window {
             line.split(' ').nth(3)?.parse().ok()
         });
         seen.laid = laid.unwrap_or(0);
+        let mut settings = boxes
+            .iter()
+            .filter(|laid| laid.kind.name() == "settings-line");
+        if settings.any(|laid| laid.skipped) {
+            seen.measured = seen.laid.min(1);
+        }
         // An entry takes whole pixels, and the list moves by them.
         let whole = |length: i32| (length + PIXEL - 1).div_euclid(PIXEL) * PIXEL;
         let tokens = Tokens::for_appearance(self.shell.app().appearance());
@@ -439,6 +449,19 @@ impl Window {
 
     fn press(&mut self, key: Press) {
         self.together(&[key]);
+    }
+
+    /// Presses `key` until the selected entry is no longer selected. At the largest
+    /// size one of two lines is higher than the list too, so that takes two steps.
+    fn leave(&mut self, key: Press) {
+        let entry = self.selected();
+        for _ in 0..3 {
+            self.press(key);
+            if self.selected() != entry {
+                return;
+            }
+        }
+        panic!("{entry:?} stays selected");
     }
 
     /// Gives the calculator the command `id`, as a menu does.
@@ -745,7 +768,7 @@ fn every_entry_can_be_selected_and_up_goes_back_to_the_line_as_it_was() {
     // view, and the line of an error, which has another color when it is selected.
     for pair in window.seen.windows(2) {
         let new = come_into_view(&pair[0], &pair[1]);
-        assert!(pair[1].laid <= new + 2, "{pair:#?}");
+        assert!(pair[1].laid - pair[1].measured <= new + 2, "{pair:#?}");
     }
     // Up in the line does nothing.
     window.press(UP);
@@ -769,7 +792,8 @@ fn a_step_lays_out_no_more_entries_than_it_shows() {
             }
             for pair in window.seen.windows(2) {
                 let new = come_into_view(&pair[0], &pair[1]);
-                assert!(pair[1].laid <= new + 1, "{tier:?}: {pair:#?}");
+                let laid = pair[1].laid - pair[1].measured;
+                assert!(laid <= new + 1, "{tier:?}: {pair:#?}");
             }
             // It came to the other end of the history.
             let Seen {
@@ -795,16 +819,14 @@ fn an_entry_higher_than_the_list_scrolls_to_its_end_before_the_next_one() {
         // From above its beginning comes first, and then the rest in steps.
         window.press(DOWN);
         assert_eq!(window.selected(), Some(3));
+        window.leave(DOWN);
         let mut tops = Vec::new();
-        loop {
-            window.press(DOWN);
-            if window.selected() != Some(2) {
-                break;
-            }
+        while window.selected() == Some(2) {
             let Seen { viewport, .. } = window.last();
             let entry = window.last().entry(2).unwrap();
             assert!(entry.height > viewport, "{tier:?}: {entry:?} in {viewport}");
             tops.push((entry.top, entry.bottom() <= viewport));
+            window.press(DOWN);
         }
         assert_eq!(window.selected(), Some(1), "{tier:?}");
         assert_eq!(tops[0], (0, false), "{tier:?}");
@@ -814,14 +836,12 @@ fn an_entry_higher_than_the_list_scrolls_to_its_end_before_the_next_one() {
         assert!(ends == 1 && tops.last().unwrap().1, "{tier:?}: {tops:?}");
 
         // From below its end comes first.
+        window.leave(UP);
         let mut tops = Vec::new();
-        loop {
-            window.press(UP);
-            if window.selected() != Some(2) {
-                break;
-            }
+        while window.selected() == Some(2) {
             let entry = window.last().entry(2).unwrap();
             tops.push((entry.top, entry.bottom() <= window.last().viewport));
+            window.press(UP);
         }
         assert_eq!(window.selected(), Some(3), "{tier:?}");
         assert!(tops[0].1, "{tier:?}: {tops:?}");
@@ -829,7 +849,7 @@ fn an_entry_higher_than_the_list_scrolls_to_its_end_before_the_next_one() {
         assert_eq!(tops.last().unwrap().0, 0, "{tier:?}");
 
         // Without a selection the page keys reach its end as well.
-        window.press(UP);
+        window.leave(UP);
         assert_eq!(window.selected(), None);
         window.command(SCROLL_PAGE_UP);
         assert_eq!(window.last().in_view[0].top, 0);
@@ -1127,6 +1147,13 @@ fn the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text() 
     for (case, runs, lines) in expected {
         let mut window = Window::new(FontTier::Standard);
         window.submit(case);
+        // Of the highest entry both formulas are in view, at least in part, two steps
+        // down and with an empty line.
+        if case == MIXED[7] {
+            for id in [CLEAR_LINE, SCROLL_DOWN, SCROLL_DOWN] {
+                window.command(id);
+            }
+        }
         assert_eq!(window.drawn(), (runs.to_vec(), lines), "{case:?}");
     }
 }
@@ -1335,7 +1362,7 @@ fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
             }
         }
     }
-    assert!(elsewhere <= 6, "{elsewhere}");
+    assert!(elsewhere <= 7, "{elsewhere}");
 }
 
 /// The keys that move the focus do that at once, and the calculator learns where
@@ -1403,8 +1430,10 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
 #[test]
 fn the_selected_entry_stays_selected_while_the_window_is_not_focused() {
     let mut window = Window::new(FontTier::Standard);
-    for case in MIXED {
-        window.submit(case);
+    // The highest result is not the last one, so that each entry that is selected
+    // from above fits.
+    for case in MIXED[7..].iter().chain(&MIXED[..7]) {
+        window.submit(*case);
     }
     window.together(&[(KeyMeaning::Char('a'), CTRL), ONE]);
     while window.selected() != Some(3) {

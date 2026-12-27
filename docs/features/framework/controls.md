@@ -660,8 +660,8 @@ look like this:
 
 `DisplaySettings` holds how the user wants results to be shown. So far that is the
 notation of numbers and how many significant digits they have, the `NumberFormat` of
-[decimals and powers of
-ten](../math/presentation-tree.md#decimals-and-powers-of-ten). The application keeps
+[numbers in another
+notation](../math/presentation-tree.md#numbers-in-another-notation). The application keeps
 the settings and gives the format to the `ResultReading`. Nothing is computed again
 for another setting, no request is submitted, and the versions of the result stay. A
 setting that changes a result itself, such as a complex domain, does not belong here

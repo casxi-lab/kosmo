@@ -17,7 +17,7 @@ fn characters_that_cannot_be_seen_are_escaped_in_every_line_of_a_value() {
             assumptions: Some(hidden("z")),
         }),
     };
-    let lines = value_lines(&item, true, Locale::En).unwrap();
+    let lines = value_lines(&item, true, Locale::En, NumberFormat::DEFAULT).unwrap();
     let lines: Vec<&str> = lines
         .iter()
         .map(|line| match line {

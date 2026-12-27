@@ -922,7 +922,7 @@ fn a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines() {
                 let space = |space| tokens.space(space).units();
                 let left = crate::SURFACE_HEIGHT.cast_signed() * 64
                     - 2 * space(Space::M)
-                    - 3 * space(Space::S)
+                    - 4 * space(Space::S)
                     - height(3);
                 assert_eq!(height(0), (left - 3 * line).max(left / 2), "{what}");
                 if tier == FontTier::Standard {
@@ -1075,8 +1075,9 @@ fn a_line_of_the_history_shows_below_a_high_result_also_while_a_job_runs() {
 
         let tree = runtime.tree();
         let children = tree.children(tree.root().unwrap());
-        // The progress indicator stands between the result and the history.
-        assert_eq!(children.len(), if running { 4 } else { 3 });
+        // The progress indicator and the settings stand between the result and the
+        // history.
+        assert_eq!(children.len(), if running { 5 } else { 4 });
         let boxes = runtime.layout(surface).unwrap().boxes();
         let height = |widget| {
             let found = boxes.iter().find(|laid| laid.widget == widget);
@@ -1889,8 +1890,8 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
 
 /// At the standard font tier 51 pixels are above the first option and 4 below
 /// the last, an option and the gap after it take 26, and a reason 15. In the order of
-/// the ids, which the palette of the calculator changes, the options 0, 1, 2, 12, 13,
-/// 23, 25, 28 and 30 have a reason on a new calculator.
+/// the ids, which the palette of the calculator changes, the options 0, 1, 2, 21, 22,
+/// 29, 30, 33, 35 to 38, 40, 43 and 45 have a reason on a new calculator.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
@@ -1906,10 +1907,10 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (23, 495), (30, 677)]),
+        (without, [(0, 0), (3, 0), (4, 1), (23, 495), (45, 1067)]),
         (
             with_reasons,
-            [(0, 0), (2, 0), (3, 20), (13, 310), (30, 812)],
+            [(0, 0), (2, 0), (3, 20), (13, 280), (45, 1292)],
         ),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);

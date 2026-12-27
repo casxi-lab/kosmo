@@ -13,11 +13,14 @@
 
 use kosmo_calc::{
     BINDINGS, CLEAR_HISTORY, CLEAR_LINE, CalcProgressAnimation, Calculator, DELETE_ENTRY,
-    HISTORY_ENTRY_BINDINGS, Jobs, NEXT_OMISSION, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR,
-    OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN,
-    SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT,
-    SCROLL_RESULT_UP, SHOW_LESS, SHOW_MORE, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
-    SWITCH_OPERATION, headless_backend, main_surface, resources, step_animated_round,
+    DIGITS_06, DIGITS_10, DIGITS_12, DIGITS_30, HISTORY_ENTRY_BINDINGS, Jobs, NEXT_NOTATION,
+    NEXT_OMISSION, NOTATION_DECIMAL, NOTATION_ENGINEERING, NOTATION_FRACTION, NOTATION_SCIENTIFIC,
+    OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION,
+    REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN,
+    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP, SHOW_APPROXIMATE_ONLY,
+    SHOW_EXACT_AND_APPROXIMATE, SHOW_LESS, SHOW_MORE, SHOW_POLAR, SURFACE_FORMAT, SURFACE_HEIGHT,
+    SURFACE_WIDTH, SWITCH_OPERATION, USE_COMPLEX_DOMAIN, USE_DEGREES, USE_HEXADECIMAL,
+    headless_backend, main_surface, resources, step_animated_round,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_controls::{
@@ -46,6 +49,16 @@ use kosmo_sdk::kosmo_ui::{
     SurfaceId, TOGGLE_HIGH_CONTRAST, TOKENS, TextModel, TextRunA11y, TimerLabel, UNDO, View,
     check_table, execute, shortcut_for_profile,
 };
+
+/// The commands that wait for a later kalyx.
+const NOT_SUPPORTED: [CommandId; 6] = [
+    SHOW_EXACT_AND_APPROXIMATE,
+    SHOW_APPROXIMATE_ONLY,
+    SHOW_POLAR,
+    USE_DEGREES,
+    USE_HEXADECIMAL,
+    USE_COMPLEX_DOMAIN,
+];
 
 struct ZeroClock;
 impl JobClock for ZeroClock {
@@ -119,8 +132,8 @@ fn assert_palette_consistent_with_states_and_menus(
 
     // Every palette entry matches the owning command_states entry and
     // shortcut_for_profile (app BINDINGS searched before profile key map).
-    assert_eq!(palette_cmds.len(), 31);
-    assert_eq!(palette_model.commands().len(), 31);
+    assert_eq!(palette_cmds.len(), 46);
+    assert_eq!(palette_model.commands().len(), 46);
     for st in palette_model.commands() {
         let from_table = states
             .iter()
@@ -390,6 +403,7 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
             UNDO => Some("Nothing to undo"),
             REDO => Some("Nothing to redo"),
             REUSE_RESULT | REUSE_INPUT | DELETE_ENTRY => Some("No entry is selected"),
+            id if NOT_SUPPORTED.contains(&id) => Some("Not supported by this version of kalyx"),
             _ => None,
         };
         assert_eq!(state.reason.as_deref(), reason, "{}", state.id);
@@ -517,11 +531,20 @@ fn press(
         PASTE => ctrl(0x19, 'v'),
         OPEN_CONTEXT_MENU => ctrl(0x10, 'm'),
         SWITCH_OPERATION => ctrl(0x07, 'd'),
+        NEXT_NOTATION => ctrl(0x08, 'e'),
         OPEN_TEMPLATES => ctrl(0x17, 't'),
         OPEN_FUNCTIONS => ctrl(0x09, 'f'),
         _ => {
             let without = [
-                CLEAR_LINE, OP_EVAL, OP_DIFF, OP_ROOTS, OP_FACTOR, OP_EXPAND, OP_FEXPR, OP_INEQ,
+                CLEAR_LINE,
+                OP_EVAL,
+                OP_DIFF,
+                OP_ROOTS,
+                OP_FACTOR,
+                OP_EXPAND,
+                OP_FEXPR,
+                OP_INEQ,
+                NOTATION_SCIENTIFIC,
             ];
             assert!(without.contains(&id), "no key is known for {id}");
             return run(calc, rt, id);
@@ -564,13 +587,13 @@ fn takes(
 #[derive(Clone, Copy, Debug)]
 enum List {
     Menu,
-    /// The submenu of the menu, which selects the operation.
+    /// The submenus of the menu, which select the operation and how results are shown.
     Submenu,
     Palette,
 }
 
 /// Opens `list` and moves to its entry for `id`, or returns `false` when it has
-/// none. The entries of the submenu are none of the menu.
+/// none. The entries of the submenus are none of the menu.
 fn select(calc: &mut Calc, rt: &mut Runtime<Calc>, list: List, id: CommandId) -> bool {
     let main = SurfaceId::new(1);
     let popup = SurfaceId::new(2);
@@ -589,12 +612,14 @@ fn select(calc: &mut Calc, rt: &mut Runtime<Calc>, list: List, id: CommandId) ->
             calc.attach_context_menu(popup, target, KeyMapProfile::Host);
             let model = calc.active_menu().unwrap().open().model().clone();
             let entries = model.items().iter().filter(|item| !item.is_separator());
-            let mut submenus = entries.enumerate().filter_map(|(above, item)| match item {
+            let submenus = entries.enumerate().filter_map(|(above, item)| match item {
                 MenuItem::Submenu { items, .. } => Some((above, place(items))),
                 _ => None,
             });
-            let (above, steps) = submenus.next().unwrap();
-            assert_eq!(submenus.next(), None);
+            let submenus: Vec<_> = submenus.collect();
+            assert_eq!(submenus.len(), 2);
+            let holds_it = submenus.iter().find(|(_, steps)| steps.is_some());
+            let (above, steps) = *holds_it.unwrap_or(&submenus[0]);
             for _ in 0..above {
                 run(calc, rt, MENU_NEXT);
             }
@@ -671,7 +696,7 @@ fn a_disabled_command_says_why_in_both_lists_and_does_not_run_there_or_by_key() 
 
 #[test]
 fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabled() {
-    const COMMANDS: [CommandId; 19] = [
+    const COMMANDS: [CommandId; 21] = [
         EVALUATE_SELECTION,
         CANCEL_JOB,
         UNDO,
@@ -691,6 +716,8 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         OP_EXPAND,
         OP_FEXPR,
         OP_INEQ,
+        NEXT_NOTATION,
+        NOTATION_SCIENTIFIC,
     ];
     // What a calculator can do in every state.
     let always = [
@@ -706,6 +733,8 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
         OP_EXPAND,
         OP_FEXPR,
         OP_INEQ,
+        NEXT_NOTATION,
+        NOTATION_SCIENTIFIC,
     ];
     let cases: [(Case, &[CommandId]); 9] = [
         (Case::Fresh, &[]),
@@ -776,13 +805,21 @@ fn a_command_runs_by_key_and_from_each_list_exactly_when_the_lists_show_it_enabl
             assert_eq!(taken, enabled, "{case:?}: {id}");
             let selects = matches!(
                 id,
-                OP_EVAL | OP_DIFF | OP_ROOTS | OP_FACTOR | OP_EXPAND | OP_FEXPR | OP_INEQ
+                OP_EVAL
+                    | OP_DIFF
+                    | OP_ROOTS
+                    | OP_FACTOR
+                    | OP_EXPAND
+                    | OP_FEXPR
+                    | OP_INEQ
+                    | NEXT_NOTATION
+                    | NOTATION_SCIENTIFIC
             );
             for list in [List::Menu, List::Submenu, List::Palette] {
                 let (mut calc, _jobs, mut rt) = calculator_in(case, id);
                 let listed = select(&mut calc, &mut rt, list, id);
                 // Each lists the same commands in every state. The menu has the
-                // operations in its submenu.
+                // operations and the settings in its submenus.
                 let absent = match list {
                     List::Menu => {
                         selects
@@ -888,7 +925,7 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
     assert!(focused);
     let target = MenuTarget::new(surface, Some(opener), eff_gen);
 
-    // Empty query lists exact 31 commands in CommandId Ord order, those that remove
+    // Empty query lists exact 46 commands in CommandId Ord order, those that remove
     // something behind the others, and excludes meta-commands and every shell
     // command.
     let model = calc.palette_model(KeyMapProfile::Host);
@@ -920,9 +957,19 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         PREVIOUS_OMISSION,
         SHOW_MORE,
         SHOW_LESS,
+        NOTATION_FRACTION,
+        NOTATION_DECIMAL,
+        NOTATION_SCIENTIFIC,
+        NOTATION_ENGINEERING,
+        NEXT_NOTATION,
+        DIGITS_06,
+        DIGITS_10,
+        DIGITS_12,
+        DIGITS_30,
         TOGGLE_HIGH_CONTRAST,
         CYCLE_FONT_TIER,
     ];
+    expected.extend(NOT_SUPPORTED);
     expected.sort();
     let removing = [CLEAR_HISTORY, CLEAR_LINE, DELETE_ENTRY];
     expected.extend(removing);

@@ -275,7 +275,7 @@ fn the_history_scrolls_by_pages_from_end_to_end() {
 
     let place = |rt: &Runtime<Calculator<ControllableBackend>>| {
         let tree = rt.tree();
-        let list = tree.children(tree.root().unwrap())[2];
+        let list = tree.children(tree.root().unwrap())[3];
         tree.state(list).unwrap().list().place
     };
     let start = place(&rt);
@@ -388,7 +388,7 @@ struct Window {
 
 /// The children of the window that scroll.
 const RESULT: usize = 1;
-const HISTORY: usize = 2;
+const HISTORY: usize = 3;
 
 /// Alt, Alt with Shift, and Ctrl, in the modifiers of a key.
 const ALT: u16 = 0x04;
@@ -768,14 +768,15 @@ fn a_new_result_starts_at_its_top_and_the_same_one_stays_where_it_is() {
         }
         window.submit(TWELVE);
         assert_eq!(window.offset(RESULT), 0, "{tier:?}");
-        // So does a result that is lower, which only at the largest size has not
-        // enough room.
+        // So does a result that is lower, which has not enough room at the two largest
+        // sizes, beside the line of the settings or below a higher input.
         window.scroll(NamedKey::PAGE_DOWN, ALT);
         assert!(window.offset(RESULT) > 0, "{tier:?}");
         window.submit("x != 0");
         assert_eq!(window.offset(RESULT), 0, "{tier:?}");
         let fits = window.range(RESULT) == 0;
-        assert_eq!(fits, tier != FontTier::Double, "{tier:?}");
+        let is_small = matches!(tier, FontTier::Standard | FontTier::Large);
+        assert_eq!(fits, is_small, "{tier:?}");
     }
 }
 
