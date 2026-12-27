@@ -1101,7 +1101,8 @@ line.
 - Parts of a long number are [left out](#what-a-long-formula-leaves-out) of what
   is shown, after it is written in its notation. The digits that are missing in a
   number that is written in another way are none of the exact text, so their mark
-  is `Frame` too. An opened place is one of a tree: whoever changes the notation
+  is `Frame` too, and `Omission::origin` is that of the whole number, which a reader
+  selects with the mark. An opened place is one of a tree: whoever changes the notation
   closes the places when the tree is another one. An integer has the same tree as a
   decimal and as a fraction, so its places stay open.
 

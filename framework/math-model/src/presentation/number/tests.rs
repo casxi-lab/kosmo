@@ -241,19 +241,24 @@ fn digits_are_left_out_of_a_long_number_after_it_is_written() {
     let (text, what) = shown(&long, NumberNotation::Decimal);
     assert_eq!(text, "~ 3333333333... (25 digits)3333333334");
     assert_eq!(what, [(Elided::Digits, 25)]);
-    // Still one node has a source, and it is not the mark.
-    let part = value(&long, NumberNotation::Decimal);
-    let shortened = shorten_value(&[part], &Opened::new()).unwrap();
-    assert_eq!(shortened.omissions()[0].origin(), Origin::Frame);
-    let mut waiting = vec![shortened.tree().root()];
-    let mut sources = Vec::new();
-    while let Some(node) = waiting.pop() {
-        waiting.extend(node.children());
-        if node.origin() != Origin::Frame {
-            sources.push(node.linear_text());
+    // Still one node has a source, and it is not the mark. What is left out is told
+    // to be of the whole number, with its sign, so that a reader can select it.
+    for sign in ["", "-"] {
+        let part = value(&format!("{sign}{long}"), NumberNotation::Decimal);
+        let shortened = shorten_value(&[part], &Opened::new()).unwrap();
+        let mut waiting = vec![shortened.tree().root()];
+        let mut sources = Vec::new();
+        while let Some(node) = waiting.pop() {
+            waiting.extend(node.children());
+            if node.origin() != Origin::Frame {
+                sources.push((node.origin(), node.linear_text()));
+            }
         }
+        let number = format!("{sign}3333333333... (25 digits)3333333334");
+        let whole = shortened.omissions()[0].origin();
+        assert_eq!(sources, [(whole, number)]);
+        assert_eq!(shortened.tree().outermost_parts(), [whole]);
     }
-    assert_eq!(sources, ["3333333333... (25 digits)3333333334"]);
     // With a power of ten it is short.
     let (text, what) = shown(&long, NumberNotation::Scientific);
     assert_eq!((text.as_str(), what.len()), ("~ 3.33333*10^44", 0));
