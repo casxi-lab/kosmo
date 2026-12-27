@@ -2657,13 +2657,9 @@ impl<B: JobBackend> App for Calculator<B> {
                 (Some(_), _) => {}
             },
             kosmo_ui::Message::Own(Action::AtEntry(place, command)) => {
-                match (self.selection.at(Some(place)), command) {
-                    (Some(entry), command) => self.run_at_entry(command, entry, time),
-                    // An earlier key of the round went back to the input line.
-                    (None, REUSE_RESULT) => self.execute(time, out),
-                    (None, DELETE_ENTRY) => self.edit(Edit::DeleteBackward, time),
-                    (None, _) => {}
-                }
+                // No earlier key of the round has led away from the entry, because
+                // it puts off a key that comes after another one.
+                self.run_at_entry(command, place, time);
             }
             kosmo_ui::Message::Own(Action::ReuseInput) => {
                 if let Some(entry) = self.selection.at(None) {
@@ -3075,7 +3071,6 @@ impl<B: JobBackend> Calculator<B> {
                 }
             }
             CLEAR_HISTORY => {
-                self.selection.clear();
                 self.pad.clear_history();
                 self.show_entries();
             }
