@@ -1045,14 +1045,16 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
         problems(&value, &another, &[]),
         ["the text no longer reads as the same value"]
     );
-    let unread = now(&error, &|now| {
-        now.term = NONE.to_string();
-        now.output = "error\tB\t0..1".to_string();
-    });
-    assert_eq!(
-        problems(&error, &unread, &[&entry]),
-        ["the text no longer reads as the same value"]
-    );
+    for term in ["3", NONE] {
+        let reread = now(&error, &|now| {
+            now.term = term.to_string();
+            now.output = "error\tB\t0..1".to_string();
+        });
+        assert_eq!(
+            problems(&error, &reread, &[&entry]),
+            ["the text no longer reads as the same value"]
+        );
+    }
     let kept = now(&value, &|now| now.reuse = TOO_LONG.to_string());
     assert_eq!(
         problems(&value, &kept, &[]),
@@ -1125,8 +1127,10 @@ fn the_comparison_finds_each_kind_of_problem() -> Checked {
             locked,
             ..entry
         };
-        let found = problems(&row, &became, &[&listed]);
-        assert_eq!(found, expected.into_iter().collect::<Vec<_>>());
+        let mut wrong: Vec<_> = expected.into_iter().collect();
+        assert_eq!(problems(&row, &became, &[&listed]), wrong);
+        wrong.push("the output changed, and no entry lists it");
+        assert_eq!(problems(&row, &became, &[]), wrong);
     }
 
     // An output line that kosmo cannot read is found for each way to read one.

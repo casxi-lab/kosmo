@@ -189,8 +189,10 @@ has only its header row. `tests/replay.rs` then names both files, with the
 digest of the corpus and its rows by source; until it does, the new corpus is
 not replayed. A request whose row names no limit has the defaults that the
 test writes out. Second, with the new version locked, the change lists the
-differences of every corpus. `each_corpus_is_the_frozen_file` also compares
-the defaults written out with those of the locked kalyx. When the new version
-has others, that comparison goes and the defaults written out stay, so that
-the old requests do not change; a limit that the new version adds is written
-out with them.
+differences of every corpus. No entry excuses a value that the new version
+corrects, so the change also says in the test which corrections it accepts,
+each with the place that announces it. `each_corpus_is_the_frozen_file` also
+compares the defaults written out with those of the locked kalyx. When the
+new version has others, that comparison goes and the defaults written out
+stay, so that the old requests do not change; a limit that the new version
+adds is written out with them.
