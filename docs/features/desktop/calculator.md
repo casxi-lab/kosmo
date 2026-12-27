@@ -738,9 +738,12 @@ handles opening and closing `Popup` and modal `Dialog` surfaces, structured
 `sync_focus` freshness invalidation, and modal focus tree
 attachment/synchronization. Popup sizing defaults to `preferred_popup_size`,
 which adds up the rows of the menu at the active font tier, with one more line
-for each [reason](#disabled-commands), and stays 16 pixels lower than
+for each [reason](#disabled-commands) and for each shortcut that is too long to
+stand beside its title, and stays 16 pixels lower than
 `shell.size(main_surface)`: `320×184` on the standalone `480×200` calculator
-output, and less when trusted or shell bars reserve vertical space. The width
+output, and less when trusted or shell bars reserve vertical space. A shortcut
+stands below the title when it and the longest word of the title have more than 18
+characters together, as `Ctrl+Shift+Backspace` always has. The width
 grows with the font tier up to that of the main surface: 400 pixels at 125% and
 480 at the two largest tiers there. At the standard font tier `Evaluate`
 through `Clear Line` fit in `320×184` when none of them shows a reason. The
@@ -772,7 +775,7 @@ does not run by its key either; the key of `Evaluate` only [shows the first
 hole](#keys) of an incomplete line or [marks what is
 wrong](#errors-in-the-line) in an invalid one. And a command chosen in a menu or the palette
 that was opened before the calculator changed is asked about again. In these
-cases a disabled command says why, on [a second line of its
+cases a disabled command says why, on [a line of its own in its
 row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 
 | Command | When it cannot run | Reason in English |
@@ -1248,7 +1251,8 @@ subprocess startup and shutdown timeouts.
     `every_name_title_and_reason_comes_from_the_message_catalog`;
     `app::tests::clear_line_from_a_palette_that_opened_before_the_line_was_emptied_does_nothing`.
 24. An entry at the beginning, one in the middle and the last one of the context
-    menu, of its `Operation` submenu and of the command palette are in view with
+    menu, of its `Operation` submenu, of the menu of a selected entry of the
+    history, of its `Scroll` submenu and of the command palette are in view with
     their whole height when they are selected, each with its reason, at every
     font tier, in English and in German, and no word is cut off; the submenu is
     beside the menu and, while the popup is narrower than the menu asks for,

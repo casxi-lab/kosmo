@@ -3145,7 +3145,15 @@ fn result_move(id: CommandId) -> Option<ResultMove> {
 fn menu_row_part(key: u64, row: MenuRow) -> View<Part> {
     let title = row.title_label();
     let shortcut = row.shortcut_label();
-    let inner = match shortcut {
+    let is_below = shortcut
+        .as_ref()
+        .is_some_and(|keys| is_below_title(title.text(), keys.text()));
+    let (beside, below) = if is_below {
+        (None, shortcut)
+    } else {
+        (shortcut, None)
+    };
+    let inner = match beside {
         Some(sc) => View::new(
             Key::new(0),
             Part::Flex(Flex::row().weights([1, 0]).spacing(Space::M)),
@@ -3155,13 +3163,30 @@ fn menu_row_part(key: u64, row: MenuRow) -> View<Part> {
         None => View::new(Key::new(0), Part::Flex(Flex::row().weights([1])))
             .child(View::new(Key::new(0), Part::Label(title))),
     };
-    let inner = match row.reason_label() {
-        Some(reason) => View::new(Key::new(0), Part::Flex(Flex::column()))
-            .child(inner)
-            .child(View::new(Key::new(1), Part::Label(reason))),
-        None => inner,
+    let reason = row.reason_label();
+    let inner = if below.is_none() && reason.is_none() {
+        inner
+    } else {
+        let mut lines = View::new(Key::new(0), Part::Flex(Flex::column())).child(inner);
+        for (key, line) in [(2, below), (1, reason)] {
+            if let Some(line) = line {
+                lines.push(View::new(Key::new(key), Part::Label(line)));
+            }
+        }
+        lines
     };
     View::new(Key::new(key), Part::MenuRow(row)).child(inner)
+}
+
+/// The most characters of the longest word of a title and of the shortcut beside it
+/// in a menu that shares the width of its popup with an open submenu.
+const MOST_BESIDE: usize = 18;
+
+/// Whether the `shortcut` of a menu row stands on a line below the `title`, because
+/// it leaves the title no room beside it, as `Ctrl+Shift+Backspace` does.
+fn is_below_title(title: &str, shortcut: &str) -> bool {
+    let words = title.split_whitespace().map(|word| word.chars().count());
+    words.max().unwrap_or(0) + shortcut.chars().count() > MOST_BESIDE
 }
 
 /// `length` in whole pixels, rounded up.
@@ -3171,10 +3196,17 @@ fn whole_px(length: Fx) -> u32 {
     u32::try_from(px).unwrap_or(0)
 }
 
-/// Whether the row of `state` has a second line that says why the command is
-/// disabled.
+/// Whether the row of `state` has a line that says why the command is disabled.
 fn shows_reason(state: &CommandState) -> bool {
     !state.enabled && state.reason.is_some()
+}
+
+/// The number of lines below the title in the menu row of `state`: a long
+/// shortcut, and why the command is disabled.
+fn lines_below(state: &CommandState) -> u32 {
+    let shortcut = state.shortcut.as_deref();
+    let shortcut = shortcut.is_some_and(|keys| is_below_title(&state.label, keys));
+    u32::from(shortcut) + u32::from(shows_reason(state))
 }
 
 /// Heights of the context menu in whole pixels, each rounded up and with one
@@ -3184,10 +3216,10 @@ fn shows_reason(state: &CommandState) -> bool {
 pub(crate) struct MenuHeights {
     /// From the top edge of the menu to its first row.
     pub(crate) header: u32,
-    /// A row without a reason, and the gap after it.
+    /// A row with its title alone, and the gap after it.
     row: u32,
-    /// The second line of a row with a reason.
-    reason: u32,
+    /// Each line below the title.
+    small: u32,
     /// A separator, of at most 2 pixels, and the gap after it.
     separator: u32,
     /// The bottom padding.
@@ -3204,7 +3236,7 @@ impl MenuHeights {
         MenuHeights {
             header: padding + small + gap,
             row: body + 2 * padding + gap,
-            reason: small,
+            small,
             separator: 2 + gap,
             footer: padding,
         }
@@ -3214,8 +3246,8 @@ impl MenuHeights {
     pub(crate) fn item(self, item: &MenuItem) -> u32 {
         match item {
             MenuItem::Separator => self.separator,
-            MenuItem::Action(state) if shows_reason(state) => self.row + self.reason,
-            MenuItem::Action(_) | MenuItem::Submenu { .. } => self.row,
+            MenuItem::Action(state) => self.row + self.small * lines_below(state),
+            MenuItem::Submenu { .. } => self.row,
         }
     }
 }

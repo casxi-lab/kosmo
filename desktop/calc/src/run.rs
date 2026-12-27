@@ -165,12 +165,12 @@ pub fn menu_popup_width(appearance: Appearance) -> u32 {
 }
 
 /// Computes the preferred logical `(width, height)` for a calculator context
-/// menu `model`, with the second line of each disabled entry that says why,
-/// at the font tier of `appearance`, which scales the width as it does the
-/// texts. It is bounded cleanly to the parent surface (or output) `bounds`,
-/// reserving 16 px for the popup anchor so the server never clamps the popup
-/// smaller than its allocated buffer while allowing larger surfaces to show
-/// the full menu without scrolling.
+/// menu `model`, with the lines below the titles of its rows, a long shortcut and
+/// the reason of a disabled entry, at the font tier of `appearance`, which scales
+/// the width as it does the texts. It is bounded cleanly to the parent surface (or
+/// output) `bounds`, reserving 16 px for the popup anchor so the server never
+/// clamps the popup smaller than its allocated buffer while allowing larger
+/// surfaces to show the full menu without scrolling.
 pub fn preferred_popup_size(
     model: &MenuModel,
     appearance: Appearance,
@@ -1458,21 +1458,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn run_animated_rebuilds_surface_on_surface_lost_and_resyncs_progress() {
-        let mut controllable = ControllableBackend::new();
-        let report = RequestReport::new(
+    /// The job of the submission `1` as the first line, which ends with its value.
+    fn one() -> Plan {
+        Plan::new().request(RequestReport::new(
             OutcomeKind::Value,
             ErrorClass::NoError,
             Some(b"value\t1\t0\t0\t1\n".to_vec()),
             EchoedVersions::new(1, 0, 0),
-        );
-        controllable.plan(
-            0,
-            Plan::new()
-                .request(report)
-                .gate(Gate::Between(0), Release::OnCancel),
-        );
+        ))
+    }
+
+    #[test]
+    fn run_animated_rebuilds_surface_on_surface_lost_and_resyncs_progress() {
+        let mut controllable = ControllableBackend::new();
+        controllable.plan(0, one().gate(Gate::Between(0), Release::OnCancel));
         let layer = JobLayer::new(controllable, Box::new(StillClock));
         let jobs = Jobs::new(layer).expect("open job session");
         let app = Calculator::new(jobs.session());
@@ -2277,9 +2276,9 @@ mod tests {
         });
         run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("focus popup");
 
-        // Step across all 8 interactive items (Evaluate..Scroll Down) and verify
+        // Step across all 9 interactive items (Evaluate..Clear History) and verify
         // the highlighted row's scrolled bounds always sit inside [0, sz.height()].
-        for step in 0..8 {
+        for step in 0..9 {
             if step > 0 {
                 platform.push_key(
                     popup,
@@ -2345,7 +2344,21 @@ mod tests {
     impl Opened {
         /// Opens `list` in a popup of its own size, or of `size`.
         fn new(list: List, tier: FontTier, locale: Locale, size: Option<(u32, u32)>) -> Opened {
-            let layer = JobLayer::new(ControllableBackend::new(), Box::new(StillClock));
+            Opened::with_entry(false, list, tier, locale, size)
+        }
+
+        /// The same with an entry of the history selected if `is_selected`, so
+        /// that the menu is that of the entry.
+        fn with_entry(
+            is_selected: bool,
+            list: List,
+            tier: FontTier,
+            locale: Locale,
+            size: Option<(u32, u32)>,
+        ) -> Opened {
+            let mut backend = ControllableBackend::new();
+            backend.plan(0, one());
+            let layer = JobLayer::new(backend, Box::new(StillClock));
             let jobs = Jobs::new(layer).expect("open job session");
             let mut app = Calculator::new(jobs.session());
             app.set_locale(locale);
@@ -2365,6 +2378,25 @@ mod tests {
                 surface: main,
                 stamp,
             });
+            if is_selected {
+                run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("the first view");
+                let named = KeyMeaning::Named;
+                for (usage, key) in [
+                    (0x1e, KeyMeaning::Char('1')),
+                    (0x28, named(NamedKey::EXECUTE)),
+                    (0x51, named(NamedKey::DOWN)),
+                ] {
+                    platform.push_key(main, stamp, usage, key, ModSet::EMPTY);
+                    // The shell asks for the end of the job at its next deadline.
+                    for _ in 0..4 {
+                        let deadline = shell.next_deadline();
+                        platform.now = platform.now.max(deadline.unwrap_or(MonoTime::ZERO));
+                        let end = shell.run_round(&mut platform, deadline).expect("a round");
+                        let _ = step_aux_surfaces(&mut aux, &mut shell, &mut platform, main, &end);
+                    }
+                }
+            }
+            assert_eq!(shell.app().focused_history_entry().is_some(), is_selected);
             let (usage, letter) = match list {
                 List::Menu | List::Submenu => (0x10, 'm'),
                 List::Palette => (0x13, 'p'),
@@ -2395,7 +2427,7 @@ mod tests {
                 popup,
             };
             if list == List::Submenu {
-                opened.press(0x51, NamedKey::DOWN, 5);
+                opened.press(0x51, NamedKey::DOWN, if is_selected { 6 } else { 5 });
                 opened.press(0x4f, NamedKey::RIGHT, 1);
             }
             opened.settle();
@@ -2579,21 +2611,37 @@ mod tests {
         let mut cut_off = Vec::new();
         let empty = Some(("The line is empty", "Die Zeile ist leer"));
         let no_undo = Some(("Nothing to undo", "Nichts rückgängig zu machen"));
-        for (list, rows) in [
-            (List::Menu, [(0, 0, empty), (5, 6, None), (2, 9, None)]),
-            (List::Submenu, [(0, 0, None), (3, 3, None), (3, 6, None)]),
+        let no_history = Some(("The history is empty", "Der Verlauf ist leer"));
+        for (at_entry, list, rows) in [
             (
+                false,
+                List::Menu,
+                [(0, 0, empty), (5, 6, None), (3, 11, no_history)],
+            ),
+            (
+                false,
+                List::Submenu,
+                [(0, 0, None), (3, 3, None), (3, 6, None)],
+            ),
+            (true, List::Menu, [(0, 0, None), (3, 3, None), (3, 8, None)]),
+            (
+                true,
+                List::Submenu,
+                [(0, 0, None), (2, 2, None), (1, 3, None)],
+            ),
+            (
+                false,
                 List::Palette,
                 [(0, 0, empty), (5, 5, None), (19, 24, no_undo)],
             ),
         ] {
             for tier in FontTier::ALL {
                 for locale in [Locale::En, Locale::De] {
-                    let mut opened = Opened::new(list, tier, locale, None);
-                    let case = format!("{list:?} {tier:?} {locale:?}");
+                    let mut opened = Opened::with_entry(at_entry, list, tier, locale, None);
+                    let case = format!("{at_entry} {list:?} {tier:?} {locale:?}");
                     let german = locale == Locale::De;
                     let texts = opened.cut_off().into_iter().map(str::to_owned);
-                    cut_off.extend(texts.map(|text| (list, tier, locale, text)));
+                    cut_off.extend(texts.map(|text| (at_entry, list, tier, locale, text)));
                     if list == List::Menu {
                         let name = if german {
                             "Rechnermenü"
