@@ -565,10 +565,9 @@ copies its value.
   entry the first one in view stays where it is, but a list that shows its
   beginning goes on showing it, so that a new entry appears there.
 - What is typed or pasted while an entry is selected goes into the input line, at
-  its cursor, and the focus goes back there. So it does with undo and redo, when
-  the command palette opens and when the history scrolls by a page or from the
-  context menu. The [menu of the entry](#using-an-entry-again) leaves the entry
-  selected.
+  its cursor, and the focus goes back there. So it does with undo and redo, and
+  when the history scrolls by a page or from the context menu. The [menu of the
+  entry](#using-an-entry-again) and the command palette leave the entry selected.
 - Keys that are pressed so quickly that they come together act one after the
   other, each where the one before it has led. The window does some things only
   after all of these keys, so these can differ from keys that come one at a time:
@@ -592,7 +591,8 @@ copies its value.
   - What comes behind the key that opens a menu or the command palette. It does not
     go into what opens: it acts in the window, or it is lost, because what opens
     takes the focus. `Up`, `Down`, `Ctrl+]` and `Ctrl+[` are lost with all keys
-    behind them, and so is every key behind `Ctrl+M` at a selected entry.
+    behind them, and so is every key behind `Ctrl+M` or `Ctrl+P` at a selected
+    entry.
   - When the window loses the focus at that very moment, the keys that have not
     acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.
@@ -623,7 +623,7 @@ that one stays.
 `Ctrl+M` opens the menu of the selected entry, with `Reuse Result`, `Reuse
 Input`, `Delete Entry`, `Clear History`, `Undo`, `Redo` and the submenu `Scroll`.
 Which of them are [disabled](#disabled-commands), and why, is asked for this
-entry.
+entry. The command palette has the first four too, for the same entry.
 
 There is one line of text below the input. It is a label in the language of the
 interface, a new one takes the place of the one before, and leaving the window
@@ -834,6 +834,13 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
 - Right after a submission there is no edit to undo, since a submission commits
   the edits of the line. When an entry was deleted before, undo [brings it
   back](#deleting-entries) then. There is nothing to redo.
+- What a job that has not ended leaves possible is in the table below. A
+  back-computation computes the approximation of an earlier result again; nothing
+  in the calculator starts one yet. Undo and redo are those of the edits of the
+  line and those of the history.
+- `Cancel` asks every job of the latest submission to end. When none of them runs,
+  it ends the back-computation that runs and drops those that wait, and when there
+  is none either, it ends the newest of the older submissions that still run.
 - The names of the commands, the titles of the menus and the reasons come from
   the [message catalog](../framework/localization.md) in the locale that
   `Calculator::set_locale` sets, English by default; `kosmo calc` has no option
@@ -843,6 +850,16 @@ row](../framework/controls.md#menus-submenus-and-modal-dialogs):
   the [constant names](#the-window-and-its-controls) of the window's controls
   and of the palette's query, list and scroll view are in English in every
   locale.
+
+| Command | While a submission runs | While only a back-computation runs |
+| --- | --- | --- |
+| `Undo` | Works | Works |
+| `Redo` | Works | Works |
+| `Cut` | Works | Works |
+| `Paste` | Works | Works |
+| `Clear Line` | Works | Works |
+| `Context Menu` | Works | Works |
+| `Evaluate` | Works | Works |
 
 ### The selected row
 
@@ -1570,3 +1587,19 @@ subprocess startup and shutdown timeouts.
     `a_cleared_history_and_a_deleted_entry_come_back`;
     `tests/history_call_relations.rs`:
     `the_scripts_of_the_history_reach_its_public_entries`.
+46. While the job of a submission runs, and while only a back-computation runs, the
+    seven commands of the [table](#disabled-commands) do what it says, undo and
+    redo for the line and for the history; the test reads the table. Test:
+    `app::tests::what_works_while_a_job_runs_is_what_the_page_says`.
+47. `Cancel` asks every job of the latest submission to end, then the
+    back-computation that runs with those that wait, and then the newest of the
+    older submissions. Tests: `app::tests::`
+    `cancel_asks_every_job_of_the_latest_submission_to_end`,
+    `cancel_ends_a_back_computation_and_those_that_wait_when_the_latest_submission_has_ended`,
+    `cancel_ends_the_newest_of_the_older_submissions_last`.
+48. The command palette has the commands of a history entry with the states of the
+    menu, and runs them for the entry that stays selected while it is open. Tests:
+    `tests/history.rs`:
+    `the_command_palette_acts_on_the_entry_that_stays_selected_below_it`;
+    `tests/palette.rs`:
+    `calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearance_commands`.

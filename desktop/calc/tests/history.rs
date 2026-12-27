@@ -35,10 +35,10 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat, Rect,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, ColorToken, Command, CommandId, CommandState, ContrastMode, FontTier,
-    KeyMapProfile, Locale, MENU_ACTIVATE, MENU_NEXT, MENU_OPEN_SUBMENU, MenuItem,
-    OPEN_CONTEXT_MENU, REDO, RoundEnd, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP,
-    Shell, Space, Stamp, SurfaceId, Tokens, UNDO,
+    Appearance, ColorToken, Command, CommandId, CommandState, ContrastMode, DISMISS_OVERLAY,
+    FontTier, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_NEXT, MENU_OPEN_SUBMENU, MenuItem,
+    OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, REDO, RoundEnd, SCROLL_DOWN, SCROLL_PAGE_DOWN,
+    SCROLL_PAGE_UP, SCROLL_UP, Shell, Space, Stamp, SurfaceId, Tokens, UNDO,
 };
 
 /// A clock that always reads 0.
@@ -466,6 +466,27 @@ impl Window {
         assert_eq!(self.selected(), selected);
         self.command(MENU_ACTIVATE);
         assert!(self.shell.app().active_menu().is_none(), "{id}");
+    }
+
+    /// Opens the command palette and chooses the command `id` in it, which has the
+    /// same state there as in the menu. The selected entry stays selected as long as
+    /// the palette is open.
+    fn choose_in_palette(&mut self, id: CommandId) {
+        let selected = self.selected();
+        let of_menu = |window: &Window| {
+            let states = window.shell.app().command_states(KeyMapProfile::Host);
+            states.into_iter().find(|state| state.id == id)
+        };
+        let expected = of_menu(self);
+        self.command(OPEN_COMMAND_PALETTE);
+        let matches = self.shell.app().active_palette().unwrap().open().matches();
+        let row = matches.iter().position(|found| found.state.id == id);
+        let row = row.unwrap();
+        assert_eq!(Some(&matches[row].state), expected.as_ref());
+        (0..row).for_each(|_| self.command(MENU_NEXT));
+        assert_eq!(self.selected(), selected);
+        self.command(MENU_ACTIVATE);
+        assert!(self.shell.app().active_palette().is_none(), "{id}");
     }
 
     /// Submits `line` in the place of the line before. Its job reports the
@@ -1942,6 +1963,33 @@ fn the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it
         window.choose(id);
         assert_eq!(window.selected(), None, "{id}");
     }
+}
+
+#[test]
+fn the_command_palette_acts_on_the_entry_that_stays_selected_below_it() {
+    let mut window = three_entries_and_a_new_line();
+    // Without a command the entry is still selected and has the keys again.
+    window.together(&[DOWN, DOWN]);
+    window.command(OPEN_COMMAND_PALETTE);
+    window.command(DISMISS_OVERLAY);
+    assert!(window.shell.app().active_palette().is_none());
+    assert_eq!(window.selected(), Some(2));
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(1));
+    window.choose_in_palette(REUSE_RESULT);
+    assert_eq!(window.calculation(), ["operation eval", "input 3*(1/2)"]);
+    assert_eq!(window.selected(), None);
+    window.together(&[DOWN, DOWN, DOWN, UP]);
+    assert_eq!(window.selected(), Some(2));
+    window.choose_in_palette(REUSE_INPUT);
+    assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
+    // The entry is the first one in view now.
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(2));
+    window.choose_in_palette(DELETE_ENTRY);
+    assert_eq!((window.entries(), window.selected()), (vec![3, 1], Some(1)));
+    window.choose_in_palette(CLEAR_HISTORY);
+    assert_eq!((window.entries(), window.selected()), (vec![], None));
 }
 
 /// The keys that do one thing at the input line and another at an entry, or that

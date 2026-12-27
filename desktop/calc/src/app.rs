@@ -1212,7 +1212,6 @@ impl<B: JobBackend> Calculator<B> {
         target: MenuTarget,
         profile: KeyMapProfile,
     ) {
-        self.selection.clear();
         self.observed_focus = Some((target.surface, target.effective_gen));
         self.last_palette_error = None;
         let open = OpenPalette::open(self.palette_model(profile), target);
@@ -2048,10 +2047,10 @@ impl<B: JobBackend> Calculator<B> {
     /// sourced directly from [`Self::command_states`] so palette and menu
     /// states stay identical.
     ///
-    /// Includes the calculator's user-invocable semantic commands, the commands
-    /// that move in the result and the appearance commands, excluding openers,
-    /// the scroll commands of the history, row-bound history actions, and shell
-    /// commands.
+    /// Includes the calculator's user-invocable semantic commands, with those of
+    /// the selected entry of the history, the commands that move in the result and
+    /// the appearance commands, excluding openers, the scroll commands of the
+    /// history, and shell commands.
     pub fn palette_commands(&self, profile: KeyMapProfile) -> Vec<CommandState> {
         self.command_states(profile)
             .into_iter()
@@ -2066,6 +2065,10 @@ impl<B: JobBackend> Calculator<B> {
                             | REDO
                             | SWITCH_OPERATION
                             | CLEAR_LINE
+                            | REUSE_RESULT
+                            | REUSE_INPUT
+                            | DELETE_ENTRY
+                            | CLEAR_HISTORY
                             | TOGGLE_HIGH_CONTRAST
                             | CYCLE_FONT_TIER
                     )
@@ -2708,7 +2711,6 @@ impl<B: JobBackend> App for Calculator<B> {
                 self.dispatch_menu_command(OPEN_CONTEXT_MENU, time, out);
             }
             kosmo_ui::Message::Own(Action::OpenCommandPalette) => {
-                self.selection.clear();
                 if self.active_palette.is_none()
                     && self.active_menu.is_none()
                     && self.active_dialog.is_none()

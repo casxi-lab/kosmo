@@ -2632,7 +2632,7 @@ mod tests {
             (
                 false,
                 List::Palette,
-                [(0, 0, empty), (5, 5, None), (19, 24, no_undo)],
+                [(0, 0, no_history), (5, 5, None), (23, 28, no_undo)],
             ),
         ] {
             for tier in FontTier::ALL {

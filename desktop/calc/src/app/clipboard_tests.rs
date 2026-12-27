@@ -673,8 +673,8 @@ fn pair_06_history_entry_to_text_input() {
     let pal = h.open_palette();
     assert_eq!(
         h.shell.app().focused_history_entry(),
-        None,
-        "opening command palette must clear focused history entry"
+        Some(job_id),
+        "the commands of the palette are for the entry that is still selected"
     );
     h.press_char(pal, 'v', 0x01);
     assert_eq!(h.shell.app().active_palette().unwrap().query().text(), "20");
@@ -688,9 +688,11 @@ fn pair_06_history_entry_to_text_input() {
     );
     h.close_palette();
 
-    // Closing the palette returns main-surface focus cleanly to the input line.
-    assert_eq!(h.shell.app().focused_history_entry(), None);
+    // What was pasted went into the query alone, and the entry is still selected.
+    // What is typed then goes into the input line.
+    assert_eq!(h.shell.app().focused_history_entry(), Some(job_id));
     h.type_text(h.main, "+1");
+    assert_eq!(h.shell.app().focused_history_entry(), None);
     assert_eq!(h.shell.app().input().value(), "4*5+1");
 }
 
@@ -843,7 +845,7 @@ fn clipboard_command_states_track_clipboard_content() {
         Some("Alt+V")
     );
 
-    // Palette intentionally excludes COPY/CUT/PASTE (stays K=25 calc commands).
+    // The palette leaves out COPY, CUT and PASTE.
     let palette_ids: Vec<CommandId> = h
         .shell
         .app()
@@ -851,7 +853,7 @@ fn clipboard_command_states_track_clipboard_content() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(palette_ids.len(), 25);
+    assert_eq!(palette_ids.len(), 29);
     assert!(!palette_ids.contains(&COPY));
     assert!(!palette_ids.contains(&CUT));
     assert!(!palette_ids.contains(&PASTE));

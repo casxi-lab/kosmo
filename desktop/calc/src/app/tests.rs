@@ -7,7 +7,7 @@ use kosmo_sdk::kosmo_math_controls::MAX_MATH_ITEMS;
 use kosmo_sdk::kosmo_math_model::{EditBuffer, MAX_PARSE_DEPTH, TemplateKind};
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{Command as Drawn, MAX_COMMANDS, MAX_ITEMS};
-use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
+use kosmo_sdk::kosmo_scratchpad::{BackColumn, BackInput, BackState, MAX_HISTORY_ENTRIES};
 use kosmo_sdk::kosmo_text::{FontSet, MATH, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
     Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, MAX_BUFFER_BYTES, MAX_BUFFER_SIDE,
@@ -1872,7 +1872,7 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
 
 /// At the standard font tier 51 pixels are above the first option and 4 below
 /// the last, an option and the gap after it take 26, and a reason 15. On a new
-/// calculator the options 0, 13, 15, 16 and 18 have a reason.
+/// calculator the options 0, 1, 2, 12, 13, 23, 25, 26 and 28 have a reason.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
@@ -1888,10 +1888,10 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (19, 391), (24, 521)]),
+        (without, [(0, 0), (3, 0), (4, 1), (23, 495), (28, 625)]),
         (
             with_reasons,
-            [(0, 0), (3, 0), (4, 16), (19, 421), (24, 596)],
+            [(0, 0), (2, 0), (3, 20), (13, 310), (28, 760)],
         ),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);
@@ -2396,4 +2396,304 @@ fn cancel_is_disabled_and_says_why_while_the_job_is_being_cancelled() {
     calc.round(Vec::new());
     let reason = calc.reason(CANCEL_JOB);
     assert_eq!(reason.as_deref(), Some("No calculation is running"));
+}
+
+/// What has not ended while a command is tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unfinished {
+    /// The job of the latest submission.
+    Submission,
+    /// A back-computation. Nothing in the calculator starts one yet.
+    BackComputation,
+}
+
+impl Driven {
+    /// Presses the key `meaning` with `mods` in a round of its own.
+    fn key(&mut self, meaning: KeyMeaning, mods: u16) {
+        let key = Event::Key {
+            surface: SurfaceId::new(1),
+            stamp: Stamp::new(Epoch::new(1), FocusGen::new(1)),
+            event: KeyEvent {
+                usage: HidUsage::new(0x07, 0x04),
+                meaning,
+                mods: ModSet::from_bits(mods),
+                action: KeyAction::Press,
+                time: MonoTime::from_nanos(self.time + 1),
+                synthetic: false,
+            },
+        };
+        self.round(vec![key]);
+        self.round(Vec::new());
+    }
+
+    /// Presses `c` with Ctrl.
+    fn ctrl(&mut self, c: char) {
+        self.key(KeyMeaning::Char(c), 0x01);
+    }
+
+    /// The plan of the next job, which gives the value 1 and waits before that when
+    /// it is `held`.
+    fn plan(&mut self, held: bool) {
+        let source = self.app.pad.versions().source.get();
+        let line = format!("value\t{source}\t0\t0\t1\n").into_bytes();
+        let echoed = EchoedVersions::new(source, 0, 0);
+        let mut plan = Plan::new().request(RequestReport::new(
+            OutcomeKind::Value,
+            ErrorClass::NoError,
+            Some(line),
+            echoed,
+        ));
+        if held {
+            plan = plan.gate(Gate::Between(0), Release::Manual);
+        }
+        let order = self.jobs.layer().backend().received();
+        self.jobs.layer_mut().controllable().plan(order, plan);
+    }
+
+    /// Submits the line, and lets its job end unless it is `held`.
+    fn calculate(&mut self, held: bool) -> GroupId {
+        self.plan(held);
+        self.submit(1);
+        self.round(Vec::new());
+        self.app.pad.latest().unwrap()
+    }
+
+    /// Starts a back-computation for the entry `of`, which does not end.
+    fn compute_back(&mut self, of: GroupId) -> GroupId {
+        self.plan(true);
+        let pad = &mut self.app.pad;
+        pad.ask(of, BackColumn::Approximate, 12).unwrap();
+        let lines = pad.entry(of).unwrap().lines().clone();
+        let input = |_: &Entry, _, _| BackInput::Submit {
+            request: Request::new(kosmo_jobs::Operation::Eval, "", "1"),
+            lines: lines.clone(),
+        };
+        let back = pad.next_back_computation(self.jobs.session(), 0, input);
+        let id = self.jobs.submit(back.unwrap()).unwrap();
+        self.app.pad.accept_back(Ok(id)).unwrap();
+        id
+    }
+
+    /// A calculator with two entries, of which only `unfinished` has not ended.
+    fn with(unfinished: Unfinished) -> Driven {
+        let mut calc = Driven::new();
+        calc.calculate(false);
+        let held = unfinished == Unfinished::Submission;
+        let latest = calc.calculate(held);
+        if !held {
+            calc.compute_back(latest);
+        }
+        assert_eq!(calc.app.has_running_job(), held);
+        assert!(calc.is_unfinished());
+        calc
+    }
+
+    /// Whether a job of a submission or a back-computation runs that nobody
+    /// cancelled.
+    fn is_unfinished(&self) -> bool {
+        self.app.pad.cancel_target().is_some()
+    }
+
+    /// The text of the line.
+    fn line(&self) -> String {
+        self.app.input().value().to_owned()
+    }
+
+    /// Whether the command with the name `name` is enabled and does what it is for,
+    /// with something for it to act on, while `unfinished` runs.
+    fn takes(name: &str, unfinished: Unfinished) -> bool {
+        let mut calc = Driven::with(unfinished);
+        let (line, entries) = (calc.line(), calc.app.pad.history().len());
+        let enabled = |calc: &Driven, id: CommandId| {
+            let states = calc.app.command_states(KeyMapProfile::Host);
+            states.iter().any(|state| state.id == id && state.enabled)
+        };
+        let one = KeyMeaning::Char('1');
+        match name {
+            // Of the line, and of the history when the line has nothing to undo.
+            "Undo" | "Redo" => {
+                let mut works = true;
+                for of_the_line in [false, true] {
+                    if of_the_line {
+                        calc.key(one, 0);
+                    } else {
+                        let oldest = calc.app.pad.history()[0].id();
+                        calc.app.run_at_entry(DELETE_ENTRY, oldest, MonoTime::ZERO);
+                    }
+                    let now = |calc: &Driven| (calc.line(), calc.app.pad.history().len());
+                    let changed = now(&calc);
+                    assert_ne!(changed, (line.clone(), entries));
+                    works &= enabled(&calc, UNDO);
+                    calc.ctrl('z');
+                    let undone = now(&calc) == (line.clone(), entries);
+                    if name == "Undo" {
+                        works &= undone;
+                        continue;
+                    }
+                    works &= enabled(&calc, REDO);
+                    calc.ctrl('y');
+                    works &= now(&calc) == changed;
+                    calc.ctrl('z');
+                }
+                works && calc.is_unfinished()
+            }
+            "Cut" => {
+                calc.key(one, 0);
+                calc.ctrl('a');
+                let works = enabled(&calc, CUT);
+                calc.ctrl('x');
+                let Some(request) = calc.app.take_clipboard_write_request() else {
+                    return false;
+                };
+                let ClipboardWriteRequest { target, guard, .. } = request;
+                let time = MonoTime::ZERO;
+                let done = calc
+                    .app
+                    .commit_clipboard_write(target, guard, Ok(()), true, time);
+                works && done && calc.app.pad.line().items().is_empty() && calc.is_unfinished()
+            }
+            "Paste" => {
+                let _ = calc.app.sync_clipboard_offer(&["text/plain".to_owned()]);
+                let works = enabled(&calc, PASTE);
+                calc.ctrl('v');
+                let Some(request) = calc.app.take_clipboard_paste_request() else {
+                    return false;
+                };
+                let read = calc.app.prepare_clipboard_read(request).unwrap();
+                let data = ClipboardData::new("text/plain".to_owned(), b"2".to_vec());
+                let done = calc.app.apply_clipboard_paste(
+                    read.target,
+                    read.guard,
+                    &read.wanted_type,
+                    Ok(Some(data)),
+                    read.time,
+                );
+                works && done == Ok(true) && calc.line() == line + "2" && calc.is_unfinished()
+            }
+            "Clear Line" => {
+                let works = enabled(&calc, CLEAR_LINE);
+                let run = |calc: &mut Driven, id| {
+                    let command = Command { id, text: None };
+                    let runtime = &mut calc.runtime;
+                    let run = runtime.dispatch_command(&mut calc.app, &command, MonoTime::ZERO);
+                    assert!(run.is_some(), "{id}");
+                };
+                run(&mut calc, CLEAR_LINE);
+                if !calc.app.take_dialog_open_request() {
+                    return false;
+                }
+                calc.app.open_clear_dialog(SurfaceId::new(2));
+                run(&mut calc, DIALOG_ACTIVATE);
+                works && calc.app.pad.line().items().is_empty() && calc.is_unfinished()
+            }
+            "Context Menu" => {
+                let works = enabled(&calc, OPEN_CONTEXT_MENU);
+                calc.ctrl('m');
+                works && calc.app.take_menu_open_request() && calc.is_unfinished()
+            }
+            "Evaluate" => {
+                let works = enabled(&calc, EVALUATE_SELECTION);
+                calc.submit(1);
+                works && calc.app.pad.history().len() == entries + 1
+            }
+            name => panic!("no command {name}"),
+        }
+    }
+}
+
+/// The table of the documentation says for seven commands whether they work while a
+/// job runs, and each of them does as it says.
+#[test]
+fn what_works_while_a_job_runs_is_what_the_page_says() {
+    let page = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/features/desktop/calculator.md"
+    );
+    let page = std::fs::read_to_string(page).unwrap();
+    let head = "| Command | While a submission runs | While only a back-computation runs |";
+    let rows = page.lines().skip_while(|line| *line != head).skip(2);
+    let mut names = Vec::new();
+    for row in rows.take_while(|line| line.starts_with('|')) {
+        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+        let name = cells[0].trim_matches('`');
+        let columns = [Unfinished::Submission, Unfinished::BackComputation];
+        for (unfinished, cell) in columns.into_iter().zip(&cells[1..]) {
+            let works = Driven::takes(name, unfinished);
+            let says = if works { "Works" } else { "Does not work" };
+            assert_eq!(says, *cell, "{name}, {unfinished:?}");
+        }
+        names.push(name.to_owned());
+    }
+    let expected = [
+        "Undo",
+        "Redo",
+        "Cut",
+        "Paste",
+        "Clear Line",
+        "Context Menu",
+        "Evaluate",
+    ];
+    assert_eq!(names, expected);
+    // The page says apart from the table that a job does not block this one either.
+    for unfinished in [Unfinished::Submission, Unfinished::BackComputation] {
+        assert_eq!(Driven::with(unfinished).reason(CLEAR_HISTORY), None);
+    }
+}
+
+#[test]
+fn cancel_asks_every_job_of_the_latest_submission_to_end() {
+    let mut calc = Driven::new();
+    // The latest submission has an approximate job, which goes first, and an exact
+    // one. An older one runs too.
+    calc.calculate(true);
+    let (job, variable) = calc.app.operation.request();
+    let pad = &mut calc.app.pad;
+    let prepared = pad.prepare(calc.jobs.session(), job, variable, Limits::new(), None);
+    let approximate = Request::new(kosmo_jobs::Operation::Eval, "", "1");
+    let Prepared { group, pending } = prepared.unwrap().with_approximate(approximate);
+    let id = calc.jobs.submit(group).unwrap();
+    calc.app.pad.accept(pending, Ok(id)).unwrap();
+    calc.press(true, 1);
+    assert_eq!(calc.cancels(), [2, 3]);
+}
+
+#[test]
+fn cancel_ends_a_back_computation_and_those_that_wait_when_the_latest_submission_has_ended() {
+    let mut calc = Driven::new();
+    let older = calc.calculate(false);
+    let held = calc.calculate(true);
+    let latest = calc.calculate(false);
+    assert!(calc.app.pad.entry(held).unwrap().is_pending());
+    let back = calc.compute_back(latest);
+    let column = BackColumn::Approximate;
+    calc.app.pad.ask(older, column, 12).unwrap();
+    let queued = calc.app.pad.back_state(older, column);
+    assert_eq!(queued, Some(BackState::Queued { digits: 12 }));
+
+    calc.press(true, 1);
+    assert_eq!(calc.cancels(), [back.first().get()]);
+    assert_eq!(calc.app.pad.back_state(older, column), None);
+    // The next one goes on to the submission that still runs.
+    calc.press(true, 1);
+    let both = [back.first().get(), held.first().get()];
+    assert_eq!(calc.cancels(), both);
+
+    // The lists offer it too when nothing else runs.
+    let mut calc = Driven::with(Unfinished::BackComputation);
+    assert_eq!(calc.reason(CANCEL_JOB), None);
+    calc.press(true, 1);
+    assert_eq!(calc.cancels().len(), 1);
+}
+
+#[test]
+fn cancel_ends_the_newest_of_the_older_submissions_last() {
+    let mut calc = Driven::new();
+    let [oldest, older] = [(); 2].map(|()| calc.calculate(true));
+    calc.calculate(false);
+    let mut cancelled = Vec::new();
+    for id in [older, oldest] {
+        calc.press(true, 1);
+        cancelled.push(id.first().get());
+        assert_eq!(calc.cancels(), cancelled);
+    }
 }

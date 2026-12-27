@@ -12,12 +12,12 @@
 )]
 
 use kosmo_calc::{
-    BINDINGS, CLEAR_LINE, CalcProgressAnimation, Calculator, Jobs, NEXT_OMISSION, OP_DIFF, OP_EVAL,
-    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, REUSE_INPUT,
-    REUSE_RESULT, SCROLL_RESULT_DOWN, SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN,
-    SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT, SCROLL_RESULT_UP, SHOW_LESS, SHOW_MORE,
-    SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, SWITCH_OPERATION, headless_backend,
-    main_surface, resources, step_animated_round,
+    BINDINGS, CLEAR_HISTORY, CLEAR_LINE, CalcProgressAnimation, Calculator, DELETE_ENTRY,
+    HISTORY_ENTRY_BINDINGS, Jobs, NEXT_OMISSION, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR,
+    OP_INEQ, OP_ROOTS, PREVIOUS_OMISSION, REUSE_INPUT, REUSE_RESULT, SCROLL_RESULT_DOWN,
+    SCROLL_RESULT_LEFT, SCROLL_RESULT_PAGE_DOWN, SCROLL_RESULT_PAGE_UP, SCROLL_RESULT_RIGHT,
+    SCROLL_RESULT_UP, SHOW_LESS, SHOW_MORE, SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH,
+    SWITCH_OPERATION, headless_backend, main_surface, resources, step_animated_round,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_controls::{
@@ -119,17 +119,22 @@ fn assert_palette_consistent_with_states_and_menus(
 
     // Every palette entry matches the owning command_states entry and
     // shortcut_for_profile (app BINDINGS searched before profile key map).
-    assert_eq!(palette_cmds.len(), 25);
-    assert_eq!(palette_model.commands().len(), 25);
+    assert_eq!(palette_cmds.len(), 29);
+    assert_eq!(palette_model.commands().len(), 29);
     for st in palette_model.commands() {
         let from_table = states
             .iter()
             .find(|c| c.id == st.id)
             .expect("palette entry must come from command_states");
         assert_eq!(st, from_table);
+        // These two have their keys only at a selected entry.
+        let keys = match st.id {
+            REUSE_RESULT | DELETE_ENTRY => HISTORY_ENTRY_BINDINGS,
+            _ => BINDINGS,
+        };
         assert_eq!(
             st.shortcut,
-            shortcut_for_profile(st.id, profile, BINDINGS),
+            shortcut_for_profile(st.id, profile, keys),
             "shortcut mismatch for {} under {profile:?}",
             st.id
         );
@@ -384,6 +389,7 @@ fn calculator_palette_matches_command_states_menus_and_shortcuts_across_profiles
         let reason = match state.id {
             UNDO => Some("Nothing to undo"),
             REDO => Some("Nothing to redo"),
+            REUSE_RESULT | REUSE_INPUT | DELETE_ENTRY => Some("No entry is selected"),
             _ => None,
         };
         assert_eq!(state.reason.as_deref(), reason, "{}", state.id);
@@ -874,8 +880,8 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
     assert!(focused);
     let target = MenuTarget::new(surface, Some(opener), eff_gen);
 
-    // Empty query lists exact 25 commands in CommandId Ord order and excludes
-    // meta-commands, row-bound history actions, and every shell command.
+    // Empty query lists exact 29 commands in CommandId Ord order and excludes
+    // meta-commands and every shell command.
     let model = calc.palette_model(KeyMapProfile::Host);
     let empty_ids: Vec<CommandId> = model.filter("").into_iter().map(|m| m.state.id).collect();
     let mut expected = vec![
@@ -885,6 +891,10 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         REDO,
         SWITCH_OPERATION,
         CLEAR_LINE,
+        REUSE_RESULT,
+        REUSE_INPUT,
+        DELETE_ENTRY,
+        CLEAR_HISTORY,
         OP_EVAL,
         OP_DIFF,
         OP_ROOTS,
@@ -914,8 +924,6 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         SCROLL_DOWN,
         SCROLL_PAGE_UP,
         SCROLL_PAGE_DOWN,
-        REUSE_INPUT,
-        REUSE_RESULT,
         CommandId::new("shell", "SwitchApp", false),
         CommandId::new("shell", "SwitchAppCalc", false),
         CommandId::new("shell", "SwitchAppNotes", false),
@@ -934,7 +942,7 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
 
     // Empty line -> ClearLine is listed but disabled and refuses execution.
     let mut open_empty = OpenPalette::open(model, target);
-    open_empty.set_query("clear");
+    open_empty.set_query("clear line");
     assert_eq!(open_empty.matches().len(), 1);
     assert_eq!(open_empty.matches()[0].state.id, CLEAR_LINE);
     assert!(!open_empty.matches()[0].state.enabled);
