@@ -125,6 +125,42 @@ fn a_part_takes_the_place_of_what_is_selected_in_the_line() {
 }
 
 #[test]
+fn a_part_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so() {
+    // The first factor has 4,096 bytes with its brackets, and then one more.
+    let sum = |bytes: usize| format!("({}x)", "1+".repeat((bytes - 3) / 2));
+    let most = sum(4_095).replacen("(1+", "(10+", 1);
+    let more = sum(4_097);
+    assert_eq!((most.len(), more.len()), (4_096, 4_097));
+    for (locale, note) in [
+        (
+            Locale::En,
+            "Not copied: the text has 4097 bytes, and the clipboard takes 4096",
+        ),
+        (
+            Locale::De,
+            "Nicht kopiert: Der Text hat 4097 Byte, und die Zwischenablage fasst 4096",
+        ),
+    ] {
+        let whole = format!("{more}*{most}");
+        let mut window = window("x", value(&whole), Some("7"));
+        window.shell.app_mut().set_locale(locale);
+        window.key(KeyMeaning::Char('a'), CTRL);
+        assert_eq!(window.copied(), "7");
+        window.go(&[DOWN]);
+        assert_eq!(window.copied(), "7");
+        assert_eq!(window.below().as_deref(), Some(note));
+        let part = window.part().unwrap();
+        assert_eq!(part.len(), "value ".len() + 4_097);
+        // The other factor is just short enough.
+        while window.part().unwrap().len() != "value ".len() + 4_096 {
+            window.named(RIGHT);
+        }
+        assert_eq!(window.copied(), most);
+        assert_ne!(window.below().as_deref(), Some(note));
+    }
+}
+
+#[test]
 fn a_part_of_a_stale_result_is_copied_and_goes_into_the_line() {
     let mut window = window("1/(x+1)", value("1/(x+1)"), Some("2*"));
     window.go(&[DOWN, RIGHT]);
