@@ -504,15 +504,30 @@ fn the_palette_has_the_digits_in_their_order_and_what_removes_something_last() {
 #[test]
 fn digits_turn_a_fraction_into_a_decimal_and_are_kept_for_the_next_notation() {
     let mut window = Window::new(FontTier::Standard);
-    let mut after = |id, line: &str| {
+    let mut after = |id, line: &str, recorded: Option<&str>| {
         window.run(id);
         assert_eq!(window.settings(), format!("{line} · Exact · Radians"));
+        let record = window.app().record();
+        let own = record.iter().find(|line| line.starts_with("display "));
+        assert_eq!(own.map(String::as_str), recorded);
     };
-    after(DIGITS_12, "Decimal · 12 digits");
-    after(NOTATION_SCIENTIFIC, "Scientific · 12 digits");
-    after(DIGITS_30, "Scientific · 30 digits");
-    after(NOTATION_FRACTION, "Fraction · 30 digits");
-    after(NOTATION_DECIMAL, "Decimal · 30 digits");
+    after(DIGITS_12, "Decimal · 12 digits", Some("display decimal 12"));
+    let scientific = Some("display scientific 12");
+    after(NOTATION_SCIENTIFIC, "Scientific · 12 digits", scientific);
+    let engineering = Some("display engineering 12");
+    after(NOTATION_ENGINEERING, "Engineering · 12 digits", engineering);
+    let engineering = Some("display engineering 30");
+    after(DIGITS_30, "Engineering · 30 digits", engineering);
+    let fraction = Some("display fraction 30");
+    after(NOTATION_FRACTION, "Fraction · 30 digits", fraction);
+    after(
+        NOTATION_DECIMAL,
+        "Decimal · 30 digits",
+        Some("display decimal 30"),
+    );
+    // Nothing is said about what is as at the start.
+    after(DIGITS_10, "Decimal · 10 digits", Some("display decimal 10"));
+    after(NOTATION_FRACTION, "Fraction · 10 digits", None);
 }
 
 #[test]
