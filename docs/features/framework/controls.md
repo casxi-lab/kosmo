@@ -577,7 +577,9 @@ fn half() -> Result<MathView, TooDeep> {
   many: it draws at most the commands and items of the `DrawBounds` that it is
   given. It leaves out what a result with nothing opened leaves out, whether the
   formula would fit or not, then more in at most three steps, and becomes a line of
-  text, cut with ` ...`, when that is not enough. Conditions are never left out.
+  text, cut with ` ...`, when that is not enough. The conditions of a list and
+  those beside the values of a piecewise value are never left out; a condition
+  alone looks like a value, so it is given as a list of one.
   Its name is the one that it is given. In the line,
   control characters and characters that cannot be seen are written as their
   code points, and it is cut after 4,096 characters, far beyond the right edge
@@ -1107,8 +1109,12 @@ clock.
     every font size, however long, deep or full of fractions and brackets it is. It
     leaves out what a result leaves out, more when that is too much, and becomes a
     line of text that is broken at the width of the view when too little can be
-    left out; its name is whole. Tests: `kosmo-math-controls` `tests/drawing.rs`:
+    left out; its name is whole. Of the steps that show less it takes the first one
+    that fits, and its notes are in its language. Tests: `kosmo-math-controls`
+    `tests/drawing.rs`:
     `a_formula_that_is_one_of_many_leaves_out_as_much_as_a_result_and_more_beyond_its_bounds`,
+    `a_formula_that_is_one_of_many_shows_as_much_as_fits_in_one_of_the_steps`,
+    `a_formula_that_is_one_of_many_has_its_notes_in_its_language`,
     `a_formula_that_is_one_of_many_is_broken_text_when_too_little_can_be_left_out`,
     `no_formula_that_is_one_of_many_draws_more_than_it_may`.
 

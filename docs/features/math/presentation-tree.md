@@ -69,6 +69,10 @@ nothing opened and with its place opened once:
 | Once | The first 10 and the last 10 | `... (21 terms)` |
 | Twice | All 41 | None |
 
+A formula that is one of many has less room than a result. For it
+`PresentationTree::shortenings` gives the formula as `shortened` does with nothing
+opened, and then up to three more, each with the limits halved once more.
+
 `Shortened::with_notes` puts a badge behind each mark for whoever draws the tree,
 since a layout and a grid draw only the sign of the mark.
 
@@ -283,6 +287,7 @@ with kalyx 0.2.0.
     beyond them, and a step that does not fit is not taken and is marked, while
     other places can still be opened. Tests in `elide::tests`:
     `less_is_shown_when_the_formula_is_beyond_the_bounds`,
+    `a_formula_is_shown_with_more_and_more_left_out`,
     `the_note_beside_each_mark_counts_too`,
     `as_little_as_four_parts_and_two_levels_are_shown`,
     `less_is_shown_when_the_characters_are_too_many`,

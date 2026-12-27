@@ -13,7 +13,9 @@ use kosmo_math_model::{HoleKind, Origin};
 use kosmo_render::{Command, DisplayList, Path, PathElement};
 use kosmo_text::{FontGlyph, FontSet, MATH, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size, round};
-use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontSize, FontTier, Output, TOKENS, Tokens};
+use kosmo_ui::{
+    Appearance, ColorToken, ContrastMode, FontSize, FontTier, Locale, Output, TOKENS, Tokens,
+};
 use support::formulas::{self, FORMULAS};
 use support::golden::{self, HEADER, tall_fraction, tree};
 use support::{Calc, Checked, Ran, Shows, failed, font_set};
@@ -748,6 +750,52 @@ fn a_formula_that_is_one_of_many_is_broken_text_when_too_little_can_be_left_out(
             .map_err(failed)?;
         let drawn = one_of_many(formula, most, width, &mut fonts)?;
         assert_eq!(drawn, [expected], "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_formula_that_is_one_of_many_shows_as_much_as_fits_in_one_of_the_steps() -> Checked {
+    let mut fonts = font_set()?;
+    let most = DrawBounds {
+        commands: 32,
+        items: 280,
+    };
+    let number = |digits: usize| formulas::number(&"7".repeat(digits), Origin::Frame);
+    let fraction = |digits| formulas::fraction(number(digits), number(digits), Origin::Frame);
+    // Glyphs of the first step that fits. A number of which digits are left out is
+    // more nodes than the whole one, so a step that shows less can have more nodes.
+    for (term, count, shown) in [
+        // Ten digits, a mark and "26 digits" for each number.
+        (number(36), 8, 8 * (10 + 1 + 8) + 7),
+        (fraction(36), 4, 4 * 2 * (10 + 1 + 8) + 3),
+        // A fraction at each end, with five digits, a mark and "13 digits" for each
+        // number, and between them the mark and "6 terms".
+        (fraction(18), 8, 2 * 2 * (5 + 1 + 8) + 2 + 1 + 6),
+        (number(50), 10, 10 * (10 + 1 + 8) + 9),
+    ] {
+        let drawn = one_of_many(sum_of(count, &term), most, ROOM.0, &mut fonts)?;
+        assert_eq!(items(&drawn).1, shown, "{count}: {drawn:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_formula_that_is_one_of_many_has_its_notes_in_its_language() -> Checked {
+    let mut fonts = font_set()?;
+    let most = DrawBounds {
+        commands: 32,
+        items: 280,
+    };
+    let seven = formulas::number("7", Origin::Frame);
+    for (locale, note) in [(Locale::En, "11 terms"), (Locale::De, "11 Summanden")] {
+        let formula = PresentationTree::new(sum_of(21, &seven));
+        let mut app = Calc::with_math(formula, at(512, 512));
+        (app.most, app.locale, app.shows) = (Some(most), locale, Shows::MathInColumn);
+        let (_, output) = Ran::first_on(app, ROOM.0, ROOM.1, &mut fonts)?;
+        let commands = frame(&output)?.commands();
+        let glyphs = note.chars().filter(|&c| c != ' ').count();
+        assert_eq!(items(commands).1, 10 + 10 + 1 + glyphs, "{note}");
     }
     Ok(())
 }

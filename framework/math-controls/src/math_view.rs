@@ -489,7 +489,11 @@ impl MathView {
     /// When it draws more than `most` even so, more is left out, in at most three
     /// steps. When that is not enough, it is its name in Fira Sans, of at most
     /// `most.items` characters, which is broken into lines and ends with ` ...`
-    /// when it is cut. Conditions are never left out.
+    /// when it is cut.
+    ///
+    /// The conditions of a [list](NodeKind::ConditionList) and those beside the
+    /// values of a piecewise value are never left out. A condition alone looks like
+    /// a value, so give it as a list of one.
     pub fn within(
         tree: PresentationTree,
         name: impl Into<String>,
@@ -592,17 +596,8 @@ impl Content {
             return whole
                 .or_else(|| Content::typeset(&self.shortened()?, DrawBounds::WHOLE, size, cx));
         };
-        let mut bounds = Bounds::SHOWN;
-        // Fewer nodes make the thresholds smaller, which have few steps.
-        while let Some(short) = self.tree.shortened(&Opened::new(), bounds) {
-            let shown = Content::typeset(&noted(&short, self.locale), most, size, cx);
-            if shown.is_some() {
-                return shown;
-            }
-            let nodes = short.tree().root().count() + 2 * short.omissions().len();
-            bounds.nodes = nodes.checked_sub(1)?;
-        }
-        None
+        let mut shortenings = self.tree.shortenings(Bounds::SHOWN);
+        shortenings.find_map(|short| Content::typeset(&noted(&short, self.locale), most, size, cx))
     }
 
     /// The text that stands for the formula, broken into lines when it is one of

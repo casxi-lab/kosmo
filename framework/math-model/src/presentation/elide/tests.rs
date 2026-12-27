@@ -410,6 +410,35 @@ fn less_is_shown_when_the_formula_is_beyond_the_bounds() {
 }
 
 #[test]
+fn a_formula_is_shown_with_more_and_more_left_out() {
+    // Numbers of more than 20 digits show 10 at each end, although a mark in a
+    // number makes more nodes of it, then 5 and at last 4, where the sum has too
+    // many terms too.
+    let tree = read(&vec!["1".repeat(36); 8].join("+"));
+    let shown: Vec<Shortened> = tree.shortenings(Bounds::SHOWN).collect();
+    assert_eq!(shown[0], short(&tree));
+    assert_eq!(shown[0].tree(), &tree);
+    let counts: Vec<Vec<usize>> = shown[1..]
+        .iter()
+        .map(|shown| shown.omissions().iter().map(Omission::count).collect())
+        .collect();
+    assert_eq!(counts[0], [26; 8]);
+    assert!(shown[2..].iter().all(|shown| !shown.omissions().is_empty()));
+    let nodes: Vec<usize> = shown.iter().map(|s| s.tree().root().count()).collect();
+    assert!(nodes[1] > nodes[0] && nodes[2] < nodes[1], "{nodes:?}");
+    // Nothing comes twice, and nothing beyond the bounds.
+    let small = read("x + 1");
+    assert_eq!(small.shortenings(Bounds::SHOWN).count(), 1);
+    let most = nodes[2];
+    let bounds = Bounds {
+        nodes: most + 2 * shown[2].omissions().len(),
+        ..Bounds::SHOWN
+    };
+    let first = tree.shortenings(bounds).next();
+    assert_eq!(first, tree.shortened(&Opened::new(), bounds));
+}
+
+#[test]
 fn the_note_beside_each_mark_counts_too() {
     // Each argument is a row of three nodes with a note of two, and a comma.
     let call = |count| read(&format!("f({})", vec!["1".repeat(41); count].join(", ")));
