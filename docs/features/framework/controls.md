@@ -580,17 +580,17 @@ or closed.
   wide as it and as high as its ink, on each line that it is on. A part of more than
   32 lines has one rectangle behind those between the first 30 and the last one. In a
   text the ground is as high as the line.
-- After each step the scroll views around the result bring the part into view once,
-  down and to the side, and show the start of one that is larger than they are. A
-  reader who then scrolls away stays there, also when the window or the size of its
-  text changes.
+- When another part is selected, the scroll views around the result bring it into
+  view once, with all of its lines, down and to the side, and show the start of one
+  that is larger than they are. They do so for a mark after each step that opens or
+  closes a place. A reader who then scrolls away stays there, also when the window or
+  the size of its text changes, or a place opens and another part stays selected.
 - `ResultReading::select_value` selects the whole value and says whether there is one:
   a state and an error have nothing to select. `deselect` selects nothing, and `clear`
   forgets what was opened too. The application calls `clear` when another value is
   shown, or the same one under another condition or other assumptions.
 - When a part that is selected is not shown any more, because a place is closed, the
-  smallest part around it is selected. It is the same when the application shows the
-  same value in another way. A stale result keeps what is selected in it.
+  smallest part around it is selected. A stale result keeps what is selected in it.
 
 ### Waiting and approximate results
 
@@ -603,6 +603,8 @@ or closed.
   with `approximate` in place of the kind of the result, such as `approximate (source
   0, settings 0): 0.333`, and shows at most 256 bytes of its text. It is a line of
   text in the colour of the lines above it and cannot be selected.
+- `pending` and `approximate` are the same in every language, as `value`, `state`,
+  `stale` and the other words in front of a result are.
 - Both have the same accessibility node as any other result, whose value is their
   text.
 
@@ -625,7 +627,7 @@ look like this:
   | Step | What it does |
   | --- | --- |
   | `Next`, `Previous` | Selects the next place or the one before in reading order, from the last one the first and the other way round |
-  | `More` | Shows more at the selected place, or at the first one when none is selected. When nothing is missing there any more, the next place is selected, and without any the smallest part around it |
+  | `More` | Shows more at the selected place, or at the first one when none is selected. When nothing is missing there any more, the next place is selected, and behind the last one the smallest part around it |
   | `Less` | Takes the last `More` back and selects its place |
 
   A part that is selected and is no mark stays selected with `More` and `Less`.
@@ -836,9 +838,15 @@ describes the files and the commands that write and verify them.
   approximate one.
 - When a step is too much to draw, the view alone knows it. The application
   counts the step, so `Less` has to take it back before it closes what is shown.
-  When it takes the place to be open as a whole, the place cannot be selected
-  either, although the view still shows its mark with the note that no more of it
-  fits.
+  When it takes the place to be open as a whole, `Next` and `Previous` pass its mark
+  by, which the view still shows with the note that no more of it fits. The steps to
+  the part beside it reach the mark, and `More` opens nothing there.
+- When a result has too much to draw as formulas, all of it is text without marks.
+  `Next` and `Previous` still go to the places, with the ground behind the whole value.
+- What is selected is only drawn. The accessibility node of the result says nothing
+  about it.
+- An approximate line has the colour of the result above it, so it looks stale below
+  one that is waited for, and like an error below an error.
 - The formula editing control has no key to delete forwards and does not react
   to a pointer. It breaks no formula into lines, and its cursor does not blink.
 - Only the [templates](../math/two-dimensional-editing.md#the-templates) of the
@@ -1384,32 +1392,40 @@ clock.
 
 33. In each of the 48 formulas that the tests of the layout engine set, the steps go
     from the outermost part into each part and back, and come once to each that is
-    drawn. The four that are passed over are two products without a sign and two typed
-    spaces, and the only nodes that share a source, and are one part, are the two holes
-    of the formula with an open bracket. The ground of each part is the boxes that the
-    engine gives for its source. A part on three lines has three rectangles, and one on
-    40 lines 32, none of them behind what stands beside the part in its first and its
-    last line; a cell of a piecewise value, a mark with its note, a condition and a text
-    have their own. After each
-    step the part is in view, down and to the side, and a reader who scrolls away
-    stays there. What is selected stays when the result becomes stale or has another
-    size or other colours, when a place is opened or closed, and gives way to the
-    smallest part around it when it is not shown. Tests: `kosmo-math-controls`
-    `tests/result_selection.rs`:
+    drawn. The four that are passed over are two products without a sign and two
+    typed spaces, and the only nodes that share a source, and are one part, are the
+    two holes of the formula with an open bracket. The ground of each part is the
+    boxes that the engine gives for its source. A part on three lines has three
+    rectangles, and one on 40 lines 32, none of them behind what stands beside the
+    part in its first and its last line; a cell of a piecewise value, a mark with
+    its note, a condition and a text have their own. After each step the part is in
+    view with all of its lines, down and to the side, and a reader who scrolls away
+    stays there, also when a place opens that is not selected. A second key in one
+    round goes on from where the first one leads. What is selected stays when the
+    result becomes stale or has another size or other colours, when a place is
+    opened or closed, and gives way to the smallest part around it when it is not
+    shown, and that one stays when the smaller one is shown again. The mark of a
+    place that the view cannot open is selected, and nothing opens there. Tests:
+    `kosmo-math-controls` `tests/result_selection.rs`:
     `a_part_on_several_lines_has_a_ground_on_each_of_them`,
     `a_part_on_very_many_lines_has_one_ground_behind_those_in_the_middle`,
     `the_ground_of_very_many_lines_is_not_behind_what_stands_beside_the_part`,
     `a_mark_is_a_part_that_opens_where_it_is_selected`,
+    `a_mark_in_a_value_that_is_drawn_as_text_has_its_ground_behind_the_value`,
     `a_part_of_a_condition_is_no_mark_and_stays_while_the_value_opens`,
     `each_cell_of_a_piecewise_value_has_a_ground_of_its_own`,
     `a_value_that_is_text_is_one_part_without_its_head`,
     `the_value_its_condition_and_its_assumptions_are_beside_each_other`,
     `the_selected_part_comes_into_view_once_after_each_step`,
+    `all_lines_of_the_selected_part_come_into_view`,
+    `a_place_that_opens_scrolls_back_to_its_mark_and_to_no_other_part`,
+    `a_key_behind_another_one_goes_on_from_where_that_one_leads`,
     `the_selected_part_stays_when_only_the_look_of_the_result_changes`,
     `another_result_starts_with_nothing_selected_or_with_its_whole_value`;
     `reading::tests::`
     `the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once`,
     `a_number_that_is_written_another_way_is_selected_as_a_whole`,
+    `a_mark_that_the_view_cannot_open_opens_no_other_one`,
     `a_range_that_is_no_part_selects_the_smallest_part_around_it`,
     `a_selection_in_another_result_is_another_turn`,
     `more_lines_than_there_are_rectangles_have_one_behind_those_in_the_middle`.

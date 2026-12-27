@@ -2563,8 +2563,8 @@ impl<B: JobBackend> Calculator<B> {
                     .shown_result()
                     .is_some_and(|item| reading.step(item, step))
                 {
-                    // The focus is not in the result, where only a mark is
-                    // selected.
+                    // The focus is in the input line, from where nothing but a mark
+                    // is selected.
                     if reading.omission().is_none() {
                         reading.deselect();
                     }

@@ -1,6 +1,7 @@
 use kosmo_math_layout::{MathSizes, layout};
-use kosmo_math_model::display::ValueKind;
+use kosmo_math_model::display::{Content, ValueKind};
 use kosmo_math_model::presentation::{DisplayBlock, Node, NodeKind, Operator, Symbol};
+use kosmo_math_model::version::Versions;
 use kosmo_math_model::{Fragment, Start};
 use kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 
@@ -204,7 +205,50 @@ fn a_number_that_is_written_another_way_is_selected_as_a_whole() {
         assert_eq!(shown.step(ReadingStep::Inner), None);
         let next = shown.step(ReadingStep::Previous).map(|place| place.range);
         assert_eq!(next, (text != number).then(|| read(text, "+").1));
+        // The way back to the fraction does not lead back to the numerator.
+        reading.settle(whole.role, &decimal, &[]);
+        assert_eq!(reading.selected(), Some(whole));
+        reading.settle(whole.role, &tree, &[]);
+        assert_eq!(reading.selected(), Some(whole));
+        assert_eq!(
+            selected(&tree, &reading),
+            Some(Origin::Fragment(whole.fragment)),
+            "{text}"
+        );
     }
+}
+
+#[test]
+fn a_mark_that_the_view_cannot_open_opens_no_other_one() {
+    // A sum of 41 terms, the last of them a product of 30 factors.
+    let sum = format!("{} + {}", ["x"; 40].join(" + "), ["a"; 30].join("*"));
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Value(sum),
+    };
+    let mut reading = ResultReading::new();
+    assert!(reading.step(&item, OmissionStep::Next));
+    assert!(reading.step(&item, OmissionStep::More));
+    let before = reading.clone();
+    let mark = ReadingPlace {
+        range: reading.selected().unwrap(),
+        omission: reading.omission(),
+    };
+    // Now the sum is open, and only the product has a place. A view without room for
+    // that draws the mark of the sum all the same, and gives it for a step to it.
+    assert!(reading.step(&item, OmissionStep::More));
+    let rest = reading.omissions(&item);
+    assert_eq!(rest.len(), 1);
+    assert_ne!(Some(rest[0].id()), mark.omission);
+    reading.select(mark);
+    assert!(reading.step(&item, OmissionStep::More));
+    assert_eq!(reading.omissions(&item), rest);
+    let selected = |reading: &ResultReading| (reading.selected(), reading.omission());
+    assert_eq!(selected(&reading), (Some(mark.range), mark.omission));
+    // One step takes back what was too much, and the mark opens again.
+    assert!(reading.step(&item, OmissionStep::Less));
+    assert_eq!(reading.omissions(&item), before.omissions(&item));
+    assert_eq!(selected(&reading), selected(&before));
 }
 
 #[test]

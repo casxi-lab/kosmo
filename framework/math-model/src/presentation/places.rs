@@ -27,6 +27,11 @@ pub struct ResultRange {
 /// bars of an absolute value or an added pair of brackets, is no part, and what is
 /// inside it counts for the part around it.
 ///
+/// In the tree of a result, and of a line that is read as a whole, the nodes with the
+/// same origin are inside or beside each other. In that of a line that is still being
+/// typed they need not be: in `sin(` the missing operand and the missing bracket have
+/// one origin and are not beside each other, and a reader comes to it twice.
+///
 /// ```
 /// use kosmo_math_model::Origin;
 /// use kosmo_math_model::presentation::{DisplayBlock, PresentationTree};
