@@ -573,6 +573,15 @@ pub(super) fn check_skipped(
         let skips = kids.iter().any(|kid| kid.skipped);
         return match part {
             Part::List(_) => Ok(false),
+            // A child that is shown as a whole or not at all.
+            Part::Flex { whole, .. } => {
+                let mut named = kids.iter().enumerate();
+                if named.all(|(index, kid)| !kid.skipped || whole.contains(&index)) {
+                    Ok(false)
+                } else {
+                    Err("skips a child that it has to show".to_string())
+                }
+            }
             _ if skips => Err("no list and skips a child".to_string()),
             _ => Ok(false),
         };

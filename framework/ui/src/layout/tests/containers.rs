@@ -159,13 +159,16 @@ fn random_flex(rng: &mut SplitMix64) -> Part {
     }
     // None, one, or more, of which some name the same child or none.
     let limits = [0, 0, 1, 2, 3][rng.below(5)];
-    let limits = (0..limits)
+    let limits: Vec<_> = (0..limits)
         .map(|_| (rng.below(4), random_fixed_height(rng).spec()))
         .collect();
+    let named = limits.iter().map(|&(child, _)| child);
+    let whole = named.filter(|_| rng.below(3) == 0).collect();
     Part::Flex {
         axis,
         weights,
         limits,
+        whole,
         spacing: space(rng),
         padding: space(rng),
         align: [Align::Start, Align::Center, Align::End][rng.below(3)],
@@ -586,7 +589,8 @@ fn check_flex(
     if laid.draws != painted {
         return Err("a flex container draws only when it is painted".to_string());
     }
-    check_lane(laid, kids, axis, spacing, padding, false, tokens)?;
+    let shown: Vec<&TreeBox> = kids.iter().copied().filter(|kid| !kid.skipped).collect();
+    check_lane(laid, &shown, axis, spacing, padding, false, tokens)?;
     let units = |s: Option<Space>| s.map_or(0, |s| i64::from(tokens.space(s).units()));
     let (spacing, padding) = (units(spacing), units(padding));
     let mut fixed_used: i64 = 0;
@@ -603,25 +607,26 @@ fn check_flex(
         }
     }
     if has_flex {
-        let gaps = if kids.len() > 1 {
-            spacing * (kids.len() as i64 - 1)
-        } else {
-            0
-        };
+        // A weighted child is always there.
+        let gaps = |count: usize| spacing * (count as i64 - 1);
         let max_main = lengths(laid.constraint.max, axis).0;
-        let remaining = (max_main - 2 * padding - gaps - fixed_used).max(0);
+        let remaining = (max_main - 2 * padding - gaps(shown.len()) - fixed_used).max(0);
         if flex_used > remaining {
             return Err(format!(
                 "flex children sum {flex_used} exceeds remaining {remaining}"
             ));
         }
-        check_limits(laid, kids, part, max_main - 2 * padding - gaps, tokens)?;
+        let room = max_main - 2 * padding - gaps(kids.len());
+        check_limits(laid, kids, part, room, tokens)?;
+    } else if shown.len() < kids.len() {
+        return Err("a child is not shown and no other has a weight".to_string());
     }
     Ok(())
 }
 
 /// Checks what the limited children of the flex container `part` were given
-/// when all fixed children together have the length `room`.
+/// when all fixed children together have the length `room`, with the spacing beside
+/// every child.
 fn check_limits(
     laid: &TreeBox,
     kids: &[&TreeBox],
@@ -633,13 +638,16 @@ fn check_limits(
         axis,
         ref weights,
         ref limits,
+        ref whole,
+        spacing,
         padding,
         ..
     } = part
     else {
         return Err("not a flex container".to_string());
     };
-    let padding = padding.map_or(0, |s| i64::from(tokens.space(s).units()));
+    let units = |s: Option<Space>| s.map_or(0, |s| i64::from(tokens.space(s).units()));
+    let (spacing, padding) = (units(spacing), units(padding));
     let lane = (lengths(laid.constraint.max, axis).1 - 2 * padding).max(0);
     let is_fixed = |child: usize| weights.get(child).copied().unwrap_or(0) == 0;
     let length = |child: usize| lengths(kids[child].size, axis).0;
@@ -653,9 +661,25 @@ fn check_limits(
     }
     let others = (0..kids.len())
         .filter(|&child| is_fixed(child) && limited.iter().all(|&(named, _)| named != child));
-    let mut room = (room - others.map(length).sum::<i64>()).max(0);
+    let mut room = room - others.map(length).sum::<i64>();
     for (child, rest) in limited {
-        let most = (room - height_of(rest, tokens)).max(room / 2);
+        let left = room - height_of(rest, tokens);
+        let is_whole = whole.contains(&child);
+        if kids[child].skipped {
+            if !is_whole {
+                return Err(format!("{child} has a limit and is not shown"));
+            }
+            room += spacing;
+            continue;
+        }
+        if is_whole && length(child) > left {
+            return Err(format!("{child} is shown and leaves less than its limit"));
+        }
+        let most = if is_whole {
+            i64::from(MAX_LAYOUT_INPUT.units())
+        } else {
+            left.max(room / 2).max(0)
+        };
         let (given, across) = lengths(kids[child].constraint.max, axis);
         if given != most {
             return Err(format!("the limit of {child} is {given} and not {most}"));
@@ -665,7 +689,7 @@ fn check_limits(
                 "the limited child gets {across} across, not {lane}"
             ));
         }
-        room = (room - length(child)).max(0);
+        room -= length(child);
     }
     Ok(())
 }

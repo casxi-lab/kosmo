@@ -2642,7 +2642,8 @@ against the new version instead of being shown as current and at once as stale.
   After the layout pass `Control::listed` tells its control that place, brought
   into range, for the next layout. The other children stay in the control tree with
   their identity and state; their boxes are marked as skipped, they are neither hit
-  nor drawn, and their accessibility nodes have no bounding box.
+  nor drawn, and their accessibility nodes have no bounding box. The same holds for a
+  child that a flex container shows as a whole or not at all, while it does not fit.
 - Overflow is marked in the layout result, along each axis where a box's
   natural size exceeds its maximum size, never clipped silently; the box then
   takes its maximum size, and its children keep theirs.

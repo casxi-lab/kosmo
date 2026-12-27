@@ -331,6 +331,7 @@ enum Part {
         axis: Axis,
         weights: Vec<u16>,
         limits: Vec<(usize, HeightSpec)>,
+        whole: Vec<usize>,
         spacing: Option<Space>,
         padding: Option<Space>,
         align: Align,
@@ -371,6 +372,7 @@ impl Control<Layouts> for Part {
                 axis,
                 weights,
                 limits,
+                whole,
                 spacing,
                 padding,
                 align,
@@ -379,6 +381,7 @@ impl Control<Layouts> for Part {
                 let mut node = Flex::new(*axis)
                     .weights(weights)
                     .limits(limits)
+                    .whole(whole)
                     .align(*align);
                 if *painted {
                     node = node.painted();
@@ -525,6 +528,7 @@ fn flex(
             axis,
             weights,
             limits: Vec::new(),
+            whole: Vec::new(),
             spacing,
             padding,
             align,
@@ -1765,6 +1769,7 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
             axis: Axis::Y,
             weights,
             limits: limit.into_iter().collect(),
+            whole: Vec::new(),
             spacing: Some(Space::S),
             padding: Some(Space::S),
             align: Align::Start,
@@ -1821,6 +1826,7 @@ fn a_limited_child_is_as_long_as_its_content_while_the_weighted_children_keep_th
         axis: Axis::Y,
         weights: vec![0, 1],
         limits: vec![(0, too_long)],
+        whole: Vec::new(),
         spacing: None,
         padding: None,
         align: Align::Start,
@@ -1846,6 +1852,7 @@ fn limited_children_get_their_lengths_in_the_order_of_the_limits() {
             axis: Axis::Y,
             weights: vec![0, 0, 0, 1],
             limits: limits.to_vec(),
+            whole: Vec::new(),
             spacing: None,
             padding: None,
             align: Align::Start,
@@ -1889,6 +1896,196 @@ fn limited_children_get_their_lengths_in_the_order_of_the_limits() {
     // not there does nothing.
     let more = [(1, lines(3)), (1, lines(1)), (9, lines(1)), (2, lines(1))];
     assert_eq!(lay(&more, [300, 300], 140), lay(&both, [300, 300], 140));
+}
+
+/// A column as that of a window: an input with a limit, a note that is shown as a
+/// whole or not at all, a result with a limit, and a list with the rest, 4 pixels
+/// apart. The note leaves two lines, and the result one. The input, the note and the
+/// result have the heights `heights`, in 1/64 pixel.
+fn window_with_a_note(heights: [i32; 3]) -> Spec {
+    let lines = |count| HeightSpec::Lines {
+        size: FontSize::Body,
+        count,
+    };
+    let part = Part::Flex {
+        axis: Axis::Y,
+        weights: vec![0, 0, 0, 1],
+        limits: vec![(0, lines(3)), (1, lines(2)), (2, lines(1))],
+        whole: vec![1],
+        spacing: Some(Space::S),
+        padding: None,
+        align: Align::Center,
+        painted: false,
+    };
+    let leaf = |height| Spec {
+        part: Part::Fixed(Size::new(px(80), Fx::from_units(height)).unwrap()),
+        children: Vec::new(),
+    };
+    let [input, note, result] = heights.map(leaf);
+    let note = column(Column::new(), vec![note]);
+    let children = vec![
+        scroll(Axis::Y, 0, input),
+        note,
+        scroll(Axis::Y, 0, result),
+        scroll(Axis::Y, 0, fixed(80, 300)),
+    ];
+    Spec { part, children }
+}
+
+/// The top and the height of each child of the root of `tree` in 1/64 pixel, or
+/// `None` for one that is skipped.
+fn tops_and_heights(tree: &LayoutTree) -> Vec<Option<(i32, i32)>> {
+    let children = tree.boxes().iter().filter(|laid| laid.parent == Some(0));
+    let place = |laid: &TreeBox| (laid.position.y.units(), laid.size.height().units());
+    children
+        .map(|laid| (!laid.skipped).then(|| place(laid)))
+        .collect()
+}
+
+#[test]
+fn a_child_that_does_not_fit_as_a_whole_takes_no_room() {
+    let mut fonts = fonts();
+    let mut lay = |heights, height| {
+        let tree = build(&window_with_a_note(heights));
+        let window = Constraint::tight(Size::new(px(100), Fx::from_units(height)).unwrap());
+        layout(&tree, window, &TOKENS, &mut fonts).unwrap()
+    };
+    // A line is 1229 units high, and a gap 256.
+    let (line, gap) = (1229, 256);
+    // The note takes what it needs, and the others share the rest.
+    let shown = lay([line, line, 9_000], 8_000);
+    let rest = 8_000 - 3 * gap - 2 * line;
+    assert_eq!(
+        tops_and_heights(&shown),
+        [
+            Some((0, line)),
+            Some((line + gap, line)),
+            Some((2 * (line + gap), rest - line)),
+            Some((8_000 - line, line)),
+        ]
+    );
+    assert_eq!(shown.boxes()[0].overflow, Overflow::default());
+    // It fits when two lines remain for the others, to the last unit, and one unit
+    // less is not enough. Then the others share its room and the gap beside it.
+    let least = 4 * line + 3 * gap;
+    assert!(tops_and_heights(&lay([line, line, 9_000], least))[1].is_some());
+    let hidden = lay([line, line, 9_000], least - 1);
+    let rest = least - 1 - 2 * gap - line;
+    assert_eq!(
+        tops_and_heights(&hidden),
+        [
+            Some((0, line)),
+            None,
+            Some((line + gap, rest - line)),
+            Some((least - 1 - line, line)),
+        ]
+    );
+    assert_eq!(hidden.boxes()[0].overflow, Overflow::default());
+    // One that is higher than the line needs so much more.
+    assert!(tops_and_heights(&lay([line, line + 1, 9_000], least + 1))[1].is_some());
+    assert!(tops_and_heights(&lay([line, line + 1, 9_000], least))[1].is_none());
+    // An input at its limit got its height before, so it leaves room for the gap
+    // that is not there. The result is short, and the list has what remains.
+    let hidden = lay([20_000, 3_000, 640], 9_000);
+    let input = 9_000 - 3 * gap - 3 * line;
+    assert_eq!(
+        tops_and_heights(&hidden),
+        [
+            Some((0, input)),
+            None,
+            Some((input + gap, 640)),
+            Some((input + 2 * gap + 640, 3 * line + gap - 640)),
+        ]
+    );
+}
+
+#[test]
+fn a_child_that_is_not_shown_has_a_box_without_a_place() {
+    let mut fonts = fonts();
+    let tree = build(&window_with_a_note([1229; 3]));
+    let window = constraint(100, 40, 100, 40);
+    let laid = layout(&tree, window, &TOKENS, &mut fonts).unwrap();
+    // The boxes 3 and 4 are the note and its leaf.
+    for (index, laid) in laid.boxes().iter().enumerate() {
+        assert_eq!(laid.skipped, [3, 4].contains(&index), "{index}");
+        if laid.skipped {
+            assert_eq!(laid.constraint, Constraint::default());
+            assert_eq!((laid.position, laid.size), (Point::default(), Size::ZERO));
+            assert!(!laid.draws);
+        }
+    }
+    assert_eq!(laid.boxes()[4].parent, Some(3));
+}
+
+#[test]
+fn what_is_too_long_already_gets_no_room_from_a_child_that_is_not_shown() {
+    // The first child has no limit, and is as high as the container but for less
+    // than a gap, or more. The gap beside the note is there for what is too long
+    // first, so the list gets nothing before that is over.
+    let mut fonts = fonts();
+    let none = HeightSpec::Lines {
+        size: FontSize::Body,
+        count: 0,
+    };
+    let mut lay = |first: i32| {
+        let part = Part::Flex {
+            axis: Axis::Y,
+            weights: vec![0, 0, 1],
+            limits: vec![(1, none)],
+            whole: vec![1],
+            spacing: Some(Space::S),
+            padding: None,
+            align: Align::Start,
+            painted: false,
+        };
+        let children = vec![
+            fixed(80, first),
+            fixed(80, 20),
+            scroll(Axis::Y, 0, fixed(80, 300)),
+        ];
+        let tree = build(&Spec { part, children });
+        let laid = layout(&tree, constraint(100, 100, 100, 100), &TOKENS, &mut fonts).unwrap();
+        let places = tops_and_heights(&laid);
+        assert_eq!(places[1], None);
+        let list = places[2].map(|(top, height)| (top / 64, height / 64));
+        (list.unwrap(), laid.boxes()[0].overflow.y)
+    };
+    // 100 px less two gaps of 4 px are 92 px.
+    assert_eq!(lay(80), ((84, 16), false));
+    assert_eq!(lay(94), ((98, 2), false));
+    assert_eq!(lay(96), ((100, 0), false));
+    assert_eq!(lay(97), ((101, 0), true));
+    assert_eq!(lay(110), ((114, 0), true));
+}
+
+#[test]
+fn a_child_is_shown_and_hidden_again_as_in_a_layout_of_everything() {
+    let mut fonts = fonts();
+    // Also one without any height, which has the same size when it is hidden.
+    for note in [1229, 0] {
+        let spec = |input| window_with_a_note([input, note, 1229]);
+        let mut tree = build(&spec(640));
+        let window = constraint(100, 80, 100, 80);
+        let (mut kept, _) = relayout(&tree, window, &TOKENS, &mut fonts, 0, None).unwrap();
+        for (input, is_shown) in [(640, true), (2_000, false), (2_000, false), (640, true)] {
+            rebuild(&mut tree, &spec(input));
+            // `again` compares it with a layout of everything.
+            kept = again(&tree, window, &kept, &mut fonts).0;
+            if note > 0 {
+                assert_eq!(tops_and_heights(&kept.tree)[1].is_some(), is_shown);
+            }
+        }
+        // The value alone changes too.
+        let mut always = spec(2_000);
+        if let Part::Flex { whole, .. } = &mut always.part {
+            whole.clear();
+        }
+        rebuild(&mut tree, &always);
+        kept = again(&tree, window, &kept, &mut fonts).0;
+        assert!(tops_and_heights(&kept.tree)[1].is_some());
+        rebuild(&mut tree, &spec(2_000));
+        again(&tree, window, &kept, &mut fonts);
+    }
 }
 
 #[test]

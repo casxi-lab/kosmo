@@ -572,6 +572,7 @@ pub struct Flex<'a> {
     axis: Axis,
     weights: &'a [u16],
     limits: &'a [(usize, HeightSpec)],
+    whole: &'a [usize],
     spacing: Option<Space>,
     padding: Option<Space>,
     align: Align,
@@ -585,6 +586,7 @@ impl<'a> Flex<'a> {
             axis,
             weights: &[],
             limits: &[],
+            whole: &[],
             spacing: None,
             padding: None,
             align: Align::Start,
@@ -626,6 +628,19 @@ impl<'a> Flex<'a> {
     /// limit.
     pub const fn limits(self, limits: &'a [(usize, HeightSpec)]) -> Flex<'a> {
         Flex { limits, ..self }
+    }
+
+    /// The flex container that shows the children `whole`, of those that have
+    /// [limits](Flex::limits), as a whole or not at all.
+    ///
+    /// Such a child gets its natural length when that leaves the length of its
+    /// limit, and never less. Otherwise it has a box that is marked as
+    /// [skipped](TreeBox::skipped), and the spacing beside it goes to the children
+    /// that get their lengths after it. Those that got theirs before it have at
+    /// most this spacing less than without the child. It stays in the control tree
+    /// and keeps its accessibility node. A child without a limit is not looked at.
+    pub const fn whole(self, whole: &'a [usize]) -> Flex<'a> {
+        Flex { whole, ..self }
     }
 
     /// The flex container with `spacing` between adjacent children.
@@ -916,7 +931,8 @@ pub struct TreeBox {
     /// The laid-out text of a text leaf or titled frame.
     pub text: Option<LaidText>,
     /// Whether the box was not laid out, because it is or is in a child of a
-    /// [`ScrollList`] that is not in view. Its position, its size and its
+    /// [`ScrollList`] that is not in view, or one that a [`Flex`] container has no
+    /// room for as a [whole](Flex::whole). Its position, its size and its
     /// constraint are zero, and it has no text.
     pub skipped: bool,
     /// The content of a measured leaf and its boxes.
@@ -1119,7 +1135,10 @@ impl LayoutTree {
 /// - A flex container lays out fixed children (`weight == 0`) along its
 ///   main axis first, then shares the remaining bounded main-axis space
 ///   proportionally among weighted children (`weight > 0`), giving each
-///   weighted child a tight main-axis share.
+///   weighted child a tight main-axis share. A fixed child that is shown
+///   [whole](Flex::whole) or not at all gets its natural length, or its box and
+///   those below it are skipped and the spacing beside it is not there. An input
+///   out of range in it fails the layout in both cases.
 /// - A fixed-height container derives a target height from the active
 ///   design tokens (`HeightSpec::Lines` or `HeightSpec::Token`), passes
 ///   its first child that tight height and its own maximum width, and
@@ -1215,6 +1234,7 @@ enum Shape {
         axis: Axis,
         weights: Vec<u16>,
         limits: Vec<(usize, HeightSpec)>,
+        whole: Vec<usize>,
         spacing: Option<Space>,
         padding: Option<Space>,
         align: Align,
@@ -1278,6 +1298,7 @@ impl Shape {
                     axis: flex.axis,
                     weights: flex.weights.to_vec(),
                     limits: flex.limits.to_vec(),
+                    whole: flex.whole.to_vec(),
                     spacing: flex.spacing,
                     padding: flex.padding,
                     align: flex.align,
@@ -1876,11 +1897,12 @@ impl<A: App> Pass<'_, '_, A> {
                 axis,
                 weights,
                 limits,
+                whole,
                 spacing,
                 padding,
                 ..
             } => self.lay_flex(
-                index, children, constraint, *axis, weights, limits, *spacing, *padding,
+                index, children, constraint, *axis, weights, limits, whole, *spacing, *padding,
             )?,
             Shape::FixedHeight(fixed) => {
                 self.lay_fixed_height(index, children, constraint, *fixed)?
@@ -2003,7 +2025,8 @@ impl<A: App> Pass<'_, '_, A> {
     }
 
     /// Whether the boxes `placed` came out with the sizes and baselines of
-    /// the first children of the box `at` in the layout before.
+    /// the first children of the box `at` in the layout before, and skipped where
+    /// those were.
     fn same_results(&self, at: usize, placed: &[usize]) -> bool {
         let Some(kept) = self.kept else {
             return false;
@@ -2013,7 +2036,9 @@ impl<A: App> Pass<'_, '_, A> {
             let old = children.next().and_then(|child| kept.tree.boxes.get(child));
             let new = self.boxes.get(index);
             matches!((old, new), (Some(old), Some(new))
-                if old.size == new.size && old.baseline == new.baseline)
+                if old.size == new.size
+                    && old.baseline == new.baseline
+                    && old.skipped == new.skipped)
         })
     }
 
@@ -2280,6 +2305,14 @@ impl<A: App> Pass<'_, '_, A> {
         let padding = self.space(lane.padding);
         let spacing = self.space(lane.spacing);
         let both = add(padding, padding)?;
+        // A child that is not laid out has no place and no spacing beside it.
+        let mut shown = Vec::with_capacity(laid.len());
+        for &child in laid {
+            if !self.child(child)?.skipped {
+                shown.push(child);
+            }
+        }
+        let laid = shown.as_slice();
         // Along the main axis: the children one after the other.
         let mut along = Vec::with_capacity(laid.len());
         let mut end = padding;
@@ -2510,6 +2543,7 @@ impl<A: App> Pass<'_, '_, A> {
         axis: Axis,
         weights: &[u16],
         limits: &[(usize, HeightSpec)],
+        whole: &[usize],
         spacing: Option<Space>,
         padding: Option<Space>,
     ) -> Result<Vec<usize>, LayoutError> {
@@ -2554,7 +2588,10 @@ impl<A: App> Pass<'_, '_, A> {
             .checked_add(gaps)
             .and_then(|v| v.checked_add(fixed_used))
             .ok_or(LayoutError::Overflow)?;
-        let mut remaining = (i64::from(main(constraint.max, axis).units()) - occupied).max(0);
+        // The room for the children that get their lengths after this. It is below
+        // zero when the others are too long together, so that the spacing beside a
+        // child that is not shown fills that first.
+        let mut remaining = i64::from(main(constraint.max, axis).units()) - occupied;
         for &(i, rest) in limits {
             let Some(&child) = children.get(i) else {
                 continue;
@@ -2563,12 +2600,27 @@ impl<A: App> Pass<'_, '_, A> {
                 continue;
             }
             let rest = i64::from(self.resolve_height(rest)?.units());
-            let most = (remaining - rest).max(remaining / 2);
+            if whole.contains(&i) {
+                let subtree = self.lay_apart(child, fixed_inner)?;
+                let natural = main_length(&subtree, axis)?;
+                if natural <= remaining - rest {
+                    subtrees[i] = subtree;
+                    remaining -= natural;
+                } else {
+                    self.skip(child, index)?;
+                    subtrees[i] = std::mem::take(&mut self.boxes);
+                    remaining += i64::from(spacing.units());
+                }
+                continue;
+            }
+            let room = remaining.max(0);
+            let most = (room - rest).max(room / 2);
             let most = Fx::from_units(i32::try_from(most).map_err(|_| LayoutError::Overflow)?);
             let inner = Constraint::new(Size::ZERO, size(axis, most, cross_room)?);
             subtrees[i] = self.lay_apart(child, inner)?;
-            remaining = (remaining - main_length(&subtrees[i], axis)?).max(0);
+            remaining -= main_length(&subtrees[i], axis)?;
         }
+        let remaining = remaining.max(0);
         let mut shares: Vec<i64> = vec![0; children.len()];
         let mut distributed: i64 = 0;
         for (i, share) in shares.iter_mut().enumerate() {
