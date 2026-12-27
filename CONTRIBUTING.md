@@ -125,7 +125,8 @@ order and stops at the first one that fails:
    workflow that runs on `pull_request`, no job requests write access and
    nothing outside `on`, neither the workflow `env` nor any job, names
    `secrets` in an expression, an `if` condition or a key, even inside a
-   string literal.
+   string literal. The workflow of the check has the form that
+   [the jobs in CI](#the-jobs-in-ci) describes.
 
 The `fetch` step is the only one that uses the network: the Cargo commands of
 the later steps run with `CARGO_NET_OFFLINE=true`. The `layout`, `goldens`,
@@ -146,8 +147,9 @@ boundary crates (`kosmo-client` and `kosmo-server-headless`), which set
 `display/server-headless/src/host_mmap.rs`, and
 `display/server-headless/src/host_copy.rs`. Every external command run by
 `cargo xtask check` is also bounded by a 300-second per-command timeout
-(`COMMAND_TIMEOUT`) so a blocking wait is killed, with every process that the
-command started, and reported cleanly instead of stalling CI, and the `layout`
+(`COMMAND_TIMEOUT`) so a blocking wait is killed, with the processes below it,
+and reported cleanly instead of stalling CI (a process whose parent has ended
+before is no longer below it, and stays), and the `layout`
 step verifies that every tracked integration test under `tests/**/*.rs` gated
 by an inner `#![cfg(feature = ...)]` attribute is covered by `FEATURE_PASSES`
 (and listed in `FEATURE_TEST_TARGETS` when that pass narrows its test targets)
@@ -208,12 +210,12 @@ time, each on a runner of its own:
 | `framework` | `clippy` and `test` of `framework`, with its feature and probe passes and the pass without `kosmo-testkit` |
 | `desktop` | `clippy` and `test` of `desktop`, with its probe pass |
 
-Each job runs `cargo xtask check --job <name>` after the same `fetch` step,
-since only that one uses the network. The tests of `framework` and `desktop`
-build the display server, so every job fetches the packages of every workspace.
-Each sets `CHECK_BASE` to the base commit of the pull request or to the commit
-before the push, installs the toolchain of `rust-toolchain.toml` with rustup,
-and uploads its receipt as the artifact
+Each job runs `cargo xtask check --job <name>`, which has the step `fetch` in
+every job, since only that one uses the network. The tests of `framework` and
+`desktop` build the display server, so every job fetches the packages of every
+workspace. Each sets `CHECK_BASE` to the base commit of the pull request or to
+the commit before the push, installs the toolchain of `rust-toolchain.toml` with
+rustup, and uploads its receipt as the artifact
 `check-receipt-<job>-<commit>-<attempt>`.
 
 The job named `cargo xtask check`, the one that the branch rules of `main`
@@ -222,25 +224,42 @@ succeeded: a job that failed, timed out, was cancelled or was skipped is no
 success.
 
 `JOBS` in `xtask/src/jobs.rs` gives each command and each internal step to
-exactly one job. Before a job runs its first step, it checks what could leave
-something out of all of them, so that a part that goes missing fails the others:
+exactly one job, but for `fetch`, which each job has. Before a job runs its
+first step, it checks what could leave something out of all of them, so that a
+part that goes missing fails the others:
 
 - that each command and each internal step has exactly one job, and that each
-  job fetches first;
+  job that runs Cargo has `fetch`;
 - that exactly one part of a split test command runs each integration test that
   is tracked, the unit tests of the libraries and of the programs, and the
-  documentation tests. When a new test falls between the patterns of
-  `SPLIT_TESTS`, change them;
-- that the workflow starts exactly these jobs, and that the required job needs
-  them, always runs and compares each result with `success`. The rules are those
-  of `check_split` in `xtask/src/workflows.rs`. They list the keys that these
-  jobs may have, so `continue-on-error`, with which a job that failed counts as
-  a success, is not allowed.
+  documentation tests. An integration test on the allowlist of the `layout` step
+  requires a feature, and no part may run it;
+- that the workflow starts exactly these jobs, that each step of theirs is what
+  the table lists, and that the required job needs them, always runs and
+  compares each result with `success`. The rules are those of `check_split` in
+  `xtask/src/workflows.rs`. They list the keys that these jobs may have, so
+  `continue-on-error`, with which a job that failed counts as a success, is not
+  allowed.
 
-The other jobs report a change that breaks the required job itself: without
-`if: ${{ always() }}`, for example, they fail, the required job is skipped, and
-GitHub counts that as passed. So before a change of the workflow is merged, look
-at the result of every job, not only at the required one.
+To change what runs where:
+
+- When a new test falls between the parts of a split command, change the
+  patterns of `SPLIT_TESTS` in `xtask/src/check.rs`. A pattern has characters
+  and classes such as `[a-cx]` and `[!a-c]`, and one `*` at the end.
+- To move a command, move its name in `JOBS`. A new job is a new entry of `JOBS`
+  and its name in the list `strategy.matrix.job` of the workflow; the workflow
+  has no other jobs than the one with that matrix and the required one.
+- The tests of `xtask/src/check.rs` and `xtask/src/jobs.rs` say what each part
+  and each job runs, and change with them.
+
+GitHub counts a required job that is skipped as passed. So the last word of the
+name of this one comes from a matrix: when the job is skipped, for example
+because `if: ${{ always() }}` is gone, the name keeps the expression, the
+required name reports nothing, and nothing can be merged. The other jobs report
+every change of the workflow that `check_split` does not allow, but a required
+job whose own script is changed can still pass. So before a change of the
+workflow is merged, look at the result of every job, not only at the required
+one.
 
 #### The time budget
 
@@ -253,25 +272,26 @@ is read from the receipts of hosted runs, and the job that takes longest counts:
 | 1,200 s | The hard limit: no version is released while the check takes longer |
 | 240 s for one command | A command above it is reported and narrowed or split |
 
-The smoke test under Xvfb is in no receipt; the time of its step is added to
-that of the job `display`.
+The smoke test under Xvfb is in no receipt; the time of its two steps is added
+to that of the job `display`.
 
 The budget is distinct from the timeouts, which stop a run that hangs:
-`.github/workflows/check.yml` sets a 30-minute timeout for each job, and `xtask`
-enforces a 300-second timeout for each command (`COMMAND_TIMEOUT` in
-`xtask/src/check.rs`). The line for one command and the timeout hold for each
-part of a split command. Older receipts, of the whole check in one job, hold the
-run of the tests of `framework` as `framework_ms`, and the oldest their build
-too.
+`.github/workflows/check.yml` sets a timeout of 30 minutes for each job of the
+table and of 5 minutes for the required one, and `xtask` enforces a 300-second
+timeout for each command (`COMMAND_TIMEOUT` in `xtask/src/check.rs`). The line
+for one command and the timeout hold for each part of a split command. Older
+receipts, of the whole check in one job, hold the run of the tests of
+`framework` as `framework_ms`, and the oldest their build too.
 
 The remedies, in order:
 
 1. Remove repeated work: loading the whole repository again, running tests in a
    probe pass that do not depend on probes, and separate test binaries that can
    be one.
-2. Split a command into more parts, or a job into more jobs, as
-   [the jobs in CI](#the-jobs-in-ci) describes. The required job keeps its name,
-   so the branch rules of `main` stay as they are.
+2. For the line of the longest job, move commands to a shorter job or to a new
+   one, as [the jobs in CI](#the-jobs-in-ci) describes; for the line of one
+   command, split it into more parts, which does not make its job shorter. The
+   required job keeps its name, so the branch rules of `main` stay as they are.
 3. Cache external dependencies, and nothing else, with a time limit on
    restoring the cache.
 4. Lower the case counts of fuzz, random-sequence and property tests whose
@@ -304,7 +324,8 @@ Only jobs on runners of the same speed are compared. The runners of one run
 differ, so each job is judged by itself, from its first Clippy command. Most of
 its time goes to the external packages, so it grows slowly; after a change of
 those, of the toolchain or of a build profile, compare the limits with new
-receipts. A job counts as slow when that command takes at least:
+receipts. A new job without a Clippy command needs a command and a limit of its
+own in this table. A job counts as slow when that command takes at least:
 
 | Job | Command | Slow from |
 | --- | --- | --- |

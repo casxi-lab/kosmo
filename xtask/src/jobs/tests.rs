@@ -1,5 +1,6 @@
 use super::*;
 use crate::check::{Facts, OFFLINE, Status, run_steps};
+use crate::repo::Entry;
 
 /// The names of what `steps` run: an internal step, or `<step> of <fact>`.
 fn entries(steps: &[Step]) -> Vec<String> {
@@ -302,7 +303,7 @@ fn no_job_runs_while_something_is_left_out() {
     refused(
         &files,
         check::steps,
-        &format!("{FRAMEWORK}: no part runs the integration test traces"),
+        &format!("{FRAMEWORK}: no part runs the integration test traces{CHANGE}"),
     );
     let mut files = tree();
     files.insert(WORKFLOW, Entry::File(Vec::new()));
@@ -330,6 +331,9 @@ fn named<'a>(commands: &'a mut [Cmd], name: &str) -> &'a mut Cmd {
 /// The command whose parts `framework_…` are.
 const FRAMEWORK: &str = "`test --workspace --locked --manifest-path framework/Cargo.toml`";
 
+/// What a problem of the patterns says to do.
+const CHANGE: &str = "; change the patterns of SPLIT_TESTS in xtask/src/check.rs";
+
 #[test]
 fn the_parts_of_a_split_command_run_every_test_once() {
     assert_eq!(
@@ -348,7 +352,7 @@ fn a_test_that_no_part_runs_is_a_problem() {
     });
     let mut files = tree();
     files.insert("framework/ui/tests/wide.rs", Entry::File(Vec::new()));
-    let problem = format!("{FRAMEWORK}: no part runs the integration test wide");
+    let problem = format!("{FRAMEWORK}: no part runs the integration test wide{CHANGE}");
     assert!(part_problems(&steps, &files).contains(&problem));
     // A new test, as a file or as a directory, between the patterns.
     for path in [
@@ -359,12 +363,13 @@ fn a_test_that_no_part_runs_is_a_problem() {
         files.insert(path, Entry::File(Vec::new()));
         assert_eq!(
             one(part_problems(&check::steps(), &files)),
-            format!("{FRAMEWORK}: no part runs the integration test traces")
+            format!("{FRAMEWORK}: no part runs the integration test traces{CHANGE}")
         );
     }
-    // A module of a test is no test, and a name for the parts to run is none
-    // that they miss.
+    // A module of a test is no test, nor are unit tests in a directory
+    // `tests`, and a name for the parts to run is none that they miss.
     for path in [
+        "framework/ui/src/round/tests/traces.rs",
         "framework/ui/tests/traces/other.rs",
         "framework/ui/tests/zeros.rs",
         "framework/ui/tests/3d.rs",
@@ -412,12 +417,8 @@ fn a_test_that_no_part_runs_is_a_problem() {
         commands.retain(|cmd| !gone.contains(&fact(cmd)));
     });
     let problems = part_problems(&steps, &tree());
-    for missed in [
-        "libraries",
-        "programs",
-        "documentation tests",
-        "test template_undo",
-    ] {
+    let template = format!("test template_undo{CHANGE}");
+    for missed in ["libraries", "programs", "documentation tests", &template] {
         assert!(
             problems.iter().any(|problem| problem.ends_with(missed)),
             "{missed}: {problems:?}"
@@ -434,7 +435,7 @@ fn a_test_that_two_parts_run_is_a_problem() {
     let mut files = tree();
     files.insert("framework/ui/tests/oval.rs", Entry::File(Vec::new()));
     let problems = part_problems(&steps, &files);
-    let problem = format!("{FRAMEWORK}: more than one part runs the integration test oval");
+    let problem = format!("{FRAMEWORK}: more than one part runs the integration test oval{CHANGE}");
     assert!(problems.contains(&problem), "{problems:?}");
     let steps = with_tests(|commands| {
         named(commands, "framework_doc").args.push("--lib".into());
@@ -455,7 +456,7 @@ fn a_test_that_requires_a_feature_is_in_no_part() {
     assert_eq!(
         one(part_problems(&steps, &tree())),
         format!(
-            "{FRAMEWORK}: a part runs the integration test trusted_assets, which requires a feature that the command does not turn on"
+            "{FRAMEWORK}: a part runs the integration test trusted_assets, which requires a feature that the command does not turn on{CHANGE}"
         )
     );
     // A test of that name in another crate is one that the parts have to run.
@@ -466,7 +467,7 @@ fn a_test_that_requires_a_feature_is_in_no_part() {
     );
     assert_eq!(
         one(part_problems(&check::steps(), &files)),
-        format!("{FRAMEWORK}: no part runs the integration test trusted_assets")
+        format!("{FRAMEWORK}: no part runs the integration test trusted_assets{CHANGE}")
     );
 }
 
@@ -505,7 +506,51 @@ fn patterns_are_read_as_cargo_reads_them() {
     });
     let problems = part_problems(&steps, &tree());
     assert!(
-        problems[0].contains("a part runs `--test t?[!r]*`, a pattern that is not read here"),
+        problems[0].contains("a part runs `--test t?[!r]*`; a pattern of SPLIT_TESTS"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_command_with_one_pattern_leaves_tests_out() {
+    // A command that names its tests is a pass of its own; one with a pattern
+    // is a part, and nothing runs the rest.
+    let steps = |test: &str| {
+        with_tests(|commands| {
+            let mut new = named(commands, "framework_second").clone();
+            new.args = [
+                "test",
+                "--test",
+                test,
+                "--manifest-path",
+                "framework/Cargo.toml",
+            ]
+            .map(String::from)
+            .to_vec();
+            commands.push(new);
+        })
+    };
+    assert_eq!(part_problems(&steps("tree"), &tree()), Vec::<String>::new());
+    for pattern in ["tre?", "tre[e]", "tre*"] {
+        let problems = part_problems(&steps(pattern), &tree());
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("no part runs the unit tests")),
+            "{pattern}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn the_tests_are_not_compared_without_the_table_of_crates() {
+    let mut files = tree();
+    files.insert(layout::TABLE, Entry::File(Vec::new()));
+    let problems = part_problems(&check::steps(), &files);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.starts_with(&format!("{FRAMEWORK}: {}", layout::TABLE))),
         "{problems:?}"
     );
 }
@@ -568,11 +613,11 @@ fn a_job_that_the_check_does_not_have_is_a_problem() {
 fn the_smoke_test_runs_in_one_job() {
     // Another job than the table gives it, a name that no job has, and no
     // condition, with which every job would run it.
-    let condition = "        if: ${{ matrix.job == 'display' }}\n";
+    let condition = "        if: ${{ matrix.job == 'display' }}\n        run: >-\n";
     for other in [
-        "        if: ${{ matrix.job == 'framework' }}\n",
-        "        if: ${{ matrix.job == 'dispaly' }}\n",
-        "",
+        "        if: ${{ matrix.job == 'framework' }}\n        run: >-\n",
+        "        if: ${{ matrix.job == 'dispaly' }}\n        run: >-\n",
+        "        run: >-\n",
     ] {
         let problem = one(changed(condition, other));
         assert!(
@@ -580,16 +625,52 @@ fn the_smoke_test_runs_in_one_job() {
             "{problem}"
         );
     }
-    let problems = changed(
-        "--test d3_xvfb_smoke -- --ignored",
-        "--test d3_xvfb_smoke --",
-    );
-    assert!(
-        problems
-            .iter()
-            .any(|problem| problem.contains("0 steps that run `--test d3_xvfb_smoke")),
-        "{problems:?}"
-    );
+}
+
+#[test]
+fn the_smoke_test_and_the_check_run_as_they_are_listed() {
+    // The smoke test commented out, with its failure hidden, only built and
+    // not run, and the check of another commit.
+    for (old, new, message) in [
+        (
+            "          CARGO_NET_OFFLINE",
+            "          # CARGO_NET_OFFLINE",
+            "0 steps that run",
+        ),
+        (
+            "--ignored --nocapture",
+            "--ignored --nocapture || true",
+            "0 steps that run",
+        ),
+        (
+            "--test d3_xvfb_smoke --",
+            "--no-run --test d3_xvfb_smoke --",
+            "0 steps that run",
+        ),
+        (
+            "          ref: ${{ github.event.pull_request.head.sha || github.sha }}",
+            "          ref: main",
+            "whose `ref` is not",
+        ),
+        (
+            "github.event.pull_request.base.sha || github.event.before",
+            "github.sha",
+            "whose `CHECK_BASE` is not",
+        ),
+        (
+            "-${{ github.run_attempt }}",
+            "",
+            "whose `name` is not `check-receipt-",
+        ),
+        (
+            "        if: ${{ always() }}\n        uses",
+            "        uses",
+            "whose `if` is missing",
+        ),
+    ] {
+        let problem = one(changed(old, new));
+        assert!(problem.contains(message), "{problem}");
+    }
 }
 
 #[test]

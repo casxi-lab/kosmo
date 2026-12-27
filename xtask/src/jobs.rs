@@ -18,10 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::check::{self, Action, Cmd, Step};
-use crate::repo::{Entry, Tree};
+use crate::repo::Tree;
 use crate::{
     layout,
-    workflows::{self, Split},
+    workflows::{self, Held, Runs, Split},
 };
 
 /// A job of the check.
@@ -33,14 +33,15 @@ pub struct Job {
     /// The commands that it runs, as `(step, facts)`: each is named by the
     /// fact under which the receipt records its duration, without `_ms`.
     pub commands: &'static [(&'static str, &'static [&'static str])],
-    /// What the workflow runs in this job besides the check, as the text that
-    /// the script of the step contains.
+    /// What the workflow runs in this job besides the check: the whole script
+    /// of a step.
     pub in_workflow: &'static [&'static str],
 }
 
 /// The jobs: one for the repository and its tool, and one for each product
-/// workspace. The workspaces have a build directory each, so apart from the
-/// tool itself no crate is built in two jobs for the same workspace.
+/// workspace. The workspaces have a build directory each, so little is built
+/// in more than one job: the tool itself, and the display server, which the
+/// tests of `framework` and `desktop` build.
 pub const JOBS: [Job; 4] = [
     Job {
         name: "repository",
@@ -81,7 +82,11 @@ pub const JOBS: [Job; 4] = [
                 ],
             ),
         ],
-        in_workflow: &["--test d3_xvfb_smoke -- --ignored"],
+        in_workflow: &[
+            "CARGO_NET_OFFLINE=true xvfb-run -a -s \"-screen 0 800x480x24\" \
+             cargo test --locked --offline --manifest-path display/Cargo.toml \
+             -p kosmo-server-host --test d3_xvfb_smoke -- --ignored --nocapture",
+        ],
     },
     Job {
         name: "framework",
@@ -333,29 +338,29 @@ fn class_has(class: &str, character: Option<char>) -> Option<bool> {
     (at > 0).then_some(has)
 }
 
-/// The tracked integration tests of the crates below `workspace`, as
+/// The tracked integration tests of the crates of `workspace`, as
 /// `(name, runs)`: how many parts of a split command have to run it, none if
 /// it requires a feature that only a command of its own turns on.
-fn integration_tests(tree: &Tree, workspace: &str) -> BTreeSet<(String, usize)> {
-    let below = format!("{workspace}/");
-    tree.entries()
-        .filter_map(|(path, _)| {
-            let (krate, _) = path.strip_prefix(&below)?.split_once("/tests/")?;
-            let name = layout::integration_test_target(path, &format!("{below}{krate}/tests/"))?;
+fn integration_tests(tree: &Tree, workspace: &str) -> Result<BTreeSet<(String, usize)>, String> {
+    let tests = layout::integration_tests_of(tree, workspace)?;
+    Ok(tests
+        .into_iter()
+        .map(|(krate, test)| {
             let of_its_own = layout::ALLOWED_TEST_REQUIRED_FEATURES
                 .iter()
-                .any(|(of, test, _)| *of == format!("kosmo-{krate}") && *test == name);
-            Some((name.to_string(), usize::from(!of_its_own)))
+                .any(|(of, name, _)| (*of, *name) == (krate.as_str(), test.as_str()));
+            (test, usize::from(!of_its_own))
         })
-        .collect()
+        .collect())
 }
 
 /// Every kind of test, and every tracked integration test, that the parts of a
-/// split test command run not at all or more than once. The commands of the step `test` that differ only in
-/// what they choose are the parts of one. A command that names its tests one
-/// by one is no part: `check::PROBE_TEST_TARGETS` and
-/// `check::FEATURE_TEST_TARGETS` narrow those, and the layout step checks
-/// them.
+/// split test command run not at all or more than once. The commands of the
+/// step `test` that differ only in what they choose are the parts of one. A
+/// command that names its tests one by one is no part:
+/// `check::PROBE_TEST_TARGETS` and `check::FEATURE_TEST_TARGETS` narrow those,
+/// and the layout step checks them. That step also refuses an example or a
+/// benchmark with tests, which no part would run.
 fn part_problems(steps: &[Step], tree: &Tree) -> Vec<String> {
     let commands = steps
         .iter()
@@ -372,7 +377,8 @@ fn part_problems(steps: &[Step], tree: &Tree) -> Vec<String> {
     let mut problems = Vec::new();
     for (whole, parts) in wholes {
         let shown = whole.join(" ");
-        let named = |choice: &Choice<'_>| choice.0 == "--test" && !choice.1.contains(['[', '*']);
+        let named =
+            |choice: &Choice<'_>| choice.0 == "--test" && !choice.1.contains(['[', '*', '?']);
         if parts.len() == 1 && (parts[0].is_empty() || parts[0].iter().all(named)) {
             continue;
         }
@@ -388,7 +394,7 @@ fn part_problems(steps: &[Step], tree: &Tree) -> Vec<String> {
         {
             if pattern_has(pattern, "").is_none() {
                 problems.push(format!(
-                    "`{shown}`: a part runs `--test {pattern}`, a pattern that is not read here"
+                    "`{shown}`: a part runs `--test {pattern}`; a pattern of SPLIT_TESTS in xtask/src/check.rs has characters and classes such as `[a-cx]` and `[!a-c]`, and one `*` at the end"
                 ));
             }
         }
@@ -421,8 +427,14 @@ fn part_problems(steps: &[Step], tree: &Tree) -> Vec<String> {
             .skip_while(|arg| **arg != "--manifest-path")
             .nth(1)
             .and_then(|manifest| manifest.strip_suffix("/Cargo.toml"))
-            .map(|workspace| integration_tests(tree, workspace))
-            .unwrap_or_default();
+            .map_or_else(
+                || Ok(BTreeSet::new()),
+                |workspace| integration_tests(tree, workspace),
+            )
+            .unwrap_or_else(|problem| {
+                problems.push(format!("`{shown}`: {problem}"));
+                BTreeSet::new()
+            });
         if tests.is_empty() {
             problems.push(format!("`{shown}`: no integration test of it is tracked"));
         }
@@ -434,11 +446,15 @@ fn part_problems(steps: &[Step], tree: &Tree) -> Vec<String> {
                 continue;
             }
             problems.push(match (found, runs) {
-                (0, _) => format!("`{shown}`: no part runs the integration test {test}"),
-                (_, 0) => format!(
-                    "`{shown}`: a part runs the integration test {test}, which requires a feature that the command does not turn on"
+                (0, _) => format!(
+                    "`{shown}`: no part runs the integration test {test}; change the patterns of SPLIT_TESTS in xtask/src/check.rs"
                 ),
-                _ => format!("`{shown}`: more than one part runs the integration test {test}"),
+                (_, 0) => format!(
+                    "`{shown}`: a part runs the integration test {test}, which requires a feature that the command does not turn on; change the patterns of SPLIT_TESTS in xtask/src/check.rs"
+                ),
+                _ => format!(
+                    "`{shown}`: more than one part runs the integration test {test}; change the patterns of SPLIT_TESTS in xtask/src/check.rs"
+                ),
             });
         }
     }
@@ -448,26 +464,67 @@ fn part_problems(steps: &[Step], tree: &Tree) -> Vec<String> {
 /// Every way in which the tracked workflow does not run each of [`JOBS`], or
 /// could let the required job pass without all of them.
 pub fn workflow_problems(tree: &Tree) -> Vec<String> {
-    let tracked = tree.entries().map(|(path, entry)| match entry {
-        Entry::File(bytes) => (path, Some(bytes.as_slice())),
-        Entry::Symlink(_) | Entry::Submodule => (path, None),
-    });
-    workflows::check_split(tracked, &split(&JOBS))
+    workflows::check_split(tree.contents(), &split(&JOBS))
 }
 
 /// What the workflow has to run for `jobs`.
 fn split(jobs: &[Job]) -> Split {
+    let script = |script, condition, inputs| Held {
+        runs: Runs::Script(script),
+        condition,
+        inputs,
+    };
+    let action = |action, condition, inputs| Held {
+        runs: Runs::Action(action),
+        condition,
+        inputs,
+    };
+    let mut steps = vec![
+        action(
+            "actions/checkout",
+            None,
+            vec![
+                (
+                    "ref",
+                    "${{ github.event.pull_request.head.sha || github.sha }}",
+                ),
+                ("fetch-depth", "0"),
+                ("persist-credentials", "false"),
+            ],
+        ),
+        script("rustup toolchain install", None, Vec::new()),
+        script(
+            "cargo xtask check --job ${{ matrix.job }} --receipt artifacts/check-receipt.json",
+            None,
+            vec![(
+                "CHECK_BASE",
+                "${{ github.event.pull_request.base.sha || github.event.before }}",
+            )],
+        ),
+        action(
+            "actions/upload-artifact",
+            Some("${{ always() }}".to_string()),
+            vec![
+                (
+                    "name",
+                    "check-receipt-${{ matrix.job }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}",
+                ),
+                ("path", "artifacts/check-receipt.json"),
+                ("if-no-files-found", "error"),
+            ],
+        ),
+    ];
+    for job in jobs {
+        for text in job.in_workflow {
+            steps.push(script(text, Some(workflows::only_in(job.name)), Vec::new()));
+        }
+    }
     Split {
         path: WORKFLOW,
-        required: "cargo xtask check",
+        required: ["cargo xtask", "check"],
         name: "cargo xtask check --job ${{ matrix.job }}",
-        script: "cargo xtask check --job ${{ matrix.job }} --receipt artifacts/check-receipt.json",
-        receipt: "check-receipt-${{ matrix.job }}-",
         parts: jobs.iter().map(|job| job.name).collect(),
-        others: jobs
-            .iter()
-            .flat_map(|job| job.in_workflow.iter().map(|text| (job.name, *text)))
-            .collect(),
+        steps,
     }
 }
 

@@ -1990,11 +1990,21 @@ pub const ALLOWED_TEST_REQUIRED_FEATURES: [(&str, &str, &[&str]); 1] =
 /// The targets of a manifest. Each `[[test]]` is the file under `tests/`
 /// that has its name, where Cargo and this step find integration tests, and
 /// has no `required-features` outside the allowlist. No other target needs
-/// call probes, since a narrowed probe pass runs none of its unit tests.
+/// call probes, since a narrowed probe pass runs none of its unit tests, and
+/// no example or benchmark has tests, since the parts of a split test command
+/// run none of them.
 fn check_test_targets(manifest: &str, name: &str, table: &Table, problems: &mut Problems) {
     for kind in ["bin", "example", "bench"] {
         let targets = table.get(kind).and_then(Value::as_array);
         for target in targets.into_iter().flatten().filter_map(Value::as_table) {
+            let has_tests = target.get("test").and_then(Value::as_bool) == Some(true);
+            if has_tests && kind != "bin" {
+                let target = target.get("name").and_then(Value::as_str);
+                problems.insert(format!(
+                    "{manifest}: [[{kind}]] {}: test may not be true, since the parts of a split test command run no tests of an example or a benchmark",
+                    target.unwrap_or("<unnamed>")
+                ));
+            }
             let needs_probes = target
                 .get("required-features")
                 .and_then(Value::as_array)
@@ -3120,7 +3130,7 @@ fn check_coverage(index: &Index, covered: &[&str], problems: &mut Problems) {
 
 /// Extracts the Cargo integration-test target name for a file below
 /// `<crate_path>/tests/` (`tests/<name>.rs` or `tests/<name>/main.rs`).
-pub fn integration_test_target<'a>(path: &'a str, tests_prefix: &str) -> Option<&'a str> {
+fn integration_test_target<'a>(path: &'a str, tests_prefix: &str) -> Option<&'a str> {
     let rel = path.strip_prefix(tests_prefix)?;
     if let Some(stem) = rel.strip_suffix(".rs")
         && !stem.contains('/')
@@ -3129,6 +3139,26 @@ pub fn integration_test_target<'a>(path: &'a str, tests_prefix: &str) -> Option<
     }
     let dir = rel.strip_suffix("/main.rs")?;
     (!dir.contains('/')).then_some(dir)
+}
+
+/// The integration tests of the crates of `workspace`, each as the name of its
+/// crate and its own.
+pub fn integration_tests_of(tree: &Tree, workspace: &str) -> Result<Vec<(String, String)>, String> {
+    let table = table(tree)?;
+    let index = Index::new(&table);
+    let mut tests = Vec::new();
+    for place in index.places() {
+        if index.workspaces[place.workspace].0 != workspace {
+            continue;
+        }
+        let prefix = format!("{}/tests/", place.krate.path);
+        tests.extend(
+            tree.entries()
+                .filter_map(|(path, _)| integration_test_target(path, &prefix))
+                .map(|test| (place.name.to_string(), test.to_string())),
+        );
+    }
+    Ok(tests)
 }
 
 /// The number of integration tests of each product workspace with crates:

@@ -2,6 +2,7 @@
 //! failure. With `--job <name>`, only those that [`crate::jobs`] gives to the
 //! job of that name.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::repo::{Entry, Tree};
+use crate::repo::Tree;
 use crate::{commits, deps, docs, fetch, golden, jobs, layout, receipt, workflows};
 
 /// The Cargo workspaces that the format, Clippy and test steps cover, as
@@ -30,8 +31,8 @@ pub const WORKSPACES: [&str; 4] = ["xtask", "display", "framework", "desktop"];
 /// - `<fact>_second`: the integration tests of `second`;
 /// - `<fact>_doc`: builds and runs the documentation tests.
 ///
-/// The patterns are the only thing to change when one part grows.
-/// [`crate::jobs`] checks that exactly one part runs each integration test
+/// When one part grows too long, change the patterns, and with them the tests
+/// that say what each part runs. [`crate::jobs`] checks that exactly one part runs each integration test
 /// that is tracked. No pattern may take in `trusted_assets`, which `cargo
 /// xtask trusted-assets` runs: Cargo refuses a command that chooses a target
 /// without the features that it requires.
@@ -467,13 +468,8 @@ fn check_workflows(root: &Path, facts: &mut Facts) -> Result<(), String> {
 
 /// The workflows step on `tree`; the files it read become facts.
 fn check_workflows_in(tree: &Tree, facts: &mut Facts) -> Result<(), String> {
-    let tracked = || {
-        tree.entries().map(|(path, entry)| match entry {
-            Entry::File(bytes) => (path, Some(bytes.as_slice())),
-            Entry::Symlink(_) | Entry::Submodule => (path, None),
-        })
-    };
-    let files: Vec<&str> = tracked()
+    let files: Vec<&str> = tree
+        .entries()
         .map(|(path, _)| path)
         .filter(|path| workflows::is_workflow(path))
         .collect();
@@ -483,7 +479,7 @@ fn check_workflows_in(tree: &Tree, facts: &mut Facts) -> Result<(), String> {
         println!("workflows: {}", files.join(", "));
     }
     facts.push(("files".to_string(), files.join(", ")));
-    let mut problems = workflows::check(tracked());
+    let mut problems = workflows::check(tree.contents());
     problems.extend(jobs::workflow_problems(tree));
     if problems.is_empty() {
         Ok(())
@@ -602,8 +598,8 @@ const MOST_LOOKS: usize = 20;
 
 /// Kills `child` and every process below it, such as the compilers and the
 /// tests that Cargo started, and waits for `child`. `list` gives the processes
-/// as [`listed_processes`] does; without them only `child` ends, and the
-/// result says so.
+/// as [`listed_processes`] does; without them only `child` ends. The result
+/// says when some may still run.
 ///
 /// In a process group of its own, the command would no longer end with the
 /// check when Ctrl-C ends that in a terminal. So the processes are looked up,
@@ -614,7 +610,7 @@ const MOST_LOOKS: usize = 20;
 fn end(child: &mut Child, list: impl Fn() -> Option<String>) -> &'static str {
     let mut found = vec![child.id()];
     let mut stopped = 0;
-    let mut missed = "";
+    let mut missed = "; it kept starting processes, so some may still run";
     for _ in 0..MOST_LOOKS {
         send("-STOP", &found[stopped..]);
         stopped = found.len();
@@ -624,6 +620,7 @@ fn end(child: &mut Child, list: impl Fn() -> Option<String>) -> &'static str {
         };
         found = process_tree(&listed, &found);
         if found.len() == stopped {
+            missed = "";
             break;
         }
     }
@@ -662,9 +659,10 @@ fn wait_with_timeout(
     }
 }
 
-/// Runs `cmd` in `root` with `run`, which gets [`COMMAND_TIMEOUT`].
-fn limited<T>(run: impl FnOnce(&Path, &Cmd, Duration) -> T, root: &Path, cmd: &Cmd) -> T {
-    run(root, cmd, COMMAND_TIMEOUT)
+thread_local! {
+    /// How long a command may run: [`COMMAND_TIMEOUT`], but in the test that
+    /// sees a command run out of time.
+    static LIMIT: Cell<Duration> = const { Cell::new(COMMAND_TIMEOUT) };
 }
 
 /// Runs `cmd` in `root`, its output going to this process's, failing when it
@@ -689,7 +687,7 @@ pub fn run_command_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Re
 /// Runs `cmd` in `root`, its output going to this process's, and fails
 /// when it exceeds [`COMMAND_TIMEOUT`] or does not exit with status 0.
 pub fn run_command(root: &Path, cmd: &Cmd) -> Result<(), String> {
-    limited(run_command_with_timeout, root, cmd)
+    run_command_with_timeout(root, cmd, LIMIT.get())
 }
 
 /// Runs `cmd` in `root` with its output captured, draining stdout and stderr
@@ -748,7 +746,7 @@ pub fn capture_with_timeout(root: &Path, cmd: &Cmd, timeout: Duration) -> Result
 /// process's standard error when the command succeeds, and in the error, each
 /// line indented, when it fails.
 pub fn capture(root: &Path, cmd: &Cmd) -> Result<Vec<u8>, String> {
-    limited(capture_with_timeout, root, cmd)
+    capture_with_timeout(root, cmd, LIMIT.get())
 }
 
 /// Runs every command of `commands` in `root`, also after one fails, and
@@ -777,30 +775,50 @@ pub fn run_each(root: &Path, commands: &[Cmd], facts: &mut Facts) -> Result<(), 
 /// that this job has runs. With `receipt`, the run is recorded there whether
 /// it passes or fails.
 pub fn run(root: PathBuf, job: Option<&str>, receipt: Option<PathBuf>) -> ExitCode {
-    let steps = match job.map_or_else(|| Ok(steps()), |name| jobs::steps_of(&root, name)) {
+    if run_with(&root, job, receipt.as_deref(), chosen) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The steps of `job`, or of the whole check without one.
+fn chosen(root: &Path, job: Option<&str>) -> Result<Vec<Step>, String> {
+    job.map_or_else(|| Ok(steps()), |name| jobs::steps_of(root, name))
+}
+
+/// Runs the steps that `choose` gives for `job`, writes the receipt, and
+/// returns whether both worked.
+fn run_with(
+    root: &Path,
+    job: Option<&str>,
+    receipt: Option<&Path>,
+    choose: impl Fn(&Path, Option<&str>) -> Result<Vec<Step>, String>,
+) -> bool {
+    let steps = match choose(root, job) {
         Ok(steps) => steps,
         Err(problem) => {
             eprintln!("{problem}");
-            return ExitCode::FAILURE;
+            return false;
         }
     };
     let start = receipt
         .as_ref()
-        .map(|_| (receipt::GitState::read(&root), receipt::Tools::read(&root)));
-    let outcomes = run_steps(&root, &steps);
-    let mut code = match failure(&outcomes) {
+        .map(|_| (receipt::GitState::read(root), receipt::Tools::read(root)));
+    let outcomes = run_steps(root, &steps);
+    let mut passed = match failure(&outcomes) {
         None => {
             println!("check passed");
-            ExitCode::SUCCESS
+            true
         }
         Some((step, detail)) => {
             eprintln!("{detail}");
             eprintln!("check failed at step {step}");
-            ExitCode::FAILURE
+            false
         }
     };
     if let (Some(path), Some((before, tools))) = (receipt, start) {
-        let after = receipt::GitState::read(&root);
+        let after = receipt::GitState::read(root);
         let text = receipt::render(
             job,
             &before,
@@ -809,15 +827,15 @@ pub fn run(root: PathBuf, job: Option<&str>, receipt: Option<PathBuf>) -> ExitCo
             &tools,
             &receipt::Environment::read(),
         );
-        match receipt::write(&path, &text) {
+        match receipt::write(path, &text) {
             Ok(()) => println!("receipt written to {}", path.display()),
             Err(error) => {
                 eprintln!("cannot write the receipt {}: {error}", path.display());
-                code = ExitCode::FAILURE;
+                passed = false;
             }
         }
     }
-    code
+    passed
 }
 
 #[cfg(test)]
@@ -827,6 +845,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::repo::Entry;
 
     const ORDER: [&str; 10] = [
         "layout",
@@ -1668,18 +1687,83 @@ mod tests {
 
     #[test]
     fn commands_run_with_the_command_timeout() {
-        // `run_command` and `capture` are `limited` with the function that
-        // takes a timeout; one that tells its timeout takes its place here.
+        assert_eq!(LIMIT.get(), COMMAND_TIMEOUT);
+        // Both take it from there: a shorter one ends them.
         let cmd = Cmd {
-            program: "true".into(),
-            args: Vec::new(),
+            program: "sleep".into(),
+            args: vec!["20".into()],
             env: Vec::new(),
-            timing: "true_ms".to_string(),
+            timing: "sleep_ms".to_string(),
         };
-        let told = limited(|_, _, timeout| timeout, Path::new("."), &cmd);
-        assert_eq!(told, COMMAND_TIMEOUT);
-        assert_eq!(run_command(Path::new("."), &cmd), Ok(()));
-        assert_eq!(capture(Path::new("."), &cmd), Ok(Vec::new()));
+        LIMIT.set(Duration::from_millis(100));
+        let ran = run_command(Path::new("."), &cmd);
+        let captured = capture(Path::new("."), &cmd).map(|_| ());
+        LIMIT.set(COMMAND_TIMEOUT);
+        for result in [ran, captured] {
+            let error = result.expect_err("it runs out of time");
+            assert!(error.contains("timed out after 100ms"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_run_takes_the_steps_of_its_job_and_writes_its_receipt() {
+        let dir = scratch("run");
+        let path = dir.join("receipt.json");
+        let root = crate::repo::root();
+        for (job, status, result) in [
+            (None, 0, "passed"),
+            (Some("display"), 0, "passed"),
+            (Some("desktop"), 3, "failed"),
+        ] {
+            let passed = run_with(&root, job, Some(&path), |_, asked| {
+                assert_eq!(asked, job);
+                Ok(vec![Step {
+                    name: "test",
+                    action: Action::Commands(vec![Cmd {
+                        program: "sh".into(),
+                        args: vec!["-c".into(), format!("exit {status}")],
+                        env: Vec::new(),
+                        timing: "exit_ms".to_string(),
+                    }]),
+                }])
+            });
+            assert_eq!(passed, status == 0, "{job:?}");
+            let text = std::fs::read_to_string(&path).expect("the receipt is there");
+            let receipt: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+            assert_eq!(receipt["job"].as_str(), job);
+            assert_eq!(receipt["result"], result);
+            std::fs::remove_file(&path).expect("remove the receipt");
+        }
+        // A job without steps passes nothing.
+        assert!(!run_with(&root, Some("other"), Some(&path), |_, _| {
+            Err("no such job".to_string())
+        }));
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).expect("remove the scratch directory");
+    }
+
+    #[test]
+    fn a_job_has_its_own_steps_and_the_whole_check_has_all() {
+        let root = crate::repo::root();
+        let shown = |steps: Vec<Step>| -> Vec<String> {
+            let commands = |step: &Step| match &step.action {
+                Action::Internal(_) => vec![step.name.to_string()],
+                Action::Commands(commands) => commands.iter().map(Cmd::shown).collect(),
+            };
+            steps.iter().flat_map(commands).collect()
+        };
+        assert_eq!(shown(chosen(&root, None).unwrap()), shown(steps()));
+        let mut seen = BTreeSet::new();
+        for job in &jobs::JOBS {
+            let steps = shown(chosen(&root, Some(job.name)).unwrap());
+            assert_eq!(steps, shown(jobs::steps_of(&root, job.name).unwrap()));
+            assert!(
+                seen.insert(steps),
+                "{} has the steps of another job",
+                job.name
+            );
+        }
+        assert!(chosen(&root, Some("other")).is_err());
     }
 
     /// A new directory of this test process below the build directory.
@@ -1695,15 +1779,32 @@ mod tests {
         dir
     }
 
-    /// Whether the process `id` runs. One that has ended and that its parent
-    /// has not waited for yet does not.
-    fn runs(id: &str) -> bool {
+    /// The state of the process `id` as `ps` shows it; empty if there is none.
+    fn state(id: &str) -> String {
         let output = Command::new("ps")
             .args(["-o", "stat=", "-p", id])
             .output()
             .expect("ps runs");
-        let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// Whether the process `id` runs. One that has ended and that its parent
+    /// has not waited for yet does not.
+    fn runs(id: &str) -> bool {
+        let state = state(id);
         !state.is_empty() && !state.starts_with('Z')
+    }
+
+    /// Whether the process `id`, which was killed, ends. The system may take a
+    /// moment for one that is not a child of this process.
+    fn ends(id: &str) -> bool {
+        let started = Instant::now();
+        while runs(id) {
+            if started.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+        }
+        true
     }
 
     /// A command that starts a process that starts another, as Cargo starts a
@@ -1739,10 +1840,17 @@ wait";
         assert_eq!(&ready, b"ready\n");
         let id = std::fs::read_to_string(root.join("grandchild")).expect("the last process ran");
         let id = id.trim();
-        // The first list has it below the command, the later ones do not.
-        let looks = std::cell::Cell::new(0);
+        // The first list has it below the command, the later ones do not. At
+        // the second, every process found has stopped, so it starts no other.
+        let looks = Cell::new(0);
         let missed = end(&mut child, || {
             looks.set(looks.get() + 1);
+            if looks.get() == 2 {
+                for file in ["command", "child", "grandchild"] {
+                    let id = std::fs::read_to_string(root.join(file)).expect("each process ran");
+                    assert!(state(id.trim()).starts_with('T'), "the {file} runs on");
+                }
+            }
             let listed = listed_processes()?;
             let lines = listed
                 .lines()
@@ -1750,7 +1858,7 @@ wait";
             Some(lines.collect::<Vec<_>>().join("\n"))
         });
         assert_eq!((missed, looks.get()), ("", 2));
-        assert!(!runs(id));
+        assert!(ends(id));
         std::fs::remove_dir_all(&root).expect("remove the scratch directory");
     }
 
@@ -1761,8 +1869,32 @@ wait";
             .spawn()
             .expect("the command starts");
         let missed = end(&mut child, || None);
-        assert!(missed.contains("some may still run"), "{missed}");
+        assert!(missed.contains("could not be listed"), "{missed}");
         assert!(!runs(&child.id().to_string()));
+    }
+
+    #[test]
+    fn a_command_that_keeps_starting_processes_ends_and_the_error_says_so() {
+        let sleep = || Command::new("sleep").arg("60").spawn().expect("it starts");
+        let mut child = sleep();
+        let above = child.id();
+        // Each look finds one more process below the command.
+        let others = RefCell::new(Vec::new());
+        let missed = end(&mut child, || {
+            let mut others = others.borrow_mut();
+            others.push(sleep());
+            let lines = others
+                .iter()
+                .map(|other| format!("{} {above}\n", other.id()));
+            Some(lines.collect())
+        });
+        assert!(missed.contains("kept starting processes"), "{missed}");
+        assert_eq!(others.borrow().len(), MOST_LOOKS);
+        for mut other in others.into_inner() {
+            let status = other.wait().expect("it is a child of this process");
+            assert!(!status.success());
+        }
+        assert!(!runs(&above.to_string()));
     }
 
     #[test]
@@ -1795,7 +1927,7 @@ wait";
             assert!(error.contains("timed out"), "{name}: {error}");
             for file in ["command", "child", "grandchild"] {
                 let id = std::fs::read_to_string(root.join(file)).expect("each process ran");
-                assert!(!runs(id.trim()), "{name}: the {file} still runs");
+                assert!(ends(id.trim()), "{name}: the {file} still runs");
             }
         }
         std::fs::remove_dir_all(&root).expect("remove the scratch directory");
@@ -1869,50 +2001,27 @@ wait";
     }
 
     #[test]
-    fn capture_with_timeout_returns_promptly_when_grandchild_holds_pipes_open() {
-        struct RemoveOnDrop(PathBuf);
-        impl Drop for RemoveOnDrop {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-
-        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::repo::root().join("xtask").join("target"));
-        let tmp_dir = target_dir.join("tmp");
-        std::fs::create_dir_all(&tmp_dir).expect("create target tmp dir");
-        let keep_file = tmp_dir.join(format!("xtask-b1-keep-{}", std::process::id()));
-        std::fs::write(&keep_file, b"keep").expect("write keep file");
-        let _guard = RemoveOnDrop(keep_file.clone());
-
+    fn capture_with_timeout_returns_promptly_when_a_lost_process_holds_pipes_open() {
+        // The parent of `sleep` has ended, so `sleep` is not found below the
+        // command and holds the pipes when the command has ended.
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![
                 "-c".into(),
-                "(i=0; while [ -f \"$1\" ] && [ \"$i\" -lt 200000 ]; do i=$((i+1)); done) & while :; do :; done"
-                    .into(),
-                "_".into(),
-                keep_file.to_string_lossy().into_owned(),
+                "sh -c 'sleep 10 &'; while :; do :; done".into(),
             ],
             env: Vec::new(),
-            timing: "grandchild_timeout_ms".to_string(),
+            timing: "lost_timeout_ms".to_string(),
         };
         let started = Instant::now();
-        let err = capture_with_timeout(Path::new("."), &cmd, Duration::from_millis(120))
-            .expect_err("timed-out command with grandchild holding pipes must fail promptly");
+        let err = capture_with_timeout(Path::new("."), &cmd, Duration::from_millis(500))
+            .expect_err("it runs out of time");
         let elapsed = started.elapsed();
-        // Removing the keep file immediately lets the backgrounded grandchild exit.
-        drop(_guard);
         assert!(
-            elapsed < Duration::from_secs(2),
-            "capture_with_timeout blocked on grandchild pipe readers: {elapsed:?}"
+            elapsed < Duration::from_secs(5),
+            "capture_with_timeout waited for the pipes: {elapsed:?}"
         );
-        assert!(
-            err.contains("timed out") && err.contains("120ms"),
-            "unexpected timeout error: {err}"
-        );
+        assert!(err.contains("timed out"), "unexpected error: {err}");
     }
 
     #[test]
