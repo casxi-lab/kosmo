@@ -20,7 +20,7 @@ use kosmo_calc::{
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, MAX_LIVE_JOBS, OutcomeKind, RequestReport,
 };
 use kosmo_sdk::kosmo_platform::accesskit::{Node, Role};
 use kosmo_sdk::kosmo_platform::{
@@ -1252,9 +1252,25 @@ impl Twins {
         self.0.iter_mut().for_each(|window| window.together(keys));
     }
 
+    /// The number of jobs that run, which is the same in both windows.
+    fn live_jobs(&mut self) -> usize {
+        let live = |window: &mut Window| window.shell.port_mut().layer_mut().live_jobs();
+        let [together, apart] = self.0.each_mut().map(live);
+        assert_eq!(together, apart);
+        together
+    }
+
     /// Gives both windows the keys `start` in one round and then `keys`, and
     /// compares everything that the calculator says of itself.
+    ///
+    /// The keys have entries to go to and to change, and what they submit is
+    /// accepted: no job runs before them, none ends between them, and there is
+    /// still a place for another one behind them.
     fn step(&mut self, start: &[Press], keys: &[Press]) {
+        for window in &self.0 {
+            assert!(window.entries().len() >= 3, "{start:?} {keys:?}");
+        }
+        assert_eq!(self.live_jobs(), 0, "{start:?} {keys:?}");
         self.both(start);
         let [together, apart] = &mut self.0;
         together.together(keys);
@@ -1264,6 +1280,7 @@ impl Twins {
             (window.selected(), calculator.record(), window.notes())
         });
         assert_eq!(together, apart, "{start:?} {keys:?}");
+        assert!(self.live_jobs() < MAX_LIVE_JOBS, "{start:?} {keys:?}");
     }
 }
 
