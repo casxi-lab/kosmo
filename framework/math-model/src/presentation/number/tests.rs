@@ -143,6 +143,7 @@ fn only_a_value_that_is_a_number_is_written_in_another_notation() {
                 "{kind:?} {notation:?}"
             );
             assert_eq!(parts[0].number().is_some(), changes);
+            assert_eq!(item.number_in(six(notation)).as_ref(), parts[0].number());
         }
         // A formula keeps its coefficients, and what is beside a value too.
         let formula = DisplayItem {
@@ -155,6 +156,7 @@ fn only_a_value_that_is_a_number_is_written_in_another_notation() {
             ..item(Content::State(String::new()))
         };
         assert_eq!(formula.parts_in(six(notation)), formula.parts());
+        assert_eq!(formula.number_in(six(notation)), None);
         for text in ["x/3", "i/3", "1/3 + i", "pi", "sqrt(1/3)", "undefined"] {
             let same = value(text, NumberNotation::Fraction);
             assert_eq!(value(text, notation), same, "{text}");
@@ -163,6 +165,8 @@ fn only_a_value_that_is_a_number_is_written_in_another_notation() {
             item(Content::State("1/3".to_owned())).parts_in(six(notation)),
             Ok(Vec::new())
         );
+        let state = item(Content::State("1/3".to_owned()));
+        assert_eq!(state.number_in(six(notation)), None);
     }
 }
 
@@ -202,6 +206,12 @@ fn the_beginning_of_a_number_is_none() {
     let exact = value(&text, NumberNotation::Fraction);
     assert_eq!(exact.cut_from(), Some(text.len()));
     assert_eq!(value(&text, NumberNotation::Scientific), exact);
+    // The longest number is written as text too, and one more digit is not.
+    let is_written = |text: &str| {
+        let item = item(Content::Value(text.to_owned()));
+        item.number_in(six(NumberNotation::Scientific)).is_some()
+    };
+    assert_eq!([&text[1..], &text].map(is_written), [true, false]);
 }
 
 #[test]
