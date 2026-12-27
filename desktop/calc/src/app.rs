@@ -2922,11 +2922,12 @@ impl<B: JobBackend> App for Calculator<B> {
 
     fn view(&self) -> View<Part> {
         let selected = self.selection.entry();
-        let list = HistoryList::new(selected, self.history_scroll.steps.iter().copied());
+        let steps = self.history_scroll.steps.iter().copied();
+        let list = HistoryList::new(self.entries.len(), selected, steps);
         let mut history = View::new(Key::new(2), Part::History(list));
-        for (position, entry) in (1..).zip(&self.entries) {
+        for (position, entry) in self.entries.iter().enumerate() {
             let is_selected = selected == Some(entry.id());
-            history.push(entry.view(position, self.entries.len(), is_selected));
+            history.push(entry.view(position, is_selected));
         }
         // The input is as high as its formula, and beyond that follows its cursor,
         // so that three lines are left for what is below it. The result is as high

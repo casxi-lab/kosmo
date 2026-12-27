@@ -243,13 +243,15 @@ impl Window {
         } else {
             assert_eq!((focused.role(), selected.len()), (Role::TextInput, 0));
         }
-        // It learns the place of every entry too, whether it is in view or not.
+        // It learns the place of every entry too, whether it is in view or not: the
+        // list has their number, and each entry its place from 0.
         let list = tree.node(find(tree, Role::List, HISTORY_NAME).unwrap());
-        let entries = list.unwrap().children();
-        for (position, entry) in (1..).zip(entries) {
+        let list = list.unwrap();
+        assert_eq!(list.size_of_set(), Some(list.children().len()));
+        for (position, entry) in list.children().iter().enumerate() {
             let entry = tree.node(*entry).unwrap();
             let place = (entry.position_in_set(), entry.size_of_set());
-            assert_eq!(place, (Some(position), Some(entries.len())));
+            assert_eq!(place, (Some(position), None));
         }
     }
 
@@ -943,15 +945,14 @@ fn assistive_technology_learns_what_every_entry_is_and_where() {
     let entries = tree.node(list).unwrap().children();
     assert_eq!(entries.len(), ids.len());
     let mut without_place = 0;
-    for ((position, id), entry) in (1..).zip(&ids).zip(entries) {
+    for ((position, id), entry) in ids.iter().enumerate().zip(entries) {
         let entry = tree.node(*entry).unwrap();
         let name = entry.label().unwrap();
         assert_eq!(entry.role(), Role::ListItem, "{name}");
         assert!(name.starts_with(&format!("job {id}: eval ")), "{name}");
         assert!(name.contains(" => "), "{name}");
         assert_eq!(entry.position_in_set(), Some(position), "{name}");
-        assert_eq!(entry.size_of_set(), Some(ids.len()), "{name}");
-        assert_eq!(entry.is_selected(), Some(position == 2), "{name}");
+        assert_eq!(entry.is_selected(), Some(position == 1), "{name}");
         // An entry that is not in view is there too, but it has no place.
         let is_in_view = window.seen.last().unwrap().entry(*id).is_some();
         assert_eq!(entry.bounds().is_some(), is_in_view, "{name}");

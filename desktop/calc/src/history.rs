@@ -112,13 +112,12 @@ impl ShownEntry {
         self.id
     }
 
-    /// The control of the entry at `position` of `count`, from 1.
-    pub(crate) fn view(&self, position: usize, count: usize, is_selected: bool) -> View<Part> {
+    /// The control of the entry at `position` in the list, from 0.
+    pub(crate) fn view(&self, position: usize, is_selected: bool) -> View<Part> {
         let entry = HistoryEntry {
             id: self.id,
             name: Arc::clone(&self.name),
             position,
-            count,
             is_selected,
         };
         let lines = self.lines.iter().map(|line| match line {
@@ -329,18 +328,21 @@ fn within(text: &str, most: usize) -> String {
 /// otherwise the entries in view stay where they are.
 #[derive(Clone, Debug)]
 pub struct HistoryList {
+    count: usize,
     selected: Option<GroupId>,
     steps: Vec<(u64, ScrollStep)>,
 }
 
 impl HistoryList {
-    /// The list with the selected entry `selected` that applies those of the
-    /// numbered `steps` that are new to it.
+    /// The list of `count` entries with the selected entry `selected` that applies
+    /// those of the numbered `steps` that are new to it.
     pub(crate) fn new(
+        count: usize,
         selected: Option<GroupId>,
         steps: impl IntoIterator<Item = (u64, ScrollStep)>,
     ) -> HistoryList {
         HistoryList {
+            count,
             selected,
             steps: steps.into_iter().collect(),
         }
@@ -416,6 +418,7 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryList {
 
     fn accessibility(&self, _: &State, node: &mut accesskit::Node) {
         node.set_label(HISTORY_NAME);
+        node.set_size_of_set(self.count);
     }
 
     fn draw(&self, _: &mut DrawContext<'_, State>) {}
@@ -432,7 +435,6 @@ pub struct HistoryEntry {
     id: GroupId,
     name: Arc<str>,
     position: usize,
-    count: usize,
     is_selected: bool,
 }
 
@@ -501,7 +503,6 @@ impl<B: JobBackend> Control<Calculator<B>> for HistoryEntry {
         node.set_role(Role::ListItem);
         node.set_label(&*self.name);
         node.set_position_in_set(self.position);
-        node.set_size_of_set(self.count);
         node.set_selected(self.is_selected);
     }
 

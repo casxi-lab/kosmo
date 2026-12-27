@@ -101,12 +101,13 @@ fn the_history_reaches_the_grid_and_the_list_and_is_a_list_of_its_entries() {
     }
     let list = find(tree, Role::List, HISTORY_NAME).unwrap();
     let entry = find(tree, Role::ListItem, EXPECTED_ENTRY).unwrap();
-    assert_eq!(tree.node(list).unwrap().children(), [entry]);
-    let entry = tree.node(entry).unwrap();
+    let list = tree.node(list).unwrap();
     assert_eq!(
-        (entry.position_in_set(), entry.size_of_set()),
-        (Some(1), Some(1))
+        (list.children(), list.size_of_set()),
+        (&[entry][..], Some(1))
     );
+    let entry = tree.node(entry).unwrap();
+    assert_eq!(entry.position_in_set(), Some(0));
     let lines = [
         find(tree, Role::Math, "x^2").unwrap(),
         find(tree, Role::Math, "2*x").unwrap(),

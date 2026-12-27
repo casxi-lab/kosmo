@@ -175,7 +175,7 @@ text below the input, which are named by their text:
 | The viewport in it that scrolls the result to the side | `Role::ScrollView` | `Result scroll to the side`, `RESULT_SIDE_SCROLL_NAME` | None |
 | The result view | `Role::Status` | `Result`, `RESULT_NAME` | The result that it shows; none when it is empty |
 | The running-job progress indicator (shown only when animated ticks run for an active job, and until the last job has ended, also when its entry has left the history) | `Role::ProgressIndicator` | `Calculating`, `PROGRESS_NAME` | None |
-| The history | `Role::List` | `History`, `HISTORY_NAME` | None |
+| The history, with the number of its entries | `Role::List` | `History`, `HISTORY_NAME` | None |
 | An entry of the history, in view or not, with its place and whether it is selected | `Role::ListItem` | Its [text](#the-text-of-an-entry) | None |
 | A formula of an entry: what was submitted, its value, and the conditions of the value | `Role::Math` | Its linear text, the whole of it when parts are left out | None |
 | A line of text of an entry, such as the name of its operation | `Role::Label` | Its text | None |
