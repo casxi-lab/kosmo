@@ -14,8 +14,9 @@
 
 use kosmo_calc::{
     CLEAR_HISTORY, CLEAR_LINE, CalcAuxSurfaces, Calculator, DELETE_ENTRY, HISTORY_NAME, Jobs,
-    OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT,
-    SURFACE_FORMAT, headless_backend, main_surface, resources, step_aux_surfaces,
+    NOTATION_DECIMAL, OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS,
+    REUSE_INPUT, REUSE_RESULT, SURFACE_FORMAT, headless_backend, main_surface, resources,
+    step_aux_surfaces,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
@@ -1506,6 +1507,25 @@ fn a_value_that_is_too_deep_for_its_sign_keeps_its_condition() {
     };
     assert!(condition.ends_with(": x != 0"), "{condition}");
     assert!(assumption.ends_with(": x: real"), "{assumption}");
+}
+
+/// A condition that is as deep as a formula can be has no room for the word before
+/// it. The value above it is a line of text then, which says that it is rounded.
+#[test]
+fn a_rounded_number_with_a_condition_that_is_too_deep_says_that_it_is_rounded() {
+    let mut window = Window::new(FontTier::Standard);
+    window.command(NOTATION_DECIMAL);
+    let mut above = |levels: usize| {
+        let tower = vec!["x"; levels].join("^");
+        let fields = format!("function-value\t1/3\t{tower} != 0\t-");
+        window.submit(("x", "answer", fields.leak()));
+        described(&window).1.swap_remove(1)
+    };
+    let number = "approximately 0.3333333333".to_string();
+    assert_eq!(above(500), (Role::Math, number));
+    let (_, text) = above(511);
+    let shown = "function-value (source 1, settings 0): approximately 0.3333333333";
+    assert_eq!(text, shown);
 }
 
 const UNDO_KEY: Press = (KeyMeaning::Char('z'), CTRL);

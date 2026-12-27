@@ -2018,6 +2018,39 @@ fn a_child_that_is_not_shown_has_a_box_without_a_place() {
 }
 
 #[test]
+fn a_child_without_a_size_is_not_taken_for_one_that_is_not_shown() {
+    let mut fonts = fonts();
+    // A note that is too high to leave two lines, and then one without a size, which
+    // is shown and so has a place. No size of a child says that it changed.
+    let two = HeightSpec::Lines {
+        size: FontSize::Body,
+        count: 2,
+    };
+    let of = |note: Spec| {
+        let part = Part::Flex {
+            axis: Axis::Y,
+            weights: vec![0, 0, 1],
+            limits: vec![(1, two)],
+            whole: vec![1],
+            spacing: None,
+            padding: None,
+            align: Align::Start,
+            painted: false,
+        };
+        let children = vec![fixed(80, 10), note, scroll(Axis::Y, 0, fixed(80, 300))];
+        Spec { part, children }
+    };
+    let window = constraint(100, 100, 100, 100);
+    let mut tree = build(&of(fixed(80, 90)));
+    let (kept, _) = relayout(&tree, window, &TOKENS, &mut fonts, 0, None).unwrap();
+    let [first, list] = [Some((0, 640)), Some((640, 5760))];
+    assert_eq!(tops_and_heights(&kept.tree), [first, None, list]);
+    rebuild(&mut tree, &of(fixed(0, 0)));
+    let (kept, _) = again(&tree, window, &kept, &mut fonts);
+    assert_eq!(tops_and_heights(&kept.tree), [first, Some((640, 0)), list]);
+}
+
+#[test]
 fn what_is_too_long_already_gets_no_room_from_a_child_that_is_not_shown() {
     // The first child has no limit, and is as high as the container but for less
     // than a gap, or more. The gap beside the note is there for what is too long

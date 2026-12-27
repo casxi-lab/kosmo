@@ -1146,6 +1146,14 @@ fn the_word_before_a_rounded_number_counts_in_the_text_of_an_entry() {
     let outcome = start.len() - "job 1: eval x => approximately ".len() + most + 1;
     let shown = format!("{start}{} ... ({outcome} bytes)", "3".repeat(most));
     assert_eq!(cut, shown);
+    // It is the word of the language, with its letters.
+    let (mut app, mut jobs) = calculator();
+    app.set_locale(Locale::De);
+    app.set_settings(app.settings().with_digits(Digits::DEFAULT));
+    submit(&mut app, &mut jobs, "x", value("1/3"), None);
+    deliver(&mut app, &mut jobs);
+    let shown = "job 1: eval x => value (source 1, settings 0): ungef\u{e4}hr 0.3333333333";
+    assert_eq!(app.entries[0].name(), shown);
 }
 
 /// The entry of `line`, whose job reported the fields `answered`, draws this many

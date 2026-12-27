@@ -361,17 +361,25 @@ fn another_notation_closes_the_places_and_keeps_what_is_selected_in_sight() -> C
     let mark = Some((digits[10..35].to_string(), true));
     assert_eq!(window.selected()?, mark);
     window.set(six(Decimal)?)?;
-    assert_eq!((window.selected()?, window.left_out()), (mark, vec![25]));
+    assert_eq!(
+        (window.selected()?, window.left_out()),
+        (mark.clone(), vec![25])
+    );
     window.step(OmissionStep::More)?;
     window.set(six(Fraction)?)?;
     assert_eq!(window.left_out(), []);
     // In scientific notation it is short, and back again nothing is opened.
     window.set(six(Scientific)?)?;
     assert_eq!(window.left_out(), []);
-    assert_eq!(window.selected()?, Some((digits, false)));
+    assert_eq!(window.selected()?, Some((digits.clone(), false)));
     window.set(six(Decimal)?)?;
     assert_eq!(window.left_out(), [25]);
     assert!(!window.step(OmissionStep::Less)?);
+    // The mark is not there in scientific notation, and the number is around it.
+    window.step(OmissionStep::Next)?;
+    assert_eq!(window.selected()?, mark);
+    window.set(six(Scientific)?)?;
+    assert_eq!(window.selected()?, Some((digits, false)));
 
     // A formula is the same in every notation.
     let sum = vec!["x/3"; 41].join(" + ");
