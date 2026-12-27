@@ -676,8 +676,8 @@ as a whole:
 | The input line, [in two dimensions or as text](../framework/controls.md#the-formula-editing-control) | 20,480 | 8,256 |
 | The result, [in two dimensions](../framework/controls.md#the-result-view), whole or with parts left out, which is more than one that is text can have | 16,384 | 4,096 |
 | The 32 entries of the history, all in view | 25,856 | 3,200 |
-| All else: the line of text below the input, the progress bar, what marks the selected place of the result, and the groups around the parts | 384 | 128 |
-| Together | 63,104 | 15,680 |
+| All else: the line of text below the input, the progress bar, what marks the selected place of the result, and the groups around the parts | 256 | 128 |
+| Together | 62,976 | 15,680 |
 
 The build of `kosmo-calc` fails when a sum is more than a display list holds.
 An input line that would have more items than its bound, more than 8,192 nodes or

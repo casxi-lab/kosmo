@@ -155,6 +155,8 @@ fn variable_and_rest(fields: &[u8]) -> Option<(&str, &[u8])> {
 
 #[cfg(test)]
 mod tests {
+    use kosmo_sdk::kosmo_math_controls::OPERATIONS;
+
     use super::*;
 
     fn submit<'a>(operation: Operation, variable: &'a str, expression: &'a [u8]) -> Command<'a> {
@@ -334,6 +336,44 @@ mod tests {
             b":ineq x",
         ] {
             assert_eq!(parse(line), Command::Malformed, "{line:?}");
+        }
+    }
+
+    /// The panel of functions says how each operation is typed here. The names of
+    /// the operations that it calls typed, and no others, are command words, but
+    /// for `eval`, whose line is the expression itself.
+    #[test]
+    fn the_panel_of_functions_shows_the_commands_of_the_terminal() {
+        for row in OPERATIONS {
+            let is_word = Fields::of(row.name.as_bytes()).is_some();
+            let is_typed = row.terminal.is_some_and(|form| form.starts_with(':'));
+            assert_eq!(is_word, is_typed, "{}", row.name);
+
+            let Some(form) = row.terminal else { continue };
+            let line = [
+                ("<variable>", "x"),
+                ("<expression>", "x^2"),
+                ("<condition>", "x > 0"),
+                ("<name>", "x"),
+                ("<value>", "2"),
+                ("<width>", "1/8"),
+                ("<property>", "real"),
+            ]
+            .into_iter()
+            .fold(form.to_owned(), |line, (role, text)| {
+                line.replace(role, text)
+            });
+            assert!(!line.contains('<'), "{line}");
+            let Command::Submit {
+                operation,
+                variable,
+                ..
+            } = parse(line.as_bytes())
+            else {
+                panic!("{line} is no submission");
+            };
+            assert_eq!(operation.name(), row.name, "{line}");
+            assert_eq!(variable == "x", row.variable, "{line}");
         }
     }
 }

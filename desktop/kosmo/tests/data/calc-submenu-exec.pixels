@@ -1,2 +1,2 @@
-checkpoint submenu_open frame 480x200 stride=1920 xrgb8888 sha256=09ec1a041c71efe67c15353c84fa7a00746902f10394538d555c0ebeed37dd4d
+checkpoint submenu_open frame 480x200 stride=1920 xrgb8888 sha256=7362ea999308f33d2f3148d7f869eea6d06284dae9f1aa566368b05adfe01f2f
 checkpoint after_submenu_exec frame 480x200 stride=1920 xrgb8888 sha256=2173dc012896d745b4d57abb2cc68942c5d239ff8a38146a2c650656f4122ae0

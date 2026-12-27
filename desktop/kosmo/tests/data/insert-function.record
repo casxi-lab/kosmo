@@ -1,0 +1,37 @@
+checkpoint opened
+calculator operation eval
+calculator input □ cursor 0
+calculator result -
+calculator history 0
+panel "" matches=83 selected=sin(z)
+checkpoint found
+calculator operation eval
+calculator input □ cursor 0
+calculator result -
+calculator history 0
+panel "logarithm" matches=1 selected=log(z)
+checkpoint inserted
+calculator operation eval
+calculator input log(□) cursor 4
+calculator result -
+calculator history 0
+checkpoint refused
+calculator operation eval
+calculator input log(x) cursor 5
+calculator result -
+calculator history 0
+panel "simplify" matches=1 selected=simplify <input> (It runs only in the terminal)
+checkpoint operation
+calculator operation eval
+calculator input log(x) cursor 5
+calculator result -
+calculator history 0
+panel "fexpr" matches=1 selected=fexpr <input> [<scope>]
+checkpoint submitted
+calculator operation fexpr
+calculator input log(x) cursor 5
+calculator result function-value (source 2, settings 0): log(x)
+calculator result condition (source 2, settings 0): x != 0
+calculator history 1
+calculator entry 1 job 1: fexpr log(x) => function-value (source 2, settings 0): log(x)
+calculator entry 1 condition (source 2, settings 0): x != 0

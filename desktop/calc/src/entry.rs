@@ -67,7 +67,7 @@ pub const LARGEST_PARTS: [[usize; 2]; 4] = [
 
 /// More items than all other parts of the window draw together. Most of them are
 /// the glyphs of the line of text below the input.
-const REST_ITEMS: usize = 384;
+const REST_ITEMS: usize = 256;
 
 /// More commands than they draw together.
 const REST_COMMANDS: usize = 128;

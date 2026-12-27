@@ -411,8 +411,8 @@ fn a_cleared_history_and_a_deleted_entry_come_back() {
 fn a_template_that_is_chosen_from_its_panel_goes_into_the_line() {
     let ran = check("insert-template");
     for (label, panel) in [
-        ("opened", "panel \"\" matches=7 selected=Fraction"),
-        ("moved", "panel \"\" matches=7 selected=Square root"),
+        ("opened", "panel \"\" matches=6 selected=Fraction"),
+        ("moved", "panel \"\" matches=6 selected=Square root"),
         ("found", "panel \"frac\" matches=1 selected=Fraction"),
     ] {
         assert_eq!(shown_at(&ran, label).last(), Some(&panel), "{label}");
@@ -421,7 +421,7 @@ fn a_template_that_is_chosen_from_its_panel_goes_into_the_line() {
         ("closed", "input \u{25a1} cursor 0"),
         ("inserted", "input \u{25a1}/\u{25a1} cursor 0.numerator.0"),
         ("filled", "input 1/3 cursor 1"),
-        ("raised", "input (1/3)^\u{25a1} cursor 3.exponent.0"),
+        ("raised", "input (1/3)^\u{25a1} cursor 1.exponent.0"),
     ] {
         let shown = shown_at(&ran, label);
         assert!(shown.contains(&input), "{label}: {shown:?}");
@@ -435,7 +435,8 @@ fn a_template_that_is_chosen_from_its_panel_goes_into_the_line() {
 #[test]
 fn a_function_and_an_operation_are_chosen_from_their_panel() {
     let ran = check("insert-function");
-    let refused = "panel \"simplify\" matches=1 selected=simplify";
+    let refused =
+        "panel \"simplify\" matches=1 selected=simplify <input> (It runs only in the terminal)";
     for (label, panel) in [
         ("opened", "panel \"\" matches=83 selected=sin(z)"),
         ("found", "panel \"logarithm\" matches=1 selected=log(z)"),
@@ -449,7 +450,8 @@ fn a_function_and_an_operation_are_chosen_from_their_panel() {
     // The line stays as it is when an operation is chosen, and the calculator
     // submits it with that operation.
     let shown = shown_at(&ran, "submitted");
-    assert_eq!(shown[..2], ["operation diff x", "input log(x) cursor 6"]);
-    let result = result_at(&ran, "submitted")[0];
-    assert!(result.contains("1/x"), "{result}");
+    assert_eq!(shown[..2], ["operation fexpr", "input log(x) cursor 5"]);
+    let result = result_at(&ran, "submitted");
+    assert!(result[0].ends_with(": log(x)"), "{result:?}");
+    assert!(result[1].ends_with(": x != 0"), "{result:?}");
 }

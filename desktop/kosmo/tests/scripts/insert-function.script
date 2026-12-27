@@ -14,10 +14,10 @@ type simplify
 key enter
 checkpoint refused
 key backspace 8
-type diff
+type fexpr
 checkpoint operation
 key enter
-submits diff x log(x)
+submits fexpr log(x)
 type
 key enter
 checkpoint submitted
