@@ -1784,6 +1784,20 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
             assert_eq!(h.shell.app().pad.line().snapshot(), line);
         }
     }
+    // The comparison that a condition misses is in the piecewise value, wherever that is.
+    let mut h = CalcHarness::new();
+    h.type_text(h.main, "y+");
+    insert_templates(&mut h, "piecewise(x+1>0, 2, 3)");
+    select_condition(&mut h, 2);
+    h.press_named(h.main, NamedKey::DELETE, 0);
+    assert_eq!(
+        h.shell.app().input().value(),
+        "y+piecewise(x+1\u{25a1}, 2, 3)"
+    );
+    h.shell.app_mut().pad.move_to_end();
+    h.shell.app_mut().pad.extend_left();
+    assert_eq!(pressed(&mut h, 'c').0, "keep");
+    assert_eq!(h.shell.app().last_copy_error(), Some(CopyError::HasHole));
     // What stands beside a hole has none.
     let mut h = typed(Locale::En);
     let pad = &mut h.shell.app_mut().pad;

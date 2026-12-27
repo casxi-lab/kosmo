@@ -4009,7 +4009,8 @@ fn part_copy(item: &DisplayItem, reading: &ResultReading, part: ResultRange) -> 
 /// `start`: one between its ends, or one at an end where the part, read from
 /// `part_start`, misses the same. A part that ends beside a hole misses nothing by
 /// itself, such as the `2` of `2x`, or it misses something else, such as the `(2` of
-/// `(2x)`.
+/// `(2x)`. The comparison that is missing at the end of a part counts only when the part
+/// begins its block.
 fn has_hole_of(line: &Snapshot, start: Start, fragment: Fragment, part_start: Start) -> bool {
     let Some(part) = line.content_of(fragment) else {
         return false;
@@ -4035,12 +4036,9 @@ fn has_hole_of(line: &Snapshot, start: Start, fragment: Fragment, part_start: St
         let mut at = hole.position;
         if at.block == fragment.block() {
             at.index += fragment.start();
-            // The comparison is that of all that stands before it, so a part that begins
-            // later does not miss it, such as the `+1` of `x+1`.
-            if hole.kind == HoleKind::MissingRelation
-                && at.index == fragment.end()
-                && fragment.start() > 0
-            {
+            // The comparison can be that of what stands before the part, as behind the
+            // `+1` of `x+1`.
+            if hole.kind == HoleKind::MissingRelation && fragment.start() > 0 {
                 return false;
             }
         }
