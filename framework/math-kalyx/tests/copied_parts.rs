@@ -394,13 +394,9 @@ const CLIPBOARD: usize = 4_096;
 fn few_values_of_the_replay_corpora_are_too_long_to_copy() -> Checked {
     let count = |corpus: &str| {
         let (mut values, mut longer) = (0, 0);
-        for row in corpus.lines().skip(1) {
-            let columns = corpus
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .split('\t')
-                .count();
+        let mut rows = corpus.lines();
+        let columns = rows.next().ok_or("a header")?.split('\t').count();
+        for row in rows {
             let output = row.splitn(columns, '\t').last().ok_or("an output")?;
             if let Some(copy) = shown(format!("{output}\n").as_bytes())?.copied() {
                 values += 1;

@@ -218,7 +218,7 @@ Where the two key maps differ, the key of `Host` comes first:
 | `Ctrl+Shift+Delete` | `calc.ClearHistory`, `CLEAR_HISTORY` | [Deletes every entry](#deleting-entries) of the history |
 | `Ctrl+Z` | `UNDO` | Undoes the most recent local edit group on the input line, and when it has none left, [the latest deletion](#deleting-entries) in the history |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | `REDO` | Makes again what was undone last |
-| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected entry of the history, Formula selection, current exact `ResultView` value, or whole Formula line) as an eager sealed clipboard snapshot |
+| `Ctrl+C` (`Alt+C` on `Device`) | `COPY` | Copies the active source (`CommandPalette` query, selected entry of the history, Formula selection, current exact `ResultView` value, whole Formula line, or while the line is empty a stale `ResultView` value) as an eager sealed clipboard snapshot. [Some copies are refused](#copying) |
 | `Ctrl+X` (`Alt+X` on `Device`) | `CUT` | Cuts editable Formula or `CommandPalette` query text, committing source deletion as an atomic undoable edit only after `ClipboardPort::set_clipboard` returns `Ok(())` |
 | `Ctrl+V` (`Alt+V` on `Device`) | `PASTE` | Negotiates `application/x-kosmo-math;v=1` or `text/plain` fallback from live clipboard offers (`ClipboardOfferSource`) and pastes atomically into Formula, [as a formula in two dimensions](#operations), or into the `CommandPalette` query `TextInput` |
 | `Ctrl+]`, `Ctrl+[` (`Alt+]`, `Alt+[` on `Device`) | `FOCUS_NEXT`, `FOCUS_PREV` | [Selects](#selecting-an-entry) the next older or newer entry of the history, in a ring with the input line and from anywhere in the formula |
@@ -488,21 +488,6 @@ describes, and so does the history, there after the word `if`. Below an error of
 a kind with an explanation, the result view explains it in the language of the
 interface.
 
-A copy of the result, or of the selected entry of the history,
-takes the value with its condition:
-
-- The copied text is the display text of the value. When the value has a
-  condition or assumptions, the lines `condition: ...` and `assumptions: ...`
-  follow it.
-- A value without either is offered as mathematics and as plain text when its
-  kind and its text [read back into a
-  line](../math/formula-conversion.md#reading-back). Any other copy is offered
-  as plain text only, so a condition is never lost in a formula line.
-- An entry without a value gives its input, and so does one whose value, of
-  the kind `term`, does not read back, such as a very long one.
-- A text longer than 4,096 bytes is not copied: the clipboard keeps what it
-  holds.
-
 ### Long results
 
 A long result is a formula like a short one. The result view leaves parts of it
@@ -523,7 +508,39 @@ page](../framework/controls.md#long-results) describes:
   result is set one step smaller. When it does not fit then either, the result is
   scrolled to the side with `Alt+Shift+Left` and `Alt+Shift+Right`.
 - Nothing of this submits a job or changes the text of the result, which is
-  copied and read out as a whole.
+  [copied](#copying) and read out as a whole.
+
+### Copying
+
+A copy of the result, or of the selected entry of the history, takes the exact
+value with its condition, whatever the screen makes of it:
+
+- The copied text is the display text of the value. When the value has a
+  condition or assumptions, the lines `condition: ...` and `assumptions: ...`
+  follow it.
+- A value without either is offered as mathematics and as plain text when it is
+  [of a kind that is read back](../math/formula-conversion.md#value-kinds) and a
+  line can hold its text. Any other copy is offered as plain text only, so a
+  condition is never lost in a formula line.
+- Where the screen [leaves parts of the result out](#long-results), the copy has
+  them all the same. The line of text below the input then says `Copied in full,
+  with what is left out here`.
+- Once the line has changed after its result, the line is copied, and the stale
+  result only while the line is empty.
+- An entry without a value gives its input.
+
+In two cases nothing is copied or cut. The clipboard and the line stay as they
+are, and the line of text below the input says why, in the language of the
+interface and until the next key that does something in the calculator:
+
+| What is not copied | Text in English |
+| --- | --- |
+| A text of more than 4,096 bytes: a part of the line or all of it, a result, or an entry of the history. It is never cut short, and an entry does not give its input for a value that is too long | `Not copied: the text has 4097 bytes, and the clipboard takes 4096`, with the number of its bytes |
+| A part of the line, or all of it, with a hole that the line has there, such as `1/` without a denominator. The text of a copy has nothing that shows a hole | `Not copied: something is missing in the formula` |
+
+A part that only ends beside a hole misses nothing itself, such as the `2` of
+`2x`, where a sign is missing. A part that is no formula for another reason, such
+as the `x+` of `x+1`, is copied as plain text.
 
 ## The history list
 
@@ -639,9 +656,10 @@ option, which Enter runs, only when no other command matches.
 
 There is one line of text below the input. It is a label in the language of the
 interface, a new one takes the place of the one before, and leaving the window
-does not remove it. A [refused edit](#refused-edits) and the conditions stay until
-the next key that does something in the calculator, and the operation until the
-line or the operation changes, or until Execute submits the line or finds it wrong.
+does not remove it. A [refused edit](#refused-edits), what is said about [a
+copy](#copying) and the conditions stay until the next key that does something in
+the calculator, and the operation until the line or the operation changes, or until
+Execute submits the line or finds it wrong.
 Without any of these it says what is [wrong with the line](#errors-in-the-line), or
 else which [argument](../math/templates-and-catalog.md#the-argument-at-the-cursor)
 is being written.
@@ -1645,3 +1663,17 @@ subprocess startup and shutdown timeouts.
     `a_cleared_history_and_a_deleted_entry_come_back`.
 51. The panels of templates and functions and the text about the argument at the cursor
     do what [their page](../math/templates-and-catalog.md#requirements) says.
+52. A text of 4,096 bytes is copied, and of one with 4,097 bytes nothing is: neither of
+    the line, of a selection in it, of the result nor of an entry of the history, which
+    does not give its input instead. Nothing is copied of a formula with a hole either.
+    The clipboard and the line stay as they were, also with `Cut`, and a label says why
+    until the next key. A result that is shown in part is copied in full, and a label
+    says that too, but not when the clipboard refuses the copy. Each text is there in
+    English and in German. A stale result is copied while the line is empty, and a value
+    of each of the seven kinds that are read back as mathematics too. Tests in
+    `app::clipboard_tests`:
+    `a_text_that_is_too_long_is_not_copied_and_the_line_below_the_input_says_so`,
+    `a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so`,
+    `a_copy_of_a_result_that_is_shown_in_part_is_whole_and_says_so`,
+    `a_stale_result_is_copied_when_the_line_is_empty`,
+    `a_value_of_each_kind_that_is_read_back_is_offered_as_mathematics`.

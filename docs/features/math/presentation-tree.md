@@ -136,6 +136,24 @@ for the part around it.
 and the characters in it. The [result
 view](../framework/controls.md#the-selected-part) uses these methods for its steps.
 
+### Copying
+
+`DisplayItem::copied` gives the copy of a whole result, and `DisplayItem::copied_part`
+that of the part that a `ResultRange` names. A copy, `CopiedText`, has the characters
+that kalyx wrote, all of them: neither what is left out nor how a number is shown
+changes it. It says from which start symbol kalyx reads it by itself, when it does:
+
+| What is copied | Text | Read from |
+| --- | --- | --- |
+| The whole value | With a line for its condition and one for its assumptions, when it has them | The start symbol of its [kind](formula-conversion.md#value-kinds), if it is one of the seven that are read back and has neither line |
+| An operand of a value of these seven kinds, such as `(x + 1)` or `abs(y)` in `(x + 1)/abs(y)` | Its characters, with the brackets around it if they are in the part | The start symbol of its place: `field_input` for the first argument of `field_element`, `set_input` for a set in a set, and `input` for most |
+| Any other part: a sign, the name of a function, the brackets with its arguments, the digits beside a mark, or what a mark leaves out | Its characters | None |
+| A condition or a part of one, and the assumptions | Its characters | None |
+
+A copy that has a start symbol goes back to its place in brackets, which gives the
+same value again. One that no line can hold, such as a text of more than 4,096
+bytes, has no start symbol.
+
 ## Limits
 
 - Only sums, products, numbers and nested parts are shortened. A long list of
@@ -374,3 +392,27 @@ with kalyx 0.2.0.
     `a_range_has_the_innermost_part_that_shows_it`,
     `a_mark_is_the_part_around_what_it_leaves_out`,
     `every_part_of_many_formulas_is_reached_once`.
+25. A copy of a value or of an operand in it has the characters that kalyx wrote,
+    and kalyx alone reads them as the same value or operand. In brackets the operand
+    goes back to its place. This holds for two values of each kind that is read back,
+    26 parts of them and every other part that is a formula; a copy that is cut in the
+    middle of an operand fails it. The other 16 kinds, values with a condition, marks
+    and digits are text. Of the values in the two [replay
+    corpora](formula-conversion.md#requirements), 7 of 211 and 1 of 428 have a copy of
+    more than 4,096 bytes. Tests in `copy::tests`:
+    `an_operand_is_a_formula_with_and_without_its_brackets`,
+    `a_part_is_read_from_the_start_symbol_of_its_place`,
+    `a_condition_and_a_binding_are_text`, `the_whole_value_is_the_whole_result`,
+    `what_is_not_there_has_no_copy`, `a_text_that_is_cut_on_the_screen_is_copied_whole`,
+    `a_formula_that_no_line_can_hold_is_text`; in `framework/math-kalyx`,
+    `tests/copied_parts.rs`:
+    `a_value_of_a_kind_that_is_read_back_is_a_formula_of_its_kind`,
+    `a_part_of_a_value_is_a_formula_that_goes_back_to_its_place`,
+    `a_part_that_cuts_an_operand_is_found_out`,
+    `every_part_that_is_a_formula_goes_back_to_its_place`,
+    `a_value_that_is_only_shown_is_text`,
+    `a_value_under_a_condition_is_copied_with_it_as_text`,
+    `a_mark_and_the_digits_beside_one_are_text`,
+    `few_values_of_the_replay_corpora_are_too_long_to_copy`; in
+    `framework/math-controls`, `tests/result_selection.rs`:
+    `what_is_left_out_of_a_result_is_in_its_copy`.

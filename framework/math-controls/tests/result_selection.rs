@@ -11,7 +11,7 @@ use kosmo_math_controls::{Exact, OmissionStep, ResultReading, ResultView};
 use kosmo_math_model::display::{Answer, Content, DisplayItem, ErrorKind, ValueKind};
 use kosmo_math_model::presentation::ResultRole;
 use kosmo_math_model::version::{SettingsVersion, Versions};
-use kosmo_math_model::{Origin, Place};
+use kosmo_math_model::{Origin, Place, Start};
 use kosmo_platform::accesskit::{NodeId, Role};
 use kosmo_render::{Color, Command, FontId};
 use kosmo_text::{FontSet, MATH, SANS};
@@ -373,6 +373,37 @@ fn a_part_of_a_condition_is_no_mark_and_stays_while_the_value_opens() -> Checked
         assert_eq!(window.selected()?, condition);
         assert_eq!(window.grounds()?, ground);
     }
+    Ok(())
+}
+
+#[test]
+fn what_is_left_out_of_a_result_is_in_its_copy() -> Checked {
+    let sum: Vec<String> = (0..41).map(|k| format!("x{k}")).collect();
+    let item = value(sum.join(" + "));
+    let whole = item.copied().ok_or("a value")?;
+    assert_eq!(whole.text(), sum.join(" + "));
+    assert_eq!(whole.start(), Some(Start::Input));
+    // The screen leaves out 31 terms, and the mark there is a part that is selected.
+    let mut reading = ResultReading::new();
+    assert_eq!(reading.omissions(&item)[0].count(), 31);
+    assert!(reading.step(&item, OmissionStep::Next));
+    let copy = |reading: &ResultReading| {
+        let part = reading.selected().ok_or("a part")?;
+        item.copied_part(part).ok_or("a copy")
+    };
+    let mark = copy(&reading)?;
+    assert_eq!(
+        (mark.text(), mark.start()),
+        (&*sum[5..36].join(" + "), None)
+    );
+    // What is open does not change the copy of the whole value.
+    assert!(reading.select_value(&item));
+    assert_eq!(copy(&reading)?, whole);
+    assert!(reading.step(&item, OmissionStep::More));
+    assert_eq!(
+        (copy(&reading)?, item.copied()),
+        (whole.clone(), Some(whole))
+    );
     Ok(())
 }
 
