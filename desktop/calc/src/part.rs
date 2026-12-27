@@ -116,21 +116,14 @@ macro_rules! each {
     };
 }
 
-/// The commands that wait at the input line until the earlier keys of the round
-/// have done what they do: those that move the focus, because they do it at once,
-/// and those that need the history with the entry of a line that was submitted just
-/// before them, which it has only in the next round. One clears it, and two show
-/// what can be done with it.
-const AFTER_THE_OTHERS: [CommandId; 9] = [
+/// The commands that move the focus, which they do at once.
+const FOCUS_MOVES: [CommandId; 6] = [
     FOCUS_NEXT,
     FOCUS_PREV,
     FOCUS_UP,
     FOCUS_DOWN,
     FOCUS_LEFT,
     FOCUS_RIGHT,
-    CLEAR_HISTORY,
-    OPEN_CONTEXT_MENU,
-    OPEN_COMMAND_PALETTE,
 ];
 
 impl<B: JobBackend> Control<Calculator<B>> for Part {
@@ -162,11 +155,16 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
             // lead to an entry of the history, where the focus is only after the
             // round, and where the key that deletes does another thing and does not
             // repeat. Or the focus came here in this round from the entry that is
-            // still selected: then only a character does the same already now.
+            // still selected: then only a character does the same already now. And a
+            // submission has its entry only in the next round, for the key that
+            // clears the history and those that show what can be done with it.
             let waits = match command.id {
                 id if *is_selected => id != INSERT_TEXT,
                 DELETE_BACKWARD => cx.messages().any(|key| matches!(key, Action::History(..))),
-                id => AFTER_THE_OTHERS.contains(&id) && cx.is_outdated(),
+                CLEAR_HISTORY | OPEN_CONTEXT_MENU | OPEN_COMMAND_PALETTE => {
+                    cx.messages().any(|key| matches!(key, Action::Execute))
+                }
+                id => FOCUS_MOVES.contains(&id) && cx.is_outdated(),
             };
             if waits {
                 cx.defer();
