@@ -1857,7 +1857,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-model::linear_text` | `linear_text`, writing a formula with its templates as one line of characters, for display, for copying and for kalyx |
   | `kosmo-math-model::judge` | `version::judge`, judging a result against the versions and the latest submission of its region |
   | `kosmo-math-model::render` | `DisplayItem::render_within` (also via `DisplayItem::render`), rendering the first line of a display item, with the value, the state or the error |
-  | `kosmo-math-model::parts` | `DisplayItem::parts`, making a block with its presentation tree for each part of a result |
+  | `kosmo-math-model::parts` | `DisplayItem::parts_in` (also via `DisplayItem::parts`), making a block with its presentation tree for each part of a result |
   | `kosmo-math-model::of_line` | `PresentationTree::of_line`, making the presentation tree of a line of text from its start symbol |
   | `kosmo-math-model::of_structure` | `PresentationTree::of_structure`, making the presentation tree of a formula that is edited from its start symbol, also of one that is not complete |
   | `kosmo-math-model::draw` | `CharacterGrid::draw` and `CharacterGrid::draw_lines`, drawing a presentation tree in rows of characters |

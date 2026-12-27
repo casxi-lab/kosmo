@@ -1060,6 +1060,42 @@ written, so that what the screen shows can be typed.
   of a superscript or an operand of a connective. `otherwise` is mathematical
   notation like a function name and is not translated.
 
+### A number in another notation
+
+kalyx writes an exact rational number as an integer or a fraction. When a reader
+chooses so, a result that is such a number is shown in one of three other
+notations, with a chosen number of significant digits from 3 to 30.
+
+| Exact | Decimal, 6 digits | Scientific, 6 digits | Engineering, 6 digits |
+| --- | --- | --- | --- |
+| `3/8` | 0.375 | 3.75×10⁻¹ | 375×10⁻³ |
+| `1/3` | ≈ 0.333333 | ≈ 3.33333×10⁻¹ | ≈ 333.333×10⁻³ |
+| `1/30000` | ≈ 3.33333×10⁻⁵ | ≈ 3.33333×10⁻⁵ | ≈ 33.3333×10⁻⁶ |
+| `1234567` | 1234567 | ≈ 1.23457×10⁶ | ≈ 1.23457×10⁶ |
+| `12345678/7` | ≈ 1763668 | ≈ 1.76367×10⁶ | ≈ 1.76367×10⁶ |
+| `0` | 0 | 0 | 0 |
+
+- The digits are calculated from the integers of the exact text, never from a
+  floating point number. A number that does not fit them is rounded to nearest,
+  a tie to the even digit.
+- A rounded number always stands after ≈ and keeps all its digits, also zeros at
+  the end. One that fits is exact: it has no ≈ and no needless zeros.
+- A decimal has all digits before its point, however many were chosen: a zero in
+  the place of a digit would look like one. So an integer is never rounded in a
+  decimal, and another number is rounded to an integer at most. A number that is
+  less than 0.0001 has a power of ten in a decimal too.
+- 10⁰ is not written.
+- Only a value that is [read back](features/math/formula-conversion.md#value-kinds)
+  as an expression, and whose whole text is an integer or a fraction, is
+  rewritten. A coefficient in a formula stays a fraction, and conditions,
+  assumptions, sets, states, errors and numbers of roots stay as they are.
+- One node has the origin of the whole exact text, the one that shows the number.
+  Its sign, its digits and its power of ten are `Frame`, and so is the ≈ before
+  it. What is copied or put into the line is the text at the origin, the exact
+  number.
+- Parts of a long number are [left out](#what-a-long-formula-leaves-out) of what
+  is shown, after it is written in its notation.
+
 ### What a long formula leaves out
 
 A formula with many terms, factors, digits or levels is shown with parts of it
@@ -3948,10 +3984,10 @@ Besides the rules above:
 ### External dependencies
 
 The libraries chosen above enter as these direct external dependencies, which
-the layout table lists for their crates; one more is planned, as stated after
-the table. The enabled features and those kept off are those of the
-declaration, which the `features` of the crate's allow entry lists. The
-features after resolution, which its `resolved-features` lists, can be more:
+the layout table lists for their crates. The enabled features and those kept
+off are those of the declaration, which the `features` of the crate's allow
+entry lists. The features after resolution, which its `resolved-features`
+lists, can be more:
 they include the features that a package turns on when Cargo lists it only
 because a weak dependency feature names it, although the build compiles no such
 package, as [the limits of the fetch and deps
@@ -3974,16 +4010,16 @@ confirms it as a cross-check.
 | `parley` | `=0.13.0` | Off | `libm` | `std`, `system`, `complex-scripts` | `kosmo-text` |
 | `skrifa` | `=0.49.0` | Off | `libm` | `std`, `autohint_shaping` | `kosmo-text` |
 | `accesskit` | `=0.25.2` | Off; it has none | None | `serde`, `schemars`, `pyo3`, `enumn` | `kosmo-platform` |
+| `num-bigint` | `=0.4.8` | On: `std` | None besides | `arbitrary`, `quickcheck`, `rand`, `serde` | `kosmo-math-model` |
 | `libm` | `=0.2.16` | Off | None; `arch` and `default` after resolution, because other packages use `libm` with its default features | None | `kosmo-render` |
 | `sha2` | `=0.11.1` | Off | None | `alloc`, `oid`, `zeroize` | `kosmo-testkit` |
 
-Planned: `kosmo-math-model` will depend directly on `num-bigint =0.4.8`, which
-the lockfile already holds through kalyx, and on no other new package. It
-writes exact rationals as decimals and in scientific and engineering notation:
-the integers of an output line can have a thousand digits, and long division,
-rounding and carrying on them would otherwise need code and tests of kosmo's
-own. Rounding there is to nearest with ties to even; coordinates keep the
-[rounding rule](#units-and-rounding).
+`num-bigint` is a package that kalyx depends on too, in the same version. With
+it `kosmo-math-model` writes [numbers in another
+notation](#a-number-in-another-notation): the integers of an output line can
+have a thousand digits, and long division, rounding and carrying on them would
+otherwise need code and tests of kosmo's own. Rounding there is to nearest with
+ties to even; coordinates keep the [rounding rule](#units-and-rounding).
 
 - Each row is one direct dependency of one crate; a package that two crates
   depend on takes two rows.
@@ -6479,6 +6515,7 @@ A component is a unit with its own role, contract and level.
 | Operation tree (the one parser of formulas: tokens, holes, completeness, ranges) | `kosmo-math-model` | Data-structure core | A1 | [Reading a line](features/math/one-line-editing.md#reading-a-line) and [the operation tree](features/math/one-line-editing.md#the-operation-tree); tests in `framework/math-model/src/parse/tests.rs`, `framework/math-model/src/tree/tests.rs`, `framework/math-model/tests/operation_trees.rs` and `framework/math-model/tests/bounded_lines.rs`, and against kalyx in `framework/math-kalyx/tests/typed_lines.rs` |
 | Exact display | `kosmo-math-model`, `kosmo-math-kalyx` | Presentation | A0 | [What a result shows](features/math/formula-conversion.md#what-a-result-shows) and [the result view](features/framework/controls.md#the-result-view); tests in `framework/math-model/src/display/` and, for the display items read from kalyx's output lines, `framework/math-kalyx/src/output/` and `tests/output_lines.rs`, `tests/displayed_values.rs`, `tests/displayed_states.rs`, `tests/displayed_errors.rs`, `tests/stale_results.rs` and `tests/bounded_display.rs` in `framework/math-kalyx/` |
 | Presentation tree (node kinds, origins, linear text, the trees of editing structures, of lines of text and of results, the character grid) | `kosmo-math-model` | Presentation | A1 | [Presentation tree](features/math/presentation-tree.md) and its [rules](#presentation-tree), those of the [character grid](#character-grid) among them; tests in `framework/math-model/src/presentation/`, `framework/math-model/tests/presentation_tree.rs` and `framework/math-model/tests/character_grids.rs`, with bounded exhaustive enumerations of small formulas, whose linear text reads back, whose origins cover the line and whose grids all differ; for the values that kalyx computes, with their conditions and assumptions, `framework/math-kalyx/tests/presented_results.rs` |
+| Exact numbers as decimals and in scientific and engineering notation | `kosmo-math-model` | Presentation | A0 | [Numbers in another notation](features/math/presentation-tree.md#numbers-in-another-notation) and their [rules](#a-number-in-another-notation); tests in `framework/math-model/src/number_format/tests.rs`, `framework/math-model/src/presentation/number/tests.rs` and `framework/math-model/tests/number_format.rs`, which compares every fraction up to 1 with a denominator up to 200 with a long division of its own |
 | Formula conversion (linear text, range mapping, read-back) | `kosmo-math-kalyx` | Cross-project format | A1 | [Formula conversion](features/math/formula-conversion.md); tests in `framework/math-kalyx/src/` and `framework/math-kalyx/tests/` |
 | Job layer and protocol stub (kalyx and controllable backends) | `kosmo-jobs`, `kosmo-math-kalyx` | Cross-project protocol core | A1 | [Job layer](features/framework/job-layer.md); tests in `framework/jobs/src/`, `framework/jobs/tests/`, `framework/math-kalyx/src/runner/` and `framework/math-kalyx/tests/` |
 | Math typesetting (presentation tree layout, stretched glyphs, layout queries) | `kosmo-math-layout` | Presentation | A0 | [Typesetting formulas](features/math/typesetting.md); tests in `framework/math-layout/src/tests/` and `framework/math-layout/tests/`, with goldens of 48 formulas in one line and 8 in a width and bounded exhaustive enumerations of small formulas for the queries and for laying out again; the metrics of the bundled font in `framework/math-controls/src/metrics.rs` |

@@ -1,9 +1,11 @@
 //! The presentation trees of a result.
 
+use super::number;
 use super::{
     Bounds, DisplayBlock, DisplayBlockError, Node, NodeKind, Opened, PresentationTree, Shortened,
 };
 use crate::display::{Content, DisplayItem, MAX_DISPLAY_BYTES, ValueKind, beginning, parts_of};
+use crate::number_format::NumberFormat;
 use crate::{Fragment, Origin};
 
 /// What a [`ResultPart`] says about the result.
@@ -27,6 +29,7 @@ pub struct ResultPart {
     block: DisplayBlock,
     tree: PresentationTree,
     cut_from: Option<usize>,
+    is_rounded: bool,
 }
 
 impl ResultPart {
@@ -45,6 +48,13 @@ impl ResultPart {
     /// The tree of the part.
     pub const fn tree(&self) -> &PresentationTree {
         &self.tree
+    }
+
+    /// Whether the tree shows a rounded number. It then starts with ≈, and
+    /// whoever writes the part as text has to say that it is rounded.
+    /// [`ResultPart::block`] has the exact number.
+    pub const fn is_rounded(&self) -> bool {
+        self.is_rounded
     }
 
     /// The length of the whole text in bytes when the block holds only its
@@ -74,7 +84,33 @@ impl ResultPart {
             block,
             tree,
             cut_from,
+            is_rounded: false,
         })
+    }
+
+    /// The part in `format`, when it is a value that is a number.
+    fn written(mut self, format: NumberFormat) -> ResultPart {
+        let ResultRole::Value(kind) = self.role else {
+            return self;
+        };
+        // The beginning of a number is another number, and the text of a kind
+        // that is not read back only looks like one.
+        if self.cut_from.is_some() || !kind.is_input() {
+            return self;
+        }
+        let Some(number) = format.write(self.block.text()) else {
+            return self;
+        };
+        let whole = Fragment::between(
+            self.block.items().block(),
+            0,
+            self.block.items().items().len(),
+        );
+        if let Some(tree) = number::tree_of(&number, Origin::Fragment(whole)) {
+            self.tree = tree;
+            self.is_rounded = number.is_rounded();
+        }
+        self
     }
 }
 
@@ -100,9 +136,8 @@ impl DisplayItem {
     /// show the item alone. An item that is read from an output line has
     /// none.
     ///
-    /// With the feature `call-probes`, which only the command line turns on,
-    /// each call records the call probe `kosmo-math-model::parts` of
-    /// `kosmo-testkit`; without it no probe code is compiled.
+    /// The value is as its exact text has it. [`DisplayItem::parts_in`] writes a
+    /// number in another notation.
     ///
     /// ```
     /// use kosmo_math_model::display::{Answer, Content, DisplayItem, ValueKind};
@@ -131,6 +166,45 @@ impl DisplayItem {
     /// # Ok::<(), kosmo_math_model::presentation::DisplayBlockError>(())
     /// ```
     pub fn parts(&self) -> Result<Vec<ResultPart>, DisplayBlockError> {
+        self.parts_in(NumberFormat::default())
+    }
+
+    /// The parts of [`DisplayItem::parts`] with a value that is a number in
+    /// `format`.
+    ///
+    /// Only the tree of the value can be another one, when its kind is
+    /// [read back](ValueKind::is_input) and its whole text is an integer or a
+    /// fraction that [`NumberFormat::write`] writes in another way. One node of
+    /// that tree then has the origin of the whole text, the one that shows the
+    /// number, and what is in it has none. A rounded number stands after ≈,
+    /// which has no origin either. The coefficients of a formula, conditions and
+    /// all other values stay as they are, and so does the text of every part:
+    /// what is copied is the exact number.
+    ///
+    /// ```
+    /// use kosmo_math_model::display::{Content, DisplayItem};
+    /// use kosmo_math_model::number_format::{Digits, NumberFormat, NumberNotation};
+    /// use kosmo_math_model::version::Versions;
+    ///
+    /// let item = DisplayItem {
+    ///     versions: Versions::default(),
+    ///     content: Content::Value("1/3".to_string()),
+    /// };
+    /// let format = NumberFormat {
+    ///     notation: NumberNotation::Decimal,
+    ///     digits: Digits::new(6).unwrap_or_default(),
+    /// };
+    /// let parts = item.parts_in(format)?;
+    /// assert!(parts[0].is_rounded());
+    /// assert_eq!(parts[0].tree().linear_text(), "~ 0.333333");
+    /// assert_eq!(parts[0].block().text(), "1/3");
+    /// # Ok::<(), kosmo_math_model::presentation::DisplayBlockError>(())
+    /// ```
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::parts` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    pub fn parts_in(&self, format: NumberFormat) -> Result<Vec<ResultPart>, DisplayBlockError> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::parts");
         let mut texts = Vec::new();
@@ -152,7 +226,7 @@ impl DisplayItem {
         let bounds = parts_of(MAX_DISPLAY_BYTES, &lengths);
         let parts = texts.into_iter().zip(bounds);
         parts
-            .map(|((role, text), bound)| ResultPart::new(role, text, bound))
+            .map(|((role, text), bound)| Ok(ResultPart::new(role, text, bound)?.written(format)))
             .collect()
     }
 }

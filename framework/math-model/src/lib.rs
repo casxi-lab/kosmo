@@ -5,7 +5,8 @@
 //! current, and the [`display`] module the display model of exact results,
 //! which renders each result as lines of text against the versions it was
 //! computed from, with the condition under which it holds. The
-//! [`presentation`] module holds the tree of a formula in two dimensions,
+//! [`number_format`] module writes an exact number as a decimal or in scientific
+//! notation, as a reader chooses. The [`presentation`] module holds the tree of a formula in two dimensions,
 //! which a layout engine sets, leaves out parts of a long one, and draws it in
 //! rows of characters.
 //!
@@ -63,6 +64,7 @@ mod call;
 pub mod display;
 mod linear_text;
 mod navigation;
+pub mod number_format;
 mod parse;
 pub mod presentation;
 mod structure;

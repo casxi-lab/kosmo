@@ -80,6 +80,11 @@
 //! when it comes from a line of text. An error mark is the other way round:
 //! it never has a source, and what it marks keeps its own.
 //!
+//! A number that [`DisplayItem::parts_in`](crate::display::DisplayItem::parts_in)
+//! writes in another notation than its text is one node with the origin of the
+//! whole text. Its digits, its sign and its power of ten show no part of the text
+//! and have no source, and neither has the ≈ before a rounded number.
+//!
 //! # What stands side by side
 //!
 //! Two operands never stand side by side: a missing operator is a
@@ -126,6 +131,7 @@ mod invisible;
 mod line_breaks;
 mod linear;
 mod mark;
+mod number;
 mod result;
 mod symbol;
 
