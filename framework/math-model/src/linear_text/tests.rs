@@ -466,7 +466,7 @@ fn every_formula_of_the_table_has_its_holes_and_positions_in_the_text() {
             Completeness::Invalid(_) => states[2] += 1,
         }
     }
-    assert_eq!(states, [599, 494, 24]);
+    assert_eq!(states, [649, 563, 34]);
 }
 
 #[test]

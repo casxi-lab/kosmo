@@ -303,7 +303,8 @@ framework](runtime.md#separate-host-and-device-key-maps-and-scroll-commands),
 and `Edit::of(command, start)` gives the edit of each. An edit calls the method
 of `EditBuffer` with its own name, but for `Edit::MoveToPreviousHole` and
 `Edit::MoveToNextHole`, which call `move_to_previous_hole` and
-`move_to_next_hole` with `start`:
+`move_to_next_hole` with `start`, and for a `(`, after which `Edit::TypeChar`
+also calls `complete_function`:
 
 | Key on the host | Key on the device | Command | Edit |
 | --- | --- | --- | --- |
@@ -325,7 +326,9 @@ the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
 - A held key moves, selects, types or deletes again on each repeat, but
   `SELECT_ALL` does not repeat; a release does nothing.
 - A character is typed with `type_char`, so `/` makes a fraction and `^` a
-  superscript, as [typing](../math/two-dimensional-editing.md#typing) describes.
+  superscript, and a `(` after `sqrt`, `rootn`, `abs` or `piecewise` makes the
+  template of that function, as
+  [typing](../math/two-dimensional-editing.md#typing) describes.
   A character outside the character set of the line still becomes an edit, which
   the line rejects without a change.
 - `Up` and `Down` go to the place above or below that `MathBoxes::vertical` of
@@ -644,8 +647,8 @@ describes the files and the commands that write and verify them.
 - The formula editing control has no key to delete forwards and does not react
   to a pointer. It breaks no formula into lines, and its cursor does not blink.
 - Only the [templates](../math/two-dimensional-editing.md#the-templates) of the
-  line are drawn in two dimensions while a formula is edited. `sqrt(2)` that is
-  typed is no template, so it is drawn as characters.
+  line are drawn in two dimensions while a formula is edited. `root(8, 3)`, whose
+  name has no template, is drawn as characters.
 - A vertical scroll view directly inside an unbounded `Stack::column()` (or
   a horizontal one directly inside an unbounded `Stack::row()`) stays at
   offset 0 because `Stack` does not bound its children's main-axis length;
@@ -721,19 +724,22 @@ clock.
    handled by the formula editing control as its command, the application
    applies the one edit that the command gives, and its line then equals
    the line built directly with the method of `EditBuffer` that the edit
-   names, `type_char` for the `7`, field by field. Tests: `kosmo-math-controls`
-   `tests/key_map.rs`:
+   names, `type_char` for the `7`, field by field. A `(` behind the name of one
+   of the four functions is a second edit of the line. Tests:
+   `kosmo-math-controls` `tests/key_map.rs`:
    `left_moves_the_cursor_from_the_end_of_12_to_1`,
    `right_moves_the_cursor_from_the_start_of_12_to_1`,
    `delete_at_the_end_of_12_leaves_1`,
-   `a_character_at_the_end_of_1_plus_inserts_one_character`.
-6. Each of eleven incomplete inputs, built from an
+   `a_character_at_the_end_of_1_plus_inserts_one_character`,
+   `a_left_bracket_behind_the_name_of_a_function_makes_its_template`.
+6. Each of fifteen incomplete inputs, built from an
    empty line by the keys of an event script, equals the line built
    directly with the methods of `EditBuffer`, field by field, with the
    same holes and completeness, and two runs of the script write the same
    record: `1/□`, a fraction with an empty denominator, `□+□`, `x^□`, a
    superscript with an empty exponent, `(□`, `(1+2`, the empty line, `2x`,
-   `2(x+1)`, `-□`, `1+-□` and `((1)`. Tests: `kosmo-math-controls`
+   `2(x+1)`, `-□`, `1+-□`, `((1)`, and each function with a template right after
+   its `(`. Tests: `kosmo-math-controls`
    `tests/incomplete_inputs.rs`:
    `one_over_a_hole`,
    `a_hole_plus_a_hole`,
@@ -745,7 +751,8 @@ clock.
    `a_number_before_a_bracket_misses_an_operator`,
    `a_unary_minus_before_a_hole`,
    `one_plus_a_unary_minus_before_a_hole`,
-   `a_left_bracket_typed_before_a_closed_pair`.
+   `a_left_bracket_typed_before_a_closed_pair`,
+   `a_function_with_a_template_and_a_left_bracket`.
 7. The drawings of the formula editing control over `1/` with the cursor in
    its empty denominator, over `+` with two missing operands, over `(` with a
    missing operand and a missing right bracket at one place, over `2x` with a

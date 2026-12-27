@@ -92,21 +92,24 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-scratchpad
   `kosmo_ui::UndoStack<EditState>`. `line()` shows the buffer, and the
   Scratchpad's content-mutating operations (`insert_char`, `insert_text`,
   `delete_backward`, `delete_forward` and `clear`, with their `*_at(..., time)`
-  variants taking an injected `MonoTime`, and `type_char_at`, which types [in two
-  dimensions](../math/two-dimensional-editing.md#typing)) and cursor/selection
-  moves (`move_left`, `move_right`, `move_to_start`, `move_to_end`, `move_to` a
-  position, `move_to_first_hole`, `move_to_next_hole` and
-  `move_to_previous_hole` with the start symbol that the line is read from,
+  variants taking an injected `MonoTime`, and `type_char_at`, which types [in
+  two dimensions](../math/two-dimensional-editing.md#typing)) and
+  cursor/selection moves (`move_left`, `move_right`, `move_to_start`,
+  `move_to_end`, `move_to` a position, `move_to_first_hole`, `move_to_next_hole`
+  and `move_to_previous_hole` with the start symbol that the line is read from,
   `extend_left`, `extend_right` and `select_all`) pass each edit on to it
   unchanged, with the results that [one-line
   editing](../math/one-line-editing.md#editing-operations) and two-dimensional
   editing describe. A fragment of another line, such as a pasted one, comes in
   through `insert_fragment_at`, and a part of an entry through reuse (`reuse`,
   `reuse_at`, `reuse_whole_at` and `reuse_last_result_at`). Cursor and selection
-  moves, `close_undo_group()`, selection replacements and atomic edits close the active undo grouping window;
-  `move_to` and the moves to a hole do so only when something moves. An edit that
-  adds a template, takes one apart or leaves its slot closes it too, and so does
-  a Backspace or Delete that only moves the cursor into a template.
+  moves, `close_undo_group()`, selection replacements and atomic edits close the
+  active undo grouping window; `move_to` and the moves to a hole do so only when
+  something moves. An edit that adds a template, takes one apart or leaves its
+  slot closes it too, and so does a character, a Backspace or a Delete that only
+  moves the cursor out of a slot or into one. The name of a function and its
+  `(`, typed with `type_char_at`, are two steps: the characters, and then [the
+  template](../math/two-dimensional-editing.md#typing).
 - `undo()` and `redo()` step the local undo stack, and [the deletions in the
   history](#one-undo-for-the-line-and-the-history) once it is empty, and return
   `Result<UndoOutcome, Rejected>` (`Applied` or `Empty`). `can_undo`,
@@ -696,13 +699,15 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     `separate_scratchpad_instances_keep_isolated_undo_stacks_and_history`,
     `scratchpad_moves_and_close_undo_group_break_merging_without_pushing`;
     `scratchpad::tests::going_to_a_hole_or_a_position_ends_the_undo_group_only_when_the_cursor_moves`.
-13. Typing a template, leaving its slot with a bracket and taking a template
-    apart are undo steps of their own, the last one among the deletions
-    around it, and a Backspace that only moves into a template ends the step
-    before it; an edit that changes nothing does not. A full line keeps the 31
+13. Typing a template, putting a bracket or a comma behind a fraction or an
+    exponent and taking a template apart are undo steps of their own, the last
+    one among the deletions around it. A Backspace that only moves into a
+    template ends the step before it, and so does a bracket or a comma that only
+    moves out of the slot of a function; an edit that changes nothing does not. A full line keeps the 31
     steps that fit in 4 MiB, also with another limit of the number of steps.
     Tests:
     `scratchpad::tests::typing_a_template_and_leaving_its_slot_are_steps_of_their_own`,
+    `scratchpad::tests::a_function_is_typed_in_two_steps`,
     `scratchpad::tests::taking_a_template_apart_is_a_step_of_its_own`,
     `scratchpad::tests::an_edit_that_changes_nothing_does_not_end_the_undo_group`,
     `scratchpad::tests::a_full_line_keeps_the_steps_that_the_byte_limit_leaves`.

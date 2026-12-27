@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use super::{Edge, EditBuffer, Rejected, in_character_set, tree_of};
 use crate::linear_text::brackets_pair;
-use crate::parse::{is_blank, parse};
+use crate::parse::{is_blank, parse, tokens_of};
 use crate::structure::{Content, Item, NodeId, Position};
 use crate::template::TemplateKind;
 use crate::tree::{Items, OpKind, Start};
@@ -21,11 +21,17 @@ impl EditBuffer {
     ///   `^` makes it the base, in brackets when it would not be the base as it
     ///   is;
     /// - `)` and `,` leave the slot at whose end they are typed, when no bracket
-    ///   in it is open and one to the left of its template is, or of a template
-    ///   around that, as long as each template on the way out is the last item
-    ///   of the slot around it.
+    ///   in it is open. In a template that stands for a function they are the
+    ///   signs that it is written with, so they add no character: `)` moves the
+    ///   cursor behind the template, and `,` to the start of its next slot.
+    ///   They go behind a fraction or a superscript when a bracket to its left
+    ///   is open. Otherwise the same is asked for the template around it, as
+    ///   long as each template on the way out is the last item of the slot
+    ///   around it.
     ///
-    /// The cursor goes to the first slot without content.
+    /// The cursor goes to the first slot without content. The name of a
+    /// function and a `(` stay characters until
+    /// [`complete_function`](EditBuffer::complete_function) is called.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-math-model::edit` of
@@ -41,8 +47,15 @@ impl EditBuffer {
         }
         if matches!(c, ')' | ',')
             && self.anchor.is_none()
-            && let Some(after) = self.place_that_takes_a_closing_sign()
+            && let Some(taken) = self.place_that_takes_a_closing_sign(c)
         {
+            let after = match taken {
+                Taken::ByAFunction(cursor) => {
+                    self.cursor = cursor;
+                    return Ok(());
+                }
+                Taken::Behind(after) => after,
+            };
             let content = self.structure.content();
             let mut items = content.block(after.block).unwrap_or_default().to_vec();
             items.insert(after.index.min(items.len()), Item::Char(c));
@@ -71,6 +84,80 @@ impl EditBuffer {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::edit");
         self.put_template(kind, false)
+    }
+
+    /// The function whose name and `(` stand directly before the cursor, if
+    /// it has a template and nothing is selected.
+    ///
+    /// ```
+    /// use kosmo_math_model::{EditBuffer, TemplateKind};
+    ///
+    /// let mut line = EditBuffer::new();
+    /// line.insert_text("2*abs(")?;
+    /// assert_eq!(line.typed_function(), Some(TemplateKind::Absolute));
+    /// line.insert_char('x')?;
+    /// assert_eq!(line.typed_function(), None);
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    pub fn typed_function(&self) -> Option<TemplateKind> {
+        self.typed_name().map(|(kind, _)| kind)
+    }
+
+    /// Puts the template of the [typed function](EditBuffer::typed_function) in
+    /// the place of its name and the `(`, and the cursor into its first slot.
+    /// What stands behind the cursor stays there. Without such a name nothing
+    /// changes.
+    ///
+    /// This is an edit of its own, so that undoing it gives the characters
+    /// back: a control calls it after the `(` was typed.
+    ///
+    /// ```
+    /// use kosmo_math_model::EditBuffer;
+    ///
+    /// let mut line = EditBuffer::new();
+    /// line.insert_text("sqrt(")?;
+    /// line.complete_function()?;
+    /// assert_eq!(line.cursor_path(), "0.radicand.0");
+    /// # Ok::<(), kosmo_math_model::Rejected>(())
+    /// ```
+    ///
+    /// With the feature `call-probes`, which only the command line turns on,
+    /// each call records the call probe `kosmo-math-model::edit` of
+    /// `kosmo-testkit`; without it no probe code is compiled.
+    pub fn complete_function(&mut self) -> Result<(), Rejected> {
+        #[cfg(feature = "call-probes")]
+        kosmo_testkit::probe!("kosmo-math-model::edit");
+        let Some((kind, name)) = self.typed_name() else {
+            return Ok(());
+        };
+        let mut items = self.block().to_vec();
+        let mut structure = self.structure.clone();
+        let template = structure.add_template(kind);
+        let first = structure.content().slots(template).first().copied();
+        items.splice(name..self.cursor.index, [Item::Template(template, kind)]);
+        structure.set_block(self.cursor.block, items);
+        let cursor = first.map_or(self.cursor, |block| Position { block, index: 0 });
+        self.commit(structure, cursor)
+    }
+
+    /// The kind of the typed function and where its name starts.
+    fn typed_name(&self) -> Option<(TemplateKind, usize)> {
+        if self.anchor.is_some() {
+            return None;
+        }
+        let before = self.block().get(..self.cursor.index)?;
+        let (&Item::Char('('), before) = before.split_last()? else {
+            return None;
+        };
+        // With the spaces behind it, so that a name before them is none.
+        let start = tokens_of(self.cursor.block, before).pop()?.fragment.start();
+        let name = before.get(start..)?.iter().map(|&item| match item {
+            Item::Char(c) => Some(c),
+            Item::Template(..) => None,
+        });
+        let name: String = name.collect::<Option<_>>()?;
+        let kind = TemplateKind::of_operation(OpKind::Call, Some(&name))?;
+        Some((kind, start))
     }
 
     /// Puts in a template of `kind` for the selection. Without one it goes to
@@ -150,24 +237,35 @@ impl EditBuffer {
         })
     }
 
-    /// Where a right bracket or a comma goes that is typed at the end of a
-    /// slot, where it would be invalid: behind the nearest template around the
-    /// cursor that has an open bracket to its left. A template that is not the
-    /// last item of the slot around it is as far as this looks.
-    fn place_that_takes_a_closing_sign(&self) -> Option<Position> {
+    /// What takes the right bracket or the comma `sign` that is typed at the end
+    /// of a slot, where it would be invalid: the nearest template around the
+    /// cursor that stands for a function or has an open bracket to its left. A
+    /// template that is not the last item of the slot around it is as far as
+    /// this looks, and so is a function, also when it has no slot after a comma.
+    fn place_that_takes_a_closing_sign(&self, sign: char) -> Option<Taken> {
         let content = self.structure.content();
         if self.cursor.index < self.block().len() || first_open_bracket(self.block()).is_some() {
             return None;
         }
         let mut slot = self.cursor.block;
         loop {
-            let (template, _) = content.around(slot)?;
+            let (template, number) = content.around(slot)?;
             let items = content.block(template.block)?;
+            let behind = Position {
+                index: template.index + 1,
+                ..template
+            };
+            if let &Item::Template(id, kind) = items.get(template.index)?
+                && kind.function().is_some()
+            {
+                if sign == ')' {
+                    return Some(Taken::ByAFunction(behind));
+                }
+                let &block = content.slots(id).get(number + 1)?;
+                return Some(Taken::ByAFunction(Position { block, index: 0 }));
+            }
             if first_open_bracket(items).is_some_and(|open| open < template.index) {
-                return Some(Position {
-                    index: template.index + 1,
-                    ..template
-                });
+                return Some(Taken::Behind(behind));
             }
             if template.index + 1 < items.len() {
                 return None;
@@ -178,7 +276,18 @@ impl EditBuffer {
 
     /// Takes the template around the cursor apart, which stands at `edge` of a
     /// slot. In the root block it changes nothing.
+    ///
+    /// The line itself can be read as a value or as a condition, and the buffer
+    /// does not know which. It keeps its meaning as a value, and a line that can
+    /// be a condition still can: `true` is a name at the start of a value and
+    /// the whole of a condition, so nothing can stand behind it there.
     pub(super) fn take_apart(&mut self, edge: Edge) -> Result<(), Rejected> {
+        self.take_apart_in(edge, true)
+    }
+
+    /// Takes the template around the cursor apart, in a line that can be a
+    /// condition only when `or_condition` is set.
+    fn take_apart_in(&mut self, edge: Edge, or_condition: bool) -> Result<(), Rejected> {
         let content = self.structure.content();
         let Some((place, slot)) = content.around(self.cursor.block) else {
             return Ok(());
@@ -216,12 +325,20 @@ impl EditBuffer {
             Edge::Start => from,
             Edge::End => to,
         };
-        let before = tree_of(content, place.block, outer);
         let mut items = outer.to_vec();
         items.splice(place.index..=place.index, written.items.iter().copied());
         let mut index = place.index + cursor;
-        let as_it_is = tree_of(content, place.block, &items);
-        if !filled.is_empty() && !before.reads_as(&as_it_is, given_back) {
+        // A slot has one start symbol, that of its template.
+        let own = content.start(place.block);
+        let start = own.unwrap_or(Start::Input);
+        let read = |items, start| parse(&Items::of(content, place.block, items), start);
+        let before = read(outer, start);
+        let is_other = !before.reads_as(&read(&items, start), given_back);
+        let is_no_condition = or_condition
+            && own.is_none()
+            && read(&items, Start::Condition).is_invalid()
+            && !read(outer, Start::Condition).is_invalid();
+        if (is_other || is_no_condition) && !filled.is_empty() {
             // The brackets hold the base of a superscript too.
             let node = before.template_node(template);
             let start = node
@@ -325,6 +442,16 @@ fn after_the_last_open_bracket(items: &[Item]) -> usize {
 /// The first left bracket among `items` that is not closed there.
 fn first_open_bracket(items: &[Item]) -> Option<usize> {
     open_brackets(items).first().copied()
+}
+
+/// What takes a right bracket or a comma that leaves a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    /// The character goes behind a template.
+    Behind(Position),
+    /// It is one of the signs that a function is written with already, so only
+    /// the cursor moves.
+    ByAFunction(Position),
 }
 
 /// The left brackets among `items` that are not closed there.
