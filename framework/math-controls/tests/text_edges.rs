@@ -18,6 +18,9 @@ use support::{Calc, Checked, Ran, SURFACE, Shows, failed, font_set};
 
 /// The size of the surface in pixels: wide enough for each text on one line.
 const WIDTH: u32 = 1_200;
+
+/// The bytes of a row of pixels of that width.
+const ROW: usize = WIDTH as usize * 4;
 const HEIGHT: u32 = 64;
 
 /// The result view in a box that is as wide as its text.
@@ -193,8 +196,9 @@ fn a_text_that_does_not_fit_is_cut_at_its_box() -> Checked {
     let drawn = draw_commands(&commands, WIDTH, HEIGHT, TOKENS, &mut fonts)?;
     let empty = draw_commands(&[], WIDTH, HEIGHT, TOKENS, &mut fonts)?;
     let beside = |pixels: &[u8]| -> Vec<u8> {
-        let rows = pixels[support::golden::HEADER..].chunks_exact(WIDTH as usize * 4);
-        rows.flat_map(|row| row[NARROW as usize * 4..].to_vec())
+        let rows = pixels[support::golden::HEADER..].as_chunks::<ROW>().0;
+        rows.iter()
+            .flat_map(|row| row[NARROW as usize * 4..].to_vec())
             .collect()
     };
     assert_eq!(beside(&drawn), beside(&empty));
@@ -225,7 +229,7 @@ fn the_pixels_behind_the_box_are_drawn_again_alone() -> Checked {
         let end = u32::try_from(end.units().div_euclid(Fx::UNITS_PER_PIXEL)).map_err(failed)?;
         let mut behind = Damage::new(desc);
         behind.add(end, 0, 8, HEIGHT);
-        for row in target.bytes_mut().chunks_exact_mut(WIDTH as usize * 4) {
+        for row in target.bytes_mut().as_chunks_mut::<ROW>().0 {
             row[end as usize * 4..(end as usize + 8) * 4].fill(0);
         }
         assert!(target.bytes() != expected);
