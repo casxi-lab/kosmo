@@ -399,7 +399,7 @@ mod tests {
             (stack.next_undo_step(), stack.next_redo_step()),
             (None, None)
         );
-        let mut record = |stack: &mut UndoStack<u8>, state: u8, kind| {
+        let record = |stack: &mut UndoStack<u8>, state: u8, kind| {
             stack.record(state, state + 1, kind, ms(0));
             stack.next_undo_step().unwrap()
         };

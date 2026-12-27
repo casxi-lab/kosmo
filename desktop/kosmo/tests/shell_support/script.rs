@@ -82,6 +82,7 @@ fn request(fields: &str) -> Request {
     let (name, rest) = fields.split_once(' ').expect("an operation and a text");
     let operation = [
         Operation::Eval,
+        Operation::Diff,
         Operation::Roots,
         Operation::Factor,
         Operation::Expand,

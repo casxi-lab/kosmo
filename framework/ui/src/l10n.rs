@@ -2053,6 +2053,16 @@ mod tests {
                     en.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
                     qps.format(id, &[("current", "2"), ("total", "5")]).unwrap(),
                 )),
+                MessageId::NoteLeftOut => pairs.push((
+                    id.key(),
+                    en.format(id, &[("conditions", "if x > 1")]).unwrap(),
+                    qps.format(id, &[("conditions", "if x > 1")]).unwrap(),
+                )),
+                MessageId::NoteOperation => pairs.push((
+                    id.key(),
+                    en.format(id, &[("operation", "Evaluate")]).unwrap(),
+                    qps.format(id, &[("operation", "Evaluate")]).unwrap(),
+                )),
                 _ => pairs.push((
                     id.key(),
                     en.format(id, &[]).unwrap(),

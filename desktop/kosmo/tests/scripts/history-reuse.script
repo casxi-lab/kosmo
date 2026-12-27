@@ -1,7 +1,8 @@
 # Entries of the history that are used again. Three formulas are submitted, the
 # second one differentiated. The value of the oldest entry goes into the line,
-# where one number of it is changed. Then the derivative comes back with its
-# operation, and is submitted as it is.
+# where one number of it is changed. The history still shows its end then, and the
+# selection starts at the first entry in view, the derivative. It comes back with
+# its operation and is submitted as it is.
 type 1/3
 key right
 submits eval 1/3+1/6
@@ -29,13 +30,13 @@ key down 3
 checkpoint oldest
 key enter
 checkpoint reused
-key left 2
+key left
 key backspace
 submits eval 2*(1/4)
 type 4
 key enter
 checkpoint changed
-key down 3
+key down
 key shift+enter
 checkpoint recalled
 submits diff x x^3

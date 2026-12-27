@@ -358,11 +358,12 @@ fn a_formula_is_typed_and_edited_in_two_dimensions() {
 #[test]
 fn a_result_and_a_calculation_of_the_history_are_used_again() {
     let ran = check("history-reuse");
-    // The oldest entry is the lowest one. Its value goes behind the product sign, in
-    // brackets, and then the calculation of the derivative takes the whole line.
+    // The oldest entry is the lowest one. Its value goes behind the product sign as
+    // one fraction, which has brackets in the text of the line, and then the
+    // calculation of the derivative takes the whole line.
     for (label, shown) in [
         ("oldest", ["operation eval", "input 2*\u{25a1} cursor 2"]),
-        ("reused", ["operation eval", "input 2*(1/2) cursor 5"]),
+        ("reused", ["operation eval", "input 2*(1/2) cursor 3"]),
         ("recalled", ["operation diff x", "input x^3 cursor 2"]),
     ] {
         assert_eq!(shown_at(&ran, label)[..2], shown, "{label}");

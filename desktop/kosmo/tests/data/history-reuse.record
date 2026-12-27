@@ -1,0 +1,45 @@
+checkpoint oldest
+calculator operation eval
+calculator input 2*□ cursor 2
+calculator result value (source 23, settings 0, stale): 6
+calculator history 3
+calculator entry 1 job 3: eval 2*3 => value (source 23, settings 0): 6
+calculator entry 2 job 2: diff x x^3 => value (source 17, settings 0): 3*x^2
+calculator entry 3 job 1: eval 1/3+1/6 => value (source 7, settings 0): 1/2
+calculator selected 3
+checkpoint reused
+calculator operation eval
+calculator input 2*(1/2) cursor 3
+calculator result value (source 23, settings 0, stale): 6
+calculator history 3
+calculator entry 1 job 3: eval 2*3 => value (source 23, settings 0): 6
+calculator entry 2 job 2: diff x x^3 => value (source 17, settings 0): 3*x^2
+calculator entry 3 job 1: eval 1/3+1/6 => value (source 7, settings 0): 1/2
+checkpoint changed
+calculator operation eval
+calculator input 2*(1/4) cursor 2.denominator.1
+calculator result value (source 27, settings 0): 1/2
+calculator history 4
+calculator entry 1 job 4: eval 2*(1/4) => value (source 27, settings 0): 1/2
+calculator entry 2 job 3: eval 2*3 => value (source 23, settings 0): 6
+calculator entry 3 job 2: diff x x^3 => value (source 17, settings 0): 3*x^2
+calculator entry 4 job 1: eval 1/3+1/6 => value (source 7, settings 0): 1/2
+checkpoint recalled
+calculator operation diff x
+calculator input x^3 cursor 2
+calculator result value (source 27, settings 0, stale): 1/2
+calculator history 4
+calculator entry 1 job 4: eval 2*(1/4) => value (source 27, settings 0): 1/2
+calculator entry 2 job 3: eval 2*3 => value (source 23, settings 0): 6
+calculator entry 3 job 2: diff x x^3 => value (source 17, settings 0): 3*x^2
+calculator entry 4 job 1: eval 1/3+1/6 => value (source 7, settings 0): 1/2
+checkpoint submitted-again
+calculator operation diff x
+calculator input x^3 cursor 2
+calculator result value (source 28, settings 0): 3*x^2
+calculator history 5
+calculator entry 1 job 5: diff x x^3 => value (source 28, settings 0): 3*x^2
+calculator entry 2 job 4: eval 2*(1/4) => value (source 27, settings 0): 1/2
+calculator entry 3 job 3: eval 2*3 => value (source 23, settings 0): 6
+calculator entry 4 job 2: diff x x^3 => value (source 17, settings 0): 3*x^2
+calculator entry 5 job 1: eval 1/3+1/6 => value (source 7, settings 0): 1/2
