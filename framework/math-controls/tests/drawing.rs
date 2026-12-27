@@ -771,6 +771,7 @@ fn a_view_knows_whether_it_shows_its_formula_in_part() -> Checked {
         // More terms than a result shows, which a formula of its own has all the same.
         (sum_of(21, &seven), bounds(32, 280), true),
         (sum_of(21, &seven), None, false),
+        (sum_of(MAX_MATH_NODES, &seven), None, true),
         // More fraction bars or more glyphs than one of many may draw.
         (sum_of(20, &bar), bounds(32, 280), false),
         (sum_of(20, &bar), bounds(20, 280), true),

@@ -1729,9 +1729,16 @@ fn a_formula_with_a_hole_is_not_copied_and_the_line_below_the_input_says_so() {
         }
     }
     // A part behind the start of the line, with a hole in its own block and with one
-    // in a slot.
-    for (text, items) in [("y*(x+)", 4), ("y+1/", 1)] {
+    // in a slot, a space where an operand is missing, and a condition without its
+    // comparison among others.
+    for (operation, text, items) in [
+        (Operation::Eval, "y*(x+)", 4),
+        (Operation::Eval, "y+1/", 1),
+        (Operation::Eval, "y+ ", 1),
+        (Operation::IneqX, "and(x,y>0)", 10),
+    ] {
         let mut h = CalcHarness::new();
+        h.shell.app_mut().operation = operation;
         h.type_text(h.main, text);
         let pad = &mut h.shell.app_mut().pad;
         pad.move_to_end();
@@ -1834,10 +1841,14 @@ fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
     let fractions = joined("x/(1 + y/z)", 18);
     let relation = format!("x < {}", "1234567890".repeat(30));
     let answer = format!("relation\t{relation}\ttrue\t-");
+    // The condition is short, and the value is not.
+    let conditioned = format!("function-value\t{numbers}\tx != 0\t-");
+    let with_condition = format!("{numbers}\ncondition: x != 0");
     for (head, fields, value) in [
         ("value", &numbers, &numbers),
         ("value", &fractions, &fractions),
         ("answer", &answer, &relation),
+        ("answer", &conditioned, &with_condition),
     ] {
         let mut h = CalcHarness::new();
         h.submit_and_deliver("1+1", head, fields);
@@ -1864,6 +1875,12 @@ fn a_copy_of_an_entry_that_is_shown_in_part_is_whole_and_says_so() {
     h.submit_and_deliver_value(&numbers, "2");
     h.press_char(h.main, ']', 0x01);
     assert_eq!(pressed(&mut h, 'c'), ("2".to_string(), None));
+    // An entry that is not in view leaves out what a new result does.
+    for (value, is_shortened) in [("2", false), (joined("x", 41).as_str(), true)] {
+        let id = h.submit_and_deliver_value("1+1", value);
+        let app = h.shell.app_mut();
+        assert_eq!(app.history_entry_was_copied(id, &[]), is_shortened);
+    }
 }
 
 #[test]
