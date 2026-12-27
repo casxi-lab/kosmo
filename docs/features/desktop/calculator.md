@@ -651,7 +651,9 @@ copies its value.
 - When an entry in view changes its height, because its value arrives or because
   the text size changes, the selected entry stays in view. Without a selected
   entry the first one in view stays where it is, but a list that shows its
-  beginning goes on showing it, so that a new entry appears there.
+  beginning goes on showing it, so that a new entry appears there. When the
+  entries from there to the last one no longer fill the view, the history shows
+  its end, and the entries above come further into view.
 - What is typed or pasted while an entry is selected goes into the input line, at
   its cursor, and the focus goes back there. So it does with undo and redo, and
   when the history scrolls by a page or from the context menu. The [menu of the
@@ -845,10 +847,13 @@ the other. In the view of the result is one along `Axis::X`, which is
 - The result of a new submission starts at its top, at the left. An edit, which
   makes the result stale, a change of the contrast, one of the text size and one of the
   notation leave it where it is, as far as its new height allows. Only a selected mark
-  of what is [left out](#long-results) comes into view when the number has another form
-  in the new notation and still leaves something out. The history stays at its start in
-  another notation. Further down the entry at its top stays there, or the next one comes
-  there when that entry has become too low to reach into the view.
+  of what is [left out](#long-results) comes into view, when the number has another form
+  in the new notation in which a mark is still selected. So it is from a long fraction to
+  its decimal, but not back. The history stays at its start in another notation. Further
+  down the entry at its top stays there, or the next one comes there when that entry has
+  become too low to reach into the view. When the entries from there to the last one no
+  longer fill the view, the history shows its end, and the entries above come further
+  into view. A [selected entry](#selecting-an-entry) stays in view.
 
 `Part::scrolled` delegates `Control::scrolled` and `Part::listed` delegates
 `Control::listed`, so the offsets and the place of the list as the layout clamped
