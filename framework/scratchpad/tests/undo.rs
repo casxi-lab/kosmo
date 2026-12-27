@@ -58,6 +58,14 @@ fn an_insertion_is_one_step_that_keeps_the_selection() -> Checked {
         assert_eq!(pad.undo_len(), steps + 2, "{insertion:?}");
         assert_eq!(linear(&pad)?, expected, "{insertion:?}");
     }
+    // Also where nothing is selected, so that only characters come in.
+    for insertion in [Insertion::Function("sin"), Insertion::Name("pi")] {
+        let mut pad = Scratchpad::new();
+        pad.type_char_at('2', ms(10))?;
+        pad.insert_at(insertion, ms(10))?;
+        pad.type_char_at('3', ms(10))?;
+        assert_eq!(pad.undo_len(), 3, "{insertion:?}");
+    }
     Ok(())
 }
 
