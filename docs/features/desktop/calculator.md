@@ -623,7 +623,10 @@ that one stays.
 `Ctrl+M` opens the menu of the selected entry, with `Reuse Result`, `Reuse
 Input`, `Delete Entry`, `Clear History`, `Undo`, `Redo` and the submenu `Scroll`.
 Which of them are [disabled](#disabled-commands), and why, is asked for this
-entry. The command palette has the first four too, for the same entry.
+entry. The command palette has the first four too, for the same entry. It lists
+the commands that remove something, `Clear History`, `Clear Line` and `Delete
+Entry`, behind all others, whatever the query is. So one of them is the first
+option, which Enter runs, only when no other command matches.
 
 There is one line of text below the input. It is a label in the language of the
 interface, a new one takes the place of the one before, and leaving the window
@@ -1601,11 +1604,13 @@ subprocess startup and shutdown timeouts.
     `cancel_ends_a_back_computation_and_those_that_wait_when_the_latest_submission_has_ended`,
     `cancel_ends_the_newest_of_the_older_submissions_last`.
 49. The command palette has the commands of a history entry with the states of the
-    menu, and runs them for the entry that stays selected while it is open. Tests:
-    `tests/history.rs`:
+    menu, and runs them for the entry that stays selected while it is open. The
+    commands that remove something are the last ones for every query, so Enter
+    right after the palette opened removes nothing. Tests: `tests/history.rs`:
     `the_command_palette_acts_on_the_entry_that_stays_selected_below_it`;
     `tests/palette.rs`:
-    `calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearance_commands`.
+    `calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearance_commands`;
+    `app::clipboard_tests::enter_in_a_palette_that_has_just_opened_removes_nothing`.
 50. The history is a list whose entries each have the role of a list item, their
     place in it and their number, whether they are selected, and a name in which
     both the input and the outcome have a share of the bytes; an entry that is not

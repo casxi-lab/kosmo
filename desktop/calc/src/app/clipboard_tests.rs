@@ -1602,3 +1602,45 @@ fn a_selection_is_copied_as_the_current_operation_reads_it() {
         assert_eq!(copied(&mut h), text, "{operation:?}");
     }
 }
+
+/// `Enter` right behind the key that opens the command palette, or behind the first
+/// letter of a query, removes nothing, though each command that would is there.
+#[test]
+fn enter_in_a_palette_that_has_just_opened_removes_nothing() {
+    let removing = [CLEAR_HISTORY, CLEAR_LINE, DELETE_ENTRY];
+    for selects in [false, true] {
+        for query in ["", "c", "d", "l"] {
+            let mut h = CalcHarness::new();
+            h.submit_and_deliver_value("1+2", "3");
+            h.submit_and_deliver_value("4*5", "20");
+            if selects {
+                h.press_char(h.main, ']', 0x01);
+            }
+            let selected = h.shell.app().focused_history_entry();
+            assert_eq!(selected.is_some(), selects);
+            let history = h.shell.app().scratchpad().history().to_vec();
+            assert_eq!(history.len(), 2);
+
+            let palette = h.open_palette();
+            for id in removing {
+                let state = h.command_state(id, KeyMapProfile::Host);
+                assert_eq!(state.enabled, selects || id != DELETE_ENTRY, "{id}");
+            }
+            h.type_text(palette, query);
+            let matches = h.shell.app().active_palette().unwrap().open().matches();
+            let removes = matches.iter().any(|it| removing.contains(&it.state.id));
+            assert!(removes, "{query:?}");
+            h.press_named(palette, NamedKey::EXECUTE, 0);
+
+            let app = h.shell.app();
+            let run = app.last_palette_command();
+            if query.is_empty() {
+                assert_eq!(run, Some(NEXT_OMISSION));
+            }
+            assert!(!run.is_some_and(|id| removing.contains(&id)), "{query:?}");
+            assert_eq!(app.input().value(), "4*5", "{query:?}");
+            assert_eq!(app.scratchpad().history(), history, "{query:?}");
+            assert_eq!(h.aux.dialog_surface(), None, "{query:?}");
+        }
+    }
+}

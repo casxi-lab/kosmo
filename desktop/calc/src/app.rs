@@ -2077,10 +2077,17 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Builds the calculator's [`CommandPaletteModel`] for `profile` with the
-    /// localized palette title from the active [`Locale`].
+    /// localized palette title from the active [`Locale`]. The commands that
+    /// remove something are the last ones, so that `Enter` right after the palette
+    /// opened does not run one.
     pub fn palette_model(&self, profile: KeyMapProfile) -> CommandPaletteModel {
         let title = self.text(MessageId::PaletteTitle, "Command Palette");
-        CommandPaletteModel::new(title, self.palette_commands(profile))
+        let commands = self.palette_commands(profile);
+        CommandPaletteModel::new(title, commands).with_last(&[
+            DELETE_ENTRY,
+            CLEAR_LINE,
+            CLEAR_HISTORY,
+        ])
     }
 
     /// Builds the primary context [`MenuModel`] directly from

@@ -880,8 +880,9 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
     assert!(focused);
     let target = MenuTarget::new(surface, Some(opener), eff_gen);
 
-    // Empty query lists exact 29 commands in CommandId Ord order and excludes
-    // meta-commands and every shell command.
+    // Empty query lists exact 29 commands in CommandId Ord order, those that remove
+    // something behind the others, and excludes meta-commands and every shell
+    // command.
     let model = calc.palette_model(KeyMapProfile::Host);
     let empty_ids: Vec<CommandId> = model.filter("").into_iter().map(|m| m.state.id).collect();
     let mut expected = vec![
@@ -890,11 +891,8 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         UNDO,
         REDO,
         SWITCH_OPERATION,
-        CLEAR_LINE,
         REUSE_RESULT,
         REUSE_INPUT,
-        DELETE_ENTRY,
-        CLEAR_HISTORY,
         OP_EVAL,
         OP_DIFF,
         OP_ROOTS,
@@ -916,7 +914,18 @@ fn calculator_palette_inclusion_exclusion_tie_break_target_dispatch_and_appearan
         CYCLE_FONT_TIER,
     ];
     expected.sort();
+    let removing = [CLEAR_HISTORY, CLEAR_LINE, DELETE_ENTRY];
+    expected.extend(removing);
     assert_eq!(empty_ids, expected);
+    // So they are among the commands that match a query.
+    for query in ["c", "cl", "e", "l", "li", "de", "y"] {
+        let found = model.filter(query);
+        let removes = found.iter().map(|found| removing.contains(&found.state.id));
+        let removes: Vec<bool> = removes.collect();
+        assert!(!removes[0] && *removes.last().unwrap(), "{query}");
+        assert!(removes.is_sorted(), "{query}");
+    }
+    assert_eq!(model.filter("clear")[0].state.id, CLEAR_LINE);
     for forbidden in [
         OPEN_COMMAND_PALETTE,
         OPEN_CONTEXT_MENU,

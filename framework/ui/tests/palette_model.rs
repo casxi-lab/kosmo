@@ -27,9 +27,9 @@ use kosmo_ui::{
     CommandPaletteModel, CommandState, ContrastMode, Control, DISMISS_OVERLAY, DrawContext,
     EVALUATE_SELECTION, EffectiveGen, FontTier, Input, JobPort, Key, KeyMapProfile, Kind, Locale,
     MENU_ACTIVATE, MENU_NEXT, MENU_PREV, MenuExecError, MenuTarget, Message, MessageId, Mods, Node,
-    OPEN_CONTEXT_MENU, OpenPalette, Out, PaletteNavOutcome, REDO, RegionGen, Runtime, SCROLL_DOWN,
-    SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, SurfaceId, TOGGLE_HIGH_CONTRAST, Trigger,
-    UNDO, View, WidgetId, score_command,
+    OPEN_CONTEXT_MENU, OpenPalette, Out, PaletteMatch, PaletteNavOutcome, REDO, RegionGen, Runtime,
+    SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, SurfaceId,
+    TOGGLE_HIGH_CONTRAST, Trigger, UNDO, View, WidgetId, score_command,
 };
 
 const CALC_SWITCH_OPERATION: CommandId = CommandId::new("calc", "SwitchOperation", false);
@@ -158,6 +158,30 @@ fn subsequence_scoring_is_deterministic_and_breaks_ties_by_command_id_ord() {
     assert!(score_command("   ", "Toggle High Contrast").is_none());
     assert!(score_command("ß", "Maß").is_some());
     assert!(score_command("ss", "Maß").is_none());
+
+    // The commands that come last are behind all others, whatever the query is and
+    // however well they match it.
+    let removing = [EVALUATE_SELECTION, CALC_CLEAR_LINE];
+    let with_last = calc_palette_model(KeyMapProfile::Host, true, false).with_last(&removing);
+    let ids = |matches: Vec<PaletteMatch>| -> Vec<CommandId> {
+        matches.iter().map(|found| found.state.id).collect()
+    };
+    let mut expected = empty_ids.clone();
+    expected.retain(|id| !removing.contains(id));
+    expected.extend([CALC_CLEAR_LINE, EVALUATE_SELECTION]);
+    assert_eq!(ids(with_last.filter("")), expected);
+    let listed: Vec<CommandId> = with_last.commands().iter().map(|st| st.id).collect();
+    assert_eq!(listed, expected);
+    let found = with_last.filter("cl");
+    assert_eq!(found[0].state.id, CANCEL_JOB);
+    assert_eq!(found.last().unwrap().state.id, CALC_CLEAR_LINE);
+    assert!(found.last().unwrap().score > found[0].score);
+    // Among themselves they are in the order of their scores.
+    let found = ids(with_last.filter("e"));
+    assert!(found.ends_with(&removing));
+    assert_eq!(found[0], CALC_OP_EVAL);
+    // One of them is the first when no other command matches.
+    assert_eq!(ids(with_last.filter("clear")), [CALC_CLEAR_LINE]);
 
     // Duplicate CommandIds are deduplicated keeping the first supplied state.
     let deduped = CommandPaletteModel::new(

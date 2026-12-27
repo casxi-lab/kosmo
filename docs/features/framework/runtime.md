@@ -1997,7 +1997,8 @@ wall clock.
     `UndoStack`), `CommandPaletteModel` / `OpenPalette` / `PaletteMatch` /
     `PaletteNavOutcome` / `score_command` (case-folded subsequence filtering,
     `(query, label)`-only scoring, which ignores the reason of a disabled
-    command, with `CommandId` tie-breaking, and
+    command, with `CommandId` tie-breaking, the commands of
+    `CommandPaletteModel::with_last` behind all other matches, and
     `MenuTarget`-checked execution with `kosmo-ui::palette_execute`),
     `OPEN_COMMAND_PALETTE` (`Ctrl+P` Host / `Alt+P` Device),
     `PALETTE_NAV_BINDINGS`, `TOGGLE_HIGH_CONTRAST` / `CYCLE_FONT_TIER` with
