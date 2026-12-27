@@ -585,10 +585,14 @@ copies its value.
     `Copy` or `Cut` of them, and then the last `Paste`. When the line, its cursor or
     its selection has changed since the `Cut` or the `Paste`, that one changes
     neither the clipboard nor the line.
+    So a `Paste` right behind a `Cut` does nothing, because the cut has changed the
+    line.
   - `Ctrl+,` and `Ctrl+.` behind a key that changes the operation. They look for the
     holes that the line has for the operation of before.
-  - What comes behind the key that opens a menu or the command palette. It goes to
-    the window and not into what opens.
+  - What comes behind the key that opens a menu or the command palette. It does not
+    go into what opens: it acts in the window, or it is lost, because what opens
+    takes the focus. `Up`, `Down`, `Ctrl+]` and `Ctrl+[` are lost with all keys
+    behind them, and so is every key behind `Ctrl+M` at a selected entry.
   - When the window loses the focus at that very moment, the keys that have not
     acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.
