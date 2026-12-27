@@ -24,7 +24,8 @@ use kosmo_sdk::kosmo_jobs::{
 };
 use kosmo_sdk::kosmo_platform::accesskit::Role;
 use kosmo_sdk::kosmo_platform::{
-    Capabilities, PlatformCaps, PlatformEvent, PlatformTestHooks, SurfacePort, WaitEnd,
+    Capabilities, ClipboardPort, PlatformCaps, PlatformEvent, PlatformTestHooks, SurfacePort,
+    WaitEnd,
 };
 use kosmo_sdk::kosmo_render::{Color, Command as Drawn, DisplayList};
 use kosmo_sdk::kosmo_scratchpad::MAX_HISTORY_ENTRIES;
@@ -55,8 +56,9 @@ impl JobClock for Still {
 /// A pixel in the units of positions.
 const PIXEL: i32 = 64;
 
-/// Ctrl, in the modifiers of a key.
+/// Ctrl and Alt, in the modifiers of a key.
 const CTRL: u16 = 0x01;
+const ALT: u16 = 0x04;
 
 /// A key with its modifiers.
 type Press = (KeyMeaning, u16);
@@ -71,6 +73,9 @@ const EXECUTE: Press = (KeyMeaning::Named(NamedKey::EXECUTE), 0);
 const LEFT: Press = (KeyMeaning::Named(NamedKey::LEFT), 0);
 const BACKSPACE: Press = (KeyMeaning::Named(NamedKey::DELETE), 0);
 const ONE: Press = (KeyMeaning::Char('1'), 0);
+const SELECT_ALL: Press = (KeyMeaning::Char('a'), CTRL);
+const COPY: Press = (KeyMeaning::Char('c'), CTRL);
+const CUT: Press = (KeyMeaning::Char('x'), CTRL);
 
 /// An entry in view: its number, that of the first job of its group, and its top
 /// and its height in the list, in 1/64 pixel.
@@ -365,6 +370,12 @@ impl Window {
             self.backend.inject(key).unwrap();
         }
         self.settle();
+    }
+
+    /// The text in the clipboard.
+    fn clipboard(&mut self) -> String {
+        let text = self.backend.get_clipboard(self.main, "text/plain");
+        String::from_utf8(text.unwrap().unwrap().bytes).unwrap()
     }
 
     fn press(&mut self, key: Press) {
@@ -941,13 +952,13 @@ fn a_page_leaves_the_selection_and_down_selects_the_first_entry_in_view() {
 }
 
 #[test]
-fn an_entry_that_leaves_the_history_is_no_longer_selected() {
+fn a_key_that_leads_to_an_entry_that_has_left_the_history_selects_none() {
     let mut window = Window::new(FontTier::Standard);
     for case in MIXED.iter().cycle().take(MAX_HISTORY_ENTRIES) {
         window.submit(*case);
     }
     // The oldest entry makes room for a new one in the round after the key that
-    // submits it.
+    // submits it, in which the focus comes to it.
     window.enter(MIXED[0], None);
     window.together(&[EXECUTE, PREVIOUS]);
     assert_eq!(window.selected(), None);
@@ -1009,9 +1020,10 @@ fn keys_do_the_same_in_one_round_as_in_rounds_of_their_own() {
             assert_eq!(together.0, apart.0, "{from:?} {keys:?}");
             assert_eq!(together.1, apart.1, "{from:?} {keys:?}");
             // Without a layout between two keys the history can end up scrolled
-            // elsewhere, but only when the last key leaves the selection: an entry
-            // that is selected and left again in one round does not come into view,
-            // and steps add up beyond an end that was not in view.
+            // elsewhere, with these keys only when the last one leaves the
+            // selection: an entry that is selected and left again in one round does
+            // not come into view, and steps add up beyond an end that was not in
+            // view.
             if together.2 != apart.2 {
                 elsewhere += 1;
                 assert!([ONE, PAGE_DOWN, PAGE_UP].contains(&keys[2]), "{keys:?}");
@@ -1039,16 +1051,42 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
         [DOWN, NEXT, LEFT],
         [DOWN, PAGE_DOWN, NEXT],
     ]);
+    let alt = |key| (KeyMeaning::Named(key), ALT);
+    threes.extend([
+        [DOWN, alt(NamedKey::DOWN), DOWN],
+        [DOWN, alt(NamedKey::UP), LEFT],
+        [DOWN, alt(NamedKey::LEFT), DOWN],
+        [DOWN, alt(NamedKey::RIGHT), DOWN],
+    ]);
+    // The highest entry and the lowest one are next to the line.
+    let from_highest = [
+        [PREVIOUS, NEXT, DOWN],
+        [PREVIOUS, COPY, ONE],
+        [PREVIOUS, SELECT_ALL, CUT],
+    ];
+    let from_lowest = [
+        [NEXT, PREVIOUS, UP],
+        [NEXT, COPY, ONE],
+        [NEXT, SELECT_ALL, CUT],
+    ];
     let mut window = Window::new(FontTier::Standard);
     for case in &MIXED[..3] {
         window.submit(*case);
     }
-    // Every time from the start of the history and the same line, which has a digit
-    // on both sides of the cursor.
-    let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE, ONE, LEFT, PAGE_UP];
-    for from in [&[][..], &[DOWN, DOWN]] {
-        for three in &threes {
+    // Every time from the start of the history, the same line, which has a digit on
+    // both sides of the cursor, and a copy of an entry.
+    let start = [ONE, SELECT_ALL, ONE, PAGE_UP];
+    let anew = [DOWN, COPY, ONE, SELECT_ALL, ONE, ONE, LEFT, PAGE_UP];
+    let starts: [(&[Press], &[[Press; 3]]); 4] = [
+        (&[], &threes),
+        (&[DOWN, DOWN], &threes),
+        (&[DOWN], &from_highest),
+        (&[DOWN, DOWN, DOWN], &from_lowest),
+    ];
+    for (from, threes) in starts {
+        for three in threes {
             let [together, apart] = [true, false].map(|is_together| {
+                window.together(&start);
                 window.together(&anew);
                 window.together(from);
                 if is_together {
@@ -1056,11 +1094,13 @@ fn keys_that_edit_or_move_the_focus_do_the_same_in_one_round() {
                 } else {
                     three.iter().for_each(|key| window.press(*key));
                 }
-                (window.selected(), window.line())
+                (window.selected(), window.line(), window.clipboard())
             });
             assert_eq!(together, apart, "{from:?} {three:?}");
         }
     }
+    // The last three cut the line.
+    assert_eq!(window.clipboard(), "11");
 }
 
 #[test]

@@ -1199,6 +1199,24 @@ fn the_largest_frame_fits_one_display_list() {
     }
 }
 
+#[test]
+fn an_entry_that_leaves_the_history_is_no_longer_selected() {
+    let (mut app, mut jobs) = calculator();
+    let mut add = |app: &mut Calc| {
+        let id = submit(app, &mut jobs, "1", value("1"), None);
+        deliver(app, &mut jobs);
+        id
+    };
+    let ids: Vec<GroupId> = (0..MAX_HISTORY_ENTRIES).map(|_| add(&mut app)).collect();
+    // The oldest entry makes room for a new one.
+    for (at, left) in [(0, None), (2, Some(ids[2]))] {
+        app.set_focused_history_entry(Some(ids[at]));
+        assert_eq!(app.focused_history_entry(), Some(ids[at]));
+        add(&mut app);
+        assert_eq!(app.focused_history_entry(), left);
+    }
+}
+
 /// An entry draws no more than its share, the selected one with its ground too,
 /// whether it is made of characters, of fraction lines, of high brackets that are
 /// put together from pieces, or of conditions, and also when it shows an error.

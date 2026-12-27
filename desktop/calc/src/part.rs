@@ -10,8 +10,8 @@ use kosmo_sdk::kosmo_platform::accesskit::{self, Role};
 use kosmo_sdk::kosmo_types::Fx;
 use kosmo_sdk::kosmo_ui::{
     Binding, Command, CommandId, Context, Control, DrawContext, FOCUS_DOWN, FOCUS_LEFT, FOCUS_NEXT,
-    FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, Handling, Kind, ListPlace, Node, Phase, TextRunA11y,
-    TimerLabel,
+    FOCUS_PREV, FOCUS_RIGHT, FOCUS_UP, Handling, INSERT_TEXT, Kind, ListPlace, Node, Phase,
+    TextRunA11y, TimerLabel,
 };
 
 use crate::WINDOW_NAME;
@@ -150,13 +150,20 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         if let Part::PaletteQuery(input) = self {
             return input.handle_with(phase, command, cx, Action::PaletteQueryEdit);
         }
-        if matches!(self, Part::Input(..)) && FOCUS_MOVES.contains(&command.id) && cx.is_outdated()
-        {
-            // The key goes on from where the earlier keys of the round lead, which
-            // can be an entry of the history, and the focus is there only after
-            // the round.
-            cx.defer();
-            return Handling::Unhandled;
+        if let Part::Input(_, is_selected) = self {
+            // A key goes on from where the earlier keys of the round lead. They can
+            // lead to an entry of the history, where the focus is only after the
+            // round. Or the focus came here in this round from the entry that is
+            // still selected: then only a character does the same already now.
+            let waits = if *is_selected {
+                command.id != INSERT_TEXT
+            } else {
+                FOCUS_MOVES.contains(&command.id) && cx.is_outdated()
+            };
+            if waits {
+                cx.defer();
+                return Handling::Unhandled;
+            }
         }
         each!(self, c => Control::<Calculator<B>>::handle(c, phase, command, cx))
     }
