@@ -31,7 +31,7 @@ In an open panel:
 | Key | What it does |
 | --- | --- |
 | A character, `Backspace` and the other keys of a text | Edits the query, which filters the entries |
-| `Up`, `Down` | Selects the entry above or below, and goes round at the ends. An entry that is higher than the list scrolls to its end first |
+| `Up`, `Down` | Selects the entry above or below, and goes round at the ends. An entry that is higher than the list first scrolls to its end, or to its start |
 | `PageUp`, `PageDown`, or `Shift+Up`, `Shift+Down` | Selects an entry five places away, and stops at the ends |
 | `Enter` | Takes the selected entry and closes the panel |
 | `Escape` | Closes the panel. The line, its cursor and its selection are as before |
@@ -39,8 +39,8 @@ In an open panel:
 The query finds an entry by its name, by how it is written, or by the beginning of
 a word of its explanation. `root` finds `root` first, then names that begin with it,
 such as `rootn`, then `croot`, and last what only has the word in its explanation,
-such as `sqrt`. `logarithm` finds `log`. With several words each has to be found. The
-first entry is selected.
+such as `sqrt`. `logarithm` and `ln` find `log`, and `sin(x)` finds what `sin` finds.
+With several words each has to be found. The first entry is selected.
 
 ## Inserting
 
