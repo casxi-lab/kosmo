@@ -100,15 +100,13 @@ impl PanelEntry {
 
 /// The numbers of the `entries` that match `query`, the best ones first.
 ///
-/// Each word has to match, and the one that matches worst counts. A query of
-/// several words can also be the name of an entry or a part of it.
+/// Each word has to match, and the one that matches worst counts.
 pub(super) fn matching(entries: &[PanelEntry], query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
+    let query = query.to_lowercase();
     let rank = |entry: &PanelEntry| {
         let words = query.split_whitespace();
         let ranks: Option<Vec<u8>> = words.map(|word| entry.searched.rank(word)).collect();
-        let whole = entry.searched.rank(&query).filter(|rank| *rank < 3);
-        Some(whole.unwrap_or(ranks?.into_iter().max().unwrap_or(0)))
+        Some(ranks?.into_iter().max().unwrap_or(0))
     };
     let ranked = entries.iter().enumerate();
     let mut found: Vec<(u8, usize)> = ranked

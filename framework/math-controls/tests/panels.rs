@@ -8,6 +8,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::mem;
 
 use kosmo_math_controls::{
     FUNCTIONS, InsertPanel, OPERATIONS, PanelAction, PanelChoice, PanelEntry, PanelOutcome,
@@ -256,8 +257,13 @@ fn a_query_finds_names_first_and_then_words_of_the_explanations() -> Checked {
         // Words of an explanation, from their beginnings, whatever their case.
         (Locale::En, "PARTIAL frac", "apart <variable> <input>"),
         (Locale::De, "partialbr", "apart <variable> <input>"),
-        // A name and a word.
-        (Locale::En, "set complement", "set-complement <input>"),
+        // The word that matches worst counts: both are in this name, and only
+        // one is in that of `root`, which is counted from 0.
+        (
+            Locale::En,
+            "root count",
+            "count-roots <variable> <input> [<lower>] [<upper>]",
+        ),
         // The names of the parameters.
         (
             Locale::En,
@@ -273,6 +279,18 @@ fn a_query_finds_names_first_and_then_words_of_the_explanations() -> Checked {
         let panel = searched(locale, query)?;
         let first = panel.selected().map(PanelEntry::title);
         assert_eq!(first, Some(expected), "{query}");
+    }
+    // The names of the templates.
+    let line = EditBuffer::new();
+    for (locale, query, expected) in [
+        (Locale::En, "squ", "Square root"),
+        (Locale::En, "absolute value", "Absolute value"),
+        (Locale::De, "BRUCH", "Bruch"),
+        (Locale::De, "wurzel", "Quadratwurzel"),
+    ] {
+        let mut panel = InsertPanel::templates(locale, Some(&line)).map_err(failed)?;
+        panel.edit_query(|text| text.set_text(query));
+        assert_eq!(titles(&panel).first(), Some(&expected), "{query}");
     }
     // Inside a word nothing begins.
     let panel = searched(Locale::En, "artial")?;
@@ -318,6 +336,11 @@ fn a_panel_is_a_dialog_with_a_query_and_a_list_of_options() -> Checked {
     assert_eq!(dialog.label(), Some("Functions and Operations"));
     assert!(dialog.is_modal());
     assert_eq!(nodes.one(Role::TextInput)?.label(), Some("Search"));
+    // The empty query says what can be typed.
+    let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+    let query = laid.boxes().iter().find(|b| b.kind.name() == "text-input");
+    let text = query.and_then(|query| query.text.as_ref());
+    assert!(text.is_some_and(|text| text.paragraph.width().units() > 0));
     let list = nodes.one(Role::ListBox)?;
     assert_eq!(list.label(), Some("Matching entries"));
     // Those out of view are there too.
@@ -350,7 +373,17 @@ fn a_panel_is_a_dialog_with_a_query_and_a_list_of_options() -> Checked {
             Some("The principal square root. Every number, real or complex")
         )
     );
-    // The query has the focus, and no node is without a name but the groups.
+    let differentiates = options.iter();
+    let mut differentiates =
+        differentiates.filter(|node| node.label() == Some("diff <variable> <input>"));
+    assert_eq!(
+        differentiates.next().and_then(|node| node.description()),
+        Some(
+            "Differentiates a polynomial. A polynomial in the variable with rational \
+             coefficients. In the terminal: :diff <variable> <expression>"
+        )
+    );
+    // The query has the focus.
     let focus = ran.runtime.tree().focused().ok_or("no focus")?;
     assert_eq!(
         output.accessibility.last().map(|(_, update)| update.focus),
@@ -368,6 +401,7 @@ fn the_keys_select_one_entry() -> Checked {
     let shift = |named| key(KeyMeaning::Named(named), 2, KeyAction::Press);
     let plain = |named| press(KeyMeaning::Named(named));
     let typed = |c| press(KeyMeaning::Char(c));
+    let mut before = Some("Fraction");
     for (event, expected) in [
         (plain(NamedKey::DOWN), Some("Superscript")),
         (plain(NamedKey::UP), Some("Fraction")),
@@ -379,6 +413,12 @@ fn the_keys_select_one_entry() -> Checked {
         (shift(NamedKey::DOWN), Some("Two cases")),
         (shift(NamedKey::UP), Some("Fraction")),
         (plain(NamedKey::DOWN), Some("Superscript")),
+        // Moving in the query leaves the entry.
+        (typed('s'), Some("Superscript")),
+        (plain(NamedKey::DOWN), Some("Square root")),
+        (plain(NamedKey::LEFT), Some("Square root")),
+        (plain(NamedKey::RIGHT), Some("Square root")),
+        (plain(NamedKey::DELETE), Some("Fraction")),
         // Another query starts from its first entry.
         (typed('q'), Some("Square root")),
         (typed('z'), None),
@@ -393,7 +433,10 @@ fn the_keys_select_one_entry() -> Checked {
             expected,
             "{event:?}"
         );
-        if output.accessibility.is_empty() {
+        // An update has only the nodes that changed: those of the old and of the
+        // new entry, if there is another one.
+        let is_same = mem::replace(&mut before, expected) == expected;
+        if output.accessibility.is_empty() || is_same {
             continue;
         }
         let nodes = Nodes::of(&output)?;
@@ -415,16 +458,20 @@ fn tokens(font_tier: FontTier) -> Tokens {
     })
 }
 
-/// Where the box `index` and the one below it end on the surface, down from its
-/// top.
-fn bottom(boxes: &[TreeBox], index: usize) -> i32 {
-    let mut at = boxes[index].size.height().units();
+/// Where the box `index` starts on the surface, down from its top.
+fn top(boxes: &[TreeBox], index: usize) -> i32 {
+    let mut at = 0;
     let mut next = Some(index);
     while let Some(index) = next {
         at += boxes[index].position.y.units();
         next = boxes[index].parent;
     }
     at
+}
+
+/// Where the box `index` ends on the surface.
+fn bottom(boxes: &[TreeBox], index: usize) -> i32 {
+    top(boxes, index) + boxes[index].size.height().units()
 }
 
 /// In a list that is lower than an entry the arrow keys go through the entry
@@ -442,7 +489,8 @@ fn the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list() -> Chec
     };
     let first = selected(&ran);
     assert_eq!(first.as_deref(), Some("refine <variable> <input> <width>"));
-    let is_reason_in_view = |ran: &Ran| -> Checked<bool> {
+    // Whether the start and the end of the first entry are in view.
+    let in_view = |ran: &Ran| -> Checked<(bool, bool)> {
         let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
         let boxes = laid.boxes();
         let option = boxes.iter().position(|b| b.kind.name() == "palette-option");
@@ -450,17 +498,19 @@ fn the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list() -> Chec
         let (option, list) = (option.ok_or("no option")?, list.ok_or("no list")?);
         let mut lines = (0..boxes.len()).filter(|&at| boxes[at].parent == Some(option));
         let reason = lines.next_back().ok_or("no line")?;
-        Ok(bottom(boxes, reason) <= bottom(boxes, list))
+        let starts = top(boxes, option) >= top(boxes, list);
+        Ok((starts, bottom(boxes, reason) <= bottom(boxes, list)))
     };
-    assert!(!is_reason_in_view(&ran)?);
+    assert_eq!(in_view(&ran)?, (true, false));
     let mut steps = 0;
-    while !is_reason_in_view(&ran)? {
+    while !in_view(&ran)?.1 {
         press_named(&mut ran, NamedKey::DOWN, &mut fonts)?;
         assert_eq!(selected(&ran), first);
         steps += 1;
         assert!(steps < 40, "the reason does not come into view");
     }
-    // At its end the next key goes on, and the way back starts there too.
+    assert!(!in_view(&ran)?.0);
+    // At its end the next key goes on.
     while selected(&ran) == first {
         press_named(&mut ran, NamedKey::DOWN, &mut fonts)?;
         steps += 1;
@@ -468,8 +518,19 @@ fn the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list() -> Chec
     }
     let next = selected(&ran);
     assert_eq!(next.as_deref(), Some("f-refine <input> [<scope>]"));
+    // The way back starts at the end, and goes through the entry too.
     press_named(&mut ran, NamedKey::UP, &mut fonts)?;
+    assert_eq!(in_view(&ran)?, (false, true));
+    steps = 0;
+    while !in_view(&ran)?.0 {
+        assert_eq!(selected(&ran), first);
+        press_named(&mut ran, NamedKey::UP, &mut fonts)?;
+        steps += 1;
+        assert!(steps < 40, "the title does not come into view");
+    }
     assert_eq!(selected(&ran), first);
+    press_named(&mut ran, NamedKey::UP, &mut fonts)?;
+    assert_ne!(selected(&ran), first);
     Ok(())
 }
 

@@ -405,11 +405,12 @@ impl<A: App> Control<A> for PaletteOption {
     }
 
     fn layout(&self, _: &State) -> Node<'_> {
-        let frame = Frame::new().padding(Space::Xs);
         Node::Frame(if self.details.is_empty() {
-            frame
+            Frame::new().padding(Space::Xs)
         } else {
-            frame.fill_width()
+            // The lines of details are small, so the two borders of the
+            // highlight stay clear of them.
+            Frame::new().padding(Space::S).fill_width()
         })
     }
 
