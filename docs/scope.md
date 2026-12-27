@@ -2,16 +2,17 @@
 
 This page describes the complete target scope of kosmo: what it will provide,
 which other parts of casξ it builds on, and the status of each capability.
-Parts of sixteen capabilities work so far: the editing structure of math input,
-with fractions, superscripts, roots, absolute values, piecewise values and local
-undo/redo, its conversion into the text that kalyx reads and the formula editing
-control, which shows a formula in two dimensions; exact results, which the
-result view sets in two dimensions; twenty basic controls (labels, lists with
-items, scroll views, stacks, grids, flex, fixed-height boxes, buttons,
-separators, group boxes, progress indicators, menus, submenus, menu rows, modal
-dialogs, single-line text inputs, and the command palette); the job layer, which
-runs computations with kalyx as versioned jobs on the host, and the framework
-core, with its control tree, event-loop rounds, result slots, local undo stack,
+Parts of sixteen capabilities work so far: the editing structure of
+math input, with fractions, superscripts, roots, absolute values, piecewise
+values and local undo/redo, its conversion into the text that kalyx reads and
+the formula editing control, which shows a formula in two dimensions; exact
+results, which the result view sets in two dimensions; twenty basic controls
+(labels, lists with items,
+scroll views, stacks, grids, flex, fixed-height boxes, buttons, separators,
+group boxes, progress indicators, menus, submenus, menu rows, modal dialogs,
+single-line text inputs, and the command palette); the job layer, which runs
+computations with kalyx as versioned jobs on the host, and the framework core,
+with its control tree, event-loop rounds, result slots, local undo stack,
 unified deterministic frame clock and animation scheduling, timers,
 multi-surface orchestration, design-token themes (standard and high-contrast
 across four font tiers), static localization (`en`, `de`, and `qps-ploc`), and
@@ -27,18 +28,19 @@ backends (both passing all 26 platform conformance requirements), the display
 client library (with reconnection) and, for tests, its test support; the
 one-line calculator on its headless and display server backends; the display
 protocol v0 (including compatible v2 objects and privileged shell extension
-v1/v2), display server (with per-client bounded queues and flood fairness, frame
-scheduling, presentation feedback, three server trace points, dynamic logical
-outputs, and `Session.Lost` reconnection), headless and nested host backends,
-replaceable window policy, and graphical shell (with non-trusted switch and stop
-entries, host-model four-state application lifecycle presentation, mock-backed
-status area, bounded notification queue, interactive overlay menus, command
-palette, logical output commands, system modal dialog, and reconnect recovery);
-and the six pure cores (view tree, focus routing, surface/buffer lifecycle,
-clipboard mediation, trusted indicator, and screenshot authorization) plus
-final-frame trusted presentation (with 27 pre-generated pure-MIT bitmaps,
-stuck-shell degradation controls, and the default-off test-build capture
-harness) of the display server. Every other capability has the status `planned`.
+v1/v2), display server (with per-client bounded queues and flood fairness,
+frame scheduling, presentation feedback, three server trace points, dynamic
+logical outputs, and `Session.Lost` reconnection), headless and nested host
+backends, replaceable window policy, and graphical shell (with non-trusted
+switch and stop entries, host-model four-state application lifecycle
+presentation, mock-backed status area, bounded notification queue, interactive
+overlay menus, command palette, logical output commands, system modal dialog,
+and reconnect recovery); and the six pure cores (view tree, focus routing,
+surface/buffer lifecycle, clipboard mediation, trusted indicator, and
+screenshot authorization) plus final-frame trusted presentation (with 27
+pre-generated pure-MIT bitmaps, stuck-shell degradation controls, and the
+default-off test-build capture harness) of the display server. Every other
+capability has the status `planned`.
 
 | Status | Meaning |
 | --- | --- |
