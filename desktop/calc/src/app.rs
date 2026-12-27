@@ -18,6 +18,7 @@ use kosmo_sdk::kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Text
 use kosmo_sdk::kosmo_math_model::version::{Judgement, SourceVersion};
 use kosmo_sdk::kosmo_math_model::{
     Fragment, Invalid, Items, Place, Position, Rejected, Snapshot, Start, Writing, linear_text,
+    parse,
 };
 use kosmo_sdk::kosmo_platform::{
     ClipboardData, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, PlatformError,
@@ -472,6 +473,14 @@ enum Notice {
     /// The current operation, which came back with an input or was chosen in the
     /// panel of functions, as long as it stays and the line has this version.
     Operation(SourceVersion),
+    /// The result was copied with what its formula leaves out on the screen, until the
+    /// next key.
+    CopiedWhole,
+    /// Nothing was copied or cut because the text has this many bytes and the clipboard
+    /// takes no more than that many, until the next key.
+    NotCopiedLong { bytes: usize, limit: usize },
+    /// Nothing was copied or cut because something is missing in it, until the next key.
+    NotCopiedHole,
 }
 
 /// An input that came back with its operation: the step of the line that undo
@@ -1596,38 +1605,37 @@ impl<B: JobBackend> Calculator<B> {
         Ok(())
     }
 
-    /// The copy of the exact value that the `ResultView` shows, when the shown
-    /// result is current (not empty or stale) and is a value.
-    fn current_result_copy(&self) -> Option<(String, Vec<String>)> {
-        match self
+    /// The copy of the exact value that the `ResultView` shows. A line that was
+    /// changed after its result is copied itself, and the stale result only when the
+    /// line is empty.
+    fn result_copy(&self) -> Option<Copied> {
+        let item = match self
             .slot
             .shown(self.pad.versions(), self.pad.latest().as_ref())
         {
-            Shown::Current(item) => value_copy(&item.content),
-            _ => None,
-        }
+            Shown::Current(item) => item,
+            Shown::Stale(item) if self.pad.line().items().is_empty() => item,
+            _ => return None,
+        };
+        value_copy(item, &self.result_reading)
     }
 
-    /// Extracts an immutable `(text, media_types)` copy payload for history
-    /// entry `id`: its exact value, or its submitted input expression when it
-    /// has none. A value of the kind `term` that does not read back, as a very
-    /// long one, gives way to the input expression too.
-    fn history_entry_copy_payload(&self, id: GroupId) -> Option<(String, Vec<String>)> {
+    /// The copy of the history entry `id`: its exact value, or its submitted input
+    /// expression when it has none.
+    fn history_entry_copy(&self, id: GroupId) -> Option<Copied> {
         let entry = self.pad.entry(id)?;
-        if let Some(item) = shown_item(entry)
-            && let Some((text, types)) = value_copy(&item.content)
-            && (matches!(item.content, Content::Answer(_))
-                || types.iter().any(|kind| kind == MIME_KOSMO_MATH_V1))
-        {
-            return Some((text, types));
+        let value = shown_item(entry);
+        // An entry leaves out of its value what a result with nothing opened does.
+        if let Some(copied) = value.and_then(|item| value_copy(&item, &ResultReading::new())) {
+            return Some(copied);
         }
         let start = input_start(entry.operation());
-        let input_text = formula_items_text(&entry.input().content(), start);
-        if input_text.is_empty() {
-            return None;
-        }
-        let types = formula_types(&input_text, start);
-        Some((input_text, types))
+        let text = formula_items_text(&entry.input().content(), start);
+        (!text.is_empty()).then(|| Copied {
+            is_formula: is_formula(&text, start),
+            text,
+            is_shortened: false,
+        })
     }
 
     /// Whether `COPY` is currently enabled for the active source control.
@@ -1638,7 +1646,7 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(id) = self.selection.entry()
             && self.pad.entry(id).is_some()
         {
-            return self.history_entry_copy_payload(id).is_some();
+            return self.history_entry_copy(id).is_some();
         }
         if self
             .pad
@@ -1648,7 +1656,7 @@ impl<B: JobBackend> Calculator<B> {
         {
             return true;
         }
-        if self.current_result_copy().is_some() {
+        if self.result_copy().is_some() {
             return true;
         }
         !self.pad.line().items().is_empty()
@@ -1673,7 +1681,7 @@ impl<B: JobBackend> Calculator<B> {
         {
             return true;
         }
-        if self.current_result_copy().is_some() {
+        if self.result_copy().is_some() {
             return false;
         }
         !self.pad.line().items().is_empty()
@@ -1719,19 +1727,10 @@ impl<B: JobBackend> Calculator<B> {
             if cut {
                 return Err(CopyError::ReadOnly);
             }
-            let Some((text, types)) = self.history_entry_copy_payload(id) else {
-                return Err(CopyError::NothingToCopy);
-            };
-            let bytes = text.into_bytes();
-            if bytes.len() > MAX_CLIPBOARD_BYTES {
-                return Err(CopyError::TooLarge {
-                    bytes: bytes.len(),
-                    limit: MAX_CLIPBOARD_BYTES,
-                });
-            }
+            let copied = self.history_entry_copy(id);
             return Ok(ClipboardWriteRequest {
                 target: ClipboardTarget::HistoryEntry(id),
-                snapshot: ClipboardSnapshot::new(types, bytes),
+                snapshot: snapshot_of(&copied.ok_or(CopyError::NothingToCopy)?)?,
                 cut_on_success: false,
                 guard: None,
                 time,
@@ -1740,39 +1739,82 @@ impl<B: JobBackend> Calculator<B> {
         if let Some(sel) = self.pad.line().selection()
             && !sel.fragment().is_empty()
         {
-            let line = self.pad.line().snapshot();
-            let selected = line.content_of(sel.fragment());
-            let start = self.start_at_cursor();
-            let text = selected.map_or_else(String::new, |items| formula_items_text(&items, start));
-            let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
-            return build_formula_write_request(text, start, cut, guard, time);
+            return self.line_write_request(sel.fragment(), self.start_at_cursor(), cut, time);
         }
-        if let Some((text, types)) = self.current_result_copy() {
+        if let Some(copied) = self.result_copy() {
             if cut {
                 return Err(CopyError::ReadOnly);
             }
-            let bytes = text.into_bytes();
-            if bytes.len() > MAX_CLIPBOARD_BYTES {
-                return Err(CopyError::TooLarge {
-                    bytes: bytes.len(),
-                    limit: MAX_CLIPBOARD_BYTES,
-                });
-            }
             return Ok(ClipboardWriteRequest {
                 target: ClipboardTarget::ResultView,
-                snapshot: ClipboardSnapshot::new(types, bytes),
+                snapshot: snapshot_of(&copied)?,
                 cut_on_success: false,
                 guard: None,
                 time,
             });
         }
         if !self.pad.line().items().is_empty() {
-            let start = self.operation.start();
-            let text = formula_items_text(&self.pad.line().snapshot().content(), start);
-            let guard = self.capture_clipboard_guard(ClipboardTarget::Formula);
-            return build_formula_write_request(text, start, cut, guard, time);
+            let whole = self.pad.line().snapshot().line();
+            return self.line_write_request(whole, self.operation.start(), cut, time);
         }
         Err(CopyError::NothingToCopy)
+    }
+
+    /// The write of the part `fragment` of the line, which is read from `start`, or
+    /// why it is not written: it has a hole of the line, or its text is too long.
+    fn line_write_request(
+        &self,
+        fragment: Fragment,
+        start: Start,
+        cut: bool,
+        time: MonoTime,
+    ) -> Result<ClipboardWriteRequest, CopyError> {
+        let line = self.pad.line().snapshot();
+        let items = line.content_of(fragment).ok_or(CopyError::NothingToCopy)?;
+        let text = formula_items_text(&items, start);
+        let is_formula = is_formula(&text, start);
+        if !is_formula && has_hole_of(&line, self.operation.start(), fragment, start) {
+            return Err(CopyError::HasHole);
+        }
+        Ok(ClipboardWriteRequest {
+            target: ClipboardTarget::Formula,
+            snapshot: snapshot_of(&Copied {
+                text,
+                is_formula,
+                is_shortened: false,
+            })?,
+            cut_on_success: cut,
+            guard: self.capture_clipboard_guard(ClipboardTarget::Formula),
+            time,
+        })
+    }
+
+    /// Queues the write of the active source to the clipboard, or says below the line
+    /// why nothing is copied.
+    fn copy_or_cut(&mut self, cut: bool, time: MonoTime) {
+        let request = self.build_clipboard_write(cut, false, time);
+        self.last_copy_error = request.as_ref().err().copied();
+        let is_shortened = |copied: Option<Copied>| copied.is_some_and(|own| own.is_shortened);
+        let notice = match &request {
+            Ok(request) => match request.target {
+                ClipboardTarget::ResultView => is_shortened(self.result_copy()),
+                ClipboardTarget::HistoryEntry(id) => is_shortened(self.history_entry_copy(id)),
+                ClipboardTarget::Formula | ClipboardTarget::PaletteQuery => false,
+            }
+            .then_some(Notice::CopiedWhole),
+            // A query is in another window.
+            Err(_) if self.open_query().is_some() => None,
+            Err(CopyError::TooLarge { bytes, limit }) => Some(Notice::NotCopiedLong {
+                bytes: *bytes,
+                limit: *limit,
+            }),
+            Err(CopyError::HasHole) => Some(Notice::NotCopiedHole),
+            Err(_) => None,
+        };
+        self.notice = notice.or(self.notice.take());
+        if let Ok(request) = request {
+            self.pending_clipboard_write = Some(request);
+        }
     }
 
     /// Completes a clipboard write after `ClipboardPort::set_clipboard` returns.
@@ -1793,7 +1835,11 @@ impl<B: JobBackend> Calculator<B> {
     ) -> bool {
         if let Err(err) = result {
             self.last_copy_error = Some(CopyError::Platform(err));
-            return false;
+            // Nothing was copied, neither in full nor in part.
+            let said = self
+                .notice
+                .take_if(|notice| matches!(notice, Notice::CopiedWhole));
+            return said.is_some();
         }
         if !cut_on_success {
             self.last_copy_error = None;
@@ -2416,6 +2462,16 @@ impl<B: JobBackend> Calculator<B> {
                     ColorToken::Text,
                 )
             }
+            Notice::CopiedWhole => (text(MessageId::NoteCopiedWhole), ColorToken::Text),
+            Notice::NotCopiedHole => (text(MessageId::NoteNotCopiedHole), ColorToken::Error),
+            Notice::NotCopiedLong { bytes, limit } => {
+                let sizes = [
+                    ("bytes", &*bytes.to_string()),
+                    ("limit", &*limit.to_string()),
+                ];
+                let long = catalog.format(MessageId::NoteNotCopiedLong, &sizes);
+                (long.ok()?, ColorToken::Error)
+            }
             Notice::Operation(version) => {
                 if *version != self.pad.line().version() {
                     return None;
@@ -2833,28 +2889,8 @@ impl<B: JobBackend> App for Calculator<B> {
             },
             kosmo_ui::Message::Own(Action::OpenPanel(kind)) => self.request_panel(kind),
             kosmo_ui::Message::Own(Action::Panel(action)) => self.act_in_panel(action, time),
-            kosmo_ui::Message::Own(Action::Copy) => {
-                match self.build_clipboard_write(false, false, time) {
-                    Ok(req) => {
-                        self.pending_clipboard_write = Some(req);
-                        self.last_copy_error = None;
-                    }
-                    Err(err) => {
-                        self.last_copy_error = Some(err);
-                    }
-                }
-            }
-            kosmo_ui::Message::Own(Action::Cut) => {
-                match self.build_clipboard_write(true, false, time) {
-                    Ok(req) => {
-                        self.pending_clipboard_write = Some(req);
-                        self.last_copy_error = None;
-                    }
-                    Err(err) => {
-                        self.last_copy_error = Some(err);
-                    }
-                }
-            }
+            kosmo_ui::Message::Own(Action::Copy) => self.copy_or_cut(false, time),
+            kosmo_ui::Message::Own(Action::Cut) => self.copy_or_cut(true, time),
             kosmo_ui::Message::Own(Action::Paste) => {
                 let target = if self.open_query().is_some() {
                     ClipboardTarget::PaletteQuery
@@ -3670,56 +3706,66 @@ const fn redo_label(change: Option<Change>) -> (MessageId, &'static str) {
     }
 }
 
-/// The media types that offer `text`, which was written from `start`: also
-/// as mathematics when a paste where a line is read from there reads it.
-fn formula_types(text: &str, start: Start) -> Vec<String> {
-    let plain = MIME_TEXT_PLAIN.to_owned();
-    if read_line(text, start).is_ok() {
-        vec![MIME_KOSMO_MATH_V1.to_owned(), plain]
-    } else {
-        vec![plain]
-    }
+/// What is copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Copied {
+    text: String,
+    /// Whether the text is offered as mathematics too, for a paste that reads it.
+    is_formula: bool,
+    /// Whether the screen leaves out some of it.
+    is_shortened: bool,
 }
 
-fn build_formula_write_request(
-    text: String,
-    start: Start,
-    cut: bool,
-    guard: Option<ClipboardSourceGuard>,
-    time: MonoTime,
-) -> Result<ClipboardWriteRequest, CopyError> {
-    if text.is_empty() {
+/// Whether a paste where a line is read from `start` reads `text`.
+fn is_formula(text: &str, start: Start) -> bool {
+    read_line(text, start).is_ok()
+}
+
+/// What the clipboard gets of `copied`, or why it gets nothing: never a part of the
+/// text.
+fn snapshot_of(copied: &Copied) -> Result<ClipboardSnapshot, CopyError> {
+    let bytes = copied.text.as_bytes();
+    if bytes.is_empty() {
         return Err(CopyError::NothingToCopy);
     }
-    let bytes = text.as_bytes().to_vec();
     if bytes.len() > MAX_CLIPBOARD_BYTES {
         return Err(CopyError::TooLarge {
             bytes: bytes.len(),
             limit: MAX_CLIPBOARD_BYTES,
         });
     }
-    let types = formula_types(&text, start);
-    Ok(ClipboardWriteRequest {
-        target: ClipboardTarget::Formula,
-        snapshot: ClipboardSnapshot::new(types, bytes),
-        cut_on_success: cut,
-        guard,
-        time,
+    let math = copied.is_formula.then(|| MIME_KOSMO_MATH_V1.to_owned());
+    let types = math.into_iter().chain([MIME_TEXT_PLAIN.to_owned()]);
+    Ok(ClipboardSnapshot::new(types.collect(), bytes.to_vec()))
+}
+
+/// The copy of the whole result `item`, which is shown with what `reading` opened, or
+/// `None` when it is no value.
+fn value_copy(item: &DisplayItem, reading: &ResultReading) -> Option<Copied> {
+    let copied = item.copied()?;
+    Some(Copied {
+        is_formula: copied.start().is_some(),
+        text: copied.into_text(),
+        is_shortened: !reading.omissions(item).is_empty(),
     })
 }
 
-/// The copy of the value of `content` with the media types that offer it, or
-/// `None` for content that is no value: its display text with its condition
-/// and its assumptions, each on a line of its own. Only a value without them
-/// whose text can go into a line of input is offered as mathematics too.
-fn value_copy(content: &Content) -> Option<(String, Vec<String>)> {
-    let text = content.copied_text().filter(|text| !text.is_empty())?;
-    let types = if content.input_text() == Some(&*text) && read_line(&text, Start::Input).is_ok() {
-        vec![MIME_KOSMO_MATH_V1.to_owned(), MIME_TEXT_PLAIN.to_owned()]
-    } else {
-        vec![MIME_TEXT_PLAIN.to_owned()]
+/// Whether the part `fragment` of `line` has a hole that the line has in the same
+/// place. The part is read from `part_start` and the line from `start`. A part that
+/// ends beside a hole, such as the `2` of `2x`, misses nothing by itself.
+fn has_hole_of(line: &Snapshot, start: Start, fragment: Fragment, part_start: Start) -> bool {
+    let Some(part) = line.content_of(fragment) else {
+        return false;
     };
-    Some((text.into_owned(), types))
+    let whole = parse(&line.content(), start);
+    let holes = whole.holes();
+    parse(&part, part_start).holes().iter().any(|hole| {
+        let mut at = hole.position;
+        if at.block == fragment.block() {
+            at.index += fragment.start();
+        }
+        holes.iter().any(|own| own.position == at)
+    })
 }
 
 /// The texts of the message catalog of `locale`, each with the English text
