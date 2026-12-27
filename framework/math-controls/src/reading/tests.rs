@@ -211,6 +211,23 @@ fn a_range_that_is_no_part_selects_the_smallest_part_around_it() {
 }
 
 #[test]
+fn a_selection_in_another_result_is_another_turn() {
+    // The views compare the turn alone, so it must not come again.
+    let (_, range) = read("x + 1", "x");
+    let place = ReadingPlace {
+        range,
+        omission: None,
+    };
+    let mut reading = ResultReading::new();
+    reading.select(place);
+    let before = reading.turn();
+    reading.clear();
+    assert_eq!(reading.selected(), None);
+    reading.select(place);
+    assert!(reading.turn() > before);
+}
+
+#[test]
 fn more_lines_than_there_are_rectangles_have_one_behind_those_in_the_middle() {
     let line = |at: i32| {
         let origin = Point::new(Fx::from_units(at % 3), Fx::from_units(10 * at));

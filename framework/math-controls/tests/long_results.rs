@@ -511,7 +511,7 @@ fn a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula() -> Chec
 }
 
 #[test]
-fn steps_open_places_one_after_the_other_and_close_them_again() {
+fn steps_open_places_one_after_the_other_and_close_them_again() -> Checked {
     let long = |name: &str, count: usize| vec![name; count].join("*");
     // Two products in a sum: 30 factors open in one step and 50 in two.
     let item = value(format!("{} + {}", long("a", 30), long("b", 50)));
@@ -534,9 +534,17 @@ fn steps_open_places_one_after_the_other_and_close_them_again() {
     assert!(reading.step(&item, OmissionStep::More));
     assert_eq!(counts(&reading), [30]);
     assert!(reading.step(&item, OmissionStep::More));
-    // Nothing is left out, and there is no place to move to.
+    // Nothing is left out, and there is no place to move to. The product that is
+    // whole now is selected, and it stays so when it is shown in part again.
     assert_eq!(counts(&reading), [0; 0]);
     assert_eq!(reading.omission(), None);
+    let product = reading.selected().ok_or("the product")?;
+    assert_eq!(product.fragment.range(), 30 * 2 + 2..(30 + 50) * 2 + 1);
+    let mut kept = reading.clone();
+    assert!(kept.step(&item, OmissionStep::Less));
+    assert_eq!((kept.selected(), kept.omission()), (Some(product), None));
+    // Whoever selects marks alone selects nothing then.
+    reading.deselect();
     for step in [
         OmissionStep::More,
         OmissionStep::Next,
@@ -558,6 +566,7 @@ fn steps_open_places_one_after_the_other_and_close_them_again() {
     reading.clear();
     assert_eq!(counts(&reading), [20, 40]);
     assert_eq!(reading.omission(), None);
+    Ok(())
 }
 
 #[test]

@@ -7,15 +7,18 @@
 mod support;
 
 use kosmo_controls::ScrollStep;
-use kosmo_math_controls::{OmissionStep, ResultReading};
-use kosmo_math_model::display::{Answer, Content, DisplayItem, ValueKind};
+use kosmo_math_controls::{Exact, OmissionStep, ResultReading, ResultView};
+use kosmo_math_model::display::{Answer, Content, DisplayItem, ErrorKind, ValueKind};
 use kosmo_math_model::presentation::ResultRole;
 use kosmo_math_model::version::{SettingsVersion, Versions};
+use kosmo_math_model::{Origin, Place};
 use kosmo_platform::accesskit::{NodeId, Role};
 use kosmo_render::{Color, Command, FontId};
 use kosmo_text::{FontSet, MATH, SANS};
 use kosmo_types::{Fx, KeyMeaning, NamedKey, Point, Rect};
-use kosmo_ui::{Appearance, ColorToken, ContrastMode, Event, FontTier, Output, TOKENS, Tokens};
+use kosmo_ui::{
+    Appearance, ColorToken, ContrastMode, Event, FontTier, Locale, Output, Shown, TOKENS, Tokens,
+};
 use support::results::{conditioned, division_by_zero, iteration_limit, one_half};
 use support::{Calc, Checked, Ran, SURFACE, Shows, font_set, grounds, press};
 
@@ -329,6 +332,47 @@ fn a_mark_is_a_part_that_opens_where_it_is_selected() -> Checked {
     assert_eq!(window.text()?, sum[10..31].join(" + "));
     let place = &window.ran.app.reading.omissions(&item)[0];
     assert_eq!(window.ran.app.reading.omission(), Some(place.id()));
+    // Selecting nothing selects no mark either.
+    window.ran.app.reading.deselect();
+    window.draw()?;
+    let reading = &window.ran.app.reading;
+    assert_eq!((reading.selected(), reading.omission()), (None, None));
+    assert_eq!(window.grounds()?, []);
+    Ok(())
+}
+
+#[test]
+fn a_part_of_a_condition_is_no_mark_and_stays_while_the_value_opens() -> Checked {
+    // The second condition has the same place in its text as the mark in that of the
+    // value: the items 20 to 140.
+    let second = format!("{} != 0", "y".repeat(116));
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::FunctionValue,
+            text: ["x"; 41].join(" + "),
+            condition: Some(format!("and(aaaaaaaaa != 0, {second})")),
+            assumptions: None,
+        }),
+    };
+    let mut window = Window::new(item.clone(), [2_000, 200])?;
+    let mark = window.ran.app.reading.omissions(&item)[0].origin();
+    for key in [NEXT, INNER, NEXT] {
+        window.press(key)?;
+    }
+    let condition = (ResultRole::Condition, second);
+    assert_eq!(window.selected()?, condition);
+    let range = window.ran.app.reading.selected().ok_or("a condition")?;
+    assert_eq!(Origin::Fragment(range.fragment), mark);
+    assert_eq!(window.ran.app.reading.omission(), None);
+    let ground = window.grounds()?;
+    for (step, rest) in [(OmissionStep::More, 21), (OmissionStep::Less, 31)] {
+        assert!(window.ran.app.reading.step(&item, step));
+        window.draw()?;
+        assert_eq!(window.ran.app.reading.omissions(&item)[0].count(), rest);
+        assert_eq!(window.selected()?, condition);
+        assert_eq!(window.grounds()?, ground);
+    }
     Ok(())
 }
 
@@ -399,6 +443,33 @@ fn a_value_that_is_text_is_one_part_without_its_head() -> Checked {
         long.len() - (grounds.len() - 1),
         "all but the spaces at the ends of the lines"
     );
+
+    // When all of it is text, the condition has the line below.
+    let item = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Answer(Answer {
+            kind: ValueKind::Query,
+            text: text.to_string(),
+            condition: Some("x != 0 and more".to_string()),
+            assumptions: None,
+        }),
+    };
+    let mut window = Window::new(item, [900, 60])?;
+    assert_eq!(window.glyphs(MATH)?.len(), 0);
+    let value = window.grounds()?;
+    assert_eq!(value, ground);
+    window.press(NEXT)?;
+    let below = window.grounds()?;
+    assert_eq!(
+        (window.text()?, below.len()),
+        ("x != 0 and more".to_string(), 1)
+    );
+    assert_eq!(window.on_ground(SANS)?, "x != 0 and more".len());
+    let head = "query (source 0, settings 0): ".len() + text.len();
+    let own = head + "condition (source 0, settings 0): ".len();
+    assert_eq!(below[0].origin().x, window.glyphs(SANS)?[own].x);
+    let bottom = value[0].origin().y.units() + value[0].size().height().units();
+    assert_eq!(below[0].origin().y.units(), bottom);
     Ok(())
 }
 
@@ -709,5 +780,48 @@ fn the_exact_result_is_above_the_approximate_one() -> Checked {
         "3".repeat(256)
     );
     assert_eq!((look.2, look.3), (cut, Some(ColorToken::Error)));
+
+    // Without an exact one the approximate one stands alone, in its own colour.
+    let slot = |shown| {
+        let reading = ResultReading::new();
+        let view = ResultView::with_approximate(
+            "Result",
+            Exact::Shown(Shown::Empty),
+            shown,
+            &reading,
+            Locale::En,
+        );
+        (view.text().map(str::to_string), view.color())
+    };
+    assert_eq!(
+        slot(Shown::Current(&near)),
+        (Some(below.to_string()), Some(ColorToken::Text))
+    );
+    let stale = "approximate (source 0, settings 0, stale): 0.3333333333";
+    assert_eq!(
+        slot(Shown::Stale(&near)),
+        (Some(stale.to_string()), Some(ColorToken::TextSecondary))
+    );
+    assert_eq!(slot(Shown::Empty), (None, None));
+
+    // The explanation of an error stands right below it.
+    let outside = DisplayItem {
+        versions: Versions::default(),
+        content: Content::Error {
+            kind: ErrorKind::OutsideDomain,
+            place: Place::Line,
+            characters: None,
+        },
+    };
+    let view = ResultView::with_approximate(
+        "Result",
+        Exact::Shown(Shown::Current(&outside)),
+        Shown::Current(&near),
+        &ResultReading::new(),
+        Locale::En,
+    );
+    let view = view.explained(|_| "Why".to_string());
+    let error = "error (source 0, settings 0): OutsideDomain on the whole line";
+    assert_eq!(view.text(), Some(&*format!("{error}\nWhy\n{below}")));
     Ok(())
 }

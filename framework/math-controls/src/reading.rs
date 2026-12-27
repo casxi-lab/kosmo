@@ -279,13 +279,7 @@ impl LaidPart {
         let selected = reading.selected().filter(|own| own.role == self.role)?;
         match &self.shown {
             ShownPart::Text { whole } => *whole,
-            ShownPart::Formula { tree, marks, .. } => {
-                let named = reading.omission();
-                let mark = marks.iter().find(|(_, id)| Some(*id) == named);
-                mark.map(|(origin, _)| *origin)
-                    .or_else(|| tree.part_around(selected.fragment))
-                    .or_else(|| tree.outermost_parts().first().copied())
-            }
+            ShownPart::Formula { tree, .. } => tree.part_around(selected.fragment),
         }
     }
 
