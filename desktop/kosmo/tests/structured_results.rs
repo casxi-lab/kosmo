@@ -31,7 +31,7 @@ use std::fs;
 use shell_support::script::{Ran, execute, file};
 
 /// The scripts, by the names of their files.
-const SCRIPTS: [&str; 17] = [
+const SCRIPTS: [&str; 18] = [
     "structured-roots",
     "structured-factorization",
     "structured-condition",
