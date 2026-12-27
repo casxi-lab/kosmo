@@ -4,7 +4,8 @@ use kosmo_sdk::kosmo_jobs::{
     RequestReport, SerializeFailure, StopReason,
 };
 use kosmo_sdk::kosmo_math_controls::MAX_MATH_ITEMS;
-use kosmo_sdk::kosmo_math_model::display::{Answer, ValueKind};
+use kosmo_sdk::kosmo_math_model::display::{Answer, Content, ValueKind};
+use kosmo_sdk::kosmo_math_model::number_format::{Digits, NumberFormat, NumberNotation};
 use kosmo_sdk::kosmo_math_model::{EditBuffer, MAX_PARSE_DEPTH, TemplateKind};
 use kosmo_sdk::kosmo_platform::PixelSize;
 use kosmo_sdk::kosmo_render::{Command as Drawn, MAX_COMMANDS, MAX_ITEMS};
@@ -20,7 +21,10 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use super::*;
-use crate::{LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES, MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS};
+use crate::{
+    DIGITS_06, DIGITS_10, DIGITS_12, DIGITS_30, LARGEST_FRAME, LARGEST_PARTS, MAX_ENTRY_BYTES,
+    MAX_ENTRY_COMMANDS, MAX_ENTRY_ITEMS, NEXT_NOTATION,
+};
 
 /// The clock of the job layer, which the calculator's submissions, without
 /// a time limit, never make it read.
@@ -922,7 +926,7 @@ fn a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines() {
                 let space = |space| tokens.space(space).units();
                 let left = crate::SURFACE_HEIGHT.cast_signed() * 64
                     - 2 * space(Space::M)
-                    - 3 * space(Space::S)
+                    - 4 * space(Space::S)
                     - height(3);
                 assert_eq!(height(0), (left - 3 * line).max(left / 2), "{what}");
                 if tier == FontTier::Standard {
@@ -1075,8 +1079,9 @@ fn a_line_of_the_history_shows_below_a_high_result_also_while_a_job_runs() {
 
         let tree = runtime.tree();
         let children = tree.children(tree.root().unwrap());
-        // The progress indicator stands between the result and the history.
-        assert_eq!(children.len(), if running { 4 } else { 3 });
+        // The progress indicator and the settings stand between the result and the
+        // history.
+        assert_eq!(children.len(), if running { 5 } else { 4 });
         let boxes = runtime.layout(surface).unwrap().boxes();
         let height = |widget| {
             let found = boxes.iter().find(|laid| laid.widget == widget);
@@ -1118,6 +1123,38 @@ fn a_long_condition_is_cut_in_each_entry_and_never_left_out() {
     let (items, commands) = largest_frame(&mut app);
     assert!(items <= MAX_ITEMS, "{items} items");
     assert!(commands <= MAX_COMMANDS, "{commands} commands");
+}
+
+/// The word before a rounded number counts in the length of the text of an entry, and
+/// it is there also when the number is cut.
+#[test]
+fn the_word_before_a_rounded_number_counts_in_the_text_of_an_entry() {
+    // A third of a power of ten, which has as many digits before the point.
+    let text = |digits: usize| {
+        let (mut app, mut jobs) = calculator();
+        app.set_settings(app.settings().with_notation(NumberNotation::Decimal));
+        let third = format!("1{}/3", "0".repeat(digits));
+        submit(&mut app, &mut jobs, "x", value(&third), None);
+        deliver(&mut app, &mut jobs);
+        app.entries[0].name().to_string()
+    };
+    let start = "job 1: eval x => value (source 1, settings 0): approximately ";
+    let most = MAX_ENTRY_BYTES - start.len();
+    assert_eq!(text(most), format!("{start}{}", "3".repeat(most)));
+    // What says how long the outcome was does not count.
+    let cut = text(most + 1);
+    let outcome = start.len() - "job 1: eval x => approximately ".len() + most + 1;
+    let shown = format!("{start}{} ... ({outcome} bytes)", "3".repeat(most));
+    assert_eq!(cut, shown);
+    // It is the word of the language, with its letters.
+    let (mut app, mut jobs) = calculator();
+    app.set_locale(Locale::De);
+    app.set_settings(app.settings().with_digits(Digits::DEFAULT));
+    submit(&mut app, &mut jobs, "x", value("1/3"), None);
+    deliver(&mut app, &mut jobs);
+    let shown = "job 1: eval x => value (source 1, settings 0): ungef\u{e4}hr 0.3333333333";
+    assert_eq!(app.entries[0].name(), shown);
+    assert!(app.record().contains(&format!("entry 1 {shown}")));
 }
 
 /// The entry of `line`, whose job reported the fields `answered`, draws this many
@@ -1889,8 +1926,8 @@ fn the_menu_scrolls_by_the_rows_and_the_reasons_down_to_the_selected_row() {
 
 /// At the standard font tier 51 pixels are above the first option and 4 below
 /// the last, an option and the gap after it take 26, and a reason 15. In the order of
-/// the ids, which the palette of the calculator changes, the options 0, 1, 2, 12, 13,
-/// 23, 25, 28 and 30 have a reason on a new calculator.
+/// the ids, which the palette of the calculator changes, the options 0, 1, 2, 21, 22,
+/// 29, 30, 33, 35 to 38, 40, 43 and 45 have a reason on a new calculator.
 #[test]
 fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_option() {
     let (app, _jobs) = calculator();
@@ -1906,10 +1943,10 @@ fn the_palette_scrolls_by_the_options_and_the_reasons_down_to_the_selected_optio
         .map(|state| state.clone().enabled(true))
         .collect();
     for (commands, offsets) in [
-        (without, [(0, 0), (3, 0), (4, 1), (23, 495), (30, 677)]),
+        (without, [(0, 0), (3, 0), (4, 1), (23, 495), (45, 1067)]),
         (
             with_reasons,
-            [(0, 0), (2, 0), (3, 20), (13, 310), (30, 812)],
+            [(0, 0), (2, 0), (3, 20), (13, 280), (45, 1292)],
         ),
     ] {
         let model = CommandPaletteModel::new("Command Palette", commands);
@@ -2709,4 +2746,229 @@ fn cancel_ends_the_newest_of_the_older_submissions_last() {
         cancelled.push(id.first().get());
         assert_eq!(calc.cancels(), cancelled);
     }
+}
+
+/// What can happen while numbers are shown in one notation or another.
+#[derive(Clone, Copy, Debug)]
+enum Happens {
+    /// Another number of digits is chosen.
+    Digits,
+    /// Another notation is chosen.
+    Notation,
+    /// The line is submitted.
+    Submit,
+    /// The oldest result that has not come yet comes.
+    Result,
+    /// The line is edited.
+    Edit,
+}
+
+/// The calculator, with what it has been told in a test, and what it was not told by
+/// the calculator itself: the notation that was chosen and how much was submitted.
+struct Told {
+    app: Calc,
+    jobs: Jobs<ControllableBackend>,
+    runtime: Runtime<Calc>,
+    chosen: NumberFormat,
+    submitted: usize,
+    ended: usize,
+}
+
+impl Told {
+    /// The values of the jobs in the order in which they are submitted.
+    const VALUES: [&str; 5] = ["1/3", "22/7", "5/4", "123456789", "-2/3000"];
+
+    /// The calculator with the line `1`.
+    fn new() -> Told {
+        let (app, jobs) = calculator();
+        let mut told = Told {
+            app,
+            jobs,
+            runtime: Runtime::new(),
+            chosen: NumberFormat::DEFAULT,
+            submitted: 0,
+            ended: 0,
+        };
+        let (surface, stamp) = Told::place();
+        let mut input = Input::new(MonoTime::ZERO);
+        input.events.push(Event::FocusIn { surface, stamp });
+        told.round(input);
+        told.press(KeyMeaning::Char('1'));
+        told
+    }
+
+    fn place() -> (SurfaceId, Stamp) {
+        let stamp = Stamp::new(Epoch::new(1), FocusGen::new(1));
+        (SurfaceId::new(1), stamp)
+    }
+
+    /// A round without a layout, and one for the receipts of what it submitted.
+    fn round(&mut self, input: Input<Jobs<ControllableBackend>>) {
+        let mut round = self.runtime.round(&mut self.app, input);
+        let effects = round.take_effects();
+        round.finish(&self.app);
+        let mut input = Input::new(MonoTime::ZERO);
+        input.receipts = execute(&mut self.jobs, effects);
+        if !input.receipts.is_empty() {
+            self.runtime.round(&mut self.app, input).finish(&self.app);
+        }
+    }
+
+    fn press(&mut self, meaning: KeyMeaning) {
+        let (surface, stamp) = Told::place();
+        let event = KeyEvent {
+            usage: HidUsage::new(0x07, 0x04),
+            meaning,
+            mods: ModSet::EMPTY,
+            action: KeyAction::Press,
+            time: MonoTime::ZERO,
+            synthetic: false,
+        };
+        let mut input = Input::new(MonoTime::ZERO);
+        input.events.push(Event::Key {
+            surface,
+            stamp,
+            event,
+        });
+        self.round(input);
+    }
+
+    fn choose(&mut self, id: CommandId) {
+        let command = Command { id, text: None };
+        let (runtime, app) = (&mut self.runtime, &mut self.app);
+        let effects = runtime.dispatch_command(app, &command, MonoTime::ZERO);
+        assert!(effects.unwrap().is_empty(), "{id} submits something");
+    }
+
+    fn happens(&mut self, what: Happens) {
+        use NumberNotation::{Decimal, Engineering, Fraction, Scientific};
+        match what {
+            Happens::Digits => {
+                let (id, count) = match self.chosen.digits.get() {
+                    6 => (DIGITS_10, 10),
+                    10 => (DIGITS_12, 12),
+                    12 => (DIGITS_30, 30),
+                    _ => (DIGITS_06, 6),
+                };
+                self.choose(id);
+                self.chosen.digits = Digits::new(count).unwrap();
+                // A fraction has no digits to choose.
+                if self.chosen.notation == Fraction {
+                    self.chosen.notation = Decimal;
+                }
+            }
+            Happens::Notation => {
+                self.choose(NEXT_NOTATION);
+                self.chosen.notation = match self.chosen.notation {
+                    Fraction => Decimal,
+                    Decimal => Scientific,
+                    Scientific => Engineering,
+                    _ => Fraction,
+                };
+            }
+            Happens::Submit => {
+                let source = self.app.pad.versions().source.get();
+                let line = format!("value\t{source}\t0\t0\t{}\n", Told::VALUES[self.submitted]);
+                let report = RequestReport::new(
+                    OutcomeKind::Value,
+                    ErrorClass::NoError,
+                    Some(line.into_bytes()),
+                    EchoedVersions::new(source, 0, 0),
+                );
+                let plan = Plan::new().request(report);
+                let plan = plan.gate(Gate::Finished, Release::Manual);
+                let order = self.jobs.layer().backend().received();
+                self.jobs.layer_mut().controllable().plan(order, plan);
+                self.press(KeyMeaning::Named(NamedKey::EXECUTE));
+                self.submitted += 1;
+            }
+            Happens::Result => {
+                if self.ended < self.submitted {
+                    let jobs = self.jobs.layer_mut().controllable();
+                    jobs.release(self.ended, Gate::Finished);
+                    self.ended += 1;
+                }
+                let mut input = Input::new(MonoTime::ZERO);
+                self.jobs.take_reports(&mut input.reports);
+                self.round(input);
+            }
+            Happens::Edit => self.press(KeyMeaning::Char('2')),
+        }
+    }
+
+    /// The exact number `text` as it is read out in the notation that was chosen.
+    fn written(&self, text: &str) -> String {
+        match self.chosen.write(text) {
+            None => text.to_string(),
+            Some(number) if number.is_rounded() => {
+                format!("approximately {}", number.linear_text())
+            }
+            Some(number) => number.linear_text(),
+        }
+    }
+
+    /// Checks that everything is shown in the notation that was chosen, and that
+    /// nothing was computed but what was submitted.
+    fn check(&self, what: &[Happens]) {
+        let app = &self.app;
+        assert_eq!(app.settings().numbers(), self.chosen, "{what:?}");
+        assert_eq!(app.result_reading().format(), self.chosen, "{what:?}");
+        assert_eq!(self.jobs.layer().backend().received(), self.submitted);
+        let versions = app.pad.versions();
+        assert_eq!((versions.settings.get(), versions.context.get()), (0, 0));
+
+        assert_eq!(app.entries.len(), self.submitted, "{what:?}");
+        for (nth, entry) in app.entries.iter().rev().enumerate() {
+            let name = entry.name();
+            let value = match nth < self.ended {
+                true => format!("): {}", self.written(Told::VALUES[nth])),
+                false => " => pending".to_string(),
+            };
+            assert!(name.ends_with(&value), "{what:?}: {name} without {value}");
+        }
+        if let Some(item) = app.shown_result() {
+            let Content::Value(text) = &item.content else {
+                panic!("{item:?}");
+            };
+            let record = app.record();
+            let mut result = record.iter().filter(|line| line.starts_with("result "));
+            let value = format!("): {}", self.written(text));
+            assert!(
+                result.next().unwrap().ends_with(&value),
+                "{what:?}: {value}"
+            );
+            assert_eq!(result.next(), None, "{what:?}");
+        }
+    }
+}
+
+/// Changes of the notation, submissions, results that come late or never, and edits,
+/// up to five of them in every order, one after the other.
+#[test]
+fn whatever_happens_before_and_after_everything_is_shown_in_the_chosen_notation() {
+    let all = [
+        Happens::Digits,
+        Happens::Notation,
+        Happens::Submit,
+        Happens::Result,
+        Happens::Edit,
+    ];
+    let (mut orders, mut steps, mut results) = (0, 0, 0);
+    for length in 1..=5 {
+        for order in 0..all.len().pow(length) {
+            let place = (0..length).map(|at| order / all.len().pow(at) % all.len());
+            let what: Vec<Happens> = place.map(|at| all[at]).collect();
+            let mut told = Told::new();
+            for (nth, one) in what.iter().enumerate() {
+                told.happens(*one);
+                told.check(&what[..=nth]);
+                steps += 1;
+            }
+            orders += 1;
+            results += told.ended;
+        }
+    }
+    assert_eq!((orders, steps), (3_905, 18_555));
+    // In many of them a result comes, and not only before everything else.
+    assert!(results > 900, "{results}");
 }

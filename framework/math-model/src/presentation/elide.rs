@@ -9,6 +9,7 @@
 //! conditions of a tree are kept whole and can nest as deep as a tree may.
 
 use alloc::sync::Arc;
+use core::iter;
 
 use super::{Elided, Ellipsis, Form, Node, NodeKind, PresentationTree, Symbol, Table};
 use crate::{Fragment, Origin};
@@ -51,7 +52,8 @@ pub struct OmissionId {
 pub struct Omission {
     id: OmissionId,
     count: usize,
-    /// The node that stands for the parts, whose origin is what they show.
+    origin: Origin,
+    /// The node that stands for the parts.
     mark: Node,
     is_full: bool,
 }
@@ -73,11 +75,11 @@ impl Omission {
     }
 
     /// What the parts show of the source, which is also the origin of the
-    /// [`NodeKind::Ellipsis`] in their place. It is [`Origin::Frame`] for the
-    /// digits of a number in [another notation](crate::number_format), which are
-    /// none of its text.
-    pub fn origin(&self) -> Origin {
-        self.mark.origin()
+    /// [`NodeKind::Ellipsis`] in their place. The digits of a number in [another
+    /// notation](crate::number_format) are none of its text, so the mark for them
+    /// has no source, and this is what the whole number shows.
+    pub const fn origin(&self) -> Origin {
+        self.origin
     }
 
     /// Whether a step that opens the place is not applied, since the formula
@@ -466,6 +468,16 @@ impl<'a> Outline<'a> {
                 if sign.is_stretchy() && sign.symbol() == Symbol::LeftBrace)
         })
     }
+
+    /// What the node `index` shows of the source, or without a source of its own
+    /// the nearest node around it that has one.
+    fn source_of(&self, index: usize) -> Origin {
+        let outwards = iter::successors(Some(index), |&index| self.entries[index].parent);
+        let mut origins = outwards.map(|index| self.entries[index].node.origin());
+        origins
+            .find(|origin| *origin != Origin::Frame)
+            .unwrap_or(Origin::Frame)
+    }
 }
 
 /// Whether the child number `slot` of a node of the kind `kind` is one level
@@ -592,6 +604,7 @@ impl<'o, 'a> Builder<'o, 'a> {
         self.omissions.push(Omission {
             id,
             count,
+            origin,
             mark: mark.clone(),
             is_full: false,
         });
@@ -624,9 +637,17 @@ impl<'o, 'a> Builder<'o, 'a> {
             let digits = text.get(from..to)?.to_owned();
             leaf(NodeKind::Number(digits), part(from, to))
         };
+        let mark = self.omit(id, hidden.len(), part(hidden.start, hidden.end))?;
+        if let Some(own) = self
+            .omissions
+            .last_mut()
+            .filter(|_| mark.origin() == Origin::Frame)
+        {
+            own.origin = self.outline.source_of(index);
+        }
         let nodes = vec![
             digits(0, hidden.start)?,
-            self.omit(id, hidden.len(), part(hidden.start, hidden.end))?,
+            mark,
             digits(hidden.end, text.len())?,
         ];
         // A row of three leaves is never too deep.

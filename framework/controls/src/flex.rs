@@ -32,6 +32,7 @@ pub struct Flex {
     axis: Axis,
     weights: Vec<u16>,
     limits: Vec<(usize, HeightSpec)>,
+    whole: Vec<usize>,
     spacing: Option<Space>,
     padding: Option<Space>,
     align: Align,
@@ -44,6 +45,7 @@ impl Flex {
             axis,
             weights: Vec::new(),
             limits: Vec::new(),
+            whole: Vec::new(),
             spacing: None,
             padding: None,
             align: Align::Start,
@@ -77,6 +79,16 @@ impl Flex {
     pub fn limit(mut self, child: usize, rest: HeightSpec) -> Flex {
         self.limits.push((child, rest));
         self
+    }
+
+    /// Shows the fixed child `child` as a whole when that leaves the length `rest`
+    /// for the others, and otherwise not at all, as
+    /// [`kosmo_ui::Flex::whole`](FlexNode::whole) describes. It takes its turn among
+    /// the children with a [limit](Flex::limit), in the order of the calls. A reader
+    /// of the screen comes to the child also when it is not shown.
+    pub fn limit_whole(mut self, child: usize, rest: HeightSpec) -> Flex {
+        self.whole.push(child);
+        self.limit(child, rest)
     }
 
     /// Sets the spacing token between adjacent children.
@@ -122,6 +134,7 @@ impl<A: App> Control<A> for Flex {
         let mut node = FlexNode::new(self.axis)
             .weights(&self.weights)
             .limits(&self.limits)
+            .whole(&self.whole)
             .align(self.align);
         if let Some(spacing) = self.spacing {
             node = node.spacing(spacing);

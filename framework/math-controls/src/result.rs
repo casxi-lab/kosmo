@@ -8,6 +8,7 @@ use kosmo_controls::State;
 use kosmo_math_layout::MathBoxes;
 use kosmo_math_model::Origin;
 use kosmo_math_model::display::{Content, DisplayItem, ErrorKind, Freshness};
+use kosmo_math_model::number_format::NumberFormat;
 use kosmo_math_model::presentation::{
     NodeKind, OmissionId, Opened, PresentationTree, ResultPart, Shortened, shorten_value,
 };
@@ -16,8 +17,8 @@ use kosmo_platform::accesskit::{self, Role};
 use kosmo_text::{Line, Paragraph, SANS, TextStyle};
 use kosmo_types::{Fx, Point, Rect, Size};
 use kosmo_ui::{
-    App, ColorToken, Context, Control, DrawContext, Font, FontSize, Kind, Leaf, Locale, Measure,
-    MeasureContext, Measured, MessageId, Node, Reveal, Shown, Text,
+    App, Catalog, ColorToken, Context, Control, DrawContext, Font, FontSize, Kind, Leaf, Locale,
+    Measure, MeasureContext, Measured, MessageId, Node, Reveal, Shown, Text,
 };
 
 use crate::math_view::{
@@ -26,6 +27,7 @@ use crate::math_view::{
 use crate::reading::{
     LaidPart, LaidParts, ReadingPlace, ReadingStep, ResultReading, ShownPart, is_value,
 };
+use crate::settings::{item_in, say_rounded};
 
 /// The most bytes that the result view shows of the texts of a result: of
 /// its value, its condition and its assumptions together, each after the
@@ -33,7 +35,8 @@ use crate::reading::{
 /// a UTF-8 character boundary within its part of the bound, followed by
 /// ` ... (L bytes)` with its length `L`, as `DisplayItem::lines_within`
 /// writes it. The bound applies to the result's own texts before escaping,
-/// and `L` is their length.
+/// and `L` is their length. That of a number in another notation is the text of the
+/// number as it is shown there.
 ///
 /// The bound is smaller than the display model's `MAX_DISPLAY_BYTES`, so
 /// that every glyph of a result fits one display list: a rendering of
@@ -102,6 +105,11 @@ const MAX_APPROXIMATE_BYTES: usize = 256;
 /// there is no older result to show: see [`ResultView::waiting`]. The place of
 /// an error is shown only as the text of the rendering, such as
 /// ` at items 3..6`, and never marked on the line being edited.
+///
+/// A value that is a number is written in the notation of the
+/// [`ResultReading`], as [`DisplayItem::parts_in`] does. A rounded number stands
+/// after ≈, and the text of the view has the word `approximately` before it, in the
+/// language of the view. An exact number has neither, in no notation.
 ///
 /// Its accessibility node is a `Role::Status` named by its name, whose
 /// value is the text of the view, whether or not it is drawn in two
@@ -306,7 +314,8 @@ impl ResultView {
             }
             Exact::Shown(shown) => item_of(shown).map(|(item, freshness)| {
                 let color = color_of(&item.content, freshness);
-                (lines_of(item, freshness), color, Some((item, freshness)))
+                let lines = lines_of(item, freshness, reading.format(), locale);
+                (lines, color, Some((item, freshness)))
             }),
         };
         let shown = shown.or_else(|| {
@@ -321,6 +330,7 @@ impl ResultView {
                 .and_then(explanation_of),
             shown: shown.map(|(mut lines, color, exact)| {
                 let end = lines.join("\n").len();
+                let own = lines.clone();
                 lines.extend_from_slice(&below);
                 let is_value = |item: &DisplayItem| {
                     matches!(item.content, Content::Value(_) | Content::Answer(_))
@@ -330,10 +340,10 @@ impl ResultView {
                     text: lines.join("\n"),
                     end,
                     color,
-                    leaf: value.map(|(item, freshness)| {
+                    leaf: value.map(|(item, _)| {
                         Leaf::new(Value {
                             item: item.clone(),
-                            freshness,
+                            lines: own,
                             below,
                             reading: reading.clone(),
                             locale,
@@ -432,10 +442,34 @@ pub fn explanation_of(kind: &ErrorKind) -> Option<MessageId> {
     }
 }
 
-/// The lines of `item` within [`MAX_VIEW_BYTES`], each escaped.
-fn lines_of(item: &DisplayItem, freshness: Freshness) -> Vec<String> {
+/// The lines of `item` with its number in `format` within [`MAX_VIEW_BYTES`], each
+/// escaped. The word before a rounded number is in the language `locale`, and is not
+/// escaped.
+fn lines_of(
+    item: &DisplayItem,
+    freshness: Freshness,
+    format: NumberFormat,
+    locale: Locale,
+) -> Vec<String> {
+    let written = item_in(item, format);
+    let (item, is_rounded) = match &written {
+        Some((written, is_rounded)) => (written, *is_rounded),
+        None => (item, false),
+    };
     let lines = item.lines_within(freshness, MAX_VIEW_BYTES);
-    lines.iter().map(|line| escape(line)).collect()
+    let mut lines: Vec<String> = lines.iter().map(|line| escape(line)).collect();
+    if let Some(first) = lines.first_mut().filter(|_| is_rounded) {
+        *first = say_rounded(first, &approximately(locale));
+    }
+    lines
+}
+
+/// The word before a rounded number in the language `locale`.
+fn approximately(locale: Locale) -> String {
+    // The built-in catalogs are whole, which their tests check.
+    let catalog = Catalog::builtin(locale).ok();
+    let word = catalog.and_then(|catalog| catalog.format(MessageId::CalcApproximately, &[]).ok());
+    word.unwrap_or_else(|| "approximately".to_string())
 }
 
 /// The lines of the approximate result `item`, each escaped. The first begins with
@@ -488,7 +522,8 @@ fn escape(text: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 struct Value {
     item: DisplayItem,
-    freshness: Freshness,
+    /// Its lines, as many as it has parts.
+    lines: Vec<String>,
     /// The lines of the approximate result below it.
     below: Vec<String>,
     reading: ResultReading,
@@ -511,9 +546,8 @@ impl Measure for Value {
     type Boxes = Laid;
 
     fn measure(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Laid> {
-        let lines = lines_of(&self.item, self.freshness);
-        let laid = self.typeset(&lines, size, cx);
-        let mut laid = laid.unwrap_or_else(|| self.text_alone(&lines, size, cx));
+        let laid = self.typeset(size, cx);
+        let mut laid = laid.unwrap_or_else(|| self.text_alone(size, cx));
         // What is wider than the room for lines is seen by scrolling there, so
         // its width has no limit but that of the leaf.
         let width = laid.size.width();
@@ -548,6 +582,7 @@ impl Measure for Value {
         size_of::<Value>()
             + size_of::<Laid>()
             + texts
+            + self.lines.iter().map(String::len).sum::<usize>()
             + self.below.iter().map(String::len).sum::<usize>()
             + laid.parts.bytes()
             + paragraphs.sum::<usize>()
@@ -556,24 +591,18 @@ impl Measure for Value {
 }
 
 impl Value {
-    /// The parts of the value below each other, of which `lines` are the
-    /// lines, or `None` when no part is set in two dimensions or all together
-    /// are beyond a bound.
-    fn typeset(
-        &self,
-        lines: &[String],
-        size: FontSize,
-        cx: &mut MeasureContext<'_>,
-    ) -> Option<Measured<Laid>> {
-        let parts = self.item.parts().ok()?;
-        if parts.len() != lines.len() {
+    /// The parts of the value below each other, or `None` when no part is set in two
+    /// dimensions or all together are beyond a bound.
+    fn typeset(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Option<Measured<Laid>> {
+        let parts = self.item.parts_in(self.reading.format()).ok()?;
+        if parts.len() != self.lines.len() {
             return None;
         }
         // The value with these steps, and the parts with it if they can be drawn.
         let mut set = |opened: &Opened| {
             let value = shorten_value(&parts, opened)?;
             let can_show_less = opened.refusing_last(&value).is_some();
-            let laid = self.set(&parts, &value, can_show_less, lines, size, cx);
+            let laid = self.set(&parts, &value, can_show_less, size, cx);
             Some((value, laid))
         };
         let mut opened = self.reading.opened().clone();
@@ -616,7 +645,6 @@ impl Value {
         parts: &[ResultPart],
         value: &Shortened,
         can_show_less: bool,
-        lines: &[String],
         size: FontSize,
         cx: &mut MeasureContext<'_>,
     ) -> Option<Measured<Laid>> {
@@ -641,7 +669,8 @@ impl Value {
         let marks = value.omissions().iter();
         let marks: Vec<_> = marks.map(|own| (own.origin(), own.id())).collect();
         let mut rows = Rows::default();
-        for (((part, tree), line), formula) in parts.iter().zip(&trees).zip(lines).zip(formulas) {
+        let rows_of = parts.iter().zip(&trees).zip(&self.lines).zip(formulas);
+        for (((part, tree), line), formula) in rows_of {
             let formula = formula.zip(*tree).map(|(boxes, tree)| {
                 let marks = if is_value(part) {
                     marks.clone()
@@ -666,15 +695,11 @@ impl Value {
             .is_some_and(|own| own.role == part.role())
     }
 
-    /// The leaf with nothing but text, the lines `lines` and those of the
-    /// approximate result, which is as large as a text leaf.
-    fn text_alone(
-        &self,
-        lines: &[String],
-        size: FontSize,
-        cx: &mut MeasureContext<'_>,
-    ) -> Measured<Laid> {
-        let all: Vec<&str> = lines
+    /// The leaf with nothing but text, its lines and those of the approximate
+    /// result, which is as large as a text leaf.
+    fn text_alone(&self, size: FontSize, cx: &mut MeasureContext<'_>) -> Measured<Laid> {
+        let all: Vec<&str> = self
+            .lines
             .iter()
             .chain(&self.below)
             .map(String::as_str)
@@ -684,13 +709,13 @@ impl Value {
         let extent = paragraph
             .as_ref()
             .and_then(|paragraph| Size::new(paragraph.width(), paragraph.height()));
-        let parts = self.item.parts().ok();
+        let parts = self.item.parts_in(self.reading.format()).ok();
         let parts = parts
-            .filter(|parts| parts.len() == lines.len())
+            .filter(|parts| parts.len() == self.lines.len())
             .unwrap_or_default();
         let mut ground = Vec::new();
         let mut start = 0;
-        for (part, line) in parts.iter().zip(lines) {
+        for (part, line) in parts.iter().zip(&self.lines) {
             if let Some(paragraph) = paragraph.as_ref().filter(|_| self.is_selected(part)) {
                 let range = start + head_of(line).len()..start + line.len();
                 ground = behind(&text, range, paragraph, Point::default(), cx);
@@ -758,7 +783,7 @@ fn first_baseline(paragraph: &Paragraph) -> Fx {
 
 /// The head of `line` with the space behind it: everything in front of the text of
 /// a value, a condition or assumptions.
-fn head_of(line: &str) -> &str {
+pub(crate) fn head_of(line: &str) -> &str {
     let end = line.find("): ").map_or(0, |end| end + 3);
     &line[..end]
 }

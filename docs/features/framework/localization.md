@@ -24,7 +24,7 @@ through `Locale::tag` and `Locale::from_tag`:
 | `Locale::QpsPloc` | `qps-ploc` | Deterministically derived from `Locale::En` via `pseudo_localize` |
 
 Catalog files use a deterministic line-oriented `key = value` format (ignoring
-blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 138
+blank lines and `#` comments) stored in a `BTreeMap<String, String>`. All 164
 externalized shell UI messages are enumerated by `MessageId::ALL`. The messages
 `cmd.*` name commands, `menu.*` name menus, and `reason.*` say why a command is
 disabled, as [menus and command
@@ -47,7 +47,10 @@ copied](../desktop/calculator.md#copying). The messages `panel.*` are the words 
 [panels of templates and
 functions](controls.md#the-panels-of-templates-and-functions), and `hint.*` is the
 text about the [argument at the
-cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor):
+cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor). The messages
+`display.*` are the words of the line with the [display
+settings](controls.md#the-display-settings), and `calc.approximately` is the word
+before a rounded number:
 
 | `MessageId` | Key | Placeholders | English (`en`) | German (`de`) |
 | --- | --- | --- | --- | --- |
@@ -62,6 +65,7 @@ cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor):
 | `CalcConditionIf` | `calc.condition_if` | — | `if` | `wenn` |
 | `CalcConditionAnd` | `calc.condition_and` | — | `and` | `und` |
 | `CalcAssuming` | `calc.assuming` | — | `assuming` | `unter der Annahme` |
+| `CalcApproximately` | `calc.approximately` | — | `approximately` | `ungefähr` |
 | `CmdEvaluate` | `cmd.evaluate` | — | `Evaluate` | `Berechnen` |
 | `CmdCancel` | `cmd.cancel` | — | `Cancel` | `Abbrechen` |
 | `CmdCopy` | `cmd.copy` | — | `Copy` | `Kopieren` |
@@ -96,6 +100,21 @@ cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor):
 | `CmdPreviousOmission` | `cmd.previous_omission` | — | `Previous Omission` | `Vorige Auslassung` |
 | `CmdShowMore` | `cmd.show_more` | — | `Show More` | `Mehr zeigen` |
 | `CmdShowLess` | `cmd.show_less` | — | `Show Less` | `Weniger zeigen` |
+| `CmdDigits06` | `cmd.digits_06` | — | `6 Digits` | `6 Ziffern` |
+| `CmdDigits10` | `cmd.digits_10` | — | `10 Digits` | `10 Ziffern` |
+| `CmdDigits12` | `cmd.digits_12` | — | `12 Digits` | `12 Ziffern` |
+| `CmdDigits30` | `cmd.digits_30` | — | `30 Digits` | `30 Ziffern` |
+| `CmdNextNotation` | `cmd.next_notation` | — | `Next Notation` | `Nächste Darstellung` |
+| `CmdNotationFraction` | `cmd.notation_fraction` | — | `Fraction Notation` | `Darstellung: Bruch` |
+| `CmdNotationDecimal` | `cmd.notation_decimal` | — | `Decimal Notation` | `Darstellung: dezimal` |
+| `CmdNotationScientific` | `cmd.notation_scientific` | — | `Scientific Notation` | `Darstellung: wissenschaftlich` |
+| `CmdNotationEngineering` | `cmd.notation_engineering` | — | `Engineering Notation` | `Darstellung: technisch` |
+| `CmdShowApproximateOnly` | `cmd.show_approximate_only` | — | `Show Approximate Only` | `Nur Näherung zeigen` |
+| `CmdShowExactAndApproximate` | `cmd.show_exact_and_approximate` | — | `Show Exact and Approximate` | `Exakt und Näherung zeigen` |
+| `CmdShowPolar` | `cmd.show_polar` | — | `Show Polar Form` | `Polarform zeigen` |
+| `CmdUseComplexDomain` | `cmd.use_complex_domain` | — | `Use Complex Domain` | `Komplex rechnen` |
+| `CmdUseDegrees` | `cmd.use_degrees` | — | `Use Degrees` | `In Grad rechnen` |
+| `CmdUseHexadecimal` | `cmd.use_hexadecimal` | — | `Use Hexadecimal` | `Hexadezimal rechnen` |
 | `CmdReuseInput` | `cmd.reuse_input` | — | `Reuse Input` | `Eingabe übernehmen` |
 | `CmdReuseResult` | `cmd.reuse_result` | — | `Reuse Result` | `Ergebnis übernehmen` |
 | `CmdDeleteEntry` | `cmd.delete_entry` | — | `Delete Entry` | `Eintrag löschen` |
@@ -119,6 +138,14 @@ cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor):
 | `CursorInValue` | `cursor.in_value` | — | `In the value where the condition holds` | `Im Wert, wenn die Bedingung gilt` |
 | `DialogOk` | `dialog.ok` | — | `OK` | `OK` |
 | `DialogClose` | `dialog.close` | — | `Close` | `Schließen` |
+| `DisplayDecimal` | `display.decimal` | — | `Decimal` | `Dezimal` |
+| `DisplayDigits` | `display.digits` | `count` (plural) | `{count\|one:1 digit\|other:{count} digits}` | `{count\|one:1 Ziffer\|other:{count} Ziffern}` |
+| `DisplayEngineering` | `display.engineering` | — | `Engineering` | `Technisch` |
+| `DisplayExact` | `display.exact` | — | `Exact` | `Exakt` |
+| `DisplayFraction` | `display.fraction` | — | `Fraction` | `Bruch` |
+| `DisplayRadians` | `display.radians` | — | `Radians` | `Bogenmaß` |
+| `DisplayScientific` | `display.scientific` | — | `Scientific` | `Wissenschaftlich` |
+| `DisplaySettings` | `display.settings` | — | `Display settings` | `Anzeigeeinstellungen` |
 | `ErrorOutsideDomain` | `error.outside_domain` | — | `A function or the operation is not defined for this input` | `Eine Funktion oder die Operation ist für diese Eingabe nicht definiert` |
 | `ErrorVariableMismatch` | `error.variable_mismatch` | — | `The operands do not belong together, such as elements of two fields` | `Die Operanden passen nicht zusammen, etwa Elemente zweier Körper` |
 | `ErrorInvalidInterval` | `error.invalid_interval` | — | `The operation cannot use this interval or width, for example because the ends are in the wrong order` | `Die Operation kann dieses Intervall oder diese Breite nicht verwenden, etwa weil die Enden vertauscht sind` |
@@ -136,6 +163,7 @@ cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor):
 | `MathOmittedTerms` | `math.omitted_terms` | `count` | `1 term` / `{count} terms` | `1 Summand` / `{count} Summanden` |
 | `MenuCalculator` | `menu.calculator` | — | `Calculator menu` | `Rechnermenü` |
 | `MenuClipboard` | `menu.clipboard` | — | `Clipboard` | `Zwischenablage` |
+| `MenuDisplay` | `menu.display` | — | `Display` | `Anzeige` |
 | `MenuHistoryEntry` | `menu.history_entry` | — | `History Entry` | `Verlaufseintrag` |
 | `MenuOperation` | `menu.operation` | — | `Operation` | `Operation` |
 | `MenuScroll` | `menu.scroll` | — | `Scroll` | `Scrollen` |
@@ -161,6 +189,7 @@ cursor](../math/templates-and-catalog.md#the-argument-at-the-cursor):
 | `ReasonCannotRun` | `reason.cannot_run` | — | `This version cannot run it` | `Diese Version kann das nicht ausführen` |
 | `ReasonNoFormula` | `reason.no_formula` | — | `The cursor is not in a formula` | `Der Cursor steht nicht in einer Formel` |
 | `ReasonTerminalOnly` | `reason.terminal_only` | — | `It runs only in the terminal` | `Das läuft nur im Terminal` |
+| `ReasonNotSupported` | `reason.not_supported` | — | `Not supported by this version of kalyx` | `Diese Version von kalyx unterstützt das nicht` |
 | `ReasonNoEntry` | `reason.no_entry` | — | `No entry is selected` | `Kein Eintrag ist ausgewählt` |
 | `ReasonNoResult` | `reason.no_result` | — | `There is no result` | `Es gibt kein Ergebnis` |
 | `ReasonResultError` | `reason.result_error` | — | `The result is an error` | `Das Ergebnis ist ein Fehler` |
@@ -238,7 +267,7 @@ and is never translated.
   `Catalog::validate(&en, &qps)` passes and every branch expands independently.
 
 The integration test suite in `framework/controls/tests/matrix.rs` renders all
-138 pseudo-localized messages inside a `640 × 360` viewport across all four font
+164 pseudo-localized messages inside a `640 × 360` viewport across all four font
 tiers (`100%`, `125%`, `150%`, `200%`) and both contrast modes (`Standard`,
 `HighContrast`), asserting zero paint errors, zero root overflow, and zero
 horizontal overflow on every control.
@@ -249,7 +278,10 @@ Shell UI formatting respects `LocaleData` (for example, `Locale::De` formats
 decimal shell statistics with a comma as `1,5`). Mathematical expressions and
 exact calculation models (`kosmo-math-model::EditBuffer`) never pass through
 `kosmo-ui::l10n` and remain byte-identical (`1.5`, `x^2+1`, `3.14159+2.5`)
-across `en`, `de`, and `qps-ploc`.
+across `en`, `de`, and `qps-ploc`. The word that says that a [number in another
+notation](../math/presentation-tree.md#numbers-in-another-notation) is rounded comes
+from the catalog, and the number itself has the same digits and the same point in
+every language.
 
 ## Compiled-in locale data and binary size
 
@@ -272,13 +304,13 @@ Runtime loading of external locale files is disallowed:
 
 | Component | Exact size |
 | --- | --- |
-| `framework/ui/assets/l10n/en.msg` | `5,761` bytes |
-| `framework/ui/assets/l10n/de.msg` | `6,289` bytes |
+| `framework/ui/assets/l10n/en.msg` | `6,940` bytes |
+| `framework/ui/assets/l10n/de.msg` | `7,513` bytes |
 | `framework/ui/assets/l10n/functions.en.msg` and `functions.de.msg` | `22,857` bytes |
 | `LocaleData` static string slices (3 locales × 5 bytes) | `15` bytes |
-| Architecture-independent raw asset + string payload | `34,922` bytes |
+| Architecture-independent raw asset + string payload | `37,325` bytes |
 | `LocaleData` static tables on 64-bit (`3 × 64` B structs + `15` B strings) | `207` bytes |
-| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `35,114` bytes |
+| Total compiled-in static size on 64-bit (`compiled_l10n_size().total_bytes`) | `37,517` bytes |
 
 ## Requirements
 
@@ -286,7 +318,7 @@ The unit tests live in `framework/ui/src/l10n.rs` and the responsive
 pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
 
 1. Built-in `en`, `de`, and `qps-ploc` catalogs parse, validate against each
-   other, and format all 138 messages (including cardinal plural counts `0`,
+   other, and format all 164 messages (including cardinal plural counts `0`,
    `1`, and `5` and multi-placeholder messages). Test:
    `l10n::tests::builtin_catalogs_validate_and_format_all_messages`.
 2. Missing keys, extra keys, and mismatched placeholder sets fail
@@ -300,9 +332,9 @@ pseudo-localization layout test lives in `framework/controls/tests/matrix.rs`:
    missing format arguments are rejected deterministically. Tests:
    `l10n::tests::negative_malformed_braces_syntax_and_duplicate_keys_fail_parsing`,
    `l10n::tests::negative_plural_and_schema_validation_and_missing_arguments`.
-4. Pseudo-localization covers all 138 messages (both `one` and `other` plural
+4. Pseudo-localization covers all 164 messages (both `one` and `other` plural
    branches) with `[...]` framing, at least 35% character expansion, and zero
-   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 138 strings in
+   `.notdef` glyphs in Fira Sans and Fira Mono, and lays out all 164 strings in
    a `640 × 360` viewport across all four font tiers and both contrast modes
    with zero horizontal overflow. Tests:
    `l10n::tests::pseudo_localization_covers_all_messages_with_expansion_and_zero_missing_glyphs`;

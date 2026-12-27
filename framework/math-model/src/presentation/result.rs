@@ -89,17 +89,9 @@ impl ResultPart {
         })
     }
 
-    /// The part in `format`, when it is a value that is a number.
+    /// The part with the number that its text is, if it is one, in `format`.
     fn written(mut self, format: NumberFormat) -> ResultPart {
-        let ResultRole::Value(kind) = self.role else {
-            return self;
-        };
-        // The beginning of a number is another number, and the text of a kind
-        // that is not read back only looks like one.
-        if self.cut_from.is_some() || !kind.is_input() {
-            return self;
-        }
-        let Some(number) = format.write(self.block.text()) else {
+        let Some(number) = number_of(self.role, self.block.text(), self.cut_from, format) else {
             return self;
         };
         let whole = Fragment::between(
@@ -213,21 +205,7 @@ impl DisplayItem {
     pub fn parts_in(&self, format: NumberFormat) -> Result<Vec<ResultPart>, DisplayBlockError> {
         #[cfg(feature = "call-probes")]
         kosmo_testkit::probe!("kosmo-math-model::parts");
-        let mut texts = Vec::new();
-        match &self.content {
-            Content::Value(text) => texts.push((ResultRole::Value(ValueKind::Term), text)),
-            Content::Answer(answer) => {
-                texts.push((ResultRole::Value(answer.kind), &answer.text));
-                let condition = answer.condition.iter();
-                texts.extend(condition.map(|text| (ResultRole::Condition, text)));
-                let assumptions = answer.assumptions.iter();
-                texts.extend(assumptions.map(|text| (ResultRole::Assumptions, text)));
-            }
-            Content::State(_)
-            | Content::Error { .. }
-            | Content::ErrorAt { .. }
-            | Content::Unreadable(_) => {}
-        }
+        let texts = self.texts();
         let lengths: Vec<usize> = texts.iter().map(|(_, text)| text.len()).collect();
         let bounds = parts_of(MAX_DISPLAY_BYTES, &lengths);
         let parts = texts.into_iter().zip(bounds);
@@ -235,6 +213,75 @@ impl DisplayItem {
             .map(|((role, text), bound)| Ok(ResultPart::new(role, text, bound)?.written(format)))
             .collect()
     }
+
+    /// The number that [`DisplayItem::parts_in`] shows for the value in `format`, or
+    /// `None` when it shows the exact text or the item is no value. Whoever writes the
+    /// value as text writes this number, and says that it is rounded when
+    /// [it is](DecimalNumber::is_rounded).
+    ///
+    /// ```
+    /// use kosmo_math_model::display::{Content, DisplayItem};
+    /// use kosmo_math_model::number_format::{NumberFormat, NumberNotation};
+    /// use kosmo_math_model::version::Versions;
+    ///
+    /// let item = |text: &str| DisplayItem {
+    ///     versions: Versions::default(),
+    ///     content: Content::Value(text.to_string()),
+    /// };
+    /// let decimal = NumberFormat { notation: NumberNotation::Decimal, ..NumberFormat::DEFAULT };
+    /// let number = item("5/4").number_in(decimal);
+    /// assert!(number.is_some_and(|it| it.linear_text() == "1.25" && !it.is_rounded()));
+    /// assert_eq!(item("5/4").number_in(NumberFormat::DEFAULT), None);
+    /// assert_eq!(item("5/4 + x").number_in(decimal), None);
+    /// ```
+    pub fn number_in(&self, format: NumberFormat) -> Option<DecimalNumber> {
+        let texts = self.texts();
+        let lengths: Vec<usize> = texts.iter().map(|(_, text)| text.len()).collect();
+        let bound = *parts_of(MAX_DISPLAY_BYTES, &lengths).first()?;
+        let (role, text) = *texts.first()?;
+        let cut_from = (text.len() > bound).then_some(text.len());
+        number_of(role, text, cut_from, format)
+    }
+
+    /// The texts of the value, its condition and its assumptions, those that the
+    /// item has.
+    fn texts(&self) -> Vec<(ResultRole, &str)> {
+        let mut texts: Vec<(ResultRole, &str)> = Vec::new();
+        match &self.content {
+            Content::Value(text) => texts.push((ResultRole::Value(ValueKind::Term), text)),
+            Content::Answer(answer) => {
+                texts.push((ResultRole::Value(answer.kind), &answer.text));
+                let condition = answer.condition.iter();
+                texts.extend(condition.map(|text| (ResultRole::Condition, text.as_str())));
+                let assumptions = answer.assumptions.iter();
+                texts.extend(assumptions.map(|text| (ResultRole::Assumptions, text.as_str())));
+            }
+            Content::State(_)
+            | Content::Error { .. }
+            | Content::ErrorAt { .. }
+            | Content::Unreadable(_) => {}
+        }
+        texts
+    }
+}
+
+/// The number in `format` that the whole text `text` of a part of the role `role`
+/// is, or `None` when the part shows its text.
+fn number_of(
+    role: ResultRole,
+    text: &str,
+    cut_from: Option<usize>,
+    format: NumberFormat,
+) -> Option<DecimalNumber> {
+    let ResultRole::Value(kind) = role else {
+        return None;
+    };
+    // The beginning of a number is another number, and the text of a kind that is
+    // not read back only looks like one.
+    if cut_from.is_some() || !kind.is_input() {
+        return None;
+    }
+    format.write(text)
 }
 
 /// The value among `parts`, the parts of one result, with parts of what is

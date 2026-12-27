@@ -38,6 +38,22 @@ const CALC_OP_FACTOR: CommandId = CommandId::new("calc", "OpFactor", false);
 const CALC_OP_EXPAND: CommandId = CommandId::new("calc", "OpExpand", false);
 const CALC_OP_FEXPR: CommandId = CommandId::new("calc", "OpFexpr", false);
 const CALC_OP_INEQ: CommandId = CommandId::new("calc", "OpIneq", false);
+const CALC_NOTATION_FRACTION: CommandId = CommandId::new("calc", "NotationFraction", false);
+const CALC_NOTATION_DECIMAL: CommandId = CommandId::new("calc", "NotationDecimal", false);
+const CALC_NOTATION_SCIENTIFIC: CommandId = CommandId::new("calc", "NotationScientific", false);
+const CALC_NOTATION_ENGINEERING: CommandId = CommandId::new("calc", "NotationEngineering", false);
+const CALC_NEXT_NOTATION: CommandId = CommandId::new("calc", "NextNotation", false);
+const CALC_DIGITS_06: CommandId = CommandId::new("calc", "Digits06", false);
+const CALC_DIGITS_10: CommandId = CommandId::new("calc", "Digits10", false);
+const CALC_DIGITS_12: CommandId = CommandId::new("calc", "Digits12", false);
+const CALC_DIGITS_30: CommandId = CommandId::new("calc", "Digits30", false);
+const CALC_SHOW_EXACT_AND_APPROXIMATE: CommandId =
+    CommandId::new("calc", "ShowExactAndApproximate", false);
+const CALC_SHOW_APPROXIMATE_ONLY: CommandId = CommandId::new("calc", "ShowApproximateOnly", false);
+const CALC_SHOW_POLAR: CommandId = CommandId::new("calc", "ShowPolar", false);
+const CALC_USE_DEGREES: CommandId = CommandId::new("calc", "UseDegrees", false);
+const CALC_USE_HEXADECIMAL: CommandId = CommandId::new("calc", "UseHexadecimal", false);
+const CALC_USE_COMPLEX_DOMAIN: CommandId = CommandId::new("calc", "UseComplexDomain", false);
 const CALC_CLEAR_LINE: CommandId = CommandId::new("calc", "ClearLine", false);
 const CALC_REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
 const CALC_REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
@@ -55,6 +71,11 @@ const CALC_EXTRA: &[Binding] = &[
         trigger: Trigger::Char('d'),
         mods: Mods::CTRL,
         command: CALC_SWITCH_OPERATION,
+    },
+    Binding {
+        trigger: Trigger::Char('e'),
+        mods: Mods::CTRL,
+        command: CALC_NEXT_NOTATION,
     },
     Binding {
         trigger: Trigger::Named(NamedKey::EXECUTE),
@@ -112,6 +133,35 @@ fn chk(id: CommandId, label: &str, checked: bool) -> MenuItem {
     MenuItem::action(CommandState::new(id, label).checked(checked))
 }
 
+/// The submenu with the notation of numbers and their digits, as on a new calculator,
+/// and with what this kalyx does not support.
+fn calc_display_submenu(p: KeyMapProfile) -> MenuItem {
+    let later = |id, label| blocked(id, label, "Not supported by this version of kalyx", p);
+    let items = vec![
+        chk(CALC_NOTATION_FRACTION, "Fraction Notation", true),
+        chk(CALC_NOTATION_DECIMAL, "Decimal Notation", false),
+        chk(CALC_NOTATION_SCIENTIFIC, "Scientific Notation", false),
+        chk(CALC_NOTATION_ENGINEERING, "Engineering Notation", false),
+        act(CALC_NEXT_NOTATION, "Next Notation", true, p, CALC_EXTRA),
+        MenuItem::Separator,
+        chk(CALC_DIGITS_06, "6 Digits", false),
+        chk(CALC_DIGITS_10, "10 Digits", true),
+        chk(CALC_DIGITS_12, "12 Digits", false),
+        chk(CALC_DIGITS_30, "30 Digits", false),
+        MenuItem::Separator,
+        later(
+            CALC_SHOW_EXACT_AND_APPROXIMATE,
+            "Show Exact and Approximate",
+        ),
+        later(CALC_SHOW_APPROXIMATE_ONLY, "Show Approximate Only"),
+        later(CALC_SHOW_POLAR, "Show Polar Form"),
+        later(CALC_USE_DEGREES, "Use Degrees"),
+        later(CALC_USE_HEXADECIMAL, "Use Hexadecimal"),
+        later(CALC_USE_COMPLEX_DOMAIN, "Use Complex Domain"),
+    ];
+    MenuItem::submenu("Display", true, items)
+}
+
 fn calc_idle_menu(p: KeyMapProfile) -> MenuModel {
     MenuModel::new(
         "Calculator",
@@ -135,6 +185,7 @@ fn calc_idle_menu(p: KeyMapProfile) -> MenuModel {
                     chk(CALC_OP_INEQ, "Solve Inequality in x", false),
                 ],
             ),
+            calc_display_submenu(p),
             act(OPEN_TEMPLATES, "Insert Template", true, p, CALC_EXTRA),
             act(OPEN_FUNCTIONS, "Insert Function", true, p, CALC_EXTRA),
             MenuItem::Separator,
@@ -175,6 +226,7 @@ fn calc_running_menu(p: KeyMapProfile) -> MenuModel {
                     chk(CALC_OP_INEQ, "Solve Inequality in x", false),
                 ],
             ),
+            calc_display_submenu(p),
             act(OPEN_TEMPLATES, "Insert Template", true, p, CALC_EXTRA),
             act(OPEN_FUNCTIONS, "Insert Function", true, p, CALC_EXTRA),
             MenuItem::Separator,

@@ -182,8 +182,9 @@ and no part has one of a value that is [cut](#limits).
 ## Limits
 
 - Numbers have 3 to 30 significant digits. Repeating decimals have no notation of
-  their own. No program offers the notations yet: the calculator and the
-  line-mode terminal show the exact text.
+  their own. The calculator [offers the
+  notations](../desktop/calculator.md#how-numbers-are-shown), and the line-mode terminal
+  shows the exact text.
 - Only sums, products, numbers and nested parts are shortened. A long list of
   arguments, a long name and a number with a point are not. The [result
   view](../framework/controls.md#long-results) of the calculator opens the places

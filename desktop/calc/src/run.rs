@@ -2419,9 +2419,13 @@ mod tests {
         });
         run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("focus popup");
 
-        // Step across all 9 interactive items (Evaluate..Clear History) and verify
+        // Step across all interactive items (Evaluate..Clear History) and verify
         // the highlighted row's scrolled bounds always sit inside [0, sz.height()].
-        for step in 0..9 {
+        let menu = shell.app().active_menu().expect("open menu").open().model();
+        let items = menu.items().iter().filter(|item| !item.is_separator());
+        let count = items.count();
+        assert_eq!(count, 12);
+        for step in 0..count {
             if step > 0 {
                 platform.push_key(
                     popup,
@@ -2465,12 +2469,14 @@ mod tests {
         }
     }
 
-    /// The lists of commands: the context menu, its submenu that selects the
-    /// operation, and the palette.
+    /// The lists of commands: the context menu, its submenus that select the
+    /// operation and how results are shown, and the palette. The menu of an entry has
+    /// one submenu, which is the first of them here.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum List {
         Menu,
         Submenu,
+        Display,
         Palette,
     }
 
@@ -2541,7 +2547,7 @@ mod tests {
             }
             assert_eq!(shell.app().focused_history_entry().is_some(), is_selected);
             let (usage, letter) = match list {
-                List::Menu | List::Submenu => (0x10, 'm'),
+                List::Menu | List::Submenu | List::Display => (0x10, 'm'),
                 List::Palette => (0x13, 'p'),
             };
             platform.push_key(
@@ -2553,7 +2559,7 @@ mod tests {
             );
             run_to_idle(&mut shell, &mut platform, main, &mut aux).expect("open the popup");
             let popup = match list {
-                List::Menu | List::Submenu => aux.popup_surface(),
+                List::Menu | List::Submenu | List::Display => aux.popup_surface(),
                 List::Palette => aux.palette_surface(),
             }
             .expect("popup");
@@ -2569,8 +2575,9 @@ mod tests {
                 list,
                 popup,
             };
-            if list == List::Submenu {
-                opened.press(0x51, NamedKey::DOWN, if is_selected { 6 } else { 5 });
+            if matches!(list, List::Submenu | List::Display) {
+                let is_first = list == List::Submenu && !is_selected;
+                opened.press(0x51, NamedKey::DOWN, if is_first { 5 } else { 6 });
                 opened.press(0x4f, NamedKey::RIGHT, 1);
             }
             opened.settle();
@@ -2625,7 +2632,7 @@ mod tests {
             let app = self.shell.app();
             match list {
                 List::Menu => app.active_menu()?.open().selected_root(),
-                List::Submenu => app.active_menu()?.open().open_submenu()?.1,
+                List::Submenu | List::Display => app.active_menu()?.open().open_submenu()?.1,
                 List::Palette => app.active_palette()?.open().selected_index(),
             }
         }
@@ -2641,7 +2648,7 @@ mod tests {
                     tree.children(root)[0]
                 }
                 List::Menu | List::Palette => root,
-                List::Submenu => tree.children(root)[1],
+                List::Submenu | List::Display => tree.children(root)[1],
             };
             let mut boxes = layout.boxes().iter();
             boxes.position(|b| b.widget == widget).expect("box")
@@ -2707,7 +2714,7 @@ mod tests {
                 .children(boxes[self.scroll_view(list)].widget)
                 .first()?;
             let rows = match list {
-                List::Menu | List::Submenu => panel,
+                List::Menu | List::Submenu | List::Display => panel,
                 List::Palette => *tree.children(panel).get(1)?,
             };
             let mut found = *tree.children(rows).get(self.selected_in(list)?)?;
@@ -2755,16 +2762,25 @@ mod tests {
         let empty = Some(("The line is empty", "Die Zeile ist leer"));
         let no_entry = Some(("No entry is selected", "Kein Eintrag ist ausgewählt"));
         let no_history = Some(("The history is empty", "Der Verlauf ist leer"));
+        let not_supported = Some((
+            "Not supported by this version of kalyx",
+            "Diese Version von kalyx unterstützt das nicht",
+        ));
         for (at_entry, list, rows) in [
             (
                 false,
                 List::Menu,
-                [(0, 0, empty), (5, 6, None), (5, 13, no_history)],
+                [(0, 0, empty), (5, 6, None), (6, 14, no_history)],
             ),
             (
                 false,
                 List::Submenu,
                 [(0, 0, None), (3, 3, None), (3, 6, None)],
+            ),
+            (
+                false,
+                List::Display,
+                [(0, 0, None), (8, 9, None), (6, 16, not_supported)],
             ),
             (true, List::Menu, [(0, 0, None), (3, 3, None), (3, 8, None)]),
             (
@@ -2775,7 +2791,7 @@ mod tests {
             (
                 false,
                 List::Palette,
-                [(0, 0, None), (5, 5, None), (25, 30, no_entry)],
+                [(0, 0, None), (5, 5, None), (40, 45, no_entry)],
             ),
         ] {
             for tier in FontTier::ALL {
@@ -2793,7 +2809,7 @@ mod tests {
                         };
                         assert_eq!(opened.scroll().0, name);
                     }
-                    if list == List::Submenu {
+                    if matches!(list, List::Submenu | List::Display) {
                         // The popup grows with the font as far as the window
                         // goes, which is 480 pixels wide here. At the largest
                         // tier half of that is too narrow for the German names.
@@ -2817,7 +2833,7 @@ mod tests {
                             assert!(opened.shows(line), "{case}: {text} at {line:?}");
                         }
                         // `Clear History` has its long shortcut below it.
-                        if list == List::Menu && index == if at_entry { 3 } else { 13 } {
+                        if list == List::Menu && index == if at_entry { 3 } else { 14 } {
                             let line = opened.edges(Some("Ctrl+Shift+Backspace"));
                             assert!(opened.shows(line.expect("a shortcut")), "{case}");
                         }

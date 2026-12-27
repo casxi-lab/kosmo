@@ -87,6 +87,8 @@ pub enum MessageId {
     CalcConditionAnd,
     /// The word before the assumptions of a value (`calc.assuming`).
     CalcAssuming,
+    /// The word before a rounded number in the text of a result (`calc.approximately`).
+    CalcApproximately,
     /// Evaluate semantic command label (`cmd.evaluate`).
     CmdEvaluate,
     /// Cancel semantic command and button label (`cmd.cancel`).
@@ -161,6 +163,37 @@ pub enum MessageId {
     /// Show less again command label
     /// (`cmd.show_less`).
     CmdShowLess,
+    /// Show numbers with 6 significant digits command label (`cmd.digits_06`).
+    CmdDigits06,
+    /// Show numbers with 10 significant digits command label (`cmd.digits_10`).
+    CmdDigits10,
+    /// Show numbers with 12 significant digits command label (`cmd.digits_12`).
+    CmdDigits12,
+    /// Show numbers with 30 significant digits command label (`cmd.digits_30`).
+    CmdDigits30,
+    /// Show numbers in the next notation command label (`cmd.next_notation`).
+    CmdNextNotation,
+    /// Show numbers as integers and fractions command label (`cmd.notation_fraction`).
+    CmdNotationFraction,
+    /// Show numbers as decimals command label (`cmd.notation_decimal`).
+    CmdNotationDecimal,
+    /// Show numbers in scientific notation command label (`cmd.notation_scientific`).
+    CmdNotationScientific,
+    /// Show numbers in engineering notation command label (`cmd.notation_engineering`).
+    CmdNotationEngineering,
+    /// Show the approximate value alone command label (`cmd.show_approximate_only`).
+    CmdShowApproximateOnly,
+    /// Show the exact and the approximate value command label
+    /// (`cmd.show_exact_and_approximate`).
+    CmdShowExactAndApproximate,
+    /// Show complex numbers in polar form command label (`cmd.show_polar`).
+    CmdShowPolar,
+    /// Compute with complex numbers command label (`cmd.use_complex_domain`).
+    CmdUseComplexDomain,
+    /// Compute with angles in degrees command label (`cmd.use_degrees`).
+    CmdUseDegrees,
+    /// Compute with hexadecimal numbers command label (`cmd.use_hexadecimal`).
+    CmdUseHexadecimal,
     /// Reuse history entry input command label (`cmd.reuse_input`).
     CmdReuseInput,
     /// Reuse history entry result command label (`cmd.reuse_result`).
@@ -212,6 +245,29 @@ pub enum MessageId {
     DialogOk,
     /// Modal dialog close button label (`dialog.close`).
     DialogClose,
+    /// What the line with the display settings says while numbers are decimals
+    /// (`display.decimal`).
+    DisplayDecimal,
+    /// How many significant digits numbers are shown with, with cardinal pluralization
+    /// (`display.digits`).
+    DisplayDigits,
+    /// What the line with the display settings says for engineering notation
+    /// (`display.engineering`).
+    DisplayEngineering,
+    /// What the line with the display settings says while results are exact
+    /// (`display.exact`).
+    DisplayExact,
+    /// What the line with the display settings says while numbers are integers and
+    /// fractions (`display.fraction`).
+    DisplayFraction,
+    /// What the line with the display settings says while angles are in radians
+    /// (`display.radians`).
+    DisplayRadians,
+    /// What the line with the display settings says for scientific notation
+    /// (`display.scientific`).
+    DisplayScientific,
+    /// Accessible name of the line with the display settings (`display.settings`).
+    DisplaySettings,
     /// Explanation of the error `OutsideDomain` (`error.outside_domain`).
     ErrorOutsideDomain,
     /// Explanation of the error `VariableMismatch` (`error.variable_mismatch`).
@@ -257,6 +313,8 @@ pub enum MessageId {
     MenuCalculator,
     /// Clipboard menu title (`menu.clipboard`).
     MenuClipboard,
+    /// Display submenu label (`menu.display`).
+    MenuDisplay,
     /// History entry context menu title (`menu.history_entry`).
     MenuHistoryEntry,
     /// Operation submenu label (`menu.operation`).
@@ -314,6 +372,9 @@ pub enum MessageId {
     /// Why an operation cannot be chosen: only the terminal runs it
     /// (`reason.terminal_only`).
     ReasonTerminalOnly,
+    /// Disabled reason: the locked version of kalyx cannot do it
+    /// (`reason.not_supported`).
+    ReasonNotSupported,
     /// Disabled reason: no entry of the history is selected (`reason.no_entry`).
     ReasonNoEntry,
     /// Disabled reason: the entry has no result, or none yet (`reason.no_result`).
@@ -393,7 +454,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 138] = [
+    pub const ALL: [MessageId; 164] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -405,6 +466,7 @@ impl MessageId {
         MessageId::CalcConditionIf,
         MessageId::CalcConditionAnd,
         MessageId::CalcAssuming,
+        MessageId::CalcApproximately,
         MessageId::CmdEvaluate,
         MessageId::CmdCancel,
         MessageId::CmdCopy,
@@ -439,6 +501,21 @@ impl MessageId {
         MessageId::CmdPreviousOmission,
         MessageId::CmdShowMore,
         MessageId::CmdShowLess,
+        MessageId::CmdDigits06,
+        MessageId::CmdDigits10,
+        MessageId::CmdDigits12,
+        MessageId::CmdDigits30,
+        MessageId::CmdNextNotation,
+        MessageId::CmdNotationFraction,
+        MessageId::CmdNotationDecimal,
+        MessageId::CmdNotationScientific,
+        MessageId::CmdNotationEngineering,
+        MessageId::CmdShowApproximateOnly,
+        MessageId::CmdShowExactAndApproximate,
+        MessageId::CmdShowPolar,
+        MessageId::CmdUseComplexDomain,
+        MessageId::CmdUseDegrees,
+        MessageId::CmdUseHexadecimal,
         MessageId::CmdReuseInput,
         MessageId::CmdReuseResult,
         MessageId::CmdDeleteEntry,
@@ -462,6 +539,14 @@ impl MessageId {
         MessageId::CursorInValue,
         MessageId::DialogOk,
         MessageId::DialogClose,
+        MessageId::DisplayDecimal,
+        MessageId::DisplayDigits,
+        MessageId::DisplayEngineering,
+        MessageId::DisplayExact,
+        MessageId::DisplayFraction,
+        MessageId::DisplayRadians,
+        MessageId::DisplayScientific,
+        MessageId::DisplaySettings,
         MessageId::ErrorOutsideDomain,
         MessageId::ErrorVariableMismatch,
         MessageId::ErrorInvalidInterval,
@@ -479,6 +564,7 @@ impl MessageId {
         MessageId::MathOmittedTerms,
         MessageId::MenuCalculator,
         MessageId::MenuClipboard,
+        MessageId::MenuDisplay,
         MessageId::MenuHistoryEntry,
         MessageId::MenuOperation,
         MessageId::MenuScroll,
@@ -504,6 +590,7 @@ impl MessageId {
         MessageId::ReasonCannotRun,
         MessageId::ReasonNoFormula,
         MessageId::ReasonTerminalOnly,
+        MessageId::ReasonNotSupported,
         MessageId::ReasonNoEntry,
         MessageId::ReasonNoResult,
         MessageId::ReasonResultError,
@@ -548,6 +635,7 @@ impl MessageId {
             MessageId::CalcConditionIf => "calc.condition_if",
             MessageId::CalcConditionAnd => "calc.condition_and",
             MessageId::CalcAssuming => "calc.assuming",
+            MessageId::CalcApproximately => "calc.approximately",
             MessageId::CmdEvaluate => "cmd.evaluate",
             MessageId::CmdCancel => "cmd.cancel",
             MessageId::CmdCopy => "cmd.copy",
@@ -582,6 +670,21 @@ impl MessageId {
             MessageId::CmdPreviousOmission => "cmd.previous_omission",
             MessageId::CmdShowMore => "cmd.show_more",
             MessageId::CmdShowLess => "cmd.show_less",
+            MessageId::CmdDigits06 => "cmd.digits_06",
+            MessageId::CmdDigits10 => "cmd.digits_10",
+            MessageId::CmdDigits12 => "cmd.digits_12",
+            MessageId::CmdDigits30 => "cmd.digits_30",
+            MessageId::CmdNextNotation => "cmd.next_notation",
+            MessageId::CmdNotationFraction => "cmd.notation_fraction",
+            MessageId::CmdNotationDecimal => "cmd.notation_decimal",
+            MessageId::CmdNotationScientific => "cmd.notation_scientific",
+            MessageId::CmdNotationEngineering => "cmd.notation_engineering",
+            MessageId::CmdShowApproximateOnly => "cmd.show_approximate_only",
+            MessageId::CmdShowExactAndApproximate => "cmd.show_exact_and_approximate",
+            MessageId::CmdShowPolar => "cmd.show_polar",
+            MessageId::CmdUseComplexDomain => "cmd.use_complex_domain",
+            MessageId::CmdUseDegrees => "cmd.use_degrees",
+            MessageId::CmdUseHexadecimal => "cmd.use_hexadecimal",
             MessageId::CmdReuseInput => "cmd.reuse_input",
             MessageId::CmdReuseResult => "cmd.reuse_result",
             MessageId::CmdDeleteEntry => "cmd.delete_entry",
@@ -605,6 +708,14 @@ impl MessageId {
             MessageId::CursorInValue => "cursor.in_value",
             MessageId::DialogOk => "dialog.ok",
             MessageId::DialogClose => "dialog.close",
+            MessageId::DisplayDecimal => "display.decimal",
+            MessageId::DisplayDigits => "display.digits",
+            MessageId::DisplayEngineering => "display.engineering",
+            MessageId::DisplayExact => "display.exact",
+            MessageId::DisplayFraction => "display.fraction",
+            MessageId::DisplayRadians => "display.radians",
+            MessageId::DisplayScientific => "display.scientific",
+            MessageId::DisplaySettings => "display.settings",
             MessageId::ErrorOutsideDomain => "error.outside_domain",
             MessageId::ErrorVariableMismatch => "error.variable_mismatch",
             MessageId::ErrorInvalidInterval => "error.invalid_interval",
@@ -622,6 +733,7 @@ impl MessageId {
             MessageId::MathOmittedTerms => "math.omitted_terms",
             MessageId::MenuCalculator => "menu.calculator",
             MessageId::MenuClipboard => "menu.clipboard",
+            MessageId::MenuDisplay => "menu.display",
             MessageId::MenuHistoryEntry => "menu.history_entry",
             MessageId::MenuOperation => "menu.operation",
             MessageId::MenuScroll => "menu.scroll",
@@ -647,6 +759,7 @@ impl MessageId {
             MessageId::ReasonCannotRun => "reason.cannot_run",
             MessageId::ReasonNoFormula => "reason.no_formula",
             MessageId::ReasonTerminalOnly => "reason.terminal_only",
+            MessageId::ReasonNotSupported => "reason.not_supported",
             MessageId::ReasonNoEntry => "reason.no_entry",
             MessageId::ReasonNoResult => "reason.no_result",
             MessageId::ReasonResultError => "reason.result_error",
@@ -687,6 +800,7 @@ impl MessageId {
     pub const fn expected_placeholders(self) -> &'static [&'static str] {
         match self {
             MessageId::CalcHistoryCount
+            | MessageId::DisplayDigits
             | MessageId::MathFullDigits
             | MessageId::MathFullFactors
             | MessageId::MathFullLevels
@@ -1414,7 +1528,84 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 121] = [
+        let simple_expected: [(MessageId, &str, &str); 146] = [
+            (MessageId::CalcApproximately, "approximately", "ungefähr"),
+            (MessageId::CmdDigits06, "6 Digits", "6 Ziffern"),
+            (MessageId::CmdDigits10, "10 Digits", "10 Ziffern"),
+            (MessageId::CmdDigits12, "12 Digits", "12 Ziffern"),
+            (MessageId::CmdDigits30, "30 Digits", "30 Ziffern"),
+            (
+                MessageId::CmdNextNotation,
+                "Next Notation",
+                "Nächste Darstellung",
+            ),
+            (
+                MessageId::CmdNotationFraction,
+                "Fraction Notation",
+                "Darstellung: Bruch",
+            ),
+            (
+                MessageId::CmdNotationDecimal,
+                "Decimal Notation",
+                "Darstellung: dezimal",
+            ),
+            (
+                MessageId::CmdNotationScientific,
+                "Scientific Notation",
+                "Darstellung: wissenschaftlich",
+            ),
+            (
+                MessageId::CmdNotationEngineering,
+                "Engineering Notation",
+                "Darstellung: technisch",
+            ),
+            (
+                MessageId::CmdShowApproximateOnly,
+                "Show Approximate Only",
+                "Nur Näherung zeigen",
+            ),
+            (
+                MessageId::CmdShowExactAndApproximate,
+                "Show Exact and Approximate",
+                "Exakt und Näherung zeigen",
+            ),
+            (
+                MessageId::CmdShowPolar,
+                "Show Polar Form",
+                "Polarform zeigen",
+            ),
+            (
+                MessageId::CmdUseComplexDomain,
+                "Use Complex Domain",
+                "Komplex rechnen",
+            ),
+            (MessageId::CmdUseDegrees, "Use Degrees", "In Grad rechnen"),
+            (
+                MessageId::CmdUseHexadecimal,
+                "Use Hexadecimal",
+                "Hexadezimal rechnen",
+            ),
+            (MessageId::DisplayDecimal, "Decimal", "Dezimal"),
+            (MessageId::DisplayEngineering, "Engineering", "Technisch"),
+            (MessageId::DisplayExact, "Exact", "Exakt"),
+            (MessageId::DisplayFraction, "Fraction", "Bruch"),
+            (MessageId::DisplayRadians, "Radians", "Bogenmaß"),
+            (
+                MessageId::DisplayScientific,
+                "Scientific",
+                "Wissenschaftlich",
+            ),
+            (
+                MessageId::DisplaySettings,
+                "Display settings",
+                "Anzeigeeinstellungen",
+            ),
+            (MessageId::MenuDisplay, "Display", "Anzeige"),
+            (
+                MessageId::ReasonNotSupported,
+                "Not supported by this version of kalyx",
+                "Diese Version von kalyx unterstützt das nicht",
+            ),
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1861,10 +2052,10 @@ mod tests {
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),
         ];
-        // Nine counts, two messages about progress, two hints, three notes and one
+        // Ten counts, two messages about progress, two hints, three notes and one
         // message about the terminal have placeholders.
         assert_eq!(
-            simple_expected.len() + 9 + 2 + 2 + 3 + 1,
+            simple_expected.len() + 10 + 2 + 2 + 3 + 1,
             MessageId::ALL.len()
         );
         for (id, want_en, want_de) in simple_expected {
@@ -1873,7 +2064,12 @@ mod tests {
             assert_eq!(de.format(id, &[]), Ok(want_de.to_string()));
         }
 
-        let counted: [(MessageId, [&str; 2], [&str; 2]); 8] = [
+        let counted: [(MessageId, [&str; 2], [&str; 2]); 9] = [
+            (
+                MessageId::DisplayDigits,
+                ["1 digit", "31 digits"],
+                ["1 Ziffer", "31 Ziffern"],
+            ),
             (
                 MessageId::MathFullDigits,
                 ["1 more digit does not fit", "31 more digits do not fit"],
@@ -2215,6 +2411,7 @@ mod tests {
         for id in MessageId::ALL {
             match id {
                 MessageId::CalcHistoryCount
+                | MessageId::DisplayDigits
                 | MessageId::MathFullDigits
                 | MessageId::MathFullFactors
                 | MessageId::MathFullLevels
