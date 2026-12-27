@@ -1,7 +1,7 @@
 menu "Calculator" profile=Device
   action kosmo.EvaluateSelection "Evaluate" enabled=true checked=none shortcut=Enter
   action kosmo.CancelJob "Cancel" enabled=false checked=none shortcut=Esc reason="No calculation is running"
-  action kosmo.Undo "Undo" enabled=true checked=none shortcut=Alt+Z
+  action kosmo.Undo "Undo Edit" enabled=true checked=none shortcut=Alt+Z
   action kosmo.Redo "Redo" enabled=false checked=none shortcut=Alt+Y reason="Nothing to redo"
   action kosmo.OpenContextMenu "Context Menu" enabled=true checked=none shortcut=Alt+M
   separator
@@ -14,5 +14,7 @@ menu "Calculator" profile=Device
     action calc.OpFexpr "Show Condition" enabled=true checked=false shortcut=none
     action calc.OpIneq "Solve Inequality in x" enabled=true checked=false shortcut=none
   separator
-  action kosmo.ScrollUp "Scroll Up" enabled=true checked=none shortcut=Up
-  action kosmo.ScrollDown "Scroll Down" enabled=true checked=none shortcut=Down
+  action kosmo.ScrollUp "Scroll Up" enabled=true checked=none shortcut=none
+  action kosmo.ScrollDown "Scroll Down" enabled=true checked=none shortcut=none
+  separator
+  action calc.ClearHistory "Clear History" enabled=false checked=none shortcut=Ctrl+Shift+Backspace reason="The history is empty"

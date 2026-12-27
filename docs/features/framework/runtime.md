@@ -530,6 +530,10 @@ synthesize `(Epoch, FocusGen, RegionGen)` from window and region focus:
   repeats, long-presses, or orphan releases are dropped).
 - `Event::FocusOut` with the current stamp ends the holding and clears held
   keys; a focus out with another stamp is ignored.
+- `Runtime::end_held_keys(surface)` does the same for the keys that are held on a
+  surface, without a change of the focus. It is for an application that moves the
+  focus away from a control that is gone, so that a key that is held there does
+  nothing at the next one until it is pressed again.
 - `Event::SurfaceLost { surface, new_epoch }` clears the surface's focus, held
   keys, layouts, drawn state, and pushed accessibility state while recording
   `new_epoch` so keys from older epochs drop as `epoch`.
@@ -927,6 +931,12 @@ formula-editing frontends share the same stack contract:
   group. `undo(apply)` and `redo(apply)` return `Ok(UndoOutcome::Applied)` or
   `Ok(UndoOutcome::Empty)`; when `apply` fails with `Err`, neither queue nor
   the active group flag changes.
+- **Numbers of the steps**: `next_undo_step()` and `next_redo_step()` give the
+  number of the step that the next undo takes back and of the one that the next
+  redo makes again. A step keeps its number through every undo and redo, and no
+  other step of the stack ever has the same one. So an application that changes
+  something of its own together with an edit finds out when that edit is undone or
+  made again.
 - **Call probes**: with the feature `call-probes`, `UndoStack::undo` records
   `kosmo-ui::undo` and `UndoStack::redo` records `kosmo-ui::redo`.
 

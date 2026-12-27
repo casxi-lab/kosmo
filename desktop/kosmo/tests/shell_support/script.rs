@@ -82,6 +82,7 @@ fn request(fields: &str) -> Request {
     let (name, rest) = fields.split_once(' ').expect("an operation and a text");
     let operation = [
         Operation::Eval,
+        Operation::Diff,
         Operation::Roots,
         Operation::Factor,
         Operation::Expand,
@@ -188,7 +189,8 @@ fn submenu(calc: &CalcClient) -> Option<String> {
 /// - `type <text>` types a text into the calculator, and
 ///   `key <key> [<times>]` presses a key;
 /// - `submits <request>` says which request the calculator will submit for the
-///   text that is typed next, so that kalyx computes its result;
+///   text that is typed next, so that kalyx computes its result; a `type` without
+///   a text is enough when the line is there already;
 /// - `submitted <count>` asserts how many requests the calculator has
 ///   submitted;
 /// - `left-out <notes>` asserts what is left out of the result, and nothing is

@@ -82,7 +82,8 @@
 //!   of the text that it shows;
 //! - `history <count>` with the number of entries of the history, and then
 //!   for each of them, from the newest, `entry <k> <text>` with its place in
-//!   the list from 1 for each line of its text.
+//!   the list from 1 for each line of its text;
+//! - `selected <k>` with the place of the selected entry, if there is one.
 //!
 //! No line holds a line feed, a tab or another control character.
 //!
@@ -145,7 +146,7 @@ pub use run::{
 };
 
 use kosmo_sdk::kosmo_types::NamedKey;
-use kosmo_sdk::kosmo_ui::{Binding, CommandId, Mods, Trigger};
+use kosmo_sdk::kosmo_ui::{Binding, CommandId, MOVE_DOWN, MOVE_UP, Mods, Trigger};
 
 /// The name of the calculator's window, the column at the root of its
 /// view.
@@ -209,17 +210,51 @@ pub const PREVIOUS_OMISSION: CommandId = CommandId::new("calc", "PreviousOmissio
 pub const SHOW_MORE: CommandId = CommandId::new("calc", "ShowMore", false);
 /// Takes the last [`SHOW_MORE`] back.
 pub const SHOW_LESS: CommandId = CommandId::new("calc", "ShowLess", false);
-/// Reuses the input expression of a history entry in the current line.
+/// Goes back to the calculation of the selected entry of the history: its input
+/// replaces the line, and its operation is the current one again.
 pub const REUSE_INPUT: CommandId = CommandId::new("calc", "ReuseInput", false);
-/// Reuses the value result of a history entry when `kosmo-math-kalyx::read_back` accepts it.
+/// Inserts the result of the selected entry of the history at the cursor of the
+/// line, if it is a value that the line takes.
 pub const REUSE_RESULT: CommandId = CommandId::new("calc", "ReuseResult", false);
+/// Deletes the selected entry of the history.
+pub const DELETE_ENTRY: CommandId = CommandId::new("calc", "DeleteEntry", false);
+/// Deletes every entry of the history.
+pub const CLEAR_HISTORY: CommandId = CommandId::new("calc", "ClearHistory", false);
+
+/// The binding table of an entry of the history, which has the focus while it is
+/// selected: `Up` and `Down` select another one, `Enter` gives [`REUSE_RESULT`]
+/// and `Backspace` [`DELETE_ENTRY`]. [`BINDINGS`] has the keys of the history
+/// that mean the same at the input line.
+pub const HISTORY_ENTRY_BINDINGS: &[Binding] = &[
+    Binding {
+        trigger: Trigger::Named(NamedKey::UP),
+        mods: Mods::NONE,
+        command: MOVE_UP,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DOWN),
+        mods: Mods::NONE,
+        command: MOVE_DOWN,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::EXECUTE),
+        mods: Mods::NONE,
+        command: REUSE_RESULT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DELETE),
+        mods: Mods::NONE,
+        command: DELETE_ENTRY,
+    },
+];
 
 /// The calculator's binding table: `Ctrl+D` gives [`SWITCH_OPERATION`],
 /// `Alt+Shift+Up` and `Alt+Shift+Down` scroll the result by a line step,
 /// `Alt+PageUp` and `Alt+PageDown` by a page, and `Alt+Shift+Left` and
 /// `Alt+Shift+Right` to the side. In a result of which parts are left out,
 /// `Alt+N` and `Alt+B` select the next place and the one before, `Alt+Enter`
-/// shows more there, and `Alt+Shift+Enter` shows less again.
+/// shows more there, and `Alt+Shift+Enter` shows less again. `Shift+Enter` gives
+/// [`REUSE_INPUT`] and `Ctrl+Shift+Backspace` [`CLEAR_HISTORY`].
 /// The framework looks it up after the tables of the focused control and
 /// its ancestors, and before the active profile key map
 /// ([`HOST_KEY_MAP`](kosmo_sdk::kosmo_ui::HOST_KEY_MAP) by default).
@@ -278,5 +313,15 @@ pub const BINDINGS: &[Binding] = &[
         trigger: Trigger::Named(NamedKey::EXECUTE),
         mods: Mods::ALT.union(Mods::SHIFT),
         command: SHOW_LESS,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::EXECUTE),
+        mods: Mods::SHIFT,
+        command: REUSE_INPUT,
+    },
+    Binding {
+        trigger: Trigger::Named(NamedKey::DELETE),
+        mods: Mods::CTRL.union(Mods::SHIFT),
+        command: CLEAR_HISTORY,
     },
 ];

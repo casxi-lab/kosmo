@@ -91,7 +91,7 @@ pub(super) fn submit_line(
 }
 
 /// A value line with the text `value`.
-fn value(text: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
+pub(super) fn value(text: &str) -> (OutcomeKind, ErrorClass, &'static str, &str) {
     (OutcomeKind::Value, ErrorClass::NoError, "value", text)
 }
 
@@ -734,7 +734,7 @@ pub(super) fn type_keys(app: &mut Calc, keys: &str) {
             c => Edit::TypeChar(c),
         };
         app.edit(edit, MonoTime::ZERO);
-        assert_eq!(app.refusal, None, "{key} of {keys}");
+        assert_eq!(app.notice, None, "{key} of {keys}");
     }
 }
 
@@ -818,7 +818,7 @@ fn a_formula_higher_than_its_place_keeps_its_cursor_and_leaves_three_lines() {
                 app.set_progress_phase(Some(40));
                 app.pad.clear().unwrap();
                 type_keys(&mut app, high);
-                app.refusal = refusal;
+                app.notice = refusal.map(Notice::Refused);
                 let (runtime, output) = first_round(&mut app, tier);
                 let what = format!("{refusal:?} at {tier:?} in {locale:?}");
                 let (cursor, room) = cursor_and_its_room(&output);
@@ -1164,7 +1164,7 @@ fn the_largest_frame_fits_one_display_list() {
             );
             assert!(app.omissions().selected().is_some());
         }
-        app.refusal = Some(Rejected::TooDeep);
+        app.notice = Some(Notice::Refused(Rejected::TooDeep));
         let fractions = empty_fractions(11).snapshot();
         let time = MonoTime::ZERO;
         let add = |app: &mut Calc| {
@@ -1291,7 +1291,7 @@ fn the_other_parts_of_the_window_draw_little() {
             submit(&mut app, &mut jobs, "x", value("x"), Some(Gate::Finished));
             app.set_progress_phase(Some(40));
             app.pad.clear().unwrap();
-            app.refusal = Some(refusal);
+            app.notice = Some(Notice::Refused(refusal));
             let (items, commands) = largest_frame(&mut app);
             let what = format!("{refusal:?} in {locale:?}");
             assert!(items <= most_items, "{what}: {items} items");

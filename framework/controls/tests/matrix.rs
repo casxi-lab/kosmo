@@ -359,6 +359,12 @@ fn pseudo_localized_strings_lay_out_without_overflow_at_minimum_viewport() -> Ch
             MessageId::ProgressPercent => catalog
                 .format(id, &[("percent", "75")])
                 .map_err(|e| e.to_string())?,
+            MessageId::NoteLeftOut => catalog
+                .format(id, &[("conditions", "if x != 1")])
+                .map_err(|e| e.to_string())?,
+            MessageId::NoteOperation => catalog
+                .format(id, &[("operation", "Show Condition")])
+                .map_err(|e| e.to_string())?,
             MessageId::ProgressStep => catalog
                 .format(id, &[("current", "2"), ("total", "5")])
                 .map_err(|e| e.to_string())?,
