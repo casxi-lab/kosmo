@@ -143,11 +143,13 @@ impl NumberFormat {
         let number = Exact::read(text)?;
         let is_integer = number.denominator.is_none();
         if is_integer && self.notation == NumberNotation::Decimal {
+            // All its digits would be written, so nothing has to be calculated.
             return None;
         }
         let rounded = number.rounded(self);
         let (significand, exponent) = rounded.placed(self.notation);
-        let is_as_before = is_integer && !rounded.is_inexact && exponent == 0;
+        // Without a power of ten it has three digits at most, so it is exact.
+        let is_as_before = is_integer && exponent == 0;
         (!is_as_before).then_some(DecimalNumber {
             is_rounded: rounded.is_inexact,
             is_negative: number.is_negative,

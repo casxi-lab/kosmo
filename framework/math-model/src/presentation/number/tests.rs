@@ -94,6 +94,12 @@ fn a_rounded_number_stands_after_its_sign() {
     };
     let names: Vec<&str> = nodes.iter().map(|node| node.kind().name()).collect();
     assert_eq!(names, ["Operator", "Number", "Operator", "Superscript"]);
+    let operators = [
+        Operator::prefix(Symbol::Minus),
+        Operator::infix(Symbol::Cross),
+    ];
+    let [minus, times] = operators.map(NodeKind::Operator);
+    assert_eq!((nodes[0].kind(), nodes[2].kind()), (&minus, &times));
     let grid = CharacterGrid::draw(part.tree(), Charset::Unicode, 80, 40).unwrap();
     let rows: Vec<&str> = grid.rows().iter().map(|row| row.trim_end()).collect();
     assert_eq!(rows, ["             −1", "≈ −3.33333×10"]);
