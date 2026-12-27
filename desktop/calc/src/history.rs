@@ -199,7 +199,7 @@ fn lines_of(entry: &Entry, locale: Locale) -> Vec<Line> {
             .iter()
             .flat_map(|item| item.details_within(Freshness::Current, each));
         let first = line(&entry::outcome(entry), MOST_OF_FORMULA.items);
-        std::iter::once(first)
+        core::iter::once(first)
             .chain(details.map(|text| line(&text, each)))
             .collect()
     }));
