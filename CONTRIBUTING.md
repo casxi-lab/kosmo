@@ -259,8 +259,9 @@ name of this one comes from a matrix: when the job is skipped, for example
 because `if: ${{ always() }}` is gone, the name keeps the expression, the
 required name reports nothing, and nothing can be merged. The other jobs report
 every change of the workflow that `check_split` does not allow, but the required
-job can still pass: when its own step is changed, or when the job of the parts
-has `continue-on-error`, with which its result is `success` although it failed.
+job can still pass: when a change reaches that job itself, such as its step, its
+`needs` or the default shell, or when the job of the parts has
+`continue-on-error`, with which its result is `success` although it failed.
 So before a change of the workflow is merged, look at the result of every job,
 not only at the required one.
 
