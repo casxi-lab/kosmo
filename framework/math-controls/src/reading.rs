@@ -152,8 +152,7 @@ impl ResultReading {
     /// is opened or closed, or gives way to the smallest part around it that is
     /// shown.
     pub fn step(&mut self, item: &DisplayItem, step: OmissionStep) -> bool {
-        // A part that is no mark.
-        let part = self.selected.filter(|_| self.omission().is_none());
+        let part = self.part();
         if !self.omissions.step(item, step) {
             return false;
         }
@@ -169,18 +168,30 @@ impl ResultReading {
             Some((mark, id)) if part.is_none() || !is_opening => self.set(Some(mark), Some(id)),
             // The view draws a mark at a place that has no more to open.
             None if named.is_some() => self.set(self.selected, named),
-            _ => self.settle(role, value.tree(), value.omissions()),
+            _ => self.settle(part, role, value.tree(), value.omissions()),
         }
         true
+    }
+
+    /// The selected part when it is no mark.
+    fn part(&self) -> Option<ResultRange> {
+        self.selected.filter(|_| self.omission().is_none())
     }
 
     /// Goes on with the smallest part around what is selected that `tree` shows, after
     /// the part of the role `role` was given another tree for the same text. The marks
     /// in it are those of `omissions`. A part of another role stays selected. The views
-    /// around the result do not scroll to a part that stays.
+    /// around the result do not scroll to a part that stays, which `before` is: what
+    /// [`ResultReading::part`] gave for the earlier tree.
     ///
     /// The earlier tree does not bring back what was selected in it.
-    fn settle(&mut self, role: ResultRole, tree: &PresentationTree, omissions: &[Omission]) {
+    fn settle(
+        &mut self,
+        before: Option<ResultRange>,
+        role: ResultRole,
+        tree: &PresentationTree,
+        omissions: &[Omission],
+    ) {
         let around = self.selected.and_then(|own| {
             if own.role != role {
                 return Some(own);
@@ -190,7 +201,9 @@ impl ResultReading {
         let mut shown = omissions.iter();
         let mark = shown.find(|own| around.is_some() && range_of(role, own.origin()) == around);
         let mark = mark.map(Omission::id);
-        if mark.is_some() || around != self.selected {
+        // What a mark leaves out can be one part, such as the inner ones of many roots.
+        // The mark gives way to it, and it to the mark, with the same range.
+        if mark.is_some() || around != before {
             self.set(around, mark);
         } else {
             self.omissions.select(None);

@@ -1425,6 +1425,7 @@ clock.
     `the_steps_reach_each_part_that_is_drawn_of_the_48_formulas_once`,
     `a_number_that_is_written_another_way_is_selected_as_a_whole`,
     `a_mark_that_the_view_cannot_open_opens_no_other_one`,
+    `a_mark_of_many_levels_opens_to_a_part_and_closes_to_the_mark`,
     `a_range_that_is_no_part_selects_the_smallest_part_around_it`,
     `a_selection_in_another_result_is_another_turn`,
     `more_lines_than_there_are_rectangles_have_one_behind_those_in_the_middle`.
