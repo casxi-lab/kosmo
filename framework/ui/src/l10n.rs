@@ -2077,6 +2077,9 @@ mod tests {
         assert_eq!(en.text("function.Sqrt"), None);
         assert!(en.keys().eq(de.keys()) && en.keys().eq(qps.keys()));
         assert!(en.keys().all(|key| MessageId::from_key(key).is_none()));
+        for (key, text) in &en.entries {
+            assert_ne!(de.text(key), Some(text.as_str()), "{key}");
+        }
         for catalog in [&en, &de, &qps] {
             for (key, text) in &catalog.entries {
                 let is_plain = |c| matches!(c, ' '..='~' | '\u{a1}'..='\u{ff}');

@@ -16,7 +16,7 @@ use kosmo_math_controls::{
 use kosmo_math_model::{EditBuffer, Insertion, MAX_ITEMS, MAX_PARSE_DEPTH, TemplateKind};
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeUpdate};
 use kosmo_render::{MAX_COMMANDS, MAX_ITEMS as MAX_DRAWN_ITEMS};
-use kosmo_text::FontSet;
+use kosmo_text::{FontSet, MONO, SANS};
 use kosmo_types::{KeyAction, KeyMeaning, MAX_BUFFER_SIDE, MonoTime, NamedKey};
 use kosmo_ui::{Appearance, FontTier, Locale, Output, TOKENS, Tokens, TreeBox};
 use support::script::run;
@@ -337,10 +337,18 @@ fn a_panel_is_a_dialog_with_a_query_and_a_list_of_options() -> Checked {
     assert!(dialog.is_modal());
     assert_eq!(nodes.one(Role::TextInput)?.label(), Some("Search"));
     // The empty query says what can be typed.
-    let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
-    let query = laid.boxes().iter().find(|b| b.kind.name() == "text-input");
+    let boxes = ran.runtime.layout(SURFACE).ok_or("no layout")?.boxes();
+    let query = boxes.iter().find(|b| b.kind.name() == "text-input");
     let text = query.and_then(|query| query.text.as_ref());
     assert!(text.is_some_and(|text| text.paragraph.width().units() > 0));
+    // What can be typed is in the font of what is typed.
+    let option = boxes.iter().position(|b| b.kind.name() == "palette-option");
+    let lines = boxes
+        .iter()
+        .filter(|b| option.is_some() && b.parent == option);
+    let texts = lines.filter_map(|line| line.text.as_ref());
+    let fonts: Vec<_> = texts.map(|text| text.paragraph.style().font()).collect();
+    assert_eq!(fonts, [MONO, SANS, SANS, SANS]);
     let list = nodes.one(Role::ListBox)?;
     assert_eq!(list.label(), Some("Matching entries"));
     // Those out of view are there too.
@@ -564,6 +572,10 @@ fn no_text_is_cut_off_across() -> Checked {
                     for (number, option) in options.enumerate() {
                         if !option.skipped {
                             left.remove(&number);
+                            // The highlight goes from side to side.
+                            let list = option.parent.ok_or("no list")?;
+                            let list = laid.boxes()[list].size;
+                            assert_eq!(option.size.width(), list.width());
                         }
                     }
                     let (_, list, _) = output.frames.last().ok_or("no frame")?;
