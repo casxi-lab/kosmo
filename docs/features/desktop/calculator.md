@@ -569,14 +569,17 @@ copies its value.
   context menu. The [menu of the entry](#using-an-entry-again) leaves the entry
   selected.
 - Keys that are pressed so quickly that they come together act one after the
-  other, each where the one before it has led. Three things can differ then:
+  other, each where the one before it has led. Four things can differ then:
   - The scroll place, and with it the first entry in view, where `Down` starts. An
     entry that is selected and left again at once does not come into view, and page
     steps add up beyond an end that was not in view before them.
-  - What comes together with the Execute before it. The entry of the submission is
-    there only after these keys, so `Ctrl+]` goes to the entry that was the newest
-    before, and undo does not take back what was typed. `Down`, the menus and
-    `Clear History` wait for the entry.
+  - What comes together with the Execute before it, because the submission is
+    accepted only after these keys. `Ctrl+]` and `Ctrl+[` go round the entries
+    without the new one, `Undo` still takes back an edit that was submitted, and
+    what is typed cannot be undone later. `Down`, the menus and `Clear History` wait
+    for the new entry.
+  - What comes together with the `Cut` or the `Paste` before it. When it changes the
+    line, the paste does nothing, and the cut only copies.
   - When the window loses the focus at that very moment, the keys that have not
     acted yet are lost, typed characters too.
 - The window can lose the focus and get it back, and the same entry is selected.

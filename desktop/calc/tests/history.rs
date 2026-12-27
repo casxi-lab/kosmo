@@ -1724,12 +1724,17 @@ fn keys_right_behind_execute_find_the_history_with_its_entry() {
         assert_eq!(undo.label, "Undo Delete Entry");
     }
     // The keys that go round the entries know it only after the round, and the line
-    // forgets its steps after what was typed.
+    // forgets its steps after them.
     let mut window = three_entries();
     window.together(&[EXECUTE, NEXT]);
     assert_eq!((window.entries()[0], window.selected()), (4, Some(3)));
     window.together(&[UP, UP, EXECUTE, ONE]);
     assert_eq!(window.item(UNDO), "Nothing to undo");
+    window.together(&[ONE, EXECUTE, UNDO_KEY]);
+    assert_eq!(
+        (window.line().as_str(), window.entries()[0]),
+        ("input 71 cursor 2", 6)
+    );
 }
 
 #[test]
