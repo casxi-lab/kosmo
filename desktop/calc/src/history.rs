@@ -121,6 +121,12 @@ impl ShownEntry {
         self.id
     }
 
+    /// The text that names the entry.
+    #[cfg(test)]
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The control of the entry at `position` in the list, from 0.
     pub(crate) fn view(&self, position: usize, is_selected: bool) -> View<Part> {
         let entry = HistoryEntry {

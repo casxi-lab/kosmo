@@ -17,8 +17,9 @@ use kosmo_calc::{
     CLEAR_HISTORY, CLEAR_LINE, CalcAuxSurfaces, Calculator, DELETE_ENTRY, DIGITS_06, DIGITS_10,
     DIGITS_12, DIGITS_30, HISTORY_NAME, Jobs, NEXT_NOTATION, NOTATION_DECIMAL,
     NOTATION_ENGINEERING, NOTATION_FRACTION, NOTATION_SCIENTIFIC, NotIdle, OP_INEQ, RESULT_NAME,
-    SURFACE_FORMAT, SURFACE_HEIGHT, SURFACE_WIDTH, headless_backend, main_surface, resources,
-    run_to_idle, step_aux_surfaces,
+    SHOW_APPROXIMATE_ONLY, SHOW_EXACT_AND_APPROXIMATE, SHOW_POLAR, SURFACE_FORMAT, SURFACE_HEIGHT,
+    SURFACE_WIDTH, USE_COMPLEX_DOMAIN, USE_DEGREES, USE_HEXADECIMAL, headless_backend,
+    main_surface, resources, run_to_idle, step_aux_surfaces,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
@@ -37,9 +38,11 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, COPY, Command, CommandId, ContrastMode, Event, FontSize, FontTier, Input, JobPort,
-    KeyMapProfile, LayoutInput, LayoutTree, ListPlace, Locale, MIME_KOSMO_MATH_V1, MenuItem,
-    Runtime, SCROLL_DOWN, Shell, Space, Stamp, SurfaceId, Tokens, TreeBox, execute,
+    Appearance, COPY, Command, CommandId, ContrastMode, DISMISS_OVERLAY, Event, FontSize, FontTier,
+    Input, JobPort, KeyMapProfile, LayoutInput, LayoutTree, ListPlace, Locale, MENU_ACTIVATE,
+    MENU_NEXT, MENU_OPEN_SUBMENU, MIME_KOSMO_MATH_V1, MenuItem, OPEN_COMMAND_PALETTE,
+    OPEN_CONTEXT_MENU, Runtime, SCROLL_DOWN, Shell, Space, Stamp, SurfaceId, Tokens, TreeBox,
+    execute,
 };
 
 /// A clock that always reads 0.
@@ -178,6 +181,20 @@ impl Window {
         self.settle();
     }
 
+    /// Goes to the next command of the open menu or palette, `times` times before the
+    /// window is drawn again.
+    fn go_on(&mut self, times: usize) {
+        let time = MonoTime::from_nanos(self.time);
+        let next = Command {
+            id: MENU_NEXT,
+            text: None,
+        };
+        for _ in 0..times {
+            assert!(self.shell.dispatch_command(&next, time));
+        }
+        self.settle();
+    }
+
     /// Submits the line, whose job reports `rest` behind `head` and the versions, and
     /// ends when it is released if it is `held`.
     fn evaluate(&mut self, head: &str, rest: &str, held: bool) {
@@ -261,6 +278,31 @@ impl Window {
         let tree = self.shell.runtime().tree();
         let list = *tree.children(tree.root().unwrap()).last().unwrap();
         tree.state(list).unwrap().list().place
+    }
+
+    /// Goes to the command `id` in the submenu of the open menu that has it, and gives
+    /// what is selected then.
+    fn go_to_in_submenu(&mut self, id: CommandId) -> Option<(usize, Option<usize>)> {
+        let is_it = |item: &MenuItem| matches!(item, MenuItem::Action(state) if state.id == id);
+        let menu = self.app().active_menu().unwrap().open().model().clone();
+        let lines = |items: &[MenuItem]| {
+            let lines = items.iter().filter(|item| !item.is_separator());
+            lines.cloned().collect::<Vec<_>>()
+        };
+        let steps = lines(menu.items())
+            .iter()
+            .enumerate()
+            .find_map(|(above, item)| {
+                let MenuItem::Submenu { items, .. } = item else {
+                    return None;
+                };
+                Some((above, lines(items).iter().position(is_it)?))
+            });
+        let (above, within) = steps.unwrap();
+        self.go_on(above);
+        self.run(MENU_OPEN_SUBMENU);
+        self.go_on(within);
+        self.app().active_menu().unwrap().open().open_submenu()
     }
 
     /// The height of an entry of the history that is in view.
@@ -388,6 +430,67 @@ fn each_command_puts_the_mark_of_its_group_at_itself() {
     );
 }
 
+/// The commands that wait for a later kalyx say so, and give nothing when they are
+/// chosen all the same: from the menu, from the palette, or by their name alone.
+#[test]
+fn each_command_that_kalyx_does_not_support_says_why_and_does_nothing() {
+    for id in [
+        SHOW_EXACT_AND_APPROXIMATE,
+        SHOW_APPROXIMATE_ONLY,
+        SHOW_POLAR,
+        USE_DEGREES,
+        USE_HEXADECIMAL,
+        USE_COMPLEX_DOMAIN,
+    ] {
+        let mut window = Window::new(FontTier::Standard);
+        window.run(DIGITS_06);
+        window.submit("1/3");
+        let state = |window: &Window| {
+            let app = window.app();
+            (app.settings(), app.record(), window.settings())
+        };
+        let (before, work) = (state(&window), window.work());
+
+        let states = window.app().command_states(KeyMapProfile::Host);
+        let own = states.iter().find(|state| state.id == id).unwrap();
+        let reason = Some("Not supported by this version of kalyx");
+        assert_eq!((own.enabled, own.reason.as_deref()), (false, reason));
+        let without_a_mark = [vec![(false, None)], vec![(false, None)]];
+        assert_eq!(self::states(&window, &[id]), without_a_mark, "{id}");
+
+        // Execute at it in the submenu, which stays open.
+        window.run(OPEN_CONTEXT_MENU);
+        let submenu = window.go_to_in_submenu(id);
+        window.run(MENU_ACTIVATE);
+        let menu = window.app().active_menu().unwrap().open();
+        assert_eq!(menu.open_submenu(), submenu, "{id}");
+        assert_eq!(menu.selected_state().unwrap().id, id);
+        while window.app().active_menu().is_some() {
+            window.run(DISMISS_OVERLAY);
+        }
+        assert_eq!(state(&window), before, "{id}");
+
+        // In the palette, which finds it by its name and stays open too.
+        window.run(OPEN_COMMAND_PALETTE);
+        let matches = |window: &Window| {
+            let palette = window.app().active_palette().unwrap().open();
+            let matches = palette.matches().iter().map(|found| found.state.id);
+            (matches.collect::<Vec<_>>(), palette.selected_index())
+        };
+        let steps = matches(&window).0.iter().position(|found| *found == id);
+        window.go_on(steps.unwrap());
+        window.run(MENU_ACTIVATE);
+        let (found, selected) = matches(&window);
+        assert_eq!(found[selected.unwrap()], id);
+        window.run(DISMISS_OVERLAY);
+        assert!(window.app().active_palette().is_none(), "{id}");
+        assert_eq!(state(&window), before, "{id}");
+
+        window.run(id);
+        assert_eq!((state(&window), window.work()), (before, work), "{id}");
+    }
+}
+
 #[test]
 fn the_palette_has_the_digits_in_their_order_and_what_removes_something_last() {
     let window = Window::new(FontTier::Standard);
@@ -413,39 +516,36 @@ fn digits_turn_a_fraction_into_a_decimal_and_are_kept_for_the_next_notation() {
 }
 
 #[test]
-fn ctrl_e_goes_through_the_notations_and_back() {
-    let mut window = Window::new(FontTier::Standard);
-    window.submit("1/3");
-    let mut seen = Vec::new();
-    for _ in 0..4 {
-        window.press(KeyMeaning::Char('e'), CTRL);
-        let text = window.said(RESULT_NAME);
-        seen.push(text.split_once("): ").unwrap().1.to_string());
-    }
-    assert_eq!(
-        seen,
-        [
-            "approximately 0.3333333333",
-            "approximately 3.333333333*10^(-1)",
-            "approximately 333.3333333*10^(-3)",
-            "1/3"
-        ]
-    );
-    // It is the key in both profiles, and does nothing to the line.
+fn ctrl_e_goes_through_the_notations_and_back_in_both_profiles() {
+    let notations = [
+        "approximately 0.3333333333",
+        "approximately 3.333333333*10^(-1)",
+        "approximately 333.3333333*10^(-3)",
+        "1/3",
+    ];
     for profile in [KeyMapProfile::Host, KeyMapProfile::Device] {
+        let mut window = Window::new(FontTier::Standard);
+        window.shell.runtime_mut().set_keymap_profile(profile);
+        window.submit("1/3");
+        for shown in notations {
+            window.press(KeyMeaning::Char('e'), CTRL);
+            let text = window.said(RESULT_NAME);
+            assert_eq!(text.split_once("): ").unwrap().1, shown, "{profile:?}");
+        }
         let states = window.app().command_states(profile);
         let state = states.iter().find(|state| state.id == NEXT_NOTATION);
         let shortcut = state.unwrap().shortcut.as_deref();
         assert_eq!(shortcut, Some("Ctrl+E"), "{profile:?}");
+        // It does nothing to the line.
+        assert_eq!(window.app().record()[1], "input 1 cursor 1");
+        // At an entry of the history too, which stays selected.
+        window.press(KeyMeaning::Named(NamedKey::DOWN), 0);
+        let selected = window.app().focused_history_entry();
+        assert!(selected.is_some());
+        window.press(KeyMeaning::Char('e'), CTRL);
+        assert!(window.entries()[0].ends_with(notations[0]), "{profile:?}");
+        assert_eq!(window.app().focused_history_entry(), selected);
     }
-    assert_eq!(window.app().record()[1], "input 1 cursor 1");
-    // At an entry of the history too, which stays selected.
-    window.press(KeyMeaning::Named(NamedKey::DOWN), 0);
-    let selected = window.app().focused_history_entry();
-    assert!(selected.is_some());
-    window.press(KeyMeaning::Char('e'), CTRL);
-    assert!(window.entries()[0].ends_with(seen[0].as_str()));
-    assert_eq!(window.app().focused_history_entry(), selected);
 }
 
 #[test]
@@ -511,23 +611,24 @@ fn another_notation_closes_what_was_opened_in_a_number_and_not_in_a_formula() {
     // 45 digits before the point, which a power of ten makes short.
     let number = format!("1{}1/3", "0".repeat(44));
     let mut window = Window::new(FontTier::Standard);
+    let reading = |window: &Window| window.app().result_reading().clone();
     window.run(NOTATION_DECIMAL);
     window.submit(&number);
-    assert_eq!(window.left_out(), [25]);
-    window.press(next.0, next.1);
-    let reading = |window: &Window| window.app().result_reading().clone();
-    assert!(reading(&window).omission().is_some());
-    // The mark gives way to the number, which is not selected from the line.
-    window.run(NOTATION_SCIENTIFIC);
-    assert_eq!(window.left_out(), []);
-    assert_eq!(reading(&window).selected(), None);
-    window.run(NOTATION_DECIMAL);
+    // The mark gives way to the number, which is not selected from the line: one that
+    // needs no mark, and the fraction, in which other digits are left out.
+    for (notation, left_out) in [(NOTATION_SCIENTIFIC, &[][..]), (NOTATION_FRACTION, &[26])] {
+        assert_eq!(window.left_out(), [25]);
+        window.press(next.0, next.1);
+        assert!(reading(&window).omission().is_some(), "{notation}");
+        window.run(notation);
+        assert_eq!(window.left_out(), left_out, "{notation}");
+        assert_eq!(reading(&window).selected(), None, "{notation}");
+        window.run(NOTATION_DECIMAL);
+    }
+    // What was opened is closed again, in the one notation and in the other.
     window.press(more.0, more.1);
     assert_eq!(window.left_out(), []);
-    // The digits of the fraction are other ones than those of the number.
-    window.press(next.0, next.1);
     window.run(NOTATION_FRACTION);
-    assert_eq!(reading(&window).selected(), None);
     assert_eq!(window.left_out(), [26]);
     window.run(NOTATION_DECIMAL);
     assert_eq!(window.left_out(), [25]);

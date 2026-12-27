@@ -1148,11 +1148,10 @@ fn the_formulas_of_an_entry_are_set_in_two_dimensions_and_not_written_as_text() 
         let mut window = Window::new(FontTier::Standard);
         window.submit(case);
         // Of the highest entry both formulas are in view, at least in part, two steps
-        // down and with an empty line.
+        // down.
         if case == MIXED[7] {
-            for id in [CLEAR_LINE, SCROLL_DOWN, SCROLL_DOWN] {
-                window.command(id);
-            }
+            window.command(SCROLL_DOWN);
+            window.command(SCROLL_DOWN);
         }
         assert_eq!(window.drawn(), (runs.to_vec(), lines), "{case:?}");
     }
