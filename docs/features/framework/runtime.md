@@ -935,7 +935,8 @@ formula-editing frontends share the same stack contract:
   the active group flag changes.
 - **Numbers of the steps**: `record` returns the number of the step that the edit
   is in. `next_undo_step()` and `next_redo_step()` give the number of the step that
-  the next undo takes back and of the one that the next redo makes again. A step keeps its number through every undo and redo, and no
+  the next undo takes back and of the one that the next redo makes again. A step
+  keeps its number through every undo and redo, and no
   other step of the stack ever has the same one. So an application that changes
   something of its own together with an edit finds out when that edit is undone or
   made again.
@@ -1867,7 +1868,8 @@ wall clock.
     evicts the oldest entry on the 101st group, keeps states of exactly its byte
     limit together and evicts the oldest entry for one byte more, drops only the
     redo queue on `drop_redo()`, gives each step a number that it keeps through
-    undo and redo and that no other step has, also after `commit()`, leaves stacks unchanged on failed apply or
+    undo and redo and that no other step has, also after `commit()`,
+    leaves stacks unchanged on failed apply or
     rejected/no-op edits, and exposes the round's injected clock via
     `Out::time()` and `Context::time()`. In 1,000 fixed-seed
     (`0x6b6f_736d_6f02_0001`) random edit sequences of up to 64 steps checked
@@ -1896,7 +1898,8 @@ wall clock.
     `default_depth_cap_keeps_100_groups_and_evicts_oldest_on_101st`,
     `out_and_context_expose_the_round_injected_clock`.
 28. Two-level focus (`EffectiveGen`), held-key synthetic release and
-    suppression, also when the application ends the holding, multi-page `(RegionId, Key)` restoration and fallback,
+    suppression, also when the application ends the holding,
+    multi-page `(RegionId, Key)` restoration and fallback,
     permission-filtered focus chains, `FocusTree` true preorder and Tab order
     (`tab_index` with `Some(0)` and preorder tie-breaks, `ScopeWrap`,
     `NavPolicy`), pure-integer `i128` four-way spatial navigation (scroll

@@ -860,12 +860,14 @@ runner and test gates around them. No test sleeps or reads the wall clock.
     its templates, comes into the line at the cursor or in the place of the
     selection, in brackets where the line needs them, and one undo takes it out
     again. An input also takes the place of the whole line, in one step that keeps
-    its number, also when the line stays the same by it. Whether an entry can be reused is known before, with the reason
-    that the reuse then gives. Tests: `tests/reuse.rs`:
+    its number, also when the line stays the same by it. Whether an entry can be
+    reused is known before, with the reason that the reuse then gives. Tests:
+    `tests/reuse.rs`:
     `the_last_result_and_that_of_an_older_entry_are_reused_whole`,
     `a_whole_input_comes_back_with_its_templates`,
     `a_recalled_input_replaces_the_line_and_undo_brings_back_its_cursor`,
-    `an_input_that_the_line_has_already_comes_back_as_a_step_too`.
+    `an_input_that_the_line_has_already_comes_back_as_a_step_too`,
+    `the_longest_input_comes_back_in_place_of_a_line_as_long`.
 26. Deleting an entry and clearing the history change neither the line nor the
     versions nor the latest submission, and what was deleted comes back to its
     place, equal to what it was, the latest deletion first. Results that arrive

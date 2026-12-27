@@ -293,7 +293,9 @@ impl Scratchpad {
     /// Applies `edit` to the line and records an undo step at `time` when it
     /// changed the content. An edit that does more than type or delete
     /// characters where the cursor stood is a step of its own, whatever its
-    /// `kind`. Every editing operation of the Scratchpad goes through here.
+    /// `kind`. Every editing operation of the Scratchpad goes through here but
+    /// [`recall_at`](Scratchpad::recall_at), which is a step also when the content
+    /// stays the same.
     ///
     /// With the feature `call-probes`, which only the command line turns on,
     /// each call records the call probe `kosmo-scratchpad::edit` of

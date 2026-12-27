@@ -327,8 +327,9 @@ line, and their commas and their `)` move the cursor on:
 An edit that the line cannot take changes nothing, and a line of text below the
 input says why, in `ColorToken::Error` and in the language of the interface. It
 is a label, so a screen reader finds it too. The next key that does something in
-the calculator removes it. This holds for typing and deleting, and for `Cut`, `Paste`, `Undo`,
-`Redo` and what [comes from the history](#using-an-entry-again):
+the calculator removes it. This holds for typing and deleting, and for `Cut`,
+`Paste`, `Undo`, `Redo` and what [comes from the
+history](#using-an-entry-again):
 
 | What is refused | Text in English |
 | --- | --- |
@@ -604,8 +605,8 @@ input line then, and one undo takes back what they did:
   has the same formula already, as after a submission.
 
 The undo that takes the old line back takes the operation of before back with it,
-and the redo brings both again. An operation that you choose yourself in between
-stays.
+and the redo brings both again. When you change the operation yourself in between,
+that one stays.
 
 `Ctrl+M` opens the menu of the selected entry, with `Reuse Result`, `Reuse
 Input`, `Delete Entry`, `Clear History`, `Undo`, `Redo` and the submenu `Scroll`.
@@ -1504,7 +1505,8 @@ subprocess startup and shutdown timeouts.
 41. What is typed or pasted while an entry is selected goes into the input line,
     and no character is lost while the window keeps the focus. Three keys in one
     round select, scroll and type what they do in rounds of their own, and so do
-    three that edit the line, move the focus, copy or cut. Tests: `tests/history.rs`:
+    three that edit the line, move the focus, copy or cut. Tests:
+    `tests/history.rs`:
     `what_is_typed_with_an_entry_selected_goes_on_in_the_line`,
     `keys_do_the_same_in_one_round_as_in_rounds_of_their_own`,
     `keys_that_edit_or_move_the_focus_do_the_same_in_one_round`;
@@ -1512,7 +1514,8 @@ subprocess startup and shutdown timeouts.
 42. A selected entry gives its result to the line, at the cursor, and the
     operation stays; or its input takes the place of the whole line, and its
     operation is the current one. Each is one step for undo. The operation goes
-    back with the line that it came with, and one that the user chose since stays.
+    back with the line that it came with, and one that the user changed to since
+    stays.
     A line of text names the operation that came back, and the conditions that a
     value has left behind. The keys and the menu of the entry do the same. Tests:
     `tests/history.rs`:
@@ -1525,7 +1528,8 @@ subprocess startup and shutdown timeouts.
     `a_deletion_that_is_made_again_leaves_the_operation_alone`,
     `a_value_that_is_reused_without_its_conditions_names_them`,
     `what_an_entry_leaves_below_the_line_follows_the_language`,
-    `the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it`.
+    `the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it`;
+    `app::tests::inputs_that_come_back_are_kept_as_long_as_undo_reaches_them`.
 43. An entry is deleted, and the next older one is selected then; a key that is
     held deletes one entry and nothing in the line. The whole history is deleted
     at once. Undo brings each back with its results, after the edits of the line,
