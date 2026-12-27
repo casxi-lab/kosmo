@@ -522,6 +522,14 @@ fn the_keys_go_through_an_entry_that_is_higher_than_the_list() {
         }
         assert_eq!(stays > 0, some_are_higher, "{tier:?}: {stays}");
         assert_eq!(titles, window.titles()[..4], "{tier:?}");
+        // As many keys that come together lead there too.
+        window.named(NamedKey::CANCEL);
+        window.key(KeyMeaning::Char('f'), CTRL);
+        for _ in 0..stays + titles.len() - 1 {
+            window.press(KeyMeaning::Named(NamedKey::DOWN), 0);
+        }
+        window.settle();
+        assert_eq!(titles.last(), Some(&selected(&window)), "{tier:?}");
     }
 }
 
