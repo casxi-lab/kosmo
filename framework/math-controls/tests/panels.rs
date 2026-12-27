@@ -7,6 +7,8 @@
 
 mod support;
 
+use std::collections::BTreeSet;
+
 use kosmo_math_controls::{
     FUNCTIONS, InsertPanel, OPERATIONS, PanelAction, PanelChoice, PanelEntry, PanelOutcome,
 };
@@ -14,7 +16,7 @@ use kosmo_math_model::{EditBuffer, Insertion, MAX_ITEMS, MAX_PARSE_DEPTH, Templa
 use kosmo_platform::accesskit::{Node, NodeId, Role, TreeUpdate};
 use kosmo_render::{MAX_COMMANDS, MAX_ITEMS as MAX_DRAWN_ITEMS};
 use kosmo_text::FontSet;
-use kosmo_types::{KeyAction, KeyMeaning, MonoTime, NamedKey};
+use kosmo_types::{KeyAction, KeyMeaning, MAX_BUFFER_SIDE, MonoTime, NamedKey};
 use kosmo_ui::{Appearance, FontTier, Locale, Output, TOKENS, Tokens, TreeBox};
 use support::script::run;
 use support::{
@@ -87,8 +89,9 @@ fn each_template_is_inserted_with_the_cursor_in_the_first_empty_slot() -> Checke
         (TemplateKind::Absolute, "abs(1)", "abs(x+11)"),
         (
             TemplateKind::Piecewise,
-            "piecewise(1, □, □)",
-            "piecewise(x+1, 1, □)",
+            // The condition misses what it compares with.
+            "piecewise(1□, □, □)",
+            "piecewise(x+1□, 1, □)",
         ),
     ];
     assert_eq!(
@@ -377,8 +380,8 @@ fn the_keys_select_one_entry() -> Checked {
         (shift(NamedKey::UP), Some("Fraction")),
         (plain(NamedKey::DOWN), Some("Superscript")),
         // Another query starts from its first entry.
-        (typed('r'), Some("Square root")),
-        (typed('q'), None),
+        (typed('q'), Some("Square root")),
+        (typed('z'), None),
         (plain(NamedKey::DOWN), None),
         (plain(NamedKey::EXECUTE), None),
         (plain(NamedKey::DELETE), Some("Square root")),
@@ -398,7 +401,7 @@ fn the_keys_select_one_entry() -> Checked {
         let labels = nodes.with(Role::Label);
         let says = labels
             .iter()
-            .any(|node| node.value() == Some("Nothing matches"));
+            .any(|node| node.label() == Some("Nothing matches"));
         assert_eq!(says, expected.is_none(), "{event:?}");
     }
     Ok(())
@@ -480,21 +483,38 @@ fn no_text_is_cut_off_across() -> Checked {
     for tier in FontTier::ALL {
         for locale in [Locale::En, Locale::De, Locale::QpsPloc] {
             for letter in ['t', 'f'] {
-                // High enough for all entries, so that each is laid out.
                 let app = Calc {
                     locale,
                     ..Calc::default()
                 };
                 let width = if tier == FontTier::Standard { 360 } else { 464 };
-                let all = (width, 16_000);
-                let (ran, output) = opened_as(app, letter, all, tokens(tier), &mut fonts)?;
-                let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
-                let cut = laid.boxes().iter().find(|b| b.overflow.x);
-                assert_eq!(cut.map(|b| b.kind), None, "{tier:?} {locale:?} {letter}");
-                assert!(laid.boxes().iter().all(|b| !b.skipped));
-                let (_, list, _) = output.frames.last().ok_or("no frame")?;
-                most.0 = most.0.max(list.commands().len());
-                most.1 = most.1.max(list.items());
+                let size = (width, MAX_BUFFER_SIDE);
+                let (mut ran, mut output) = opened_as(app, letter, size, tokens(tier), &mut fonts)?;
+                // The entries that no round has laid out yet. The surface is as high
+                // as one can be, and some pages further down are the others.
+                let panel = ran.app.panel.as_ref().ok_or("no panel")?;
+                let mut left: BTreeSet<usize> = (0..panel.matches().len()).collect();
+                for _ in 0..4 {
+                    let laid = ran.runtime.layout(SURFACE).ok_or("no layout")?;
+                    let cut = laid.boxes().iter().find(|b| b.overflow.x);
+                    assert_eq!(cut.map(|b| b.kind), None, "{tier:?} {locale:?} {letter}");
+                    let options = laid.boxes().iter();
+                    let options = options.filter(|b| b.kind.name() == "palette-option");
+                    for (number, option) in options.enumerate() {
+                        if !option.skipped {
+                            left.remove(&number);
+                        }
+                    }
+                    let (_, list, _) = output.frames.last().ok_or("no frame")?;
+                    most.0 = most.0.max(list.commands().len());
+                    most.1 = most.1.max(list.items());
+                    if left.is_empty() {
+                        break;
+                    }
+                    let page = press(KeyMeaning::Named(NamedKey::PAGE_DOWN));
+                    output = ran.round(vec![page; 6], &mut fonts)?;
+                }
+                assert_eq!(left, BTreeSet::new(), "{tier:?} {locale:?} {letter}");
             }
         }
     }
