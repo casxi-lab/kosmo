@@ -211,8 +211,9 @@ its children. No node scrolls across its axis, and no other node scrolls.
 The node of a [scroll list](layout.md#scroll-lists) clips its children too, but it
 has no offset and no range: the heights of the children not in view are not known.
 Those children keep their nodes, without `bounds`, and so do the controls in them.
-A control that gives such a list the place of each item, with
-`set_position_in_set` and `set_size_of_set`, tells where the reader is in it.
+Controls that say how many items such a list has, with `set_size_of_set` on its
+node, and which one each is, from 0, with `set_position_in_set`, tell where the
+reader is in it.
 
 ## Updates
 

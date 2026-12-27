@@ -8,6 +8,7 @@ use std::fmt;
 use kosmo_sdk::kosmo_backend_display::DisplayBackend;
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_client::ClientTransport;
+use kosmo_sdk::kosmo_controls::PaletteList;
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_platform::{
     PixelSize, Platform, PlatformCaps, PlatformError, ResourceId, SurfaceId, SurfaceRequest,
@@ -850,21 +851,24 @@ fn step_panel<B: JobBackend, P: Platform>(
     }
     if progress {
         shell.runtime_mut().mark_view_dirty();
-    } else if let Some(place) = panel_list_place(aux, shell) {
-        shell.app_mut().panel_laid_out(&place);
+    } else if let Some((list, place)) = panel_list(aux, shell) {
+        shell.app_mut().panel_laid_out(&list, &place);
     }
     progress
 }
 
-/// Where the latest layout put the list of the open panel.
-fn panel_list_place<B: JobBackend>(
+/// The list of the open panel, and where the latest layout put it.
+fn panel_list<B: JobBackend>(
     aux: &CalcAuxSurfaces,
     shell: &Shell<Calculator<B>>,
-) -> Option<ListPlace> {
+) -> Option<(PaletteList, ListPlace)> {
     let tree = shell.runtime().surface_tree(aux.panel_surface?)?;
-    let mut parts = tree.children(tree.root()?).iter();
-    let list = parts.find(|&&id| matches!(tree.control(id), Some(Part::PaletteList(_))))?;
-    Some(tree.state(*list)?.list().place)
+    tree.children(tree.root()?).iter().find_map(|&id| {
+        let Part::PaletteList(list) = tree.control(id)? else {
+            return None;
+        };
+        Some((list.clone(), tree.state(id)?.list().place))
+    })
 }
 
 /// The controls of the main surface that can have the focus: the input line and

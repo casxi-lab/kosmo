@@ -24,11 +24,14 @@
 //! An [`InsertPanel`] offers the templates, or the functions, the constants and
 //! the operations of kalyx from the static tables [`FUNCTIONS`], [`CONSTANTS`]
 //! and [`OPERATIONS`]. It filters them as a query is typed and says what of them
-//! is chosen; [`Edit::Insert`] then puts it into the line. Like the basic
-//! controls of `kosmo-controls`, all of them implement `kosmo_ui::Control`
-//! for every application with the presentation state `kosmo_controls::State`,
-//! so an application puts them and the basic controls into one control enum,
-//! as the example below does with the formula editing control.
+//! is chosen; [`Edit::Insert`] then puts it into the line. It is no control: its
+//! view is made of those of `kosmo-controls`.
+//!
+//! Like these basic controls, [`Formula`], [`ResultView`] and [`MathView`]
+//! implement `kosmo_ui::Control` for every application with the presentation
+//! state `kosmo_controls::State`, so an application puts them and the basic
+//! controls into one control enum, as the example below does with the formula
+//! editing control.
 //!
 //! ```
 //! use kosmo_controls::{Label, Stack, State};

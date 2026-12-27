@@ -73,8 +73,8 @@ children are not among them, except for the labels that a `MenuRow` or a
 | `ListItem` | `ListItem::new(text)` | `list-item` | A text leaf in Fira Sans at `FontSize::Body` | `Body`; `Text` | `Role::ListItem`, named by its text |
 | `Menu` | `Menu::new(name)`; renders `MenuRow` / `Separator` children | `menu` | A bordered painted `Frame` over its items | `S` for the padding and `Xs` for the spacing unless set; `Small`; `CornerRadius`, `BorderWidth`; `TextSecondary`, `Surface`, `Border` | `Role::Menu`, named by its name |
 | `MenuRow` | `MenuRow::from_command_state(&CommandState)` or `MenuRow::submenu_trigger(label, enabled)` | `menu-row` | A padded painted row with label, optional check/submenu mark, and shortcut, over the reason of a disabled row | `S`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::MenuItem` (disabled / `HasPopup::Menu`) or `Role::MenuItemCheckBox` (`Toggled`), named by its label and described by the reason that it shows |
-| `PaletteList` | `PaletteList::new(name)`; `scrolling`, `spacing` | `palette-list` | A column of its `PaletteOption` children; with `scrolling` a `ScrollList` of them that keeps one in view | `Xs` for the spacing unless set | `Role::ListBox`, named by its name |
-| `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `font`, `details`, `place`, `disabled`, `checked`, `shortcut`, `reason`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children, its details and the reason of a disabled option, painted when highlighted; with details as wide as its list and padded by `S` | `Xs`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::ListBoxOption`, named by its label and described by its details and the reason that it shows (selected, disabled, `Toggled`, shortcut, which one it is of how many) |
+| `PaletteList` | `PaletteList::new(name)`; `count`, `scrolling`, `spacing` | `palette-list` | A column of its `PaletteOption` children; with `scrolling` a `ScrollList` of them that keeps one in view | `Xs` for the spacing unless set | `Role::ListBox`, named by its name (how many options it has) |
+| `PaletteOption` | `PaletteOption::from_command_state(&CommandState)` or `PaletteOption::new(label)`; `font`, `details`, `place`, `disabled`, `checked`, `shortcut`, `reason`, `highlighted` | `palette-option` | A padded `Frame` over its label and shortcut children, its details and the reason of a disabled option, painted when highlighted; with details as wide as its list and padded by `S` | `Xs`; `CornerRadius`, `BorderWidth`, `FocusRingWidth`; `Accent`, `AccentText`, `Border`, `FocusRing`; its labels `Body`, `Small`; `Text`, `TextSecondary`, `TextDisabled`, `AccentText` | `Role::ListBoxOption`, named by its label and described by its details and the reason that it shows (selected, disabled, `Toggled`, shortcut, which one of its list it is) |
 | `ProgressIndicator` | `ProgressIndicator::determinate(name, pct)`, `steps(name, cur, total)`, `indeterminate(name, phase)` | `progress-indicator` | A horizontal painted `Band` sized by `SizeToken::ProgressHeight` | `ProgressHeight`, `CornerRadius`, `BorderWidth`; `Surface`, `Accent`, `Border` | `Role::ProgressIndicator`, named (with `min`/`max`/`value` when determinate) |
 | `ScrollView` | `ScrollView::new(axis, name)`, asking for the offset 0; `request`, `steps` and `wrapping` | `scroll` | A scroll container over its first child | None | `Role::ScrollView`, named by its name |
 | `Separator` | `Separator::horizontal()` or `Separator::vertical()` | `separator` | A painted `Band` sized by `SizeToken::SeparatorThickness` | `SeparatorThickness`; `Border` | `Role::Splitter` without a name, with `Orientation` |
@@ -692,14 +692,20 @@ fn choose_the_second() -> Result<(), L10nError> {
   Execute does nothing on such an entry.
 - An entry matches a query when each of its words stands in the name of the entry
   or in how it is written, or begins a word of the explanation. The case of letters
-  does not count. The entry with the query as its name comes first, then those whose
-  names begin with it, those with it elsewhere in the name, those with it in how
-  they are written, and the others. When the text of the query changes, the first
-  one is selected.
-- `Up` and `Down` select the next entry and go round at the ends. An entry that is
-  higher than the list first scrolls by lines to its end, for which the application
-  tells the panel after each layout where the list is (`InsertPanel::laid_out`).
-  Five entries at a time, the keys stop at the ends.
+  does not count. Of a word such as `sin(x)` only what comes before the bracket
+  counts, and of how an operation is written only the names of its operands beside
+  `<input>` and `<variable>`: what is typed in the terminal is not searched. The
+  entry with the query as its name comes first, then those whose names begin with
+  it, those with it elsewhere in the name, those with it in how they are written,
+  and the others. When the text of the query changes, the first one is selected and
+  shows its start.
+- `Up` and `Down` select the entry above or below and go round at the ends.
+  `PageUp` and `PageDown`, or `Shift+Up` and `Shift+Down`, select the fifth entry
+  above or below, stop at the first and the last one, and show the start of the
+  entry. In an entry that is higher than the list `Down` first scrolls by lines to
+  its end, and `Up` to its start. For this the application tells the panel after
+  each layout where the list is (`InsertPanel::laid_out`), and puts off a key whose
+  action `waits` when another one came before it in the round.
 - All entries are in the accessibility tree, also those out of view: a modal
   `Role::Dialog` with the title, a `Role::TextInput`, and a `Role::ListBox` of
   `Role::ListBoxOption` nodes, of which exactly one is selected while any matches.
@@ -1279,8 +1285,10 @@ clock.
     chosen, runs only in the terminal or not at all. A query finds names before
     explanations, in both languages. After each key exactly one entry is selected
     while any matches; the arrow keys go round, pages stop at the ends, and an
-    entry that is higher than the list is scrolled through. The nodes have their
-    roles, names, descriptions and places. In each language and at each of the four
+    entry that is higher than the list is scrolled through by lines, also with keys
+    that come together. Another query, a page and going round to the first entry
+    show the start of the entry, and going round to the last one its end. The nodes
+    have their roles, names, descriptions, number and places. In each language and at each of the four
     font sizes no text is cut off across, and a frame with every entry in view is
     within the bounds of a display list. An event script writes the same record
     twice. Tests: `kosmo-math-controls` `tests/panels.rs`:
@@ -1292,10 +1300,16 @@ clock.
     `a_query_finds_names_first_and_then_words_of_the_explanations`,
     `a_panel_is_a_dialog_with_a_query_and_a_list_of_options`,
     `the_keys_select_one_entry`,
+    `a_filtered_list_counts_the_entries_that_match`,
     `the_arrow_keys_scroll_through_an_entry_that_is_higher_than_the_list`,
+    `a_key_shows_the_start_of_an_entry_that_is_higher_than_the_list`,
+    `keys_that_come_together_go_through_an_entry_too`,
+    `a_panel_does_not_take_the_place_of_another_entry`,
     `no_text_is_cut_off_across`, `a_script_inserts_from_the_panels`,
     `the_entries_stand_for_the_rows_of_the_tables`;
-    `catalog::tests::a_signature_says_what_can_be_left_out_and_what_can_come_again`.
+    `catalog::tests::a_signature_says_what_can_be_left_out_and_what_can_come_again`;
+    `kosmo-controls` `tests/values.rs`:
+    `the_details_of_an_option_are_small_lines_in_the_colour_of_its_ground`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `InsertPanel`, `Edit` and `DisplayItem::render_within`, are tests too, which

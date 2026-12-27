@@ -1,7 +1,7 @@
 //! The panels of templates and of functions over the input line: which one is
 //! open, and what a choice in it does.
 
-use kosmo_sdk::kosmo_controls::TextEdit;
+use kosmo_sdk::kosmo_controls::{PaletteList, TextEdit};
 use kosmo_sdk::kosmo_jobs::JobBackend;
 use kosmo_sdk::kosmo_math_controls::{InsertPanel, PanelAction, PanelChoice, PanelOutcome};
 use kosmo_sdk::kosmo_types::MonoTime;
@@ -146,9 +146,9 @@ impl<B: JobBackend> Calculator<B> {
     }
 
     /// Learns where the list of the open panel was laid out.
-    pub(crate) fn panel_laid_out(&mut self, place: &ListPlace) {
+    pub(crate) fn panel_laid_out(&mut self, list: &PaletteList, place: &ListPlace) {
         if let Some(active) = self.panels.active.as_mut() {
-            active.panel.laid_out(place);
+            active.panel.laid_out(list, place);
         }
     }
 

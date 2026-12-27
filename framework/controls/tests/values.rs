@@ -482,6 +482,26 @@ fn palette_options(states: &[CommandState]) -> View<Piece> {
     list
 }
 
+#[test]
+fn the_details_of_an_option_are_small_lines_in_the_colour_of_its_ground() {
+    let option = |is_highlighted, is_disabled| {
+        PaletteOption::new("sin(z)")
+            .details(vec!["The sine".to_owned(), "Every number".to_owned()])
+            .highlighted(is_highlighted)
+            .disabled(is_disabled)
+    };
+    // The highlight of a disabled option is a border alone.
+    for (option, color) in [
+        (option(false, false), ColorToken::TextSecondary),
+        (option(true, false), ColorToken::AccentText),
+        (option(true, true), ColorToken::TextSecondary),
+    ] {
+        let line = |text| Label::new(text).size(FontSize::Small).color(color);
+        let labels: Vec<Label> = option.detail_labels().collect();
+        assert_eq!(labels, [line("The sine"), line("Every number")]);
+    }
+}
+
 /// A font tier with what it makes of the lines of a row, in 1/64 pixel. A line
 /// is 1.2 times as high as its font size, and the height of several lines is
 /// rounded once.

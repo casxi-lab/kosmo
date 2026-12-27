@@ -189,6 +189,16 @@ impl Control<Calc> for Part {
             let message = |edit| Msg::Panel(PanelAction::Query(edit));
             return input.handle_with(phase, command, cx, message);
         }
+        if let Part::Palette(_) = self
+            && let Some(action) = PanelAction::of(command)
+        {
+            if action.waits() && cx.is_outdated() {
+                cx.defer();
+                return Handling::Unhandled;
+            }
+            cx.message(Msg::Panel(action));
+            return Handling::Handled;
+        }
         each!(self, control => Control::<Calc>::handle(control, phase, command, cx))
     }
 
@@ -442,9 +452,9 @@ impl Calc {
     }
 
     /// Tells the open panel where its list was laid out.
-    pub fn tell_panel(&mut self, place: Option<ListPlace>) {
-        if let (Some(panel), Some(place)) = (self.panel.as_mut(), place) {
-            panel.laid_out(&place);
+    pub fn tell_panel(&mut self, list: Option<(PaletteList, ListPlace)>) {
+        if let (Some(panel), Some((list, place))) = (self.panel.as_mut(), list) {
+            panel.laid_out(&list, &place);
         }
     }
 
@@ -545,9 +555,6 @@ impl App for Calc {
     }
 
     fn command(&self, command: &Command) -> Option<Msg> {
-        if self.panel.is_some() {
-            return PanelAction::of(command).map(Msg::Panel);
-        }
         [
             EVALUATE_SELECTION,
             CANCEL_JOB,
@@ -668,12 +675,15 @@ pub fn press(meaning: KeyMeaning) -> Event {
     key(meaning, 0, KeyAction::Press)
 }
 
-/// Where `runtime` laid out the list of the open panel, the last child of the
-/// root.
-pub fn place_of_list(runtime: &Runtime<Calc>) -> Option<ListPlace> {
+/// The list of the open panel, the last child of the root, and where `runtime`
+/// laid it out.
+pub fn list_of_panel(runtime: &Runtime<Calc>) -> Option<(PaletteList, ListPlace)> {
     let tree = runtime.tree();
-    let list = tree.children(tree.root()?).last().copied()?;
-    Some(tree.state(list)?.list().place)
+    let id = tree.children(tree.root()?).last().copied()?;
+    let Part::List(list) = tree.control(id)? else {
+        return None;
+    };
+    Some((list.clone(), tree.state(id)?.list().place))
 }
 
 /// A runtime after its rounds, with the application, the size of the
@@ -734,7 +744,7 @@ impl Ran {
         input.events = events;
         let round = self.runtime.round(&mut self.app, input);
         let output = round.finish_with(&self.app, layout);
-        self.app.tell_panel(place_of_list(&self.runtime));
+        self.app.tell_panel(list_of_panel(&self.runtime));
         Ok(output)
     }
 

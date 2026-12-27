@@ -68,7 +68,12 @@ impl Searched {
     /// match, and the one that matches worst counts. A query of several words can
     /// also be the name or a part of it.
     fn rank_all(&self, query: &str) -> Option<u8> {
-        let ranks: Option<Vec<u8>> = query.split_whitespace().map(|w| self.rank(w)).collect();
+        // `sin(x)` is a call of `sin`, whatever its parameter is called.
+        let called = |word: &str| match word.split_once('(') {
+            Some((name, _)) if !name.is_empty() => self.rank(name),
+            _ => self.rank(word),
+        };
+        let ranks: Option<Vec<u8>> = query.split_whitespace().map(called).collect();
         let worst = ranks?.into_iter().max().unwrap_or(0);
         let whole = self.rank(query.trim());
         Some(whole.map_or(worst, |whole| whole.min(worst)))
@@ -283,6 +288,10 @@ mod tests {
             ("quare root", Some(2)),
             ("root square", Some(2)),
             ("root sqrt", Some(3)),
+            ("root sqrt(y)", Some(3)),
+            ("sqrt(", Some(3)),
+            ("(x", Some(3)),
+            ("(y", None),
             ("root principal", Some(4)),
             ("root cube", None),
             (" ", Some(0)),

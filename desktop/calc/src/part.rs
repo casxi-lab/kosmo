@@ -176,6 +176,10 @@ impl<B: JobBackend> Control<Calculator<B>> for Part {
         if let Part::Panel(_) = self
             && let Some(action) = PanelAction::of(command)
         {
+            if action.waits() && cx.is_outdated() {
+                cx.defer();
+                return Handling::Unhandled;
+            }
             cx.message(Action::Panel(action));
             return Handling::Handled;
         }
