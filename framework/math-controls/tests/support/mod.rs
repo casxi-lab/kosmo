@@ -28,7 +28,7 @@ use kosmo_math_controls::{Edit, Formula, MathView, Omissions, ResultView};
 use kosmo_math_model::display::DisplayItem;
 use kosmo_math_model::presentation::PresentationTree;
 use kosmo_math_model::version::{Judgement, Versions};
-use kosmo_math_model::{EditBuffer, Rejected, Start, TemplateKind, Writing, linear_text};
+use kosmo_math_model::{EditBuffer, Place, Rejected, Start, TemplateKind, Writing, linear_text};
 use kosmo_platform::{PixelSize, accesskit};
 use kosmo_text::FontSet;
 use kosmo_types::{
@@ -267,6 +267,8 @@ pub struct Calc {
     pub line: EditBuffer,
     /// The start symbol of the line, `Start::Input` without one.
     pub start: Option<Start>,
+    /// The place of an error in the line and its text.
+    pub error: Option<(Place, &'static str)>,
     pub edits: Vec<(Edit, Result<(), Rejected>)>,
     pub commands: Vec<CommandId>,
     pub results: ResultSlot<DisplayItem, u64>,
@@ -352,6 +354,10 @@ impl App for Calc {
             let start = self.start.unwrap_or(Start::Input);
             let formula = Formula::new(self.names.formula, &self.line, start, Msg::Edit);
             let formula = formula.described(|id| id.key().to_string());
+            let formula = match self.error {
+                Some((place, text)) => formula.with_error(place, text),
+                None => formula,
+            };
             View::new(Key::new(0), Part::Formula(formula))
         };
         let formula = || unfocused().focused();
@@ -469,6 +475,15 @@ pub fn keyed(keys: &str) -> Checked<EditBuffer> {
         }
     }
     Ok(line)
+}
+
+/// The place in `line` of the last `part` of its linear text.
+pub fn place_of(line: &EditBuffer, part: &str) -> Checked<Place> {
+    let snapshot = line.snapshot();
+    let written = linear_text(&snapshot.content(), Start::Input, Writing::Copied);
+    let at = written.text().rfind(part).ok_or("a part of the text")?;
+    let place = written.place(&(at..at + part.len()));
+    Ok(place.ok_or("a place in the line")?)
 }
 
 fn insert(line: &mut EditBuffer, kind: TemplateKind) -> Checked {

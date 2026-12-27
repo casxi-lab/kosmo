@@ -236,7 +236,7 @@ condition, assumptions or an explanation.
 
 | Control | Tokens | Role | Name | Linear text |
 | --- | --- | --- | --- | --- |
-| [`Formula`](#the-formula-editing-control) | `Body`; `Xs` for the width of the cursor; `BorderWidth`; `Text`, `TextSecondary`, `Accent`, `Selection` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
+| [`Formula`](#the-formula-editing-control) | `Body`; `Xs` for the width of the cursor; `BorderWidth`; `Text`, `TextSecondary`, `Error`, `Accent`, `Selection` | `Role::TextInput` | The name given to `Formula::new` | The [linear text](../math/two-dimensional-editing.md#linear-text) of the line, with `□` (U+25A1) for each hole |
 | [`ResultView`](#the-result-view) | `Body`; `Text`, `TextSecondary`, `Error`, `Selection` | `Role::Status` | The name given to `ResultView::new` or `ResultView::reading` | The text that the view shows, such as `value (source 1, settings 0): 1/2`; none for an empty slot |
 | [`MathView`](#the-read-only-formula-control) | `Body`; `BorderWidth`; `Text`, `TextSecondary`, `Error` | `Role::Math` | The linear text; the node has no value | The formula in one line, such as `1/2` |
 
@@ -264,6 +264,8 @@ line and sets it in one [measured leaf](layout.md#measured-leaves) as the
   comparison and for an empty slot or line, a bar for a missing operator, and a
   `)` for a missing right bracket. An invalid line shows its holes like an
   incomplete one: `1)+` has a frame after its plus sign.
+- [An error](#an-error-in-the-formula) that the application gives is marked: its
+  part of the formula is in `ColorToken::Error`, with a line below it.
 - The cursor is as wide as `Space::Xs` in `TOKENS` and one em high in the font
   size of the place where it stands, so it is lower in an exponent. It is drawn
   in `ColorToken::Accent` and does not blink.
@@ -351,6 +353,41 @@ the control answers with `Edit::MoveTo(position)`, which calls `move_to`.
   and draws a frame. A key without a binding, such as `k` with Ctrl, gives no
   command, and that round draws no frame.
 
+### An error in the formula
+
+`Formula::with_error(place, text)` marks the part of the formula that an error
+is about. `place` is a `Place` of the line. For an error of kalyx the [mapping
+of error ranges](../math/formula-conversion.md#error-ranges) gives it, and for a
+line that kosmo finds wrong itself it is the fragment of the `Invalid` part that
+conversion reports. `text` says what is wrong in the language of the interface.
+The control judges nothing and keeps nothing: it shows the error as long as the
+application gives it.
+
+- The [presentation tree](../math/presentation-tree.md#the-part-that-an-error-is-about)
+  says which part that is: the smallest node around the place, so `1/0` in
+  `x/(1/0)` marks the inner fraction and `=` in `x = 0` only the sign. An error
+  without a place marks the whole line.
+- The part is in `ColorToken::Error` with [a line below
+  it](../math/typesetting.md#using-it) in the same colour. Everything stays
+  where it is, the cursor too. The line is as thick as a fraction line. Where it
+  comes close to one, below a letter such as `y` in the numerator of a small
+  fraction in a cell of a piecewise value, each of the two has a row of pixels
+  that is more its own than of the other. In a fraction that is smaller still,
+  as in the exponent of `2^(y/2)`, the two can share their rows, and the colour
+  of the letter tells where the error is.
+- Behind a selection `ColorToken::Error` would have too little contrast. While
+  something is selected, the characters of the part are in `ColorToken::Text`,
+  and so are its brackets and root signs. The line below them stays in the
+  colour of errors, and so do the lines of the part itself, the fraction lines
+  and those above roots: a line needs less contrast than text.
+- A formula that is drawn as its linear text marks the characters of the part,
+  with a line one border wide below them, as far as they are laid out. A formula
+  that only the mark would take beyond a bound is drawn without it, in two
+  dimensions.
+
+`explanation_of_invalid(kind)` gives the `MessageId` of the sentence for each
+`InvalidKind`, such as `WrongCondition` for a condition that is used as a value.
+
 ### Its accessibility node
 
 The node is a `Role::TextInput` named by the control's name. Its value is the
@@ -361,7 +398,7 @@ missing right bracket.
 
 `Formula::described(|id| …)` adds a description that says where the cursor is.
 The function gets the `MessageId` of the place and gives its text in the
-language of the interface; without the call the node has no description:
+language of the interface; without the call the description does not say it:
 
 | Place of the cursor | Message | In English |
 | --- | --- | --- |
@@ -378,6 +415,10 @@ language of the interface; without the call the node has no description:
 | On the line outside every template | `CursorInLine` | `In the line` |
 
 In a slot inside another one the description names the innermost.
+
+While the control [shows an error](#an-error-in-the-formula) the node is invalid,
+`Invalid::True`, and the description begins with what is wrong. The place of the
+cursor is the line after it.
 
 ## The result view
 
@@ -479,9 +520,9 @@ it on the same baseline:
   version has become 1 it is `value (source 1, settings 0, stale): 1/2`. The
   division by zero of `0*(1/0)` shows as
   `error (source 0, settings 0): DivisionByZero at items 3..6`.
-- The place of an error appears only in the text. Neither the result view
-  nor the formula editing control marks it on the line being edited, and
-  a stale result never marks it there.
+- The place of an error appears only in the text. The view marks nothing in the
+  line being edited; an application that wants the error marked there gives it to
+  the [formula editing control](#an-error-in-the-formula).
 - The view's accessibility node is a `Role::Status` named by its name,
   whose value is the text of the view, whether or not it is drawn in two
   dimensions; for an empty slot it has no value.
@@ -590,7 +631,7 @@ node for a screen reader.
 
 The goldens of `kosmo-controls` hold the layout tree, `layout-<scene>`, and the
 drawing, `<scene>`, of its scenes: 40 goldens in
-`framework/controls/tests/golden/MANIFEST`, of 208 goldens across the
+`framework/controls/tests/golden/MANIFEST`, of 212 goldens across the
 repository. A scene has the name of its control's kind, and a control with two
 scenes adds what tells them apart. `MenuRow` is drawn in the scenes of the
 menus, and `PaletteList` and `PaletteOption` in those of the command palette;
@@ -607,7 +648,9 @@ two items, `formula-<case>`, on a surface of 160 × 24 pixels, but of 160 × 44 
 kind of slot, with a selection or larger than their surface,
 `formula-edit-<case>`, each on a surface of its own
 size, three of them in high contrast and the eight together at all four font
-sizes; of the result view over a current value, a current error and a stale
+sizes; over four formulas with an error, `formula-error-<case>`, each on a surface
+of its own size, one of them in high contrast and one at the font size 150 %; of
+the result view over a current value, a current error and a stale
 value, `result-<case>`, on a surface of 440 × 48 pixels for the values and of
 440 × 24 for the error, and of the read-only formula control over twelve
 formulas, `math-<case>`, each on a surface that has room for it. Four of the
@@ -781,14 +824,16 @@ clock.
     that the view gives it, such as `Input` or `Expression`, whose value
     writes each hole as U+25A1 and each template as the characters that it
     stands for. Its description names the place of the cursor: the line or a
-    slot of a template, the innermost of several, and before these a hole.
-    Tests: `kosmo-math-controls`
+    slot of a template, the innermost of several, and before these a hole. While
+    the control shows an error, the node is invalid and its description begins
+    with the error. Tests: `kosmo-math-controls`
     `tests/accessibility.rs`:
     `the_control_is_a_text_input_named_by_its_name`,
     `the_node_takes_the_name_that_the_view_gives_the_control`,
     `each_hole_is_written_as_a_white_square_in_the_value`,
     `a_template_is_written_as_the_characters_that_it_stands_for`,
-    `the_description_says_where_the_cursor_is`.
+    `the_description_says_where_the_cursor_is`,
+    `an_error_makes_the_node_invalid_and_comes_first_in_its_description`.
 11. The result view shows a current value and a current state in
     `ColorToken::Text`, a current error and an output line that could not be
     read in `ColorToken::Error`, and a stale value and a stale error in
@@ -1100,6 +1145,29 @@ clock.
     `a_place_stays_selected_when_a_step_shows_new_ones_in_front_of_it`. What the
     controls of formulas keep of a layout is counted:
     `a_digit_more_is_counted_in_the_layouts_of_each_control_of_a_formula`.
+30. An error that the application gives to the formula editing control is drawn
+    in the colour of errors with one line below its part, and no glyph, no line
+    and no cursor of the formula moves. At each of the four font sizes, and with
+    each of the letters `g`, `j`, `p`, `q` and `y` in the numerator of a small
+    fraction in a cell of a piecewise value, the line below the letter and the
+    fraction line each have a row of pixels of which they cover more than half
+    and the other one less than half. Behind a selection the line stays and the
+    colour does not. In a line of text the characters of the part are marked,
+    without a hole in front of them, and a formula that only the mark takes
+    beyond a bound is drawn without it. The drawings of the four
+    `formula-error-<case>` scenes match their goldens. Tests:
+    `kosmo-math-controls` `tests/two_dimensional_input.rs`:
+    `an_error_is_drawn_in_its_colour_with_a_line_below_it_and_moves_nothing`,
+    `an_error_under_a_selection_keeps_its_line_and_not_its_colour`,
+    `a_line_below_a_small_numerator_is_told_from_the_fraction_line`,
+    `a_formula_as_a_line_of_text_shows_an_error_in_the_characters_of_its_part`,
+    `a_formula_that_only_the_mark_takes_beyond_a_bound_is_drawn_without_it`;
+    `formula::leaf::tests::a_hole_before_an_error_is_not_marked_with_it`;
+    `tests/golden.rs`:
+    `an_error_in_a_denominator_matches_its_golden`,
+    `an_error_under_a_root_in_high_contrast_matches_its_golden`,
+    `an_error_in_a_small_numerator_matches_its_golden`,
+    `a_comma_that_is_one_too_many_matches_its_golden`.
 
 The examples of the documentation of both crates, and of `ResultView`,
 `MathView`, `Formula`, `Edit` and `DisplayItem::render_within`, are tests too, which

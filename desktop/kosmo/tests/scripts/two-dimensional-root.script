@@ -1,0 +1,9 @@
+# A root with a fraction under it, which only the keys that write it type: the
+# second right bracket leaves the root.
+type sqrt((1+2)/4
+checkpoint denominator
+submits eval sqrt((1+2)/4)
+type )
+checkpoint typed
+key enter
+checkpoint value

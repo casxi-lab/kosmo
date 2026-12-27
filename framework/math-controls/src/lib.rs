@@ -170,7 +170,9 @@ mod metrics;
 mod omissions;
 mod result;
 
-pub use formula::{Edit, Formula, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES};
+pub use formula::{
+    Edit, Formula, MAX_INPUT_COMMANDS, MAX_INPUT_ITEMS, MAX_INPUT_NODES, explanation_of_invalid,
+};
 pub use math_view::{MAX_MATH_COMMANDS, MAX_MATH_ITEMS, MAX_MATH_NODES, MathView};
 pub use omissions::{OmissionStep, Omissions, note_of};
 pub use result::{MAX_VIEW_BYTES, ResultView, explanation_of};

@@ -46,6 +46,17 @@
 //! - `formula-edit-scrolled`: a formula wider and higher than the surface,
 //!   with the cursor in a denominator in its middle, in high contrast.
 //!
+//! Four of them have an error, each on a part of the formula, on surfaces like
+//! the last ones:
+//!
+//! - `formula-error-comma`: `sqrt(4,1)` with the comma, at 150 %;
+//! - `formula-error-denominator`: `x/(1/0)` with the fraction in the
+//!   denominator;
+//! - `formula-error-root`: `sqrt(1/0)` with the fraction under the root, in high
+//!   contrast;
+//! - `formula-error-small-numerator`: `piecewise(x > 0, y/2, 1)` with the `y`,
+//!   whose line is close to the fraction line.
+//!
 //! The scenes of the result view, each the application whose view is the
 //! result view alone over a slot that holds a result, on a surface of
 //! [`RESULT_WIDTH`] pixels by [`VALUE_HEIGHT`] for a value and
@@ -90,7 +101,7 @@ use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontTier, Output, Tokens};
 
 use super::formulas::{self, FORMULAS};
 use super::results::{after_one_insertion, division_by_zero, one_half};
-use super::{Calc, Checked, HEIGHT, Ran, Shows, WIDTH, failed, font_set, keyed};
+use super::{Calc, Checked, HEIGHT, Ran, Shows, WIDTH, failed, font_set, keyed, place_of};
 
 /// The directory of the goldens.
 pub const GOLDENS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
@@ -128,7 +139,7 @@ pub struct Case {
 }
 
 /// The scene of each golden, in the order of the names.
-pub const SCENES: [Case; 29] = [
+pub const SCENES: [Case; 33] = [
     Case {
         name: "formula-bracket-hole",
         width: WIDTH,
@@ -205,6 +216,34 @@ pub const SCENES: [Case; 29] = [
         height: HEIGHT,
         appearance: Appearance::STANDARD,
         app: || edited("1⌫"),
+    },
+    Case {
+        name: "formula-error-comma",
+        width: 76,
+        height: 40,
+        appearance: Appearance::new(ContrastMode::Standard, FontTier::ExtraLarge),
+        app: || with_error("sqrt(4,1", ","),
+    },
+    Case {
+        name: "formula-error-denominator",
+        width: 32,
+        height: 56,
+        appearance: Appearance::STANDARD,
+        app: || with_error("x/1/0", "1/0"),
+    },
+    Case {
+        name: "formula-error-root",
+        width: 40,
+        height: 48,
+        appearance: Appearance::new(ContrastMode::HighContrast, FontTier::Standard),
+        app: || with_error("sqrt(1/0", "1/0"),
+    },
+    Case {
+        name: "formula-error-small-numerator",
+        width: 112,
+        height: 56,
+        appearance: Appearance::STANDARD,
+        app: || with_error("piecewise(x > 0,y/2,1", "y"),
     },
     Case {
         name: "formula-operand-hole",
@@ -338,6 +377,16 @@ pub const SCENES: [Case; 29] = [
 /// which `keys` were pressed, as [`keyed`] reads them.
 fn edited(keys: &str) -> Checked<Calc> {
     Ok(Calc::over(keyed(keys)?))
+}
+
+/// The application over the line in which `keys` were pressed, with an error at
+/// the last `part` of its text.
+fn with_error(keys: &str, part: &str) -> Checked<Calc> {
+    let line = keyed(keys)?;
+    Ok(Calc {
+        error: Some((place_of(&line, part)?, "An error")),
+        ..Calc::over(line)
+    })
 }
 
 /// The application of the scene `result-value`.

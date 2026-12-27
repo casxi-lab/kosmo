@@ -755,7 +755,7 @@ impl<A: App> Control<A> for ResultView {
                     cx.draw(run);
                 }
             }
-            laid.drawing.draw(shown.color, cx);
+            laid.drawing.draw(shown.color, ColorToken::Error, cx);
         } else if let Some(text) = cx.text() {
             // The run starts at the box's origin, which moves no glyph, so its
             // positions stay those that the layout pass gave the paragraph and

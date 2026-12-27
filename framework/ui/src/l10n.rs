@@ -264,6 +264,33 @@ pub enum MessageId {
     /// Why a template was not taken apart: a bracket in it has no partner
     /// (`refused.unpaired_bracket`).
     RefusedUnpairedBracket,
+    /// What is wrong in the line: a right bracket without a left one
+    /// (`wrong.bracket`).
+    WrongBracket,
+    /// What is wrong in the line: a character that no formula holds
+    /// (`wrong.character`).
+    WrongCharacter,
+    /// What is wrong in the line: a comma after the last argument or outside of a function
+    /// (`wrong.comma`).
+    WrongComma,
+    /// What is wrong in the line: a condition where a value must stand, or what follows a whole one
+    /// (`wrong.condition`).
+    WrongCondition,
+    /// What is wrong in the line: an equals sign that gives no name a value
+    /// (`wrong.equals`).
+    WrongEquals,
+    /// What is wrong in the line: something else where a name must stand
+    /// (`wrong.name`).
+    WrongName,
+    /// What is wrong in the line: digits and points that form no number
+    /// (`wrong.number`).
+    WrongNumber,
+    /// What is wrong in the line: a name that is given a value twice
+    /// (`wrong.repeated_name`).
+    WrongRepeatedName,
+    /// What is wrong in the line: anything else that cannot stand where it does
+    /// (`wrong.token`).
+    WrongToken,
     /// Shell stop action label (`shell.stop`).
     ShellStop,
     /// Shell switch action label (`shell.switch`).
@@ -272,7 +299,7 @@ pub enum MessageId {
 
 impl MessageId {
     /// Every externalized message identifier in canonical key order.
-    pub const ALL: [MessageId; 93] = [
+    pub const ALL: [MessageId; 102] = [
         MessageId::CalcWindowTitle,
         MessageId::CalcHistoryTitle,
         MessageId::CalcInputLabel,
@@ -364,6 +391,15 @@ impl MessageId {
         MessageId::RefusedTextTooLong,
         MessageId::RefusedTooDeep,
         MessageId::RefusedUnpairedBracket,
+        MessageId::WrongBracket,
+        MessageId::WrongCharacter,
+        MessageId::WrongComma,
+        MessageId::WrongCondition,
+        MessageId::WrongEquals,
+        MessageId::WrongName,
+        MessageId::WrongNumber,
+        MessageId::WrongRepeatedName,
+        MessageId::WrongToken,
         MessageId::ShellStop,
         MessageId::ShellSwitch,
     ];
@@ -462,6 +498,15 @@ impl MessageId {
             MessageId::RefusedTextTooLong => "refused.text_too_long",
             MessageId::RefusedTooDeep => "refused.too_deep",
             MessageId::RefusedUnpairedBracket => "refused.unpaired_bracket",
+            MessageId::WrongBracket => "wrong.bracket",
+            MessageId::WrongCharacter => "wrong.character",
+            MessageId::WrongComma => "wrong.comma",
+            MessageId::WrongCondition => "wrong.condition",
+            MessageId::WrongEquals => "wrong.equals",
+            MessageId::WrongName => "wrong.name",
+            MessageId::WrongNumber => "wrong.number",
+            MessageId::WrongRepeatedName => "wrong.repeated_name",
+            MessageId::WrongToken => "wrong.token",
             MessageId::ShellStop => "shell.stop",
             MessageId::ShellSwitch => "shell.switch",
         }
@@ -1169,7 +1214,7 @@ mod tests {
         assert_eq!(en.locale(), Locale::En);
         assert_eq!(en.raw(MessageId::DialogOk), Some("OK"));
 
-        let simple_expected: [(MessageId, &str, &str); 82] = [
+        let simple_expected: [(MessageId, &str, &str); 91] = [
             (MessageId::CalcWindowTitle, "Calculator", "Rechner"),
             (MessageId::CalcHistoryTitle, "History", "Verlauf"),
             (MessageId::CalcInputLabel, "Input", "Eingabe"),
@@ -1449,6 +1494,51 @@ mod tests {
                 MessageId::RefusedUnpairedBracket,
                 "Bracket without a partner: add one or delete it first",
                 "Klammer ohne Gegenstück: erst ergänzen oder löschen",
+            ),
+            (
+                MessageId::WrongBracket,
+                "This bracket closes nothing",
+                "Diese Klammer schließt nichts",
+            ),
+            (
+                MessageId::WrongCharacter,
+                "This character cannot be read",
+                "Dieses Zeichen ist nicht lesbar",
+            ),
+            (
+                MessageId::WrongComma,
+                "This comma is one too many",
+                "Dieses Komma ist zu viel",
+            ),
+            (
+                MessageId::WrongCondition,
+                "A condition cannot be used as a value",
+                "Eine Bedingung ist kein Wert",
+            ),
+            (
+                MessageId::WrongEquals,
+                "An = cannot stand here; == compares two values",
+                "Ein = passt hier nicht; == vergleicht zwei Werte",
+            ),
+            (
+                MessageId::WrongName,
+                "Only a name can stand here",
+                "Hier kann nur ein Name stehen",
+            ),
+            (
+                MessageId::WrongNumber,
+                "This is not a number",
+                "Das ist keine Zahl",
+            ),
+            (
+                MessageId::WrongRepeatedName,
+                "This name already has a value",
+                "Dieser Name hat schon einen Wert",
+            ),
+            (
+                MessageId::WrongToken,
+                "This cannot stand here",
+                "Das kann hier nicht stehen",
             ),
             (MessageId::ShellStop, "Stop", "Stopp"),
             (MessageId::ShellSwitch, "Switch", "Wechseln"),

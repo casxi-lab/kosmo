@@ -72,6 +72,28 @@ nothing opened and with its place opened once:
 `Shortened::with_notes` puts a badge behind each mark for whoever draws the tree,
 since a layout and a grid draw only the sign of the mark.
 
+### The part that an error is about
+
+`PresentationTree::marked` takes the tree of an editing structure and a `Place`
+in it, such as one that the [mapping of error
+ranges](formula-conversion.md#error-ranges) gives, and puts an error mark around
+the smallest part that shows the place. It is what the engine draws in the
+colour of errors with a line below it. In $\frac{x}{\frac{1}{0}} + 2$:
+
+| Place | What is marked |
+| --- | --- |
+| The item that is the inner fraction | $\frac{1}{0}$ |
+| The `0` in its denominator | That digit |
+| `+` and `2`, a part of a row | Both together |
+| One digit of a number or one letter of a name | The whole number or name |
+| The item of a superscript | The superscript with its base |
+| A position between two items | What stands after it; at the end of a slot or of the line, what stands before it |
+| The whole line, or a place that the formula does not have | Everything |
+
+A mark is one level more. `marked` gives no tree when it would be nested deeper
+than [the 512 levels of a tree](#limits), and the caller then draws the formula
+without a mark.
+
 ### Lines
 
 `PresentationTree::line_breaks` gives the signs before which a long formula may
@@ -309,3 +331,12 @@ with kalyx 0.2.0.
     `more_columns_never_need_more_lines`, `tall_lines_are_parted_by_a_blank_row`,
     `a_condition_that_is_too_wide_is_broken_by_itself`,
     `lines_that_are_too_many_are_not_drawn`.
+23. The mark of an error is one mark around the smallest part of the formula that
+    shows the place of the error, and the tree is otherwise the same. This holds
+    for each of the 5,923 items of the formulas that the tests of the trees
+    share. Tests in `mark::tests`:
+    `a_fragment_is_marked_by_the_smallest_part_that_shows_it`,
+    `a_position_marks_what_stands_after_it_and_at_the_end_what_stands_before_it`,
+    `the_whole_line_and_a_place_that_is_not_there_mark_everything`,
+    `every_item_of_a_formula_can_be_marked`,
+    `a_mark_that_makes_a_tree_too_deep_is_not_made`.

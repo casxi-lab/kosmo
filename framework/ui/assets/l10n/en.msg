@@ -90,5 +90,14 @@ refused.other = The line cannot be changed in this way
 refused.text_too_long = The text is too long to insert
 refused.too_deep = The formula is nested too deep
 refused.unpaired_bracket = Bracket without a partner: add one or delete it first
+wrong.bracket = This bracket closes nothing
+wrong.character = This character cannot be read
+wrong.comma = This comma is one too many
+wrong.condition = A condition cannot be used as a value
+wrong.equals = An = cannot stand here; == compares two values
+wrong.name = Only a name can stand here
+wrong.number = This is not a number
+wrong.repeated_name = This name already has a value
+wrong.token = This cannot stand here
 shell.stop = Stop
 shell.switch = Switch
