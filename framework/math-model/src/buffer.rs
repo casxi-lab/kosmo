@@ -39,8 +39,8 @@ pub enum Rejected {
     TooManyItems,
     /// The depth of the line would exceed `MAX_PARSE_DEPTH`.
     TooDeep,
-    /// The template cannot be taken apart, because a bracket in one of its
-    /// slots has no partner there.
+    /// A bracket has no partner: in a slot of the template that would be taken
+    /// apart, or in the selection that would become the argument of a function.
     UnpairedBracket,
     /// The fragment does not lie in the snapshot.
     NotInSnapshot,
@@ -62,7 +62,7 @@ impl fmt::Display for Rejected {
             ),
             Rejected::UnpairedBracket => write!(
                 f,
-                "a bracket in the template has no partner; add the partner or delete the bracket first"
+                "a bracket has no partner; add the partner or delete the bracket first"
             ),
             Rejected::NotInSnapshot => write!(f, "the fragment does not lie in the snapshot"),
             Rejected::VersionExhausted => write!(f, "the source version is at its maximum"),

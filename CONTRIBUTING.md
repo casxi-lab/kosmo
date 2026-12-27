@@ -1872,7 +1872,7 @@ build turns them on. kosmo uses no coverage tools, neither
   | `kosmo-math-controls::result_view` | `<ResultView as Control>::draw`, painting the result view |
   | `kosmo-math-controls::math_view` | `<MathView as Control>::draw`, painting the read-only formula control |
   | `kosmo-math-controls::insert_panel` | `InsertPanel::view`, building the view of an open panel of templates or functions |
-  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at` and `insert_fragment_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
+  | `kosmo-scratchpad::edit` | the editing operations of `Scratchpad`: `insert_char`, `insert_text`, `delete_backward`, `delete_forward` and `clear`, their `_at` forms, `type_char_at`, `insert_fragment_at` and `insert_at` (via internal `record_edit`, which the reuse of an entry reaches too), editing the current line with local undo |
   | `kosmo-scratchpad::undo` | `Scratchpad::undo`, undoing the latest edit of the current line or else the latest deletion in the history |
   | `kosmo-scratchpad::redo` | `Scratchpad::redo`, redoing the deletion or the edit that was undone last |
   | `kosmo-scratchpad::reuse` | `Scratchpad::reuse_at` (also via `Scratchpad::reuse`), `Scratchpad::reuse_whole_at` and `Scratchpad::reuse_last_result_at`, copying the input or the result of a history entry, or a part of either, into the current line |

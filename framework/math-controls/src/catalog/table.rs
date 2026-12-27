@@ -1,8 +1,10 @@
 //! The functions, the constants and the operations of kalyx 0.2.0.
 //!
 //! `tests/catalog.rs` of `kosmo-math-kalyx` compiles this file too and compares
-//! each row with the locked kalyx, which `kosmo-math-controls` does not reach.
-//! So this file uses no crate and no other module, and it stays at this path.
+//! the names, the parameters and the operands of each row with the locked kalyx,
+//! which `kosmo-math-controls` does not reach. So this file uses no crate and no
+//! other module, and it stays at this path. No test can tell whether the domain of
+//! a row or the names of the parameters of a function are the right ones.
 //!
 //! Each row has the name of a domain, and with the key `domain.` and that name
 //! `Catalog::functions` of `kosmo-ui` says where the function or the operation
