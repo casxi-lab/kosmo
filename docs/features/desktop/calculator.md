@@ -535,8 +535,10 @@ A result that is an error or a state has no parts, so these keys pass it by too.
   is. A part of the value comes without the condition and the assumptions of the result.
   The line below the input names them, as for [an entry](#using-an-entry-again).
 - What the line does not take stays where it is, and the line below the input says why
-  with the reason that [the menu](#disabled-commands) shows: a sign, a mark `⋯`, a
-  condition, or any part of a result that is no formula of the line, such as a solution.
+  with the reason that [the menu](#disabled-commands) shows: a sign, a condition, the
+  terms, factors or digits behind a mark `⋯`, or any part of a result that is no formula
+  of the line, such as a solution. A mark in a formula of many levels stands for one
+  formula, which does go into the line.
 - What is typed goes into the line, and the focus with it. So it does with a paste, undo
   and redo, and with the panels of templates and functions. The menu of the result, which
   has `Reuse Result`, `Show More`, `Show Less`, `Next Omission`, `Previous Omission`,
@@ -644,11 +646,11 @@ copies its value.
     entry that is selected and left again at once does not come into view, and page
     steps add up beyond an end that was not in view before them.
   - What comes together with the Execute before it, because the submission is
-    accepted only after these keys. `Ctrl+]` and `Ctrl+[` go round the entries
-    without the new one, unless they stop at the result first, `Undo` still takes back an edit that was submitted, and
-    what is typed cannot be undone later. `Cancel` does not find the new
-    calculation: it cancels an older one that still runs, or nothing. `Down`, the
-    menus and `Clear History` wait for the new entry.
+    accepted only after these keys. `Ctrl+]` and `Ctrl+[` go round the entries without
+    the new one, unless they stop at the result first, `Undo` still takes back an edit
+    that was submitted, and what is typed cannot be undone later. `Cancel` does not
+    find the new calculation: it cancels an older one that still runs, or nothing.
+    `Down`, the menus and `Clear History` wait for the new entry.
   - `Copy`, `Cut` and `Paste`, which use the clipboard after these keys: the last
     `Copy` or `Cut` of them, and then the last `Paste`. When the line, its cursor or
     its selection has changed since the `Cut` or the `Paste`, that one changes
@@ -1745,8 +1747,8 @@ subprocess startup and shutdown timeouts.
 54. The selected part of the result, stale or not, is copied and goes into the line, at
     the cursor or in the place of a selection, in brackets where the line needs them, as
     one step for undo and with the result and the history as they were. The conditions
-    that it leaves behind are named. For a value, a sign, a mark and a condition that
-    the line does not take, and for a line without room, `Reuse Result` is disabled, and
+    that it leaves behind are named. For a value, a sign, the terms behind a mark and a
+    condition that the line does not take, and for a line without room, `Reuse Result` is disabled, and
     the key says the same reason and changes nothing. A result that differs in its
     source, its context, its settings or its submission from the one of the line changes
     neither the part nor what is copied and reused, whether it comes first or late.
@@ -1759,6 +1761,7 @@ subprocess startup and shutdown timeouts.
     `a_part_that_the_line_does_not_take_says_why_in_the_menu_and_to_the_key`,
     `a_result_without_parts_is_passed_by`,
     `a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line`,
+    `a_mark_of_many_levels_goes_into_the_line_as_what_it_leaves_out`,
     `a_result_that_comes_too_late_changes_neither_the_part_nor_what_is_reused`.
 55. `tests/scripts/result-reuse.script` puts the denominator of a fraction, and the base
     of a power from a stale result, into new lines and evaluates these, over a

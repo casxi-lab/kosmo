@@ -413,6 +413,25 @@ fn a_mark_opens_and_is_copied_in_the_result_and_does_not_go_into_the_line() {
 }
 
 #[test]
+fn a_mark_of_many_levels_goes_into_the_line_as_what_it_leaves_out() {
+    let roots = |count: usize| format!("{}x{}", "sqrt(".repeat(count), ")".repeat(count));
+    let mut window = window("x", value(&roots(17)), Some("2*"));
+    window.go(&[]);
+    window.key(KeyMeaning::Char('n'), ALT);
+    assert!(window.app().result_reading().omission().is_some());
+    let hidden = window.part().unwrap();
+    let hidden = hidden.strip_prefix("value ").unwrap().to_owned();
+    assert_eq!(hidden, roots(hidden.matches("sqrt").count()));
+    assert!(hidden.len() < roots(17).len());
+    assert_eq!(window.copied(), hidden);
+    assert!(window.reuse().enabled);
+    window.named(NamedKey::EXECUTE);
+    let line = window.line();
+    assert_eq!(line.split(' ').next(), Some(format!("2*{hidden}").as_str()));
+    assert_eq!(window.app().focused_place(), FocusPlace::Line);
+}
+
+#[test]
 fn the_selected_part_stays_when_the_history_scrolls_and_the_text_grows() {
     let mut window = window("1/(x+1)", value("1/(x+1)"), None);
     window.go(&[DOWN, RIGHT]);
