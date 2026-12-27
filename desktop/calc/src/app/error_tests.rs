@@ -231,7 +231,7 @@ fn after_a_correction_the_next_thing_that_is_wrong_is_marked() {
     type_keys(&mut app, "sin(1,2)+)");
     let execute = KeyMeaning::Named(NamedKey::EXECUTE);
     let part = |app: &Calc| marked(app).map(|(part, _)| part);
-    press(&mut app, execute.clone());
+    press(&mut app, execute);
     assert_eq!(part(&app).as_deref(), Some(","));
     // The cursor goes behind the 2, which goes with the comma.
     for key in [

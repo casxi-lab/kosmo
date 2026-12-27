@@ -65,6 +65,7 @@ fn a_hole_before_an_error_is_not_marked_with_it() {
         ("12", "12", 0..2, 0..2),
         // The holes of the slots belong to the fraction.
         ("1+/", "1+□/□", 2..3, 2..5),
+        ("/", "□/□", 0..1, 0..3),
     ] {
         let mut line = EditBuffer::new();
         for key in keys.chars() {
