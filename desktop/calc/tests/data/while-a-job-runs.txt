@@ -1,0 +1,9 @@
+| Command | While a submission runs | While only a back-computation runs |
+| --- | --- | --- |
+| `Undo` | Works | Works |
+| `Redo` | Works | Works |
+| `Cut` | Works | Works |
+| `Paste` | Works | Works |
+| `Clear Line` | Works | Works |
+| `Context Menu` | Works | Works |
+| `Evaluate` | Works | Works |

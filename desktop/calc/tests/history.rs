@@ -13,14 +13,14 @@
 )]
 
 use kosmo_calc::{
-    CLEAR_HISTORY, CalcAuxSurfaces, Calculator, DELETE_ENTRY, HISTORY_NAME, Jobs, OP_DIFF, OP_EVAL,
-    OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT, SURFACE_FORMAT,
-    headless_backend, main_surface, resources, step_aux_surfaces,
+    CLEAR_HISTORY, CLEAR_LINE, CalcAuxSurfaces, Calculator, DELETE_ENTRY, HISTORY_NAME, Jobs,
+    OP_DIFF, OP_EVAL, OP_EXPAND, OP_FACTOR, OP_FEXPR, OP_INEQ, OP_ROOTS, REUSE_INPUT, REUSE_RESULT,
+    SURFACE_FORMAT, headless_backend, main_surface, resources, step_aux_surfaces,
 };
 use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
 use kosmo_sdk::kosmo_jobs::controllable::{ControllableBackend, Gate, Plan, Release};
 use kosmo_sdk::kosmo_jobs::{
-    EchoedVersions, ErrorClass, JobClock, JobLayer, OutcomeKind, RequestReport,
+    EchoedVersions, ErrorClass, JobClock, JobLayer, MAX_LIVE_JOBS, OutcomeKind, RequestReport,
 };
 use kosmo_sdk::kosmo_platform::accesskit::{Node, Role};
 use kosmo_sdk::kosmo_platform::{
@@ -35,10 +35,11 @@ use kosmo_sdk::kosmo_types::{
     PixelFormat, Rect,
 };
 use kosmo_sdk::kosmo_ui::{
-    Appearance, ColorToken, Command, CommandId, CommandState, ContrastMode, FontTier,
-    KeyMapProfile, Locale, MENU_ACTIVATE, MENU_NEXT, MENU_OPEN_SUBMENU, MenuItem,
-    OPEN_CONTEXT_MENU, REDO, RoundEnd, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP,
-    Shell, Space, Stamp, SurfaceId, Tokens, UNDO,
+    Appearance, ColorToken, Command, CommandId, CommandState, ContrastMode, DISMISS_OVERLAY,
+    EVALUATE_SELECTION, EffectiveGen, FontTier, KeyMapProfile, Locale, MENU_ACTIVATE, MENU_NEXT,
+    MENU_OPEN_SUBMENU, MenuItem, OPEN_COMMAND_PALETTE, OPEN_CONTEXT_MENU, REDO, RegionGen,
+    RoundEnd, SCROLL_DOWN, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP, SCROLL_UP, Shell, Space, Stamp,
+    SurfaceId, Tokens, UNDO,
 };
 
 /// A clock that always reads 0.
@@ -235,19 +236,23 @@ impl Window {
             .nodes()
             .filter(|(_, node)| node.is_selected() == Some(true));
         let selected: Vec<_> = selected.map(|(id, _)| id).collect();
-        if self.selected().is_some() {
+        if let Some(entry) = self.selected() {
             assert_eq!(focused.role(), Role::ListItem);
             assert_eq!(selected, [tree.focus()]);
+            let name = focused.label().unwrap();
+            assert!(name.starts_with(&format!("job {entry}: ")), "{name}");
         } else {
             assert_eq!((focused.role(), selected.len()), (Role::TextInput, 0));
         }
-        // It learns the place of every entry too, whether it is in view or not.
+        // It learns the place of every entry too, whether it is in view or not: the
+        // list has their number, and each entry its place from 0.
         let list = tree.node(find(tree, Role::List, HISTORY_NAME).unwrap());
-        let entries = list.unwrap().children();
-        for (position, entry) in (1..).zip(entries) {
+        let list = list.unwrap();
+        assert_eq!(list.size_of_set(), Some(list.children().len()));
+        for (position, entry) in list.children().iter().enumerate() {
             let entry = tree.node(*entry).unwrap();
             let place = (entry.position_in_set(), entry.size_of_set());
-            assert_eq!(place, (Some(position), Some(entries.len())));
+            assert_eq!(place, (Some(position), None));
         }
     }
 
@@ -351,6 +356,7 @@ impl Window {
                     _ => {}
                 }
             }
+            assert!(depth.is_some() || seen.in_view.is_empty(), "{seen:?}");
             // What an entry draws itself is a group before that of its lines.
             let entries = groups.len() - grounds.len();
             assert!(entries <= seen.in_view.len(), "{groups:?} for {seen:?}");
@@ -468,6 +474,27 @@ impl Window {
         assert!(self.shell.app().active_menu().is_none(), "{id}");
     }
 
+    /// Opens the command palette and chooses the command `id` in it, which has the
+    /// same state there as in the menu. The selected entry stays selected as long as
+    /// the palette is open.
+    fn choose_in_palette(&mut self, id: CommandId) {
+        let selected = self.selected();
+        let of_menu = |window: &Window| {
+            let states = window.shell.app().command_states(KeyMapProfile::Host);
+            states.into_iter().find(|state| state.id == id)
+        };
+        let expected = of_menu(self);
+        self.command(OPEN_COMMAND_PALETTE);
+        let matches = self.shell.app().active_palette().unwrap().open().matches();
+        let row = matches.iter().position(|found| found.state.id == id);
+        let row = row.unwrap();
+        assert_eq!(Some(&matches[row].state), expected.as_ref());
+        (0..row).for_each(|_| self.command(MENU_NEXT));
+        assert_eq!(self.selected(), selected);
+        self.command(MENU_ACTIVATE);
+        assert!(self.shell.app().active_palette().is_none(), "{id}");
+    }
+
     /// Submits `line` in the place of the line before. Its job reports the
     /// output line of kind `head` with the fields `rest`.
     fn submit(&mut self, (line, head, rest): Case) {
@@ -484,17 +511,11 @@ impl Window {
     fn enter(&mut self, (line, head, rest): Case, gate: Option<Gate>) {
         let mut keys = vec![(KeyMeaning::Char('a'), CTRL)];
         keys.extend(line.chars().map(|char| (KeyMeaning::Char(char), 0)));
-        self.together(&keys);
+        // The backend holds only so many events.
+        keys.chunks(500).for_each(|keys| self.together(keys));
         let source = self.shell.app().scratchpad().versions().source.get();
-        let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
-        let report = RequestReport::new(
-            OutcomeKind::Value,
-            ErrorClass::NoError,
-            Some(line.into_bytes()),
-            EchoedVersions::new(source, 0, 0),
-        );
         let jobs = self.shell.port_mut().layer_mut().controllable();
-        let mut plan = Plan::new().request(report);
+        let mut plan = outcome(source, head, rest);
         if let Some(gate) = gate {
             plan = plan.gate(gate, Release::Manual);
         }
@@ -620,6 +641,18 @@ impl Window {
     fn line(&self) -> String {
         self.shell.app().record()[1].clone()
     }
+}
+
+/// The plan of a job for the line of version `source` that ends with the outcome
+/// `head` and `rest`.
+fn outcome(source: u64, head: &str, rest: &str) -> Plan {
+    let line = format!("{head}\t{source}\t0\t0\t{rest}\n");
+    Plan::new().request(RequestReport::new(
+        OutcomeKind::Value,
+        ErrorClass::NoError,
+        Some(line.into_bytes()),
+        EchoedVersions::new(source, 0, 0),
+    ))
 }
 
 /// The states of the commands among `items`, without those of submenus.
@@ -896,6 +929,73 @@ fn described(window: &Window) -> (String, Vec<(Role, String)>) {
 }
 
 #[test]
+fn assistive_technology_learns_what_every_entry_is_and_where() {
+    let mut window = Window::new(FontTier::Standard);
+    (0..MIXED.len()).for_each(|n| window.submit(MIXED[n]));
+    // What is asked is too long for the name of its entry, then what comes back, and
+    // then both. The name has the beginning of each of them all the same.
+    let long: &str = vec!["x"; 300].join(" + ").leak();
+    for (line, value) in [(long, "7"), ("7", long), (long, long)] {
+        window.submit((line, "value", value));
+    }
+    window.press(DOWN);
+    window.press(DOWN);
+
+    let shown = window.shell.app().scratchpad().history();
+    let ids: Vec<u64> = shown
+        .iter()
+        .rev()
+        .map(|entry| entry.id().first().get())
+        .collect();
+    let tree = window.backend.a11y_tree(window.main).unwrap().unwrap();
+    let list = find(tree, Role::List, HISTORY_NAME).unwrap();
+    let entries = tree.node(list).unwrap().children();
+    assert_eq!(entries.len(), ids.len());
+    let mut without_place = 0;
+    for ((position, id), entry) in ids.iter().enumerate().zip(entries) {
+        let entry = tree.node(*entry).unwrap();
+        let name = entry.label().unwrap();
+        assert_eq!(entry.role(), Role::ListItem, "{name}");
+        assert!(name.starts_with(&format!("job {id}: eval ")), "{name}");
+        assert!(name.contains(" => "), "{name}");
+        assert_eq!(entry.position_in_set(), Some(position), "{name}");
+        assert_eq!(entry.is_selected(), Some(position == 1), "{name}");
+        // An entry that is not in view is there too, but it has no place.
+        let is_in_view = window.seen.last().unwrap().entry(*id).is_some();
+        assert_eq!(entry.bounds().is_some(), is_in_view, "{name}");
+        without_place += usize::from(!is_in_view);
+        // Each formula, value and condition, and each line of text, has its own name.
+        assert!(entry.children().len() >= 2, "{name}");
+        for line in entry.children() {
+            let line = tree.node(*line).unwrap();
+            assert!(matches!(line.role(), Role::Math | Role::Label), "{name}");
+            let text = line.value().or(line.label());
+            assert!(text.is_some_and(|text| !text.is_empty()), "{name}");
+        }
+    }
+    assert!(without_place > 0);
+
+    let name = |position: usize| {
+        let entry = tree.node(entries[position]).unwrap();
+        let (asked, outcome) = entry.label().unwrap().split_once(" => ").unwrap();
+        (asked.to_string(), outcome.to_string())
+    };
+    // The third from the top is the first of the three.
+    let [both, value, line] = [0, 1, 2].map(name);
+    let is_cut = |text: &str| text.contains(" + x") && text.ends_with(" bytes)");
+    assert!(is_cut(&line.0) && line.1.ends_with("): 7"), "{line:?}");
+    assert!(
+        value.0.ends_with(": eval 7") && is_cut(&value.1),
+        "{value:?}"
+    );
+    assert!(is_cut(&both.0) && is_cut(&both.1), "{both:?}");
+    // The formula itself has its whole text.
+    let entry = tree.node(entries[2]).unwrap();
+    let formula = tree.node(entry.children()[0]).unwrap();
+    assert_eq!(formula.value().or(formula.label()), Some(long));
+}
+
+#[test]
 fn an_entry_shows_its_operation_its_formula_and_what_became_of_it() {
     // Each operation with a line, the name above its formula, and the value.
     // After the sign `=` stands only a value that equals the formula.
@@ -1136,14 +1236,43 @@ impl Twins {
         }
     }
 
+    /// Gives every job that keys have submitted the value 7, which ends it. Only a
+    /// few jobs can run, and while they do, what is submitted next is refused.
+    fn end_jobs(&mut self) {
+        for window in &mut self.0 {
+            let jobs = window.shell.port_mut().layer_mut().controllable();
+            for order in 0..jobs.received() {
+                let source = jobs.request(order).unwrap().versions().source.get();
+                jobs.plan(order, outcome(source, "value", "7"));
+            }
+            window.settle();
+        }
+    }
+
     /// Gives both windows the keys `keys` in one round.
     fn both(&mut self, keys: &[Press]) {
         self.0.iter_mut().for_each(|window| window.together(keys));
     }
 
+    /// The number of jobs that run, which is the same in both windows.
+    fn live_jobs(&mut self) -> usize {
+        let live = |window: &mut Window| window.shell.port_mut().layer_mut().live_jobs();
+        let [together, apart] = self.0.each_mut().map(live);
+        assert_eq!(together, apart);
+        together
+    }
+
     /// Gives both windows the keys `start` in one round and then `keys`, and
     /// compares everything that the calculator says of itself.
+    ///
+    /// The keys have entries to go to and to change, and what they submit is
+    /// accepted: no job runs before them, none ends between them, and there is
+    /// still a place for another one behind them.
     fn step(&mut self, start: &[Press], keys: &[Press]) {
+        for window in &self.0 {
+            assert!(window.entries().len() >= 3, "{start:?} {keys:?}");
+        }
+        assert_eq!(self.live_jobs(), 0, "{start:?} {keys:?}");
         self.both(start);
         let [together, apart] = &mut self.0;
         together.together(keys);
@@ -1153,6 +1282,7 @@ impl Twins {
             (window.selected(), calculator.record(), window.notes())
         });
         assert_eq!(together, apart, "{start:?} {keys:?}");
+        assert!(self.live_jobs() < MAX_LIVE_JOBS, "{start:?} {keys:?}");
     }
 }
 
@@ -1944,6 +2074,63 @@ fn the_menu_of_the_selected_entry_has_its_commands_and_its_scroll_items_leave_it
     }
 }
 
+#[test]
+fn the_command_palette_acts_on_the_entry_that_stays_selected_below_it() {
+    let mut window = three_entries_and_a_new_line();
+    // Without a command the entry is still selected and has the keys again.
+    window.together(&[DOWN, DOWN]);
+    window.command(OPEN_COMMAND_PALETTE);
+    window.command(DISMISS_OVERLAY);
+    assert!(window.shell.app().active_palette().is_none());
+    assert_eq!(window.selected(), Some(2));
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(1));
+    window.choose_in_palette(REUSE_RESULT);
+    assert_eq!(window.calculation(), ["operation eval", "input 3*(1/2)"]);
+    assert_eq!(window.selected(), None);
+    window.together(&[DOWN, DOWN, DOWN, UP]);
+    assert_eq!(window.selected(), Some(2));
+    window.choose_in_palette(REUSE_INPUT);
+    assert_eq!(window.calculation(), ["operation diff x", "input x^2"]);
+    // The entry is the first one in view now.
+    window.press(DOWN);
+    assert_eq!(window.selected(), Some(2));
+    window.choose_in_palette(DELETE_ENTRY);
+    assert_eq!((window.entries(), window.selected()), (vec![3, 1], Some(1)));
+    window.choose_in_palette(CLEAR_HISTORY);
+    assert_eq!((window.entries(), window.selected()), (vec![], None));
+}
+
+/// The commands of the line return the focus to it from the palette, as their keys
+/// do. A palette that closes without a command leaves the entry selected.
+#[test]
+fn the_command_palette_leaves_an_entry_only_with_a_command_of_the_line() {
+    for id in [EVALUATE_SELECTION, CLEAR_LINE] {
+        let mut window = three_entries();
+        window.press(DOWN);
+        assert_eq!(window.selected(), Some(3));
+        window.choose_in_palette(id);
+        assert_eq!(window.selected(), None, "{id}");
+    }
+    let mut window = three_entries();
+    window.together(&[DOWN, DOWN]);
+    // The user clicks beside the palette, and the focus goes to another window.
+    let clicks: fn(&mut Calculator<ControllableBackend>) = |app| app.close_command_palette();
+    let leaves: fn(&mut Calculator<ControllableBackend>) = |app| {
+        let elsewhere = Stamp::new(Epoch::new(1), FocusGen::new(9));
+        let elsewhere = EffectiveGen::from_stamp(elsewhere, RegionGen::default());
+        assert!(app.sync_focus(SurfaceId::new(99), elsewhere));
+    };
+    for closes in [clicks, leaves] {
+        window.command(OPEN_COMMAND_PALETTE);
+        assert!(window.shell.app().active_palette().is_some());
+        closes(window.shell.app_mut());
+        window.settle();
+        assert!(window.shell.app().active_palette().is_none());
+        assert_eq!(window.selected(), Some(2));
+    }
+}
+
 /// The keys that do one thing at the input line and another at an entry, or that
 /// move between them.
 const OF_ENTRIES: [Press; 6] = [DOWN, UP, EXECUTE, SHIFT_EXECUTE, BACKSPACE, ONE];
@@ -1953,24 +2140,39 @@ const OF_ENTRIES: [Press; 6] = [DOWN, UP, EXECUTE, SHIFT_EXECUTE, BACKSPACE, ONE
 #[test]
 fn keys_of_an_entry_do_the_same_in_one_round_as_in_rounds_of_their_own() {
     let ways = (0..216).map(|n| [n / 36, n / 6 % 6, n % 6].map(|key| OF_ENTRIES[key]));
+    let from_line: &[Press] = &[];
+    let mut cases: Vec<(&[Press], [Press; 3])> = Vec::new();
+    for from in [from_line, &[DOWN, DOWN]] {
+        cases.extend(ways.clone().map(|keys| (from, keys)));
+    }
+    // Enter acts where the keys that move the focus have led too: at the highest
+    // entry, at the line behind it, and at the entry below the second one.
+    cases.extend([
+        (from_line, [NEXT, EXECUTE, ONE]),
+        (&[DOWN], [PREVIOUS, EXECUTE, ONE]),
+        (&[DOWN, DOWN], [NEXT, EXECUTE, ONE]),
+    ]);
     let mut twins = Twins::new();
-    for from in [&[][..], &[DOWN, DOWN]] {
-        for (n, keys) in ways.clone().enumerate() {
-            for window in &mut twins.0 {
-                let calculator = window.shell.app();
-                if n % 6 == 0 || calculator.scratchpad().history().len() < 3 {
-                    // The two newest entries are of different operations.
-                    window.submit(MIXED[1]);
-                    window.command(OP_DIFF);
-                    window.submit(("x^2", "value", "2*x"));
-                    window.command(OP_EVAL);
-                    window.submit(MIXED[0]);
-                } else if calculator.record()[0] != "operation eval" {
-                    window.command(OP_EVAL);
+    for (n, (from, keys)) in cases.into_iter().enumerate() {
+        twins.end_jobs();
+        for window in &mut twins.0 {
+            let calculator = window.shell.app();
+            if n % 6 == 0 || calculator.scratchpad().history().len() < 3 {
+                if !window.entries().is_empty() {
+                    window.command(CLEAR_HISTORY);
                 }
+                // The two newest entries are of different operations.
+                window.submit(MIXED[1]);
+                window.command(OP_DIFF);
+                window.submit(("x^2", "value", "2*x"));
+                window.command(OP_EVAL);
+                window.submit(MIXED[0]);
+                assert_eq!(window.entries().len(), 3);
+            } else if calculator.record()[0] != "operation eval" {
+                window.command(OP_EVAL);
             }
-            let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE];
-            twins.step(&[&anew, from].concat(), &keys);
         }
+        let anew = [ONE, (KeyMeaning::Char('a'), CTRL), ONE];
+        twins.step(&[&anew, from].concat(), &keys);
     }
 }

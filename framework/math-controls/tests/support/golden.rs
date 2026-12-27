@@ -94,9 +94,11 @@ use std::fs;
 use kosmo_math_model::Origin;
 use kosmo_math_model::presentation::{Node, NodeKind, Operator, PresentationTree, Symbol};
 use kosmo_math_model::version::Versions;
-use kosmo_render::{Command, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer};
+use kosmo_render::{
+    Command, DisplayList, ImageStore, ListBuilder, Rasterizer, RenderTarget, VelloRasterizer,
+};
 use kosmo_text::FontSet;
-use kosmo_types::{BufferDesc, Fx, PixelFormat, Point, Rect, Size};
+use kosmo_types::{BufferDesc, Damage, Fx, PixelFormat, Point, Rect, Size};
 use kosmo_ui::{Appearance, ColorToken, ContrastMode, FontTier, Output, Tokens};
 
 use super::formulas::{self, FORMULAS};
@@ -584,6 +586,29 @@ pub fn draw_commands(
     tokens: Tokens,
     fonts: &mut FontSet,
 ) -> Checked<Vec<u8>> {
+    let list = on_background(commands, width, height, tokens)?;
+    let desc =
+        BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul).map_err(failed)?;
+    let mut target = RenderTarget::new(desc).ok_or("no canvas")?;
+    let whole = target.whole();
+    render(&list, &whole, &mut target, fonts)?;
+    let desc = target.desc();
+    let mut bytes = Vec::with_capacity(HEADER + target.bytes().len());
+    for field in [desc.width(), desc.height(), desc.stride(), RGBA8_PREMUL] {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+    bytes.extend_from_slice(target.bytes());
+    Ok(bytes)
+}
+
+/// The list of `commands` over a rectangle of the canvas of `width` × `height`
+/// pixels in `ColorToken::Background` of `tokens`.
+pub fn on_background(
+    commands: &[Command],
+    width: u32,
+    height: u32,
+    tokens: Tokens,
+) -> Checked<DisplayList> {
     let canvas = Rect::new(
         Point::default(),
         Size::new(in_units(width)?, in_units(height)?).ok_or("no canvas size")?,
@@ -597,29 +622,23 @@ pub fn draw_commands(
     for command in commands {
         list.push(command.clone()).map_err(failed)?;
     }
-    let list = list.finish().map_err(failed)?;
+    list.finish().map_err(failed)
+}
+
+/// Draws `list` into `target` inside `damage`.
+pub fn render(
+    list: &DisplayList,
+    damage: &Damage,
+    target: &mut RenderTarget,
+    fonts: &mut FontSet,
+) -> Checked {
     let mut rasterizer = VelloRasterizer::new();
-    fonts.prepare(&list, &mut rasterizer).map_err(failed)?;
-    let desc =
-        BufferDesc::new(width, height, width * 4, PixelFormat::Rgba8Premul).map_err(failed)?;
-    let mut target = RenderTarget::new(desc).ok_or("no canvas")?;
-    let whole = target.whole();
+    fonts.prepare(list, &mut rasterizer).map_err(failed)?;
+    let (glyphs, images) = (fonts.glyphs(), &ImageStore::EMPTY);
     rasterizer
-        .render(
-            &list,
-            &whole,
-            fonts.glyphs(),
-            &ImageStore::EMPTY,
-            &mut target,
-        )
+        .render(list, damage, glyphs, images, target)
         .map_err(failed)?;
-    let desc = target.desc();
-    let mut bytes = Vec::with_capacity(HEADER + target.bytes().len());
-    for field in [desc.width(), desc.height(), desc.stride(), RGBA8_PREMUL] {
-        bytes.extend_from_slice(&field.to_le_bytes());
-    }
-    bytes.extend_from_slice(target.bytes());
-    Ok(bytes)
+    Ok(())
 }
 
 /// `pixels` as an `Fx`.

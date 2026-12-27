@@ -162,11 +162,13 @@ pub struct PaletteMatch {
 /// Immutable command catalog feeding a command palette session.
 ///
 /// Entries are stored in canonical [`CommandId`] `Ord` order (deduplicated by
-/// `CommandId`) so empty queries and score ties are strictly deterministic.
+/// `CommandId`) so empty queries and score ties are strictly deterministic. Those
+/// of [`CommandPaletteModel::with_last`] are behind all others.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CommandPaletteModel {
     title: String,
     commands: Vec<CommandState>,
+    last: Vec<CommandId>,
 }
 
 impl CommandPaletteModel {
@@ -175,6 +177,7 @@ impl CommandPaletteModel {
         Self {
             title: title.into(),
             commands: Vec::new(),
+            last: Vec::new(),
         }
     }
 
@@ -187,7 +190,21 @@ impl CommandPaletteModel {
         Self {
             title: title.into(),
             commands,
+            last: Vec::new(),
         }
+    }
+
+    /// Lists the commands `last` behind all others, whatever the query is.
+    ///
+    /// The first match is highlighted, so one of these commands is only when no
+    /// other command matches: meant for commands that remove something, which
+    /// `Enter` pressed too early should not run.
+    #[must_use]
+    pub fn with_last(mut self, last: &[CommandId]) -> Self {
+        self.last = last.to_vec();
+        self.commands
+            .sort_by_key(|st| (last.contains(&st.id), st.id));
+        self
     }
 
     /// Palette title used for heading display and accessibility naming.
@@ -195,7 +212,8 @@ impl CommandPaletteModel {
         &self.title
     }
 
-    /// All included commands in canonical [`CommandId`] `Ord` order.
+    /// All included commands in canonical [`CommandId`] `Ord` order, those of
+    /// [`CommandPaletteModel::with_last`] behind the others.
     pub fn commands(&self) -> &[CommandState] {
         &self.commands
     }
@@ -206,7 +224,9 @@ impl CommandPaletteModel {
     /// returned; [`CommandState::reason`] is never searched. Disabled commands
     /// remain listed when matched. Results are ordered by descending
     /// [`PaletteMatch::score`] and then ascending [`CommandId`] `Ord`; an empty
-    /// query lists every included command in [`CommandId`] order.
+    /// query lists every included command in [`CommandId`] order. The commands of
+    /// [`CommandPaletteModel::with_last`] come behind all others, in the same order
+    /// among themselves.
     pub fn filter(&self, query: &str) -> Vec<PaletteMatch> {
         let mut out: Vec<PaletteMatch> = self
             .commands
@@ -218,7 +238,10 @@ impl CommandPaletteModel {
                 })
             })
             .collect();
-        out.sort_by_key(|m| (Reverse(m.score), m.state.id));
+        out.sort_by_key(|m| {
+            let id = m.state.id;
+            (self.last.contains(&id), Reverse(m.score), id)
+        });
         out
     }
 
@@ -276,7 +299,8 @@ pub struct OpenPalette {
 
 impl OpenPalette {
     /// Opens `model` anchored to `target` with an empty query (all included
-    /// commands listed in [`CommandId`] order) and the first entry highlighted.
+    /// commands listed as in [`CommandPaletteModel::commands`]) and the first entry
+    /// highlighted.
     pub fn open(model: CommandPaletteModel, target: MenuTarget) -> Self {
         let matches = model.filter("");
         let selected = (!matches.is_empty()).then_some(0);

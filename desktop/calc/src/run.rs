@@ -2610,7 +2610,7 @@ mod tests {
         // many steps down from the one before, its index, and why it is disabled.
         let mut cut_off = Vec::new();
         let empty = Some(("The line is empty", "Die Zeile ist leer"));
-        let no_undo = Some(("Nothing to undo", "Nichts rückgängig zu machen"));
+        let no_entry = Some(("No entry is selected", "Kein Eintrag ist ausgewählt"));
         let no_history = Some(("The history is empty", "Der Verlauf ist leer"));
         for (at_entry, list, rows) in [
             (
@@ -2632,7 +2632,7 @@ mod tests {
             (
                 false,
                 List::Palette,
-                [(0, 0, empty), (5, 5, None), (19, 24, no_undo)],
+                [(0, 0, None), (5, 5, None), (23, 28, no_entry)],
             ),
         ] {
             for tier in FontTier::ALL {

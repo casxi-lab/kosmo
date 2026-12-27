@@ -24,7 +24,8 @@
 //! names `sqrt`, `rootn`, `abs` and `piecewise` with a `(` their templates, and
 //! `Up` and `Down` move through it before `Down` selects an entry of the
 //! history. Execute submits it and Cancel cancels the latest submission while a
-//! job of it runs, or else the newest of the older ones that still run; the
+//! job of it runs, or else the back-computation that runs with those that wait, or
+//! else the newest of the older submissions that still run; the
 //! application's binding table adds `Ctrl+D`, which switches from evaluating the
 //! line to differentiating it with respect to `x`, and from any other operation
 //! back to evaluating, the keys that scroll the result, `Shift+Enter`, which brings

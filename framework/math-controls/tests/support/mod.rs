@@ -25,7 +25,7 @@ pub mod results;
 pub mod script;
 
 use kosmo_controls::{
-    CommandPalette, Label, PaletteList, PaletteOption, ScrollStep, ScrollView, Stack, State,
+    CommandPalette, Flex, Label, PaletteList, PaletteOption, ScrollStep, ScrollView, Stack, State,
     TextInput,
 };
 use kosmo_math_controls::{
@@ -122,7 +122,7 @@ pub enum Msg {
 
 /// A control of the application: the formula editing control, the result
 /// view, the read-only formula control, a blank of a size, a scroll view, the
-/// row or column that holds others, or a control of a panel.
+/// row, column or flex container that holds others, or a control of a panel.
 #[derive(Clone, Debug)]
 pub enum Part {
     Formula(Formula<Msg>),
@@ -131,6 +131,7 @@ pub enum Part {
     Blank(Blank),
     Scroll(ScrollView),
     Stack(Stack),
+    Flex(Flex),
     Palette(CommandPalette),
     Query(TextInput),
     List(PaletteList),
@@ -179,6 +180,7 @@ macro_rules! each {
             Part::Blank($control) => $call,
             Part::Scroll($control) => $call,
             Part::Stack($control) => $call,
+            Part::Flex($control) => $call,
             Part::Palette($control) => $call,
             Part::Query($control) => $call,
             Part::List($control) => $call,
@@ -314,6 +316,9 @@ pub enum Shows {
     ResultInScrolls,
     /// The result view in a scroll view that begins this far below the top.
     ResultBelow(Fx),
+    /// The result view as a child of a flex column, which makes its box as wide
+    /// as what it shows, itself or in a scroll view, which is as wide as it then.
+    ResultInFlex { scrolls: bool },
     /// A column of the focused formula editing control and the result view
     /// below it.
     Both,
@@ -546,6 +551,16 @@ impl App for Calc {
                 View::new(Key::new(0), Part::Stack(Stack::column()))
                     .child(View::new(Key::new(0), Part::Blank(Blank(above))))
                     .child(View::new(Key::new(1), Part::Scroll(scroll)).child(result()))
+                    .region()
+            }
+            Shows::ResultInFlex { scrolls } => {
+                let scroll = Part::Scroll(ScrollView::new(Axis::Y, "Result scroll"));
+                let child = match scrolls {
+                    true => View::new(Key::new(0), scroll).child(result()),
+                    false => result(),
+                };
+                View::new(Key::new(0), Part::Flex(Flex::column()))
+                    .child(child)
                     .region()
             }
             Shows::Both => View::new(Key::new(0), Part::Stack(Stack::column()))
@@ -791,8 +806,10 @@ impl Ran {
             child.ok_or_else(|| "it has no child".to_string())
         };
         match self.app.shows {
-            Shows::Both | Shows::ResultInRow => last(root),
-            Shows::ResultBelow(_) | Shows::ResultInScrolls => last(last(root)?),
+            Shows::Both | Shows::ResultInRow | Shows::ResultInFlex { scrolls: false } => last(root),
+            Shows::ResultBelow(_)
+            | Shows::ResultInScrolls
+            | Shows::ResultInFlex { scrolls: true } => last(last(root)?),
             Shows::Formula | Shows::Result => Ok(root),
             Shows::FocusedChild | Shows::Math | Shows::MathInRow | Shows::MathInColumn => {
                 Err("the view shows no result view".to_string())

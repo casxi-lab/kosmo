@@ -5,7 +5,7 @@ use kosmo_render::{Command, DisplayList, ListBuilder, ListError};
 use kosmo_types::{Damage, DamageRect, Fx, Point, Rect, Size, round};
 
 use crate::app::{App, Canvas, Control, DrawContext};
-use crate::hit::{LayoutError, LayoutResult, Placed, negate};
+use crate::hit::{LayoutBox, LayoutError, LayoutResult, Placed, negate};
 use crate::layout::LayoutTree;
 use crate::tokens::Tokens;
 use crate::tree::{Tree, WidgetId};
@@ -45,10 +45,11 @@ impl From<LayoutError> for PaintError {
     }
 }
 
-/// A box whose groups the pass has started: its index, and whether the
-/// group of its children is started.
+/// A box whose groups the pass has started: its index, what they clip to, and
+/// whether the group of its children is started.
 struct Open {
     index: usize,
+    clip: Rect,
     children: bool,
 }
 
@@ -104,7 +105,10 @@ pub fn paint<A: App>(
 /// leaf the boxes that it keeps through [`DrawContext::measured`]. Glyph
 /// runs of measured leaves can also have the reduced sizes of `tokens`, and
 /// their drawing is moved onto whole pixels, as [`on_pixels`] states. Whether
-/// a leaf is visible is judged by its box, as for any other control.
+/// a leaf is visible is judged by its box, as for any other control. A text that
+/// fits in its box is drawn whole, also where its last glyph reaches beyond the
+/// box: the groups of its box and of the boxes around it that end there clip
+/// [behind it](LayoutTree::overhangs), and its box is visible there too.
 pub(crate) fn paint_tree<A: App>(
     tree: &Tree<A>,
     laid: &LayoutTree,
@@ -131,6 +135,7 @@ fn draw<A: App>(
         .map(|&rect| in_units(rect))
         .collect::<Result<Vec<Rect>, LayoutError>>()?;
     let boxes = layout.boxes();
+    let overhangs = laid.map(LayoutTree::overhangs).transpose()?;
     let mut list = ListBuilder::new();
     let mut placed: Vec<Option<Placed>> = Vec::with_capacity(boxes.len());
     let mut open: Vec<Open> = Vec::new();
@@ -146,7 +151,20 @@ fn draw<A: App>(
             },
             None => None,
         };
-        let place = Placed::of(parent.map(|(_, place)| place), layout_box)?;
+        let parent_place = parent.map(|(_, place)| place);
+        let overhang = overhangs.as_ref().and_then(|all| all.get(index).copied());
+        let clip = match overhang.filter(|overhang| *overhang > Fx::ZERO) {
+            Some(overhang) => {
+                let around = parent_place.map_or(Point::default(), |place| place.content);
+                reaching(layout_box.rect, around.x, overhang).ok_or(LayoutError::Overflow)?
+            }
+            None => layout_box.rect,
+        };
+        let drawn = LayoutBox {
+            rect: clip,
+            ..*layout_box
+        };
+        let place = Placed::of(parent_place, &drawn)?;
         let mut visible = false;
         for &rect in &damage {
             let both = place
@@ -180,7 +198,7 @@ fn draw<A: App>(
                 .translated(negate(parent.scroll.x)?, negate(parent.scroll.y)?)
                 .ok_or(LayoutError::Overflow)?;
             list.push(Command::PushClip {
-                rect: parent.rect,
+                rect: last.clip,
                 offset,
             })?;
             last.children = true;
@@ -191,7 +209,11 @@ fn draw<A: App>(
                 return Err(PaintError::MissingControl(id));
             };
             let laid = laid.and_then(|laid| laid.boxes().get(index));
-            let mut canvas = Canvas::new(&mut list, tokens, id, layout_box.rect);
+            // What a box draws itself ends at the box, unless it is a text.
+            let own = laid.and_then(|laid| laid.text.as_ref());
+            let own = own.filter(|text| text.overhang > Fx::ZERO);
+            let own = own.map_or(layout_box.rect, |_| clip);
+            let mut canvas = Canvas::new(&mut list, tokens, id, own);
             if let Some(leaf) = laid.filter(|laid| laid.measured.is_some()) {
                 // A measured leaf always has a baseline.
                 let baseline = leaf.baseline.unwrap_or(Fx::ZERO);
@@ -205,6 +227,7 @@ fn draw<A: App>(
         }
         open.push(Open {
             index,
+            clip,
             children: false,
         });
     }
@@ -212,6 +235,25 @@ fn draw<A: App>(
         end(&mut list, last)?;
     }
     Ok(list.finish()?)
+}
+
+/// The box `rect` with its right edge `overhang` farther to the right and then on
+/// the next whole pixel of the surface, on which the coordinates of `rect` start at
+/// `around`. An edge inside a pixel would dim what is drawn in it. `None` when a
+/// place does not fit the numeric representation.
+fn reaching(rect: Rect, around: Fx, overhang: Fx) -> Option<Rect> {
+    let width = rect.size().width().checked_add(overhang)?;
+    let end = around.checked_add(rect.origin().x)?.checked_add(width)?;
+    let width = width.checked_add(to_whole_pixel(end))?;
+    Some(Rect::new(
+        rect.origin(),
+        Size::new(width, rect.size().height())?,
+    ))
+}
+
+/// How far the next whole pixel is from `edge`, which can be on one.
+fn to_whole_pixel(edge: Fx) -> Fx {
+    Fx::from_units(edge.units().wrapping_neg().rem_euclid(Fx::UNITS_PER_PIXEL))
 }
 
 /// The clip and the offset of the group of a measured leaf whose box is
@@ -236,15 +278,13 @@ fn on_pixels(rect: Rect, at: Point, baseline: Fx) -> Option<(Rect, Point)> {
     // How far the edges are from the whole pixels outside them. The left
     // edge is on one.
     let above = Fx::from_units(top.units().rem_euclid(Fx::UNITS_PER_PIXEL));
-    let beyond =
-        |edge: Fx| Fx::from_units(edge.units().wrapping_neg().rem_euclid(Fx::UNITS_PER_PIXEL));
     let clip = Rect::new(
         offset.translated(Fx::ZERO, Fx::ZERO.checked_sub(above)?)?,
         Size::new(
-            size.width().checked_add(beyond(size.width()))?,
+            size.width().checked_add(to_whole_pixel(size.width()))?,
             size.height()
                 .checked_add(above)?
-                .checked_add(beyond(bottom))?,
+                .checked_add(to_whole_pixel(bottom))?,
         )?,
     );
     Some((clip, offset))
