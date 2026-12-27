@@ -387,6 +387,27 @@ fn a_mark_and_the_digits_beside_one_are_text() -> Checked {
     Ok(())
 }
 
+#[test]
+fn a_mark_of_many_levels_is_the_formula_that_it_leaves_out() -> Checked {
+    // Of 17 sines the inner ones are left out, and they are one operand.
+    let text = format!("{}x{}", "sin(".repeat(17), ")".repeat(17));
+    let item = shown(&output_of(&Request::new("fexpr", "", &text))?)?;
+    let value = value_of(&item)?;
+    assert_eq!(value.block().text(), text);
+    let short = shorten_value(&item.parts()?, &Opened::new()).ok_or("a formula")?;
+    let [omission] = short.omissions() else {
+        return Err("one place where something is left out".into());
+    };
+    let Origin::Fragment(mark) = omission.origin() else {
+        return Err("a part of the text".into());
+    };
+    let copy = copied(&item, &value, mark)?;
+    assert!(copy.text().starts_with("sin(") && copy.text().len() < text.len());
+    assert_eq!(copy.start(), Some(Start::Input));
+    assert!(goes_back(&value, mark, copy.text())?);
+    Ok(())
+}
+
 /// The most bytes that the clipboard takes, `kosmo_platform::MAX_CLIPBOARD_BYTES`.
 const CLIPBOARD: usize = 4_096;
 
