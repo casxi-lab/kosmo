@@ -364,7 +364,8 @@ in which each division is a fraction, each power a superscript, and each call of
   rejected.
 
 [Reading a value back](formula-conversion.md#reading-back) with templates uses
-this function, and so does a [paste](../desktop/calculator.md#operations) in the
+this function, and so do a [paste](../desktop/calculator.md#operations) and the reuse
+of a [part of a result](../desktop/calculator.md#the-parts-of-a-result) in the
 calculator.
 
 ## Limits
