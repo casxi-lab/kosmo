@@ -71,7 +71,12 @@ fn a_hole_before_an_error_is_not_marked_with_it() {
         ("not(x+,y)", "not(x+□□,y)", 6..7, 8..9),
         ("+x)", "□+x)", 2..3, 3..4),
         // The base that is missing is within the brackets of the superscript.
-        ("derivative(x,^2→^3", "derivative(x,(□^2)^3□□", 13..14, 13..18),
+        (
+            "derivative(x,^2→^3",
+            "derivative(x,(□^2)^3□□",
+            13..14,
+            13..18,
+        ),
     ] {
         let mut line = EditBuffer::new();
         for key in keys.chars() {
