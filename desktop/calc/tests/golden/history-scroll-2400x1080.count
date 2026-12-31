@@ -1,0 +1,19 @@
+# Work-count golden for history-scroll-2400x1080.
+# Note: store_layouts_bytes applies to call-probes builds (MathBoxes includes MathWork).
+rects=1
+commands=143
+pixels=24778
+glyphs_filled=0
+glyphs_evicted=0
+layout_visits=22
+math_laid_out=9
+text_shaped=0
+text_broken=0
+store_glyphs_entries=160
+store_glyphs_bytes=9923
+store_layouts_entries=103
+store_layouts_bytes=220117
+store_history_entries=32
+store_history_bytes=6144
+store_undo_entries=0
+store_undo_bytes=0

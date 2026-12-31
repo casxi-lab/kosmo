@@ -1,0 +1,19 @@
+# Work-count golden for result-appears-480x200.
+# Note: store_layouts_bytes applies to call-probes builds (MathBoxes includes MathWork).
+rects=1
+commands=33
+pixels=65888
+glyphs_filled=24
+glyphs_evicted=0
+layout_visits=12
+math_laid_out=8
+text_shaped=1
+text_broken=1
+store_glyphs_entries=79
+store_glyphs_bytes=5477
+store_layouts_entries=10
+store_layouts_bytes=34851
+store_history_entries=1
+store_history_bytes=320
+store_undo_entries=0
+store_undo_bytes=0

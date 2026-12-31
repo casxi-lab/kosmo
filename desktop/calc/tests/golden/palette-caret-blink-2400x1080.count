@@ -1,0 +1,19 @@
+# Work-count golden for palette-caret-blink-2400x1080.
+# Note: store_layouts_bytes applies to call-probes builds (MathBoxes includes MathWork).
+rects=1
+commands=92
+pixels=40
+glyphs_filled=0
+glyphs_evicted=0
+layout_visits=8
+math_laid_out=0
+text_shaped=0
+text_broken=0
+store_glyphs_entries=104
+store_glyphs_bytes=6934
+store_layouts_entries=201
+store_layouts_bytes=340414
+store_history_entries=0
+store_history_bytes=0
+store_undo_entries=0
+store_undo_bytes=0

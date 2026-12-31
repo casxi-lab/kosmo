@@ -1,0 +1,19 @@
+# Work-count golden for input-key-480x200.
+# Note: store_layouts_bytes applies to call-probes builds (MathBoxes includes MathWork).
+rects=1
+commands=9
+pixels=400
+glyphs_filled=1
+glyphs_evicted=0
+layout_visits=7
+math_laid_out=1
+text_shaped=0
+text_broken=0
+store_glyphs_entries=34
+store_glyphs_bytes=2054
+store_layouts_entries=7
+store_layouts_bytes=13405
+store_history_entries=0
+store_history_bytes=0
+store_undo_entries=1
+store_undo_bytes=160
