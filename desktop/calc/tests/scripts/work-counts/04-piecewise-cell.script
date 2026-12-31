@@ -1,6 +1,10 @@
 work-script 1
 # Scenario 4: edit the value cell of piecewise(x>0, x+1, 1/2) (x+1 -> x+12).
-type main piecewise(x+1
+# Typing `piecewise(` places the cursor in slot 0 (condition); reading order is
+# [value, condition, otherwise], so `Left` moves into the value slot first.
+type main piecewise(
+key main named:left
+type main x+1
 key main named:right
 type main x>0
 key main named:right

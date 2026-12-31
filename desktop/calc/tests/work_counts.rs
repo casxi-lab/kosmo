@@ -184,6 +184,7 @@ struct Measured {
     record: WorkCountRecord,
     main_work: RenderWork,
     palette_work: Option<RenderWork>,
+    palette_max_frame_pixels: u64,
     main_frames: usize,
     /// Scenario 1: outward-rounded bounding-union area of visible formula box.
     formula_union_area: Option<u64>,
@@ -529,6 +530,7 @@ fn measure_scenario(
         pre_history_visible: Option<BTreeSet<u64>>,
         palette_caret_area: Option<u64>,
         palette_surface_size: Option<PixelSize>,
+        palette_max_frame_pixels: u64,
         main_frames: usize,
         r_1: Option<Readings>,
         r_20: Option<Readings>,
@@ -681,9 +683,18 @@ fn measure_scenario(
         }
 
         fn on_measured_round(&mut self, session: &Session, end: &RoundEnd) {
-            for (surface, _, _) in &end.output.frames {
+            let palette = self.begin_palette_work.map(|(sid, _)| sid);
+            for (surface, _, damage) in &end.output.frames {
                 if *surface == session.main {
                     self.main_frames += 1;
+                }
+                if palette == Some(*surface) {
+                    let frame_pixels: u64 = damage
+                        .rects()
+                        .iter()
+                        .map(|r| u64::from(r.width()) * u64::from(r.height()))
+                        .sum();
+                    self.palette_max_frame_pixels = self.palette_max_frame_pixels.max(frame_pixels);
                 }
             }
         }
@@ -744,6 +755,14 @@ fn measure_scenario(
                 }
                 2..=4 => {
                     let line = session.shell.app().scratchpad().line();
+                    if self.scenario.number == 4
+                        && line.start_at_cursor(Start::Input) != Start::Input
+                    {
+                        return Err(format!(
+                            "Scenario 4: expected cursor in value slot (Start::Input), got {:?}",
+                            line.start_at_cursor(Start::Input)
+                        ));
+                    }
                     let tree =
                         PresentationTree::of_structure(&line.snapshot().content(), Start::Input)
                             .ok_or("failed to build PresentationTree for input line")?;
@@ -824,6 +843,7 @@ fn measure_scenario(
         pre_history_visible: None,
         palette_caret_area: None,
         palette_surface_size: None,
+        palette_max_frame_pixels: 0,
         main_frames: 0,
         r_1: None,
         r_20: None,
@@ -842,6 +862,7 @@ fn measure_scenario(
         record: probe.end_record.ok_or("missing end_record")?,
         main_work: probe.main_work_delta.ok_or("missing main_work_delta")?,
         palette_work: probe.palette_work_delta,
+        palette_max_frame_pixels: probe.palette_max_frame_pixels,
         main_frames: probe.main_frames,
         formula_union_area: probe.formula_union_area,
         slot_bound: probe.slot_bound,
@@ -1237,11 +1258,16 @@ fn counterexample_discarded_feedback_breaks_palette_caret_gates() -> Checked {
             .ok_or_else(|| format!("{name}: missing palette_work"))?;
         let full_palette_pixels = u64::from(pal_size.width()) * u64::from(pal_size.height());
         assert_eq!(
-            pal_work.pixels,
+            measured.palette_max_frame_pixels,
             full_palette_pixels,
-            "{name}: discarded feedback must redraw the entire palette surface ({}x{})",
+            "{name}: discarded feedback must redraw a full palette frame ({}x{})",
             pal_size.width(),
             pal_size.height()
+        );
+        assert!(
+            pal_work.pixels >= full_palette_pixels,
+            "{name}: cumulative palette pixels {} must include the full-surface redraw ({full_palette_pixels})",
+            pal_work.pixels
         );
         let Err(formula_err) = check_formula(scenario, size, &measured) else {
             return Err(format!(
