@@ -3,11 +3,11 @@
 //! Each scenario script in `tests/scripts/work-counts/` is run directly through
 //! `Shell` + `HeadlessBackend` + `CalcProgressAnimation` + `step_animated_round`
 //! without `test-hooks` or `call-probes`, so the same module is shared by
-//! `tests/work_counts.rs` and `tests/palette.rs`.
+//! `tests/work_counts.rs`, `tests/palette.rs`, and `examples/frame_times.rs`.
 
 #![allow(
     dead_code,
-    reason = "work_counts and palette each use a subset of these helpers"
+    reason = "work_counts, palette, and frame_times each use a subset of these helpers"
 )]
 
 use std::collections::BTreeMap;
