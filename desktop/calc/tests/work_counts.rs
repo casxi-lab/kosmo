@@ -34,7 +34,7 @@ use kosmo_sdk::kosmo_testkit::pixels::PixelDigest;
 use kosmo_sdk::kosmo_text::{LayoutCounts, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{BufferDesc, Fx, MonoTime, PixelFormat};
 use kosmo_sdk::kosmo_ui::{
-    App, Axis, Command, FontSize, GlyphCounts, Key, LayoutTree, Message, NoPort, Out, Readings,
+    App, Axis, Command, FontSize, GlyphCounts, JobPort, Key, LayoutTree, Message, Out, Readings,
     RenderWork, RoundEnd, SCROLL_DOWN, Scroll, Shell, SizeToken, Space, StoreClass, TOKENS, View,
 };
 
@@ -341,7 +341,7 @@ fn cursor_slot_bound(
 ) -> Result<(usize, usize, usize), String> {
     fn search(node: &presentation::Node, block: NodeId, depth: usize) -> Option<(usize, usize)> {
         if let Origin::Fragment(fragment) = node.origin()
-            && fragment.block == block
+            && fragment.block() == block
         {
             return Some((node.count(), depth));
         }
@@ -723,8 +723,9 @@ fn measure_scenario(
                 }
                 2..=4 => {
                     let line = session.shell.app().scratchpad().line();
-                    let tree = PresentationTree::of_structure(&line.content(), Start::Input)
-                        .ok_or("failed to build PresentationTree for input line")?;
+                    let tree =
+                        PresentationTree::of_structure(&line.snapshot().content(), Start::Input)
+                            .ok_or("failed to build PresentationTree for input line")?;
                     let block = line.cursor().block;
                     self.slot_bound = Some(cursor_slot_bound(&tree, block)?);
                 }
@@ -1236,10 +1237,10 @@ fn counterexample_skip_leaf_reuse_breaks_denominator_gates() -> Checked {
 fn pixel_digest_matches_kosmo_testkit_encoding() -> Checked {
     let sample = [0x11_u8, 0x22, 0x33, 0xff, 0x44, 0x55, 0x66, 0x77];
     for (format, stride) in [
-        (PixelFormat::Rgba8Premul, 8),
-        (PixelFormat::Xrgb8888, 8),
-        (PixelFormat::Rgb565, 4),
-        (PixelFormat::Argb8888Premul, 8),
+        (PixelFormat::Rgba8Premul, 8_u32),
+        (PixelFormat::Xrgb8888, 8_u32),
+        (PixelFormat::Rgb565, 4_u32),
+        (PixelFormat::Argb8888Premul, 8_u32),
     ] {
         let len = usize::try_from(stride).map_err(|err| err.to_string())?;
         let desc = BufferDesc::new(2, 1, stride, format)
@@ -1295,10 +1296,31 @@ fn math_view_typeset_reports_multi_pass_and_overhang_counts() -> Checked {
         }
     }
 
+    #[derive(Default)]
+    struct NoJobs;
+
+    impl JobPort for NoJobs {
+        type Request = ();
+        type Submission = u64;
+        type Rejection = ();
+        type CancelAnswer = ();
+        type Report = ();
+
+        fn submit(&mut self, _: ()) -> Result<u64, ()> {
+            Err(())
+        }
+
+        fn cancel(&mut self, _: &u64) {}
+
+        fn take_reports(&mut self, _: &mut Vec<()>) -> usize {
+            0
+        }
+    }
+
     impl App for MathApp {
         type Message = ();
         type Control = WrapPart;
-        type Port = NoPort;
+        type Port = NoJobs;
 
         fn command(&self, _: &Command) -> Option<()> {
             None
@@ -1335,7 +1357,7 @@ fn math_view_typeset_reports_multi_pass_and_overhang_counts() -> Checked {
                 format: PixelFormat::Xrgb8888,
             })
             .map_err(|err| format!("{err}"))?;
-        let mut shell = Shell::new(MathApp { tree }, NoPort);
+        let mut shell = Shell::new(MathApp { tree }, NoJobs);
         shell
             .run_round(&mut backend, Some(MonoTime::ZERO))
             .map_err(|err| format!("{err}"))?;
@@ -1348,7 +1370,7 @@ fn math_view_typeset_reports_multi_pass_and_overhang_counts() -> Checked {
     let mut line = kosmo_sdk::kosmo_math_model::EditBuffer::new();
     line.insert_text("f+j+x+f+j+x+f+j+x+f+j+x+f+j+x")
         .map_err(|err| format!("{err:?}"))?;
-    let tree = PresentationTree::of_structure(&line.content(), Start::Input)
+    let tree = PresentationTree::of_structure(&line.snapshot().content(), Start::Input)
         .ok_or("failed to build PresentationTree")?;
     let node_count = u64::try_from(tree.root().count()).map_err(|err| err.to_string())?;
 
