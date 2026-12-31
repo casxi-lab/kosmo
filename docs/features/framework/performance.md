@@ -190,7 +190,7 @@ Optional filters support targeted runs or external script directories:
 - **Clock granularity**: 1 ns is the formatted precision, not the hardware
   clock step. Host monotonic clocks may tick more coarsely (about 42 ns on
   Apple Silicon), and each sample includes the cost of reading the clock. On
-  sub-microsecond cells such as small `convert_cutout` rows (about 100-200 ns),
+  sub-microsecond cells such as small `convert_cutout` rows (about 80-170 ns),
   a single clock tick can exceed 10% between sweeps without indicating host
   noise.
 - **Separated and combined raster/conversion metrics**: `raster_full` and
@@ -233,10 +233,11 @@ Fixed-host measurements follow this protocol:
    reloaded into memory. Wrap each timed sweep with `/usr/bin/time -l` (or
    host equivalent) and verify that the measurement process itself reports `0`
    swaps and at most `20` major `page faults` (at most ~0.5% of the ~4,000
-   samples in a full sweep, unable to move `p50_ms`), and zero competing build
-   slots after the sweep; discard and rerun any sweep that violates these
-   checks (retaining the discarded output and reason, up to 3 retries).
-3. Run two full sweeps back-to-back to establish a host noise baseline; if
+   samples in a full sweep, unlikely to move `p50_ms` unless concentrated in
+   one cell), and zero competing build slots after the sweep; discard and
+   rerun any sweep that violates these checks (retaining the discarded output
+   and reason, stopping after 3 discarded sweeps).
+3. Run two full sweeps in succession to establish a host noise baseline; if
    any cell's `p50_ms` differs by more than 10% between the first two runs,
    run a third sweep and record all three runs side by side without dropping
    or averaging (on sub-0.5 us cells, a single clock tick can trigger the
@@ -247,11 +248,11 @@ Fixed-host measurements follow this protocol:
 
 - **Host**: Apple M2 Pro (`arm64`), 16 GiB RAM, macOS 26.5.2 (`25F84`), `rustc 1.99.0 (b940084d7 2026-09-28)`.
 - **Build**: `cargo build --release --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --example frame_times` (default features; `frame_times` binary `8,339,568` bytes, SHA-256 `ad626288daf891415cde7d2b5d5245e8e0f2e7ad36d53c127a377dfa6a44da97`).
-- **Run conditions**: AC power, Low Power Mode off, 0 occupied / 0 queued build slots before and after every sweep, 30 s continuous mean CPU idle >= 70% before each sweep, one unrecorded priming invocation (`--scenario 1 --size 480x200`) immediately before each sweep, each sweep wrapped with `/usr/bin/time -l` (`swaps == 0`, `page_faults <= 20`), 0 discards in the recorded session (all 128 rows verified against all 16 `.count` goldens).
-- **Earlier aborted session**: an earlier session that primed only once before Run 1 aborted after 3 consecutive Run 2 retries exceeded the major `page_faults` cap (348 vs `<= 20`), exhausting the 3-discard limit; its readings are not included below. After changing only to prime immediately before each sweep while keeping both process-level caps unchanged, a fresh three-sweep session completed with 0 discards.
-- **Noise baseline and Run 2 mid-sweep interference**: comparing Run 1 and Run 2 across all 128 cells showed 21 cells differing in `p50_ms` by more than 10%, triggering Run 3 per rule 3. 17 of those 21 cells cluster across three consecutive cases in sweep execution order (`nested-64-2400x1080`: 4 cells, `piecewise-cell-480x200`: 6 cells, `piecewise-cell-2400x1080`: 7 cells), where Run 2 experienced mid-sweep host interference despite `82.82%` pre-sweep idle (peaking at 2.2x on `piecewise-cell-2400x1080` `frame_full`: `2.66` ms vs `1.21` ms in Run 1 and `1.23` ms in Run 3); the remaining 4 cells are scattered across other cases. All three sweeps are reported side by side below without dropping Run 2 or averaging across sweeps; these readings are descriptive reference numbers only and do not set a wall-clock gate.
+- **Run conditions**: AC power, Low Power Mode off, 0 occupied / 0 queued build slots before and after every sweep, 30 s continuous mean CPU idle >= 70% before each sweep, one unrecorded priming invocation (`--scenario 1 --size 480x200`) immediately before each sweep, each sweep wrapped with `/usr/bin/time -l` (`swaps == 0`, `page_faults <= 20`), 0 discards in the recorded session (all 128 rows verified against all 16 `.count` goldens for `rects` and `pixels`). Host-wide context: macOS memory pressure level `2` (warn) with `5.1-5.3 GiB` host swap used before and after sweeps.
+- **Earlier aborted session**: an earlier session that primed only once before Run 1 aborted after 3 consecutive Run 2 attempts exceeded the major `page_faults` cap (348 vs `<= 20`), exhausting the 3-discard limit; its readings are not included below. After changing only to prime immediately before each sweep while keeping both process-level caps unchanged, a fresh three-sweep session completed with 0 discards.
+- **Noise baseline across sweeps**: comparing Run 1 and Run 2 across all 128 cells showed 21 cells differing in `p50_ms` by more than 10% (16 slower and 5 faster in Run 2), triggering Run 3 per rule 3. 17 of those 21 cells fall in three consecutive cases in sweep execution order (`nested-64-2400x1080`: 4 cells, `piecewise-cell-480x200`: 6 cells, `piecewise-cell-2400x1080`: 7 cells). Run 2 was slower in 15 of those 17 cells (peaking at 2.2x on `piecewise-cell-2400x1080` `frame_full`: `2.66` ms vs `1.21` ms in Run 1 and `1.23` ms in Run 3), which is consistent with transient host interference during that stretch despite `82.82%` pre-sweep idle; this is inferred from the timings, since nothing was sampled during a sweep. The remaining 4 cells are scattered across other cases. Run 1 and Run 3 also differ by more than 10% in 12 cells, and Run 2 and Run 3 in 17 (for example, `font-tier-cycle-2400x1080` `raster_full` took `0.77` ms in Run 3 vs `0.58` ms in Run 1 and `0.58` ms in Run 2), so no single sweep is a clean baseline. All three sweeps are reported side by side below without dropping Run 2 or averaging across sweeps; these readings are descriptive reference numbers only and do not set a wall-clock gate.
 
-| Sweep | UTC window | Elapsed | Gap from prev | Pre 30 s idle | Pre loadavg | Process `page_faults` / `swaps` | Peak RSS | Host `vm_stat` swapins (context) |
+| Sweep | UTC window | Elapsed | Gap after post-sweep checks | Pre 30 s idle | Pre loadavg | Process `page_faults` / `swaps` | Peak RSS | Host `vm_stat` swapins (context) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | run1 | `2026-12-31T17:47:36Z..2026-12-31T17:47:40Z` | `4.297 s` | - | `83.01%` | `{ 1.76 3.02 6.63 }` | `18` / `0` | `85.6 MiB` | `690` |
 | run2 | `2026-12-31T17:48:36Z..2026-12-31T17:48:41Z` | `4.581 s` | 47.0 s | `82.82%` | `{ 1.64 2.75 6.28 }` | `18` / `0` | `85.3 MiB` | `1025` |
@@ -397,4 +398,4 @@ Fixed-host measurements follow this protocol:
 
 ### Raspberry Pi 5
 
-Raspberry Pi 5 measurements have not been recorded yet because the measurement date has not been scheduled yet. When measured, results will be added here under the same TSV schema.
+Not measured on Raspberry Pi 5: no measurement date has been scheduled.
