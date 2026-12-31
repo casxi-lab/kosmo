@@ -8,9 +8,10 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# The counts of what a layout had to do, `MathBoxes::work`, for the tests of
-# laying a formula out again. Off by default; only the command line turns it
-# on, as `--features kosmo-math-layout/call-probes`.
+# The counts of what a layout had to do, `MathBoxes::work` and
+# `Fitted::laid_out`, for the tests of laying a formula out again and
+# work-count gates. Off by default; only the command line turns it on, as
+# `--features kosmo-math-layout/call-probes`.
 call-probes = []
 
 [dependencies]

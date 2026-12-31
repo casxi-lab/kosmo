@@ -1174,7 +1174,17 @@ pub fn layout<A: App>(
     tokens: &Tokens,
     fonts: &mut FontSet,
 ) -> Result<LayoutTree, LayoutError> {
-    relayout(tree, constraint, tokens, fonts, 0, None).map(|(kept, _)| kept.tree)
+    relayout(
+        tree,
+        constraint,
+        tokens,
+        fonts,
+        0,
+        None,
+        #[cfg(feature = "call-probes")]
+        false,
+    )
+    .map(|(kept, _)| kept.tree)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1349,6 +1359,10 @@ pub(crate) struct Kept {
     /// tree nor its text holds it.
     #[cfg(feature = "call-probes")]
     visits: u64,
+    /// Total sub-parts reported by measured leaves through
+    /// [`MeasureContext::count_parts`] during this layout.
+    #[cfg(feature = "call-probes")]
+    leaf_parts: u64,
 }
 
 /// What a layout keeps of a scroll list: what the list asked for and the place
@@ -1392,6 +1406,12 @@ impl Kept {
     #[cfg(feature = "call-probes")]
     pub(crate) fn visits(&self) -> u64 {
         self.visits
+    }
+
+    /// Total sub-parts reported by measured leaves during this layout.
+    #[cfg(feature = "call-probes")]
+    pub(crate) fn leaf_parts(&self) -> u64 {
+        self.leaf_parts
     }
 
     /// The box of the control `id`, if the layout has one.
@@ -1610,6 +1630,7 @@ pub(crate) fn relayout<A: App>(
     fonts: &mut FontSet,
     fonts_id: u64,
     kept: Option<&Kept>,
+    #[cfg(feature = "call-probes")] skip_leaf_reuse: bool,
 ) -> Result<(Kept, Work), LayoutError> {
     check_tokens(tokens)?;
     check_constraint(constraint)?;
@@ -1628,12 +1649,16 @@ pub(crate) fn relayout<A: App>(
         work: Work::default(),
         #[cfg(feature = "call-probes")]
         visits: 0,
+        #[cfg(feature = "call-probes")]
+        leaf_parts: 0,
+        #[cfg(feature = "call-probes")]
+        skip_leaf_reuse,
     };
     if let Some(root) = tree.root() {
         pass.lay(root, None, constraint)?;
     }
     #[cfg(feature = "call-probes")]
-    let visits = pass.visits;
+    let (visits, leaf_parts) = (pass.visits, pass.leaf_parts);
     let (boxes, mut lists, work) = (pass.boxes, pass.lists, pass.work);
     let mut ends: Vec<usize> = (1..=boxes.len()).collect();
     for (index, laid) in boxes.iter().enumerate().rev() {
@@ -1663,6 +1688,8 @@ pub(crate) fn relayout<A: App>(
         fonts: fonts_id,
         #[cfg(feature = "call-probes")]
         visits,
+        #[cfg(feature = "call-probes")]
+        leaf_parts,
     };
     Ok((kept, work))
 }
@@ -1735,6 +1762,12 @@ struct Pass<'t, 'f, A: App> {
     /// in every layout, so it does not count.
     #[cfg(feature = "call-probes")]
     visits: u64,
+    /// Total sub-parts reported by measured leaves during this pass.
+    #[cfg(feature = "call-probes")]
+    leaf_parts: u64,
+    /// Whether measured leaves skip reusing previous boxes.
+    #[cfg(feature = "call-probes")]
+    skip_leaf_reuse: bool,
 }
 
 /// What a node gives its box once its children are placed.
@@ -2271,7 +2304,13 @@ impl<A: App> Pass<'_, '_, A> {
             &mut *self.fonts,
             previous,
         );
+        #[cfg(feature = "call-probes")]
+        cx.set_skip_leaf_reuse(self.skip_leaf_reuse);
         let measured = leaf.measure(size, &mut cx);
+        #[cfg(feature = "call-probes")]
+        {
+            self.leaf_parts = self.leaf_parts.saturating_add(cx.counted_parts());
+        }
         // Every constraint is within `MAX_LAYOUT_INPUT`, so it cuts a larger
         // side and marks the overflow.
         let mut laid = Laid::leaf(measured.size, constraint, true)?;

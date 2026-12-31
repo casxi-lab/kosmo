@@ -1,0 +1,9 @@
+work-script 1
+# Scenario 2: type a digit in the denominator of sqrt(x+1)/2 (2 -> 23).
+type main sqrt(x+1
+key main named:right
+type main /2
+settle
+measure
+key main char:3
+settle

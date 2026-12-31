@@ -410,6 +410,7 @@ name = "kosmo-calc"
 version = "0.3.0-dev.1"
 dependencies = [
  "kosmo-sdk",
+ "sha2",
 ]
 
 [[package]]

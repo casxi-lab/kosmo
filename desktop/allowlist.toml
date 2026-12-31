@@ -7,9 +7,10 @@
 # kalyx depends on, through the kalyx adapter kosmo-math-kalyx, the raster
 # library, the text stack and AccessKit with the packages that they depend
 # on, through kosmo-render, kosmo-text and kosmo-platform, and sha2 with the
-# packages that it depends on, through the test support kosmo-testkit,
-# which the facade re-exports with its feature call-probes, for the tests of
-# kosmo-calc. They are packages of the framework workspace too, and each
+# packages that it depends on, through both the test support kosmo-testkit
+# (re-exported by the facade with its feature call-probes) and the
+# dev-dependency of kosmo-calc for unconditional layout and pixel digest
+# checks. They are packages of the framework workspace too, and each
 # entry, like the license exception of guillotiere, is the same as the one
 # for the same package and version in framework/allowlist.toml. No step of
 # the check compares the two allowlists: review keeps their entries the
@@ -63,7 +64,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = []
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "bytemuck"
@@ -91,7 +92,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = []
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "color"
@@ -118,7 +119,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = []
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "crypto-common"
@@ -127,7 +128,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = []
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "digest"
@@ -136,7 +137,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = ["block-api", "default"]
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "displaydoc"
@@ -246,7 +247,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = []
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "icu_collections"
@@ -372,7 +373,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = true
 features = []
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "libm"
@@ -589,7 +590,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = []
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "skrifa"
@@ -680,7 +681,7 @@ source = "crates.io"
 license = "MIT OR Apache-2.0"
 build-script = false
 features = ["const-generics"]
-crates = ["kosmo-testkit"]
+crates = ["kosmo-calc", "kosmo-testkit"]
 
 [[package]]
 name = "unicode-ident"

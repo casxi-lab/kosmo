@@ -1,0 +1,14 @@
+work-script 1
+# Scenario 5: scroll a 32-entry history list down by one 16 px step via context menu.
+type main 1/2
+settle
+repeat 32 submit-value 1/2
+key main char:m mods=ctrl
+settle
+focus-in popup
+settle
+repeat 2 key popup named:up
+settle
+measure
+key popup named:execute
+settle

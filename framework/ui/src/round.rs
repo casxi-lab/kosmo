@@ -355,6 +355,12 @@ pub struct Runtime<A: App> {
     /// How many controls the layouts of the layout passes visited so far.
     #[cfg(feature = "call-probes")]
     layout_visits: u64,
+    /// Total sub-parts reported by measured leaves across completed layouts.
+    #[cfg(feature = "call-probes")]
+    leaf_parts: u64,
+    /// Whether measured leaves skip reusing previous boxes during layout.
+    #[cfg(feature = "call-probes")]
+    skip_leaf_reuse: bool,
     rounds: u64,
     built: bool,
     layouts: BTreeMap<SurfaceId, Kept>,
@@ -418,6 +424,10 @@ impl<A: App> Default for Runtime<A> {
             counts: Counts::default(),
             #[cfg(feature = "call-probes")]
             layout_visits: 0,
+            #[cfg(feature = "call-probes")]
+            leaf_parts: 0,
+            #[cfg(feature = "call-probes")]
+            skip_leaf_reuse: false,
             rounds: 0,
             built: false,
             layouts: BTreeMap::new(),
@@ -937,6 +947,29 @@ impl<A: App> Runtime<A> {
     #[cfg(feature = "call-probes")]
     pub fn layout_visits(&self) -> u64 {
         self.layout_visits
+    }
+
+    /// Total sub-parts reported by measured leaves through
+    /// [`MeasureContext::count_parts`](crate::MeasureContext::count_parts)
+    /// across completed layout passes of this runtime. Sub-parts from a layout
+    /// pass that failed are discarded, matching [`Runtime::layout_visits`].
+    ///
+    /// It exists only with the feature `call-probes`, which only the command
+    /// line turns on, for tests; without it nothing is counted.
+    #[cfg(feature = "call-probes")]
+    pub fn leaf_parts(&self) -> u64 {
+        self.leaf_parts
+    }
+
+    /// Controls whether measured leaves skip reusing their previous boxes
+    /// during layout passes (`false` by default). Used by tests to verify that
+    /// work-count gates fail when reuse is disabled.
+    ///
+    /// It exists only with the feature `call-probes`, which only the command
+    /// line turns on; without it no switch exists.
+    #[cfg(feature = "call-probes")]
+    pub fn set_skip_leaf_reuse(&mut self, skip: bool) {
+        self.skip_leaf_reuse = skip;
     }
 
     /// The focus stamp of the latest focus in of `surface` that a round
@@ -1530,13 +1563,23 @@ impl<A: App> Runtime<A> {
             .ok_or(LayoutError::InputOutOfRange)
             .and_then(|size| {
                 let constraint = Constraint::tight(size);
-                relayout(tree, constraint, tokens, fonts, fonts_id, kept.as_ref())
+                relayout(
+                    tree,
+                    constraint,
+                    tokens,
+                    fonts,
+                    fonts_id,
+                    kept.as_ref(),
+                    #[cfg(feature = "call-probes")]
+                    self.skip_leaf_reuse,
+                )
             });
         match laid {
             Ok((kept, work)) => {
                 #[cfg(feature = "call-probes")]
                 {
                     self.layout_visits = self.layout_visits.saturating_add(kept.visits());
+                    self.leaf_parts = self.leaf_parts.saturating_add(kept.leaf_parts());
                 }
                 record.push(format!(
                     "layout surface {} boxes {} laid {} texts {}",

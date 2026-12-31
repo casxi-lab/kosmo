@@ -174,10 +174,12 @@
 //! assert_eq!(text.text(), "13/2");
 //! ```
 //!
-//! Rounds lay the controls out and draw them like any other. The crate
-//! depends on neither the job layer `kosmo-jobs` nor kalyx, not even
-//! through other crates, which the layout step of `cargo xtask check`
-//! checks.
+//! Rounds lay the controls out and draw them like any other. With the feature
+//! `call-probes`, off by default and turned on only from the command line,
+//! controls also record call probes of `kosmo-testkit` and report laid-out math
+//! node counts through `MeasureContext::count_parts`. The crate depends on
+//! neither the job layer `kosmo-jobs` nor kalyx, not even through other crates,
+//! which the layout step of `cargo xtask check` checks.
 
 #![forbid(unsafe_code)]
 

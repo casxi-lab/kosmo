@@ -9,10 +9,12 @@ publish = false
 
 [features]
 # The call probes of the drawing of the formula editing control and of the
-# result view, and of the call of the layout engine, for tests of call
-# relations. Off by default; only the command line turns it on, as
+# result view, of the call of the layout engine, and of reporting laid-out math
+# node counts into `MeasureContext::count_parts` (forwarding `call-probes` to
+# `kosmo-math-layout` and `kosmo-ui`), for tests of call relations and
+# work-count gates. Off by default; only the command line turns it on, as
 # `--features kosmo-math-controls/call-probes`.
-call-probes = ["dep:kosmo-testkit"]
+call-probes = ["dep:kosmo-testkit", "kosmo-math-layout/call-probes", "kosmo-ui/call-probes"]
 
 [dependencies]
 kosmo-controls.workspace = true

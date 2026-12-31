@@ -143,10 +143,16 @@
 //! `kosmo-ui::disabled_because`, `kosmo-ui::menu_execute`,
 //! `kosmo-ui::palette_execute`, `kosmo-ui::l10n_format` and
 //! `kosmo-ui::clipboard_negotiate`. With it, `Runtime::layout_visits` also
-//! counts the controls that the layout passes of a runtime visit, and
-//! `Shell::layout_counts` gives how often the font set of the shell shaped
-//! text and broke it into lines. Ordinary builds and tests compile neither the
-//! probes nor the counts.
+//! counts the controls that the layout passes of a runtime visit,
+//! `MeasureContext::count_parts` and `Runtime::leaf_parts` total the sub-parts
+//! reported by measured leaves (with `Runtime::set_skip_leaf_reuse` for reuse
+//! counterexample tests), `Shell::render_work` and `Shell::surface_render_work`
+//! total presented rasterization work (`RenderWork`), `Shell::glyph_counts`
+//! totals glyph masks filled and evicted during frame preparation (`GlyphCounts`;
+//! clearing the cache on a font-size change via `clear_glyphs` does not count
+//! as `evicted`), and `Shell::layout_counts` gives how often the font set of
+//! the shell shaped text and broke it into lines. Ordinary builds and tests
+//! compile neither the probes nor the counts.
 //!
 //! The control tree holds at most [`MAX_WIDGETS`] controls and is at most
 //! [`MAX_DEPTH`] deep; a view beyond either leaves the tree as it was and
@@ -311,6 +317,8 @@ pub use port::{Effect, JobPort, Receipt, execute};
 pub use record::Record;
 pub use round::{Counts, Input, LayoutInput, MAX_LAYOUT_BYTES, Output, Round, Runtime, ViewPass};
 pub use shell::{ExitReason, ExitStatus, RoundEnd, Shell, ShellError, run};
+#[cfg(feature = "call-probes")]
+pub use shell::{GlyphCounts, RenderWork};
 pub use slot::{Delivered, ResultSlot, Shown, Tagged};
 pub use surfaces::{
     ManagedSurface, SurfaceError, SurfaceManager, SystemDialogCap, position_dialog,

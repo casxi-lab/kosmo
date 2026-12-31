@@ -509,6 +509,14 @@ export = false
 pure-core = false
 publish = false
 
+[[crates.kosmo-calc.external]]
+name = "sha2"
+version = "=0.11.1"
+kind = "dev"
+default-features = false
+features = []
+resolved-features = []
+
 [crates.kosmo]
 path = "desktop/kosmo"
 layer = "S2"

@@ -1,0 +1,7 @@
+work-script 1
+# Scenario 8: 20 full 4-tier font size cycles (80 CYCLE_FONT_TIER dispatches).
+type main 1/2
+settle
+submit-value 1/2
+measure
+cycle-font-tiers 20

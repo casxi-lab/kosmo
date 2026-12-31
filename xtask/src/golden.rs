@@ -24,8 +24,8 @@
 //! `cfg` or `cfg_attr` attribute on its top-level functions or modules, nor
 //! on itself unless the set names features, in which case only a single
 //! crate-level `#![cfg(...)]` matching those exact features is allowed; it
-//! compares goldens only inside its top-level tests, whose attributes the
-//! goldens step reads.
+//! compares goldens only inside its top-level tests other than the two
+//! writers, whose attributes the goldens step reads.
 //!
 //! The files of goldens have at most [`MOST_BYTES_OF_ONE`] bytes each and
 //! [`MOST_BYTES_OF_ALL`] together, the share of the time budget of the check
@@ -95,7 +95,7 @@ impl Goldens {
 
 /// The crates with goldens. Each crate has at most one set, and a golden
 /// directory elsewhere fails the step.
-pub const SETS: [Goldens; 8] = [
+pub const SETS: [Goldens; 9] = [
     Goldens::drawn("framework", "kosmo-render", "framework/render"),
     Goldens::drawn("framework", "kosmo-text", "framework/text"),
     Goldens::drawn("framework", "kosmo-ui", "framework/ui"),
@@ -108,6 +108,15 @@ pub const SETS: [Goldens; 8] = [
     Goldens::drawn("framework", "kosmo-math-layout", "framework/math-layout"),
     Goldens::drawn("display", "kosmo-compositor", "display/compositor"),
     Goldens::drawn("display", "kosmo-server", "display/server"),
+    Goldens {
+        workspace: "desktop",
+        package: "kosmo-calc",
+        dir: "desktop/calc",
+        test: "work_counts",
+        features: &["call-probes"],
+        extensions: &[".count"],
+        reference: "matches_count_golden",
+    },
 ];
 
 /// The default integration test of a crate with pixel or layout tree
@@ -395,7 +404,8 @@ fn matches_exact_features(attr: &syn::Attribute, expected: &[&str]) -> bool {
 /// `#[test]` and `#[ignore]`, the names of its top-level functions and
 /// modules with a disallowed `cfg` or `cfg_attr` attribute (`crate`
 /// standing for the file itself), and the first and last lines of its
-/// top-level functions with `#[test]`; none when it does not parse.
+/// top-level functions with `#[test]` other than the two writers; none when
+/// it does not parse.
 ///
 /// When `features` is empty, any `cfg` or `cfg_attr` on the crate, a
 /// top-level function or a top-level module is reported. When `features` is

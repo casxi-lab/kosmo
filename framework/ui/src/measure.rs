@@ -282,6 +282,10 @@ pub struct MeasureContext<'a> {
     tokens: &'a Tokens,
     fonts: &'a mut FontSet,
     previous: Option<&'a LaidLeaf>,
+    #[cfg(feature = "call-probes")]
+    parts: u64,
+    #[cfg(feature = "call-probes")]
+    skip_leaf_reuse: bool,
 }
 
 impl<'a> MeasureContext<'a> {
@@ -298,6 +302,10 @@ impl<'a> MeasureContext<'a> {
             tokens,
             fonts,
             previous,
+            #[cfg(feature = "call-probes")]
+            parts: 0,
+            #[cfg(feature = "call-probes")]
+            skip_leaf_reuse: false,
         }
     }
 
@@ -345,7 +353,33 @@ impl<'a> MeasureContext<'a> {
     /// or table of tokens, so content that takes parts of the old boxes over
     /// keeps in its boxes what they were measured from, and compares.
     pub fn previous<T: Measure>(&self) -> Option<(&'a T, &'a T::Boxes)> {
+        #[cfg(feature = "call-probes")]
+        if self.skip_leaf_reuse {
+            return None;
+        }
         self.previous.and_then(LaidLeaf::get)
+    }
+
+    /// Adds `count` measured sub-parts to the pass total reported by
+    /// [`Runtime::leaf_parts`](crate::Runtime::leaf_parts). It exists only with
+    /// the feature `call-probes`, which only the command line turns on.
+    #[cfg(feature = "call-probes")]
+    pub fn count_parts(&mut self, count: u64) {
+        self.parts = self.parts.saturating_add(count);
+    }
+
+    /// Total sub-parts reported through [`MeasureContext::count_parts`] during
+    /// this leaf measurement.
+    #[cfg(feature = "call-probes")]
+    pub(crate) fn counted_parts(&self) -> u64 {
+        self.parts
+    }
+
+    /// When `skip` is `true`, [`MeasureContext::previous`] returns `None` so
+    /// tests can verify that work-count gates fail without leaf reuse.
+    #[cfg(feature = "call-probes")]
+    pub(crate) fn set_skip_leaf_reuse(&mut self, skip: bool) {
+        self.skip_leaf_reuse = skip;
     }
 }
 

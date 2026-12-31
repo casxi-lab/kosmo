@@ -1,0 +1,7 @@
+work-script 1
+# Scenario 1: single key press in a one-line input (1 -> 12).
+key main char:1
+settle
+measure
+key main char:2
+settle

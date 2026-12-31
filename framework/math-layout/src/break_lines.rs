@@ -17,7 +17,7 @@ use crate::tree::{Cell, Reach, TooLarge, item_from, layout, table_after};
 
 /// Formulas that are set together in a width, such as the value and the
 /// condition of a result.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Fitted {
     /// The boxes of each formula, in the order of the trees.
     pub formulas: Vec<MathBoxes>,
@@ -28,6 +28,30 @@ pub struct Fitted {
     /// since nothing in it can be broken. Whoever draws them scrolls to the
     /// side.
     pub is_wider: bool,
+    /// Total nodes laid out across all passes of [`fit`], including a first
+    /// pass whose boxes were discarded when `fit` stepped down to smaller sizes.
+    #[cfg(feature = "call-probes")]
+    laid_out: u64,
+}
+
+impl PartialEq for Fitted {
+    fn eq(&self, other: &Fitted) -> bool {
+        self.formulas == other.formulas
+            && self.is_smaller == other.is_smaller
+            && self.is_wider == other.is_wider
+    }
+}
+
+impl Eq for Fitted {}
+
+impl Fitted {
+    /// Total nodes laid out across all passes of [`fit`], including a first
+    /// pass discarded when `fit` stepped down to smaller sizes. It exists only
+    /// with the feature `call-probes`, which only the command line turns on.
+    #[cfg(feature = "call-probes")]
+    pub fn laid_out(&self) -> u64 {
+        self.laid_out
+    }
 }
 
 /// Sets the formulas `trees` so that no line of them is wider than `width`, as
@@ -60,12 +84,18 @@ pub fn fit(
     metrics: &mut dyn MathMetrics,
     previous: &[&MathBoxes],
 ) -> Result<Fitted, TooLarge> {
+    #[cfg(feature = "call-probes")]
+    let mut laid_out: u64 = 0;
     let mut set = |sizes| {
         let mut formulas = Vec::with_capacity(trees.len());
         let mut fits = true;
         for (index, tree) in trees.iter().enumerate() {
             let previous = previous.get(index).copied();
             let mut boxes = layout(tree, sizes, metrics, previous)?;
+            #[cfg(feature = "call-probes")]
+            {
+                laid_out = laid_out.saturating_add(boxes.work().laid_out as u64);
+            }
             if is_cut(&boxes) {
                 return Err(TooLarge::Size);
             }
@@ -91,6 +121,8 @@ pub fn fit(
             formulas,
             is_smaller: false,
             is_wider: false,
+            #[cfg(feature = "call-probes")]
+            laid_out,
         });
     }
     let (formulas, fits) = set(sizes.smaller())?;
@@ -98,6 +130,8 @@ pub fn fit(
         formulas,
         is_smaller: true,
         is_wider: !fits,
+        #[cfg(feature = "call-probes")]
+        laid_out,
     })
 }
 

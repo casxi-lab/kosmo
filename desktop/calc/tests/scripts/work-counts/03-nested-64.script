@@ -1,0 +1,8 @@
+work-script 1
+# Scenario 3: type a digit in the innermost denominator of 64 nested 1/ fractions.
+repeat 64 type main 1/
+key main char:1
+settle
+measure
+key main char:2
+settle

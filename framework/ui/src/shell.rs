@@ -66,6 +66,46 @@ pub struct Shell<A: App> {
     frame_ticks: Vec<FrameTick>,
     last_tokens: Tokens,
     rasterizer: VelloRasterizer,
+    /// Cumulative presentation work per surface across successful presentations.
+    /// Never cleared on surface close so totals stay monotonic.
+    #[cfg(feature = "call-probes")]
+    render_work: BTreeMap<SurfaceId, RenderWork>,
+    /// Cumulative glyph masks filled and evicted during `fonts.prepare`.
+    #[cfg(feature = "call-probes")]
+    glyph_counts: GlyphCounts,
+}
+
+/// Cumulative rasterization work of frames presented by a [`Shell`].
+///
+/// It exists only with the feature `call-probes`, which only the command line
+/// turns on, for tests; without it nothing is counted.
+#[cfg(feature = "call-probes")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderWork {
+    /// Total damage rectangles drawn across presented frames.
+    pub rects: u64,
+    /// Total display-list commands executed across presented frames.
+    pub commands: u64,
+    /// Total pixels rasterized across presented frames.
+    pub pixels: u64,
+}
+
+/// Cumulative glyph cache fills and evictions recorded during frame
+/// preparation in [`Shell`].
+///
+/// Clearing the whole glyph cache on a font-size change (`discard_caches`
+/// calling `FontSet::clear_glyphs`) does not go through `prepare` and is not
+/// counted as `evicted`.
+///
+/// It exists only with the feature `call-probes`, which only the command line
+/// turns on, for tests; without it nothing is counted.
+#[cfg(feature = "call-probes")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlyphCounts {
+    /// Total glyph coverage masks rasterized and inserted into the cache.
+    pub filled: u64,
+    /// Total glyph cache entries evicted to make room during preparation.
+    pub evicted: u64,
 }
 
 /// Drops the caches that a round fills again: the masks of glyphs, and the
@@ -221,6 +261,10 @@ impl<A: App> Shell<A> {
             frame_ticks: Vec::new(),
             last_tokens,
             rasterizer: VelloRasterizer::new(),
+            #[cfg(feature = "call-probes")]
+            render_work: BTreeMap::new(),
+            #[cfg(feature = "call-probes")]
+            glyph_counts: GlyphCounts::default(),
         }
     }
 
@@ -332,6 +376,38 @@ impl<A: App> Shell<A> {
         self.fonts
             .as_ref()
             .map_or_else(Default::default, FontSet::layout_counts)
+    }
+
+    /// Cumulative rasterization work across all surfaces that this shell has
+    /// successfully presented, monotonic even after surfaces close. It exists
+    /// only with the feature `call-probes`, which only the command line turns on.
+    #[cfg(feature = "call-probes")]
+    pub fn render_work(&self) -> RenderWork {
+        let mut total = RenderWork::default();
+        for work in self.render_work.values() {
+            total.rects = total.rects.saturating_add(work.rects);
+            total.commands = total.commands.saturating_add(work.commands);
+            total.pixels = total.pixels.saturating_add(work.pixels);
+        }
+        total
+    }
+
+    /// Cumulative rasterization work of frames successfully presented on
+    /// `surface`, monotonic even after `surface` closes. It exists only with
+    /// the feature `call-probes`, which only the command line turns on.
+    #[cfg(feature = "call-probes")]
+    pub fn surface_render_work(&self, surface: SurfaceId) -> RenderWork {
+        self.render_work.get(&surface).copied().unwrap_or_default()
+    }
+
+    /// Cumulative glyph masks filled and evicted during frame preparation in
+    /// this shell. Clearing the glyph cache on a font-size change
+    /// (`discard_caches` calling `FontSet::clear_glyphs`) does not go through
+    /// `prepare` and is not counted in `evicted`. It exists only with the
+    /// feature `call-probes`, which only the command line turns on.
+    #[cfg(feature = "call-probes")]
+    pub fn glyph_counts(&self) -> GlyphCounts {
+        self.glyph_counts
     }
 
     /// How much the shell and its application keep between rounds of each
@@ -894,9 +970,20 @@ impl<A: App> Shell<A> {
         damage: &Damage,
     ) -> Result<WorkCount, ShellError> {
         if let Some(fonts) = &mut self.fonts {
-            fonts
+            let _prepared = fonts
                 .prepare(list, &mut self.rasterizer)
                 .map_err(ShellError::Glyphs)?;
+            #[cfg(feature = "call-probes")]
+            {
+                self.glyph_counts.filled = self
+                    .glyph_counts
+                    .filled
+                    .saturating_add(_prepared.filled as u64);
+                self.glyph_counts.evicted = self
+                    .glyph_counts
+                    .evicted
+                    .saturating_add(_prepared.evicted as u64);
+            }
         }
         let buffer = platform.buffer(surface)?;
         let desc = buffer.desc;
@@ -951,6 +1038,13 @@ impl<A: App> Shell<A> {
             known.frame = Some(fresh);
         }
         platform.present(surface, damage.rects())?;
+        #[cfg(feature = "call-probes")]
+        {
+            let entry = self.render_work.entry(surface).or_default();
+            entry.rects = entry.rects.saturating_add(u64::from(work.rects));
+            entry.commands = entry.commands.saturating_add(work.commands);
+            entry.pixels = entry.pixels.saturating_add(work.pixels);
+        }
         known.presented = true;
         known.skipped_tick = false;
         known.present_seq = known.present_seq.saturating_add(1);

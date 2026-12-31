@@ -2,14 +2,17 @@
 //! `command_states`, menus, and palette under Host and Device profiles,
 //! inclusion and exclusion predicates, opener target capture and focus return,
 //! disabled-entry refusal, the reasons of disabled commands and the languages of
-//! all these texts, appearance command transitions, and the pixels that a typed
-//! key and a blink of the caret draw again.
+//! all these texts, appearance command transitions, the pixels that a typed
+//! key and a blink of the caret draw again, and unconditional layout and pixel
+//! digest parity across the work-count scenarios with and without `call-probes`.
 
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     reason = "integration test helpers construct known valid calculator states"
 )]
+
+mod work_scripts;
 
 use kosmo_calc::{
     BINDINGS, CLEAR_HISTORY, CLEAR_LINE, CalcProgressAnimation, Calculator, DELETE_ENTRY,
@@ -1796,5 +1799,64 @@ fn a_blink_of_the_caret_in_the_palette_draws_no_more_than_the_caret() {
         for line in layouts {
             assert!(line.ends_with(" laid 0 texts 0"), "{line}");
         }
+    }
+}
+
+/// Expected combined layout-tree and presented-frame RGBA pixel SHA-256 digests
+/// across the 14 work-count runs (all 8 scenarios at 480x200 plus scenarios
+/// 1-4, 6, and 7 at 2400x1080).
+///
+/// This test runs unconditionally in both default (`desktop`) and `call-probes`
+/// (`desktop_call-probes`) passes, proving by transitivity that enabling
+/// `call-probes` leaves layouts, damage rectangles, and rendered pixels
+/// byte-for-byte identical. Update entries only after an intentional layout or
+/// rendering change whose diff has been reviewed.
+const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[
+    (1, (480, 200), "PENDING"),
+    (2, (480, 200), "PENDING"),
+    (3, (480, 200), "PENDING"),
+    (4, (480, 200), "PENDING"),
+    (5, (480, 200), "PENDING"),
+    (6, (480, 200), "PENDING"),
+    (7, (480, 200), "PENDING"),
+    (8, (480, 200), "PENDING"),
+    (1, (2400, 1080), "PENDING"),
+    (2, (2400, 1080), "PENDING"),
+    (3, (2400, 1080), "PENDING"),
+    (4, (2400, 1080), "PENDING"),
+    (6, (2400, 1080), "PENDING"),
+    (7, (2400, 1080), "PENDING"),
+];
+
+#[test]
+fn work_scenarios_layout_and_pixels_match_across_call_probes_toggle() {
+    let mut actuals = Vec::with_capacity(WORK_SCENARIO_DIGESTS.len());
+    let mut mismatched = false;
+    for &(number, size, expected) in WORK_SCENARIO_DIGESTS {
+        let scenario = work_scripts::scenario_by_number(number).expect("valid scenario number");
+        let actual = work_scripts::scenario_layout_and_pixel_digest(scenario, size)
+            .unwrap_or_else(|err| panic!("scenario {number} {}x{} failed: {err}", size.0, size.1));
+        if actual != expected {
+            mismatched = true;
+        }
+        actuals.push((number, size, expected, actual));
+    }
+    if mismatched {
+        let mut table = String::from(
+            "work scenario layout+pixel digests differed; paste updated table only after reviewing diff:\n\
+             const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[\n",
+        );
+        for (number, (w, h), expected, actual) in &actuals {
+            let mark = if actual == expected {
+                ""
+            } else {
+                " // CHANGED"
+            };
+            table.push_str(&format!(
+                "    ({number}, ({w}, {h}), \"{actual}\"),{mark}\n"
+            ));
+        }
+        table.push_str("];\n");
+        panic!("{table}");
     }
 }

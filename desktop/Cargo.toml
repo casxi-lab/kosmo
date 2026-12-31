@@ -16,6 +16,7 @@ kosmo-calc = { path = "calc", version = "=0.3.0-dev.1" }
 kosmo-client = { path = "../framework/client", version = "=0.3.0-dev.1" }
 kosmo-sdk = { path = "../framework/sdk", version = "=0.3.0-dev.1" }
 kosmo-shell = { path = "shell", version = "=0.3.0-dev.1" }
+sha2 = { version = "=0.11.1", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

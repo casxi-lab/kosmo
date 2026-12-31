@@ -1,0 +1,12 @@
+work-script 1
+# Scenario 4: edit the value cell of piecewise(x>0, x+1, 1/2) (x+1 -> x+12).
+type main piecewise(x+1
+key main named:right
+type main x>0
+key main named:right
+type main 1/2
+repeat 9 key main named:left
+settle
+measure
+key main char:2
+settle
