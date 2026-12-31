@@ -12,7 +12,9 @@
 # dev-dependency of kosmo-calc for unconditional layout and pixel digest
 # checks. They are packages of the framework workspace too, and each
 # entry, like the license exception of guillotiere, is the same as the one
-# for the same package and version in framework/allowlist.toml. No step of
+# for the same package and version in framework/allowlist.toml, except that
+# `crates` also lists `kosmo-calc` for `sha2` and the packages that it
+# depends on. No step of
 # the check compares the two allowlists: review keeps their entries the
 # same, and the fact `drift` of the deps step shows a package whose version
 # differs between the workspaces. The deps step of `cargo xtask check`

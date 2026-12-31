@@ -2463,7 +2463,8 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   `libc` or system font discovery package as a direct dependency; such a
   package reaches a core library only through test support in test builds,
   the builds with the feature `call-probes` among them, as `libc` does
-  through `sha2` of `kosmo-testkit`. `HashMap` and `HashSet`
+  through `sha2` of `kosmo-testkit` (and, in `desktop/`, through the
+  dev-dependency `sha2` of `kosmo-calc` in test builds). `HashMap` and `HashSet`
   with the default hasher are not listed; determinism belongs to the
   [rendering and determinism rules](#rendering-text-and-determinism). The
   list forbids; what code on the device may take from `std` is a list of its

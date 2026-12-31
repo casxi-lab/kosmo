@@ -22,7 +22,7 @@ use kosmo_sdk::kosmo_math_controls::MathView;
 use kosmo_sdk::kosmo_math_kalyx::input_start;
 use kosmo_sdk::kosmo_math_model::number_format::NumberFormat;
 use kosmo_sdk::kosmo_math_model::presentation::{
-    self, NodeKind, Operator, PresentationTree, Symbol,
+    self, NodeKind, Operator, PresentationTree, ResultPart, Symbol,
 };
 use kosmo_sdk::kosmo_math_model::{NodeId, Origin, Start};
 use kosmo_sdk::kosmo_platform::{
@@ -39,8 +39,8 @@ use kosmo_sdk::kosmo_ui::{
 };
 
 use work_scripts::{
-    Hooks, SCENARIOS, SIZES, Scenario, Session, golden_name, pixel_digest, run_scenario,
-    scenario_by_number,
+    Hooks, SCENARIOS, SIZES, Scenario, Session, WorkScript, golden_name, pixel_digest,
+    run_scenario, run_script, scenario_by_number,
 };
 
 type Checked = Result<(), String>;
@@ -195,6 +195,8 @@ struct Measured {
     result_frame_bound: Option<(usize, usize)>,
     /// Scenario 7: area of palette caret rect rounded outward and expanded by 1 px.
     palette_caret_area: Option<u64>,
+    /// Scenario 7: logical size of the open command palette surface.
+    palette_surface_size: Option<PixelSize>,
     /// Scenario 8: `(R_1, R_20)` readings after cycles 1 and 20.
     font_cycle_readings: Option<(Readings, Readings)>,
 }
@@ -385,6 +387,28 @@ fn after_equals(value: &PresentationTree) -> Result<PresentationTree, String> {
         .map_err(|err| format!("{err:?}"))
 }
 
+/// Counts the presentation nodes of result condition/assumption parts when
+/// wrapped into a `ConditionList` of `Row([Badge, node])` items, matching
+/// `desktop/calc/src/history.rs::value_lines`.
+fn condition_list_nodes(conditions: &[ResultPart]) -> usize {
+    if conditions.is_empty() {
+        return 0;
+    }
+    let mut cond_nodes = 1usize;
+    for part in conditions {
+        let root = part.tree().root();
+        match root.kind() {
+            NodeKind::ConditionList(list) => {
+                for item in list {
+                    cond_nodes += 2 + item.count();
+                }
+            }
+            _ => cond_nodes += 2 + root.count(),
+        }
+    }
+    cond_nodes
+}
+
 /// Computes the total presentation-tree node count across all `Line::Formula`
 /// lines of a history `entry` (input formula + `= value` formula + conditions
 /// if any), matching `desktop/calc/src/history.rs::lines_of`.
@@ -403,22 +427,7 @@ fn entry_formula_nodes(entry: &Entry) -> Result<usize, String> {
             let eq_tree = after_equals(tree)?;
             nodes += eq_tree.root().count();
         }
-        if !conditions.is_empty() {
-            // ConditionList node + one Row([Badge, node]) per condition.
-            let mut cond_nodes = 1usize;
-            for part in conditions {
-                let root = part.tree().root();
-                match root.kind() {
-                    NodeKind::ConditionList(list) => {
-                        for item in list {
-                            cond_nodes += 2 + item.count();
-                        }
-                    }
-                    _ => cond_nodes += 2 + root.count(),
-                }
-            }
-            nodes += cond_nodes;
-        }
+        nodes += condition_list_nodes(conditions);
     }
     Ok(nodes)
 }
@@ -454,17 +463,12 @@ fn result_frame_trees_bound(session: &Session) -> Result<(usize, usize), String>
     let (value, conditions) = entry_parts
         .split_first()
         .ok_or("Scenario 6: history entry item has no value part")?;
-    let mut history_value_nodes = if matches!(value.tree().root().kind(), NodeKind::Text(_)) {
+    let value_nodes = if matches!(value.tree().root().kind(), NodeKind::Text(_)) {
         0
     } else {
         after_equals(value.tree())?.root().count()
     };
-    if !conditions.is_empty() {
-        history_value_nodes += 1;
-        for part in conditions {
-            history_value_nodes += 2 + part.tree().root().count();
-        }
-    }
+    let history_value_nodes = value_nodes + condition_list_nodes(conditions);
     Ok((result_nodes, history_value_nodes))
 }
 
@@ -504,8 +508,8 @@ fn palette_caret_bounds(tree: &LayoutTree, size: PixelSize) -> Result<[u32; 4], 
     ])
 }
 
-/// Runs `scenario` at `size` (optionally with a D4 `perturbation` at
-/// `begin_measure`), returning the 17 counts and live formula inputs.
+/// Runs `scenario` at `size` (optionally with a counterexample `perturbation`
+/// at `begin_measure`), returning the 17 counts and live formula inputs.
 fn measure_scenario(
     scenario: Scenario,
     size: (u32, u32),
@@ -516,6 +520,7 @@ fn measure_scenario(
         size: (u32, u32),
         perturbation: Option<Perturbation>,
         step4_before: Option<Counters>,
+        step4_checked: bool,
         step4_error: Option<String>,
         begin_counters: Option<Counters>,
         begin_main_work: Option<RenderWork>,
@@ -523,6 +528,7 @@ fn measure_scenario(
         pre_formula_rect: Option<[i32; 4]>,
         pre_history_visible: Option<BTreeSet<u64>>,
         palette_caret_area: Option<u64>,
+        palette_surface_size: Option<PixelSize>,
         main_frames: usize,
         r_1: Option<Readings>,
         r_20: Option<Readings>,
@@ -567,6 +573,8 @@ fn measure_scenario(
                                 "Scenario 6 round 4 was not layout-steady: math_laid_out={} text_shaped={} text_broken={}",
                                 d.math_laid_out, d.text.shaped, d.text.broken
                             ));
+                        } else {
+                            self.step4_checked = true;
                         }
                     }
                     Err(err) => self.step4_error = Some(err),
@@ -614,6 +622,12 @@ fn measure_scenario(
                     self.pre_history_visible = Some(visible_history_entries(tree));
                 }
                 6 => {
+                    if !self.step4_checked {
+                        return Err(
+                            "Scenario 6: round 4 layout-steady check did not run before measure"
+                                .into(),
+                        );
+                    }
                     if !session.shell.app().has_running_job() {
                         return Err("Scenario 6: expected running job at begin_measure".into());
                     }
@@ -633,6 +647,7 @@ fn measure_scenario(
                         .ok_or("Scenario 7: missing palette layout tree")?;
                     let bounds = palette_caret_bounds(tree, palette_size)?;
                     self.palette_caret_area = Some(rect_area(bounds));
+                    self.palette_surface_size = Some(palette_size);
                     self.begin_palette_work =
                         Some((palette, session.shell.surface_render_work(palette)));
                 }
@@ -713,6 +728,11 @@ fn measure_scenario(
                         .ok_or("Scenario 1: missing post-action layout")?;
                     let idx = only_box(tree, "formula")?;
                     let post = visible_box_fx(tree, idx, self.size)?;
+                    if pre[1] != post[1] || pre[3] != post[3] {
+                        return Err(format!(
+                            "Scenario 1: input line top/bottom changed across keystroke: pre={pre:?} post={post:?}"
+                        ));
+                    }
                     let union = [
                         pre[0].min(post[0]),
                         pre[1].min(post[1]),
@@ -795,6 +815,7 @@ fn measure_scenario(
         size,
         perturbation,
         step4_before: None,
+        step4_checked: false,
         step4_error: None,
         begin_counters: None,
         begin_main_work: None,
@@ -802,6 +823,7 @@ fn measure_scenario(
         pre_formula_rect: None,
         pre_history_visible: None,
         palette_caret_area: None,
+        palette_surface_size: None,
         main_frames: 0,
         r_1: None,
         r_20: None,
@@ -826,11 +848,57 @@ fn measure_scenario(
         history_scroll_bound: probe.history_scroll_bound,
         result_frame_bound: probe.result_frame_bound,
         palette_caret_area: probe.palette_caret_area,
+        palette_surface_size: probe.palette_surface_size,
         font_cycle_readings: match (probe.r_1, probe.r_20) {
             (Some(r1), Some(r20)) => Some((r1, r20)),
             _ => None,
         },
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StoreCounts {
+    entries: usize,
+    bytes: usize,
+}
+
+fn store_counts(readings: Readings) -> [(StoreClass, StoreCounts); 4] {
+    StoreClass::ALL.map(|class| {
+        let reading = readings.of(class);
+        (
+            class,
+            StoreCounts {
+                entries: reading.entries,
+                bytes: reading.bytes,
+            },
+        )
+    })
+}
+
+/// Checks Scenario 8 store stability: every class must be non-empty at `R_1`
+/// and have identical entries and bytes at `R_20`.
+fn check_store_stability(
+    label: &str,
+    r_1: [(StoreClass, StoreCounts); 4],
+    r_20: [(StoreClass, StoreCounts); 4],
+) -> Checked {
+    for ((class, first), (last_class, last)) in r_1.into_iter().zip(r_20) {
+        if class != last_class {
+            return Err(format!(
+                "{label}: mismatched store classes {class:?} vs {last_class:?}"
+            ));
+        }
+        if first.entries == 0 {
+            return Err(format!("{label}: {class:?} had 0 entries at R_1"));
+        }
+        if last.entries != first.entries || last.bytes != first.bytes {
+            return Err(format!(
+                "{label}: {class:?} drifted between R_1 ({} entries, {} bytes) and R_20 ({} entries, {} bytes)",
+                first.entries, first.bytes, last.entries, last.bytes
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Checks the pre-measurement work-count formula for `scenario` against `m`.
@@ -950,20 +1018,7 @@ fn check_formula(scenario: Scenario, size: (u32, u32), m: &Measured) -> Checked 
             let (r_1, r_20) = m
                 .font_cycle_readings
                 .ok_or_else(|| format!("{label}: missing R_1 / R_20 readings"))?;
-            for class in StoreClass::ALL {
-                let first = r_1.of(class);
-                let last = r_20.of(class);
-                if first.entries == 0 {
-                    return Err(format!("{label}: {class:?} had 0 entries at R_1"));
-                }
-                if last.entries != first.entries || last.bytes != first.bytes {
-                    return Err(format!(
-                        "{label}: {class:?} drifted between R_1 ({} entries, {} bytes) and R_20 ({} entries, {} bytes)",
-                        first.entries, first.bytes, last.entries, last.bytes
-                    ));
-                }
-            }
-            Ok(())
+            check_store_stability(&label, store_counts(r_1), store_counts(r_20))
         }
         other => Err(format!("unknown scenario number {other}")),
     }
@@ -1174,6 +1229,20 @@ fn counterexample_discarded_feedback_breaks_palette_caret_gates() -> Checked {
             RenderWork::default(),
             "{name}: main had unexpected render work"
         );
+        let pal_size = measured
+            .palette_surface_size
+            .ok_or_else(|| format!("{name}: missing palette_surface_size"))?;
+        let pal_work = measured
+            .palette_work
+            .ok_or_else(|| format!("{name}: missing palette_work"))?;
+        let full_palette_pixels = u64::from(pal_size.width()) * u64::from(pal_size.height());
+        assert_eq!(
+            pal_work.pixels,
+            full_palette_pixels,
+            "{name}: discarded feedback must redraw the entire palette surface ({}x{})",
+            pal_size.width(),
+            pal_size.height()
+        );
         let Err(formula_err) = check_formula(scenario, size, &measured) else {
             return Err(format!(
                 "{name}: discarded feedback must break palette caret pixel formula"
@@ -1242,6 +1311,14 @@ fn counterexample_skip_leaf_reuse_breaks_denominator_gates() -> Checked {
             diffs[0].0.starts_with("math_laid_out=") && diffs[0].1.starts_with("math_laid_out="),
             "{name}: unexpected differing line: {:?}",
             diffs[0]
+        );
+        let (_, _, total_nodes) = broken
+            .slot_bound
+            .ok_or_else(|| format!("{name}: missing slot_bound"))?;
+        let total_nodes_u64 = u64::try_from(total_nodes).map_err(|err| err.to_string())?;
+        assert_eq!(
+            broken.record.deltas.math_laid_out, total_nodes_u64,
+            "{name}: skip_leaf_reuse must relayout the whole presentation tree ({total_nodes_u64} nodes)"
         );
         assert!(
             broken.record.deltas.math_laid_out > normal.record.deltas.math_laid_out,
@@ -1510,6 +1587,17 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     let mut m7_main = m7.clone();
     m7_main.main_frames = 1;
     assert!(check_formula(s7, size, &m7_main).is_err());
+    let mut m7_main_work = m7.clone();
+    m7_main_work.main_frames = 0;
+    m7_main_work.main_work = RenderWork {
+        rects: 0,
+        commands: 0,
+        pixels: 1,
+    };
+    assert!(check_formula(s7, size, &m7_main_work).is_err());
+    let mut m7_pal_zero = m7.clone();
+    m7_pal_zero.palette_work = Some(RenderWork::default());
+    assert!(check_formula(s7, size, &m7_pal_zero).is_err());
     let mut m7_math = m7.clone();
     m7_math.record.deltas.math_laid_out = 1;
     assert!(check_formula(s7, size, &m7_math).is_err());
@@ -1520,7 +1608,8 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     m7_broken.record.deltas.text.broken = 1;
     assert!(check_formula(s7, size, &m7_broken).is_err());
 
-    // Scenario 8: all four stores non-empty at R_1 and identical at R_20.
+    // Scenario 8: all four stores non-empty at R_1 and identical in both
+    // entries and bytes at R_20.
     let s8 = pick(8)?;
     let mut m8_empty = base.clone();
     m8_empty.font_cycle_readings = Some((base.record.stores, base.record.stores));
@@ -1536,5 +1625,142 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     m8_drift.font_cycle_readings = Some((r1, base.record.stores));
     assert!(check_formula(s8, size, &m8_drift).is_err());
 
+    let counts = store_counts(r1);
+    check_store_stability("s8", counts, counts)?;
+    for (idx, &(class, _)) in counts.iter().enumerate() {
+        let mut zero_entries = counts;
+        zero_entries[idx].1.entries = 0;
+        assert!(
+            check_store_stability("s8", zero_entries, zero_entries).is_err(),
+            "class {class:?} with 0 entries at R_1 must fail"
+        );
+
+        let mut entries_only = counts;
+        entries_only[idx].1.entries += 1;
+        assert!(
+            check_store_stability("s8", counts, entries_only).is_err(),
+            "class {class:?} with entries-only drift must fail"
+        );
+
+        let mut bytes_only = counts;
+        bytes_only[idx].1.bytes += 1;
+        assert!(
+            check_store_stability("s8", counts, bytes_only).is_err(),
+            "class {class:?} with bytes-only drift must fail"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked {
+    let pick = |n| scenario_by_number(n).ok_or_else(|| format!("missing scenario {n}"));
+    for size in SIZES {
+        let m1 = measure_scenario(pick(1)?, size, None)?;
+        assert_eq!(
+            m1.formula_union_area,
+            Some(m1.main_work.pixels),
+            "scenario 1 {}x{}: live formula_union_area must equal measured pixels",
+            size.0,
+            size.1
+        );
+
+        let m2 = measure_scenario(pick(2)?, size, None)?;
+        let (slot, depth, total) = m2.slot_bound.ok_or("scenario 2 missing slot_bound")?;
+        assert_eq!((slot, depth), (1, 2), "scenario 2 {}x{}", size.0, size.1);
+        assert!(total > slot + depth);
+
+        let m3 = measure_scenario(pick(3)?, size, None)?;
+        let (slot, depth, total) = m3.slot_bound.ok_or("scenario 3 missing slot_bound")?;
+        assert_eq!((slot, depth), (1, 128), "scenario 3 {}x{}", size.0, size.1);
+        assert!(total > slot + depth);
+
+        let m4 = measure_scenario(pick(4)?, size, None)?;
+        let (slot, depth, total) = m4.slot_bound.ok_or("scenario 4 missing slot_bound")?;
+        assert_eq!((slot, depth), (4, 3), "scenario 4 {}x{}", size.0, size.1);
+        assert!(total > slot + depth);
+
+        let m5 = measure_scenario(pick(5)?, size, None)?;
+        assert_eq!(
+            m5.history_scroll_bound,
+            Some((1, 9)),
+            "scenario 5 {}x{}",
+            size.0,
+            size.1
+        );
+
+        let m6 = measure_scenario(pick(6)?, size, None)?;
+        assert_eq!(
+            m6.result_frame_bound,
+            Some((3, 5)),
+            "scenario 6 {}x{}",
+            size.0,
+            size.1
+        );
+    }
+
+    // Exercise genuine ancestor-chain clipping in `visible_box_fx`: at 480x200
+    // an unbreakable 20-factor fraction result overflows its horizontal
+    // `ScrollView` ancestor and scrolls right, so the clipped visible rectangle
+    // is strictly narrower than both the unclipped result box and the surface.
+    struct EmptyHooks;
+    impl Hooks for EmptyHooks {}
+
+    let numerator = (1..=20)
+        .map(|i| format!("factor{i}"))
+        .collect::<Vec<_>>()
+        .join("*");
+    let script = WorkScript::parse(&format!(
+        "work-script 1\n\
+         type main 1\n\
+         settle\n\
+         submit-value ({numerator})/7\n\
+         measure\n\
+         key main named:right mods=alt+shift\n\
+         settle\n"
+    ))?;
+    let mut hooks = EmptyHooks;
+    let session = run_script(&script, (480, 200), &mut hooks)?;
+    let tree = session
+        .shell
+        .runtime()
+        .layout(session.main)
+        .ok_or("missing main layout tree for clipping test")?;
+    let result_idx = only_box(tree, "result")?;
+    let parent_idx = tree.boxes()[result_idx]
+        .parent
+        .ok_or("result box missing scroll ancestor")?;
+    let raw_width = tree.boxes()[result_idx].size.width().units();
+    let parent_width = tree.boxes()[parent_idx].size.width().units();
+    let scroll_x = tree.boxes()[parent_idx].scroll.x.units();
+    let surf_w = 480 * Fx::UNITS_PER_PIXEL;
+    assert!(
+        raw_width > surf_w,
+        "test setup must overflow the 480 px surface: raw_width={raw_width} <= {surf_w}"
+    );
+    assert!(
+        scroll_x > 0,
+        "test setup must scroll the horizontal viewport: scroll_x={scroll_x}"
+    );
+    let vis = visible_box_fx(tree, result_idx, (480, 200))?;
+    let parent_vis = visible_box_fx(tree, parent_idx, (480, 200))?;
+    let vis_width = vis[2] - vis[0];
+    assert!(
+        vis_width > 0 && vis_width < raw_width,
+        "visible_box_fx must strictly clip the unclipped box: vis_width={vis_width} raw_width={raw_width}"
+    );
+    assert!(
+        vis_width <= parent_width && vis_width < surf_w,
+        "visible_box_fx must stay within ancestor viewport and surface: vis_width={vis_width} parent_width={parent_width} surf_w={surf_w}"
+    );
+    assert_eq!(
+        vis[0], parent_vis[0],
+        "scrolled left edge must clip to ancestor left edge: vis={vis:?} parent_vis={parent_vis:?}"
+    );
+    assert!(
+        vis[0] > 0 && vis[2] <= parent_vis[2] && vis[2] < surf_w,
+        "visible_box_fx must respect ancestor padding and right clip: vis={vis:?} parent_vis={parent_vis:?}"
+    );
     Ok(())
 }

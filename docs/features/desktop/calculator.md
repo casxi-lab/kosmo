@@ -96,9 +96,13 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 The first runs the unit tests and examples of `kosmo-calc` and its
 integration tests in `desktop/calc/tests/`:
 - headless script and accessibility tests (`resubmitted_line.rs`,
-  `call_relations.rs`, `grid_call_relations.rs`, `undo_call_relations.rs`), and tests
+  `call_relations.rs`, `grid_call_relations.rs`, `undo_call_relations.rs`), tests
   in the window that need no display server (`display_settings.rs`, `history.rs`,
-  `long_results.rs`);
+  `long_results.rs`), and headless work-count golden and upper-bound formula
+  gates (`work_counts.rs`, requiring only `call-probes` without `test-hooks`,
+  covering eight plain-text scenarios in `tests/scripts/work-counts/` at
+  480x200 and 2400x1080 against sixteen `.count` goldens in `tests/golden/`
+  plus counterexamples);
 - cross-process end-to-end tests over `kosmo-server-headless`
   (`display_server_e2e.rs`), replaying `cancel.script`, `late.script`,
   `undo.script`, and `undo-isolation.script` against
@@ -137,7 +141,10 @@ query only with `call-probes`. Without the two features the integration
 test files that need them compile empty, and
 `cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc` runs
 only the unit tests, the examples and the three files that need neither,
-`focus_nav.rs`, `palette.rs` and `reconnect_kill.rs`. The second command of
+`focus_nav.rs`, `palette.rs` (including unconditional layout-and-pixel digest
+checks for the work-count scenarios across the `call-probes` toggle) and
+`reconnect_kill.rs`; `work_counts.rs` requires only `call-probes` without
+`test-hooks`. The second command of
 the two above runs the tests of the program `kosmo`, including
 `tests/calculator.rs` for `kosmo calc` and `tests/display_disconnect.rs` for
 clean exit on server termination and unreachable sockets. Two more files of

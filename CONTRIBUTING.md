@@ -902,28 +902,34 @@ its name, rotated and scaled. Those of `kosmo-server` hold nine `320x96`
 captures (`tp-*`) and three of translucent popups, dialogs and overlays
 (`server-alpha-*`). Those of `kosmo-calc` hold sixteen work-count goldens
 (`<scenario>-<width>x<height>.count`) covering eight calculator scenarios at
-480×200 and 2400×1080, compared by `tests/work_counts.rs` under `call-probes`
+480x200 and 2400x1080, compared by `tests/work_counts.rs` under `call-probes`
 (without `test-hooks`). A layout tree is UTF-8 text as `LayoutTree::text`
 writes it: the line `layout-tree 1`, the format and its version, and then one
 line for each box in preorder, with its index, its parent's index, the kind and
 key of its control, the smallest and largest size of its constraint, its
-position, its
-size, its baseline, its scroll offset, the axes along which it overflows and
-whether it draws, every number an integer, a count, a key or a value in 1/64
-pixel. The boxes of a formula are UTF-8 text as `MathBoxes::text` writes it:
-the line `math-boxes 1`, the format and its version, the size and the baseline
-of the formula, one line for each node in reading order, with its index, its
-parent's index, its kind, its origin, its script level and style, its position,
-its width and the reach of its ink, and then one line for each thing that is
-drawn and for each part of an assembled sign, every length in 1/64 pixel.
-Names are lowercase letters, digits and `-`, and one name has one file. A
-test refers to a golden by calling the set's reference function
-(`matches_golden` for pixel and layout tree sets, or `matches_count_golden`
-for a work-count set) with the name as a string literal; the call draws the
-golden's scene and encodes it in memory, lays out the golden's case or scene
-and writes its layout tree as text, or collects the scenario's work counts as
-text, and compares the result with the file byte for byte. Other reads of a
-golden's file are no references. These commands write and verify the goldens:
+position, its size, its baseline, its scroll offset, the axes along which it
+overflows and whether it draws, every number an integer, a count, a key or a
+value in 1/64 pixel. The boxes of a formula are UTF-8 text as `MathBoxes::text`
+writes it: the line `math-boxes 1`, the format and its version, the size and
+the baseline of the formula, one line for each node in reading order, with its
+index, its parent's index, its kind, its origin, its script level and style,
+its position, its width and the reach of its ink, and then one line for each
+thing that is drawn and for each part of an assembled sign, every length in
+1/64 pixel. A work-count golden is UTF-8 text: two `#` comment lines (naming
+the golden and noting that `store_layouts_bytes` applies to `call-probes`
+builds) followed by seventeen `key=value` lines of unsigned integers, nine
+incremental work deltas (`rects`, `commands`, `pixels`, `glyphs_filled`,
+`glyphs_evicted`, `layout_visits`, `math_laid_out`, `text_shaped`,
+`text_broken`) and eight end-of-measure store readings (entries and bytes of
+`glyphs`, `layouts`, `history`, and `undo`). Names are lowercase letters,
+digits and `-`, and one name has one file. A test refers to a golden by calling
+the set's reference function (`matches_golden` for pixel and layout tree sets,
+or `matches_count_golden` for a work-count set) with the name as a string
+literal; the call draws the golden's scene and encodes it in memory, lays out
+the golden's case or scene and writes its layout tree as text, or collects the
+scenario's work counts as text, and compares the result with the file byte for
+byte. Other reads of a golden's file are no references. These commands write
+and verify the goldens:
 
 ```sh
 cargo xtask golden
@@ -988,14 +994,15 @@ top-level items other than functions and modules (such as a `use` binding the
 reference function), nor that the crate's manifest runs the registered test
 file, which `autotests = false` without a `[[test]]` table for it would turn
 off; review covers these. In CI, the goldens step compares every file with
-the test step every drawing, layout tree and set of work counts with its file,
-byte for byte, so the digests of what CI produces are those of `MANIFEST`. A
-change to a golden is a change of its file that `cargo xtask golden` writes,
-which review reads beside the change of code that caused it; for a layout tree
-or work-count golden the difference is readable line by line. `.gitattributes`
-keeps every checkout from converting the files of the goldens (`.px` as
-`binary`, `.tree` and `.count` as `-text -merge`) and Git from merging them as
-text, which a test of xtask checks with `git check-attr`.
+`MANIFEST` and the test step every drawing, layout tree and set of work counts
+with its file, byte for byte, so the digests of what CI produces are those of
+`MANIFEST`. A change to a golden is a change of its file that
+`cargo xtask golden` writes, which review reads beside the change of code that
+caused it; for a layout tree or work-count golden the difference is readable
+line by line. `.gitattributes` keeps every checkout from converting the files
+of the goldens (`.px` as `binary`, `.tree` and `.count` as `-text -merge`) and
+Git from merging them as text, which a test of xtask checks with
+`git check-attr`.
 
 ### The font assets
 

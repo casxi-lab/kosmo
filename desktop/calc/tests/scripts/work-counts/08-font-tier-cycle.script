@@ -1,5 +1,8 @@
 work-script 1
 # Scenario 8: 20 full 4-tier font size cycles (80 CYCLE_FONT_TIER dispatches).
+# Submitting `1/2` clears the input line's undo stack while keeping `1/2` with
+# the cursor inside the denominator; typing `1+2` produces `1/(21+2)` and seeds
+# the Undo store so all four StoreClass readings are non-empty at R_1.
 type main 1/2
 settle
 submit-value 1/2

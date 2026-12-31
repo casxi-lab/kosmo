@@ -460,6 +460,7 @@ mod count {
             resources: BTreeMap<ResourceId, Vec<u8>>,
             desc: BufferDesc,
             bytes: Vec<u8>,
+            fail_next_present: bool,
         }
 
         impl MiniPlatform {
@@ -476,6 +477,7 @@ mod count {
                     ]),
                     desc,
                     bytes: vec![0; desc.byte_len() as usize],
+                    fail_next_present: false,
                 })
             }
         }
@@ -518,6 +520,10 @@ mod count {
                 })
             }
             fn present(&mut self, _: SurfaceId, _: &[DamageRect]) -> Result<(), PlatformError> {
+                if self.fail_next_present {
+                    self.fail_next_present = false;
+                    return Err(PlatformError::Busy);
+                }
                 Ok(())
             }
             fn request_frame(&mut self, _: SurfaceId) -> Result<(), PlatformError> {
@@ -670,6 +676,18 @@ mod count {
         partial.add(4, 6, 10, 12);
         let expected = WorkCount::of(&list, &partial);
         let before = shell.surface_render_work(SURFACE);
+        let total_before = shell.render_work();
+        // A failing `platform.present` must leave `render_work` unchanged, and
+        // retrying once it succeeds must accumulate `expected` exactly once.
+        platform.fail_next_present = true;
+        assert!(
+            shell
+                .present(&mut platform, SURFACE, &list, &partial)
+                .is_err(),
+            "failing platform.present must return an error"
+        );
+        assert_eq!(shell.surface_render_work(SURFACE), before);
+        assert_eq!(shell.render_work(), total_before);
         let returned = shell
             .present(&mut platform, SURFACE, &list, &partial)
             .map_err(|e| format!("{e}"))?;
@@ -699,6 +717,26 @@ mod count {
         shell.forget_surface(s2);
         assert_eq!(shell.surface_render_work(s2), work_s2);
         assert_eq!(shell.render_work(), total_before_forget);
+
+        // Closing a surface via `PlatformEvent::SurfaceClosed` also keeps both
+        // per-surface and total render_work monotonic.
+        let s3 = SurfaceId::new(3);
+        let returned_s3 = shell
+            .present(&mut platform, s3, &list, &partial)
+            .map_err(|e| format!("{e}"))?;
+        assert_eq!(returned_s3.pixels, 100 * 60);
+        let work_s3 = shell.surface_render_work(s3);
+        assert_eq!(work_s3.pixels, 100 * 60);
+        let total_before_close = shell.render_work();
+        platform
+            .batches
+            .push_back(vec![PlatformEvent::SurfaceClosed { surface: s3 }]);
+        let end = shell
+            .run_round(&mut platform, None)
+            .map_err(|e| format!("{e}"))?;
+        assert_eq!(end.closed_surfaces, vec![s3]);
+        assert_eq!(shell.surface_render_work(s3), work_s3);
+        assert_eq!(shell.render_work(), total_before_close);
 
         // Switching font tier triggers `discard_caches` -> `fonts.clear_glyphs()`:
         // clearing does not count as `evicted`, and redrawing refills the glyph cache.

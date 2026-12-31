@@ -3,11 +3,11 @@
 //! Each scenario script in `tests/scripts/work-counts/` is run directly through
 //! `Shell` + `HeadlessBackend` + `CalcProgressAnimation` + `step_animated_round`
 //! without `test-hooks` or `call-probes`, so the same module is shared by
-//! `tests/work_counts.rs`, `tests/palette.rs`, and `examples/frame_times.rs`.
+//! `tests/work_counts.rs` and `tests/palette.rs`.
 
 #![allow(
     dead_code,
-    reason = "work_counts, palette, and frame_times each use a subset of these helpers"
+    reason = "work_counts and palette each use a subset of these helpers"
 )]
 
 use std::collections::BTreeMap;
@@ -32,8 +32,8 @@ use kosmo_sdk::kosmo_render::{
 };
 use kosmo_sdk::kosmo_text::{FontSet, MATH_BYTES, MONO_BYTES, SANS_BYTES};
 use kosmo_sdk::kosmo_types::{
-    BufferDesc, Damage, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet,
-    MonoTime, NamedKey, PixelFormat,
+    BufferDesc, Epoch, FocusGen, HidUsage, KeyAction, KeyEvent, KeyMeaning, ModSet, MonoTime,
+    NamedKey, PixelFormat,
 };
 use kosmo_sdk::kosmo_ui::{
     CYCLE_FONT_TIER, Command, CommandId, FontTier, RoundEnd, SCROLL_DOWN, Shell, Stamp,
@@ -813,11 +813,6 @@ pub trait Hooks {
     }
 }
 
-/// No-op hooks implementation.
-pub struct NoHooks;
-
-impl Hooks for NoHooks {}
-
 /// Runs `script` on a fresh session of `size`, invoking `hooks` at the
 /// measurement boundaries and rounds, and returns the settled session.
 pub fn run_script(
@@ -1159,14 +1154,4 @@ pub fn scenario_layout_and_pixel_digest(
     }
 
     Ok(hex_lower(&hasher.finalize()))
-}
-
-/// Helper to check whether `damage` is empty (kept for callers inspecting frame
-/// damage).
-pub fn damage_pixels(damage: &Damage) -> u64 {
-    damage
-        .rects()
-        .iter()
-        .map(|r| u64::from(r.width()) * u64::from(r.height()))
-        .sum()
 }
