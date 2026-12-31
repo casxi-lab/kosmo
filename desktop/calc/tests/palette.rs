@@ -1830,7 +1830,7 @@ const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[
     (
         4,
         (480, 200),
-        "3e08e9acef5f40067e339ccc44a709b10d9632bfe616a96987fe32e040ffe7ef",
+        "b92c1d56f24251a73011a8ded9eade14e9da1128d673caf7f964b5a4191e4d34",
     ),
     (
         5,
@@ -1870,7 +1870,7 @@ const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[
     (
         4,
         (2400, 1080),
-        "3147f52eef0eb147adac803cbe90b0cd985880b3b90f0cc17c5aadb0fe03bc20",
+        "3aeff068edeaac11ae402c488ec2c780258fd4cb17564d16fe5a56ae5a014f32",
     ),
     (
         6,
