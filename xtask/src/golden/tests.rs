@@ -531,6 +531,7 @@ fn a_crate_with_goldens_without_its_test_file_is_reported() {
     assert_eq!(
         problems.lines(),
         [
+            missing("desktop/calc/tests/work_counts.rs"),
             missing("display/compositor/tests/golden.rs"),
             missing("display/server/tests/golden.rs"),
             missing("framework/controls/tests/golden.rs"),

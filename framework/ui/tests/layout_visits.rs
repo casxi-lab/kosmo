@@ -443,8 +443,12 @@ mod count {
             PlatformEvent, Presenter, ResourceId, ResourceProvider, SurfacePort, SurfaceRequest,
             WaitEnd,
         };
-        use kosmo_render::{Color, Command as RenderCommand, ListBuilder, WorkCount};
-        use kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
+        use kosmo_render::{
+            Color, Command as RenderCommand, Glyph, GlyphId, ListBuilder, WorkCount,
+        };
+        use kosmo_text::{
+            MATH_BYTES, MATH_FILE, MAX_SIZE, MONO_BYTES, MONO_FILE, SANS, SANS_BYTES, SANS_FILE,
+        };
         use kosmo_types::{BufferDesc, Damage, DamageRect, PixelFormat, Point, Rect};
         use kosmo_ui::{
             Appearance, ContrastMode, Font, FontSize, FontTier, GlyphCounts, RenderWork, Shell,
@@ -709,6 +713,41 @@ mod count {
         let glyphs_after_tier = shell.glyph_counts();
         assert_eq!(glyphs_after_tier.evicted, 0);
         assert!(glyphs_after_tier.filled > glyphs_after_first.filled);
+
+        // Present large glyphs across successive frames until `fonts.prepare`
+        // exceeds the 4 MiB cache budget and evicts masks from earlier frames.
+        let mut evicted_seen = false;
+        for step in 0..80_i32 {
+            let glyph_size = Fx::from_units(MAX_SIZE.units() - step * 64);
+            let glyphs: Vec<Glyph> = (0_i32..8)
+                .zip(3_u32..=10)
+                .map(|(i, id)| Glyph {
+                    id: GlyphId::new(id),
+                    origin: Point::new(Fx::from_units(i * 4 * 64), Fx::from_units(40 * 64)),
+                })
+                .collect();
+            let mut lb = ListBuilder::new();
+            lb.push(RenderCommand::Glyphs {
+                font: SANS,
+                size: glyph_size,
+                color: Color::opaque(0, 0, 0),
+                glyphs,
+            })
+            .map_err(|e| format!("{e:?}"))?;
+            let gl = lb.finish().map_err(|e| format!("{e:?}"))?;
+            shell
+                .present(&mut platform, SURFACE, &gl, &partial)
+                .map_err(|e| format!("{e}"))?;
+            if shell.glyph_counts().evicted > 0 {
+                evicted_seen = true;
+                break;
+            }
+        }
+        assert!(
+            evicted_seen,
+            "filling past MAX_GLYPH_BYTES across frames must accumulate glyph_counts().evicted: {:?}",
+            shell.glyph_counts()
+        );
         Ok(())
     }
 }
