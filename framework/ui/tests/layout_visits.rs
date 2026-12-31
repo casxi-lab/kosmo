@@ -430,7 +430,8 @@ mod count {
     /// `Shell::render_work`, `Shell::surface_render_work`, and
     /// `Shell::glyph_counts` accumulate work per surface (matching
     /// `WorkCount::of` on existing buffers and whole-surface on new buffers),
-    /// stay monotonic across `forget_surface`, and do not count
+    /// do not count a frame whose `present` failed, stay monotonic across
+    /// `forget_surface` and `SurfaceClosed`, and do not count
     /// `discard_caches` (`clear_glyphs`) as evictions.
     #[test]
     fn shell_render_work_and_glyph_counts_accumulate_monotonically() -> Checked {

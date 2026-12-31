@@ -493,9 +493,9 @@ dev-dependency `sha2` of `kosmo-calc` for unconditional digest tests),
 sha2 with the packages that it depends on. The allowlist of `desktop/`
 lists them with the same entries as the allowlist of `framework/` (except
 that `crates` also lists `kosmo-calc` for `sha2` and the packages that it
-depends on), and the program `kosmo` compiles them all but those that only
-tests (`kosmo-testkit`, `sha2` and their dependencies) or a weak
-dependency feature name, glifo and the serde packages, as
+depends on), and the program `kosmo` compiles them all but `sha2` and the
+packages that it depends on, which only tests use, and those that only a weak
+dependency feature names, glifo and the serde packages, as
 [limits of the fetch and deps steps](../../../CONTRIBUTING.md#limits-of-the-fetch-and-deps-steps)
 describes, although the terminal needs only kalyx and the packages that
 kalyx depends on. The

@@ -24,7 +24,7 @@ use kosmo_sdk::kosmo_math_model::number_format::NumberFormat;
 use kosmo_sdk::kosmo_math_model::presentation::{
     self, NodeKind, Operator, PresentationTree, ResultPart, Symbol,
 };
-use kosmo_sdk::kosmo_math_model::{NodeId, Origin, Start};
+use kosmo_sdk::kosmo_math_model::{NodeId, Origin, SlotRole, Start};
 use kosmo_sdk::kosmo_platform::{
     PixelSize, PlatformCaps, PlatformEvent, PresentationOutcome, SurfaceId, SurfacePort as _,
     SurfaceRequest, SurfaceRole,
@@ -190,6 +190,8 @@ struct Measured {
     formula_union_area: Option<u64>,
     /// Scenarios 2, 3, 4: `(n_slot, d_anc, total_tree_nodes)` computed live.
     slot_bound: Option<(usize, usize, usize)>,
+    /// Scenarios 2, 3, 4: presentation tree linear text after the measured edit.
+    input_linear_text: Option<String>,
     /// Scenario 5: `(new_entry_count, sum_of_formula_nodes)` for `S_new = V_post - V_pre`.
     history_scroll_bound: Option<(usize, usize)>,
     /// Scenario 6: `(result_nodes, history_value_nodes)` computed live from both trees.
@@ -539,6 +541,7 @@ fn measure_scenario(
         palette_work_delta: Option<RenderWork>,
         formula_union_area: Option<u64>,
         slot_bound: Option<(usize, usize, usize)>,
+        input_linear_text: Option<String>,
         history_scroll_bound: Option<(usize, usize)>,
         result_frame_bound: Option<(usize, usize)>,
     }
@@ -755,18 +758,19 @@ fn measure_scenario(
                 }
                 2..=4 => {
                     let line = session.shell.app().scratchpad().line();
-                    if self.scenario.number == 4
-                        && line.start_at_cursor(Start::Input) != Start::Input
-                    {
-                        return Err(format!(
-                            "Scenario 4: expected cursor in value slot (Start::Input), got {:?}",
-                            line.start_at_cursor(Start::Input)
-                        ));
+                    let block = line.cursor().block;
+                    if self.scenario.number == 4 {
+                        let role = line.slot(block).map(|slot| slot.role);
+                        if role != Some(SlotRole::Value) {
+                            return Err(format!(
+                                "Scenario 4: expected cursor in piecewise value slot (SlotRole::Value), got {role:?}"
+                            ));
+                        }
                     }
                     let tree =
                         PresentationTree::of_structure(&line.snapshot().content(), Start::Input)
                             .ok_or("failed to build PresentationTree for input line")?;
-                    let block = line.cursor().block;
+                    self.input_linear_text = Some(tree.linear_text());
                     self.slot_bound = Some(cursor_slot_bound(&tree, block)?);
                 }
                 5 => {
@@ -852,6 +856,7 @@ fn measure_scenario(
         palette_work_delta: None,
         formula_union_area: None,
         slot_bound: None,
+        input_linear_text: None,
         history_scroll_bound: None,
         result_frame_bound: None,
     };
@@ -866,6 +871,7 @@ fn measure_scenario(
         main_frames: probe.main_frames,
         formula_union_area: probe.formula_union_area,
         slot_bound: probe.slot_bound,
+        input_linear_text: probe.input_linear_text,
         history_scroll_bound: probe.history_scroll_bound,
         result_frame_bound: probe.result_frame_bound,
         palette_caret_area: probe.palette_caret_area,
@@ -1682,6 +1688,7 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
 #[test]
 fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked {
     let pick = |n| scenario_by_number(n).ok_or_else(|| format!("missing scenario {n}"));
+    let expected_nested = format!("{}1/12{}", "1/(".repeat(63), ")".repeat(63));
     for size in SIZES {
         let m1 = measure_scenario(pick(1)?, size, None)?;
         assert_eq!(
@@ -1696,16 +1703,37 @@ fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked 
         let (slot, depth, total) = m2.slot_bound.ok_or("scenario 2 missing slot_bound")?;
         assert_eq!((slot, depth), (1, 2), "scenario 2 {}x{}", size.0, size.1);
         assert!(total > slot + depth);
+        assert_eq!(
+            m2.input_linear_text.as_deref(),
+            Some("sqrt(x + 1)/23"),
+            "scenario 2 {}x{} linear_text",
+            size.0,
+            size.1
+        );
 
         let m3 = measure_scenario(pick(3)?, size, None)?;
         let (slot, depth, total) = m3.slot_bound.ok_or("scenario 3 missing slot_bound")?;
         assert_eq!((slot, depth), (1, 128), "scenario 3 {}x{}", size.0, size.1);
         assert!(total > slot + depth);
+        assert_eq!(
+            m3.input_linear_text.as_deref(),
+            Some(expected_nested.as_str()),
+            "scenario 3 {}x{} linear_text",
+            size.0,
+            size.1
+        );
 
         let m4 = measure_scenario(pick(4)?, size, None)?;
         let (slot, depth, total) = m4.slot_bound.ok_or("scenario 4 missing slot_bound")?;
         assert_eq!((slot, depth), (4, 3), "scenario 4 {}x{}", size.0, size.1);
         assert!(total > slot + depth);
+        assert_eq!(
+            m4.input_linear_text.as_deref(),
+            Some("piecewise(x > 0, x + 12, 1/2)"),
+            "scenario 4 {}x{} linear_text",
+            size.0,
+            size.1
+        );
 
         let m5 = measure_scenario(pick(5)?, size, None)?;
         assert_eq!(
@@ -1721,6 +1749,15 @@ fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked 
             m6.result_frame_bound,
             Some((3, 5)),
             "scenario 6 {}x{}",
+            size.0,
+            size.1
+        );
+
+        let m7 = measure_scenario(pick(7)?, size, None)?;
+        assert_eq!(
+            m7.palette_caret_area,
+            Some(88),
+            "scenario 7 {}x{}: expanded caret rect area must match 4x22 = 88",
             size.0,
             size.1
         );
@@ -1788,5 +1825,158 @@ fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked 
         vis[0] > 0 && vis[2] <= parent_vis[2] && vis[2] < surf_w,
         "visible_box_fx must respect ancestor padding and right clip: vis={vis:?} parent_vis={parent_vis:?}"
     );
+
+    // Exercise both horizontal and vertical scroll-offset sensitivity in
+    // `visible_box_fx`: a 40 px tile at origin inside a Row/Column inside a
+    // Scroll container offset by 16 px must clip along the scroll axis to
+    // exactly 24 px.
+    {
+        use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
+        use kosmo_sdk::kosmo_platform::ResourceId;
+        use kosmo_sdk::kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
+        use kosmo_sdk::kosmo_types::Size;
+        use kosmo_sdk::kosmo_ui::{Column, Control, DrawContext, Kind, Node, Row};
+        use std::collections::BTreeMap;
+
+        #[derive(Clone, Copy)]
+        enum StripPart {
+            Scroll(Scroll),
+            Row,
+            Column,
+            Tile(&'static str, i32, i32),
+        }
+
+        struct StripApp {
+            axis: Axis,
+        }
+
+        impl Control<StripApp> for StripPart {
+            type State = ControlState;
+
+            fn kind(&self) -> Kind {
+                match self {
+                    StripPart::Scroll(_) => Kind::new("scroll"),
+                    StripPart::Row => Kind::new("row"),
+                    StripPart::Column => Kind::new("column"),
+                    StripPart::Tile(name, _, _) => Kind::new(name),
+                }
+            }
+
+            fn layout(&self, _: &ControlState) -> Node<'_> {
+                match *self {
+                    StripPart::Scroll(s) => Node::Scroll(s),
+                    StripPart::Row => Node::Row(Row::new()),
+                    StripPart::Column => Node::Column(Column::new()),
+                    StripPart::Tile(_, w, h) => Node::Fixed(
+                        Size::new(
+                            Fx::from_units(w * Fx::UNITS_PER_PIXEL),
+                            Fx::from_units(h * Fx::UNITS_PER_PIXEL),
+                        )
+                        .unwrap_or_default(),
+                    ),
+                }
+            }
+
+            fn draw(&self, _: &mut DrawContext<'_, ControlState>) {}
+        }
+
+        #[derive(Default)]
+        struct NoStripJobs;
+
+        impl JobPort for NoStripJobs {
+            type Request = ();
+            type Submission = u64;
+            type Rejection = ();
+            type CancelAnswer = ();
+            type Report = ();
+
+            fn submit(&mut self, _: ()) -> Result<u64, ()> {
+                Err(())
+            }
+
+            fn cancel(&mut self, _: &u64) {}
+
+            fn take_reports(&mut self, _: &mut Vec<()>) -> usize {
+                0
+            }
+        }
+
+        impl App for StripApp {
+            type Message = ();
+            type Control = StripPart;
+            type Port = NoStripJobs;
+
+            fn command(&self, _: &Command) -> Option<()> {
+                None
+            }
+
+            fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
+
+            fn view(&self) -> View<StripPart> {
+                let offset = Fx::from_units(16 * Fx::UNITS_PER_PIXEL);
+                let container = match self.axis {
+                    Axis::X => View::new(Key::new(1), StripPart::Row)
+                        .child(View::new(Key::new(2), StripPart::Tile("lead-tile", 40, 20)))
+                        .child(View::new(
+                            Key::new(3),
+                            StripPart::Tile("trail-tile", 300, 20),
+                        )),
+                    Axis::Y => View::new(Key::new(1), StripPart::Column)
+                        .child(View::new(Key::new(2), StripPart::Tile("lead-tile", 20, 40)))
+                        .child(View::new(
+                            Key::new(3),
+                            StripPart::Tile("trail-tile", 20, 300),
+                        )),
+                };
+                View::new(
+                    Key::new(0),
+                    StripPart::Scroll(Scroll::new(self.axis, offset)),
+                )
+                .child(container)
+                .region()
+            }
+        }
+
+        for axis in [Axis::X, Axis::Y] {
+            let output = PixelSize::new(200, 100).ok_or("invalid strip size")?;
+            let caps = PlatformCaps::new(vec![PixelFormat::Xrgb8888], output);
+            let resources = BTreeMap::from([
+                (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
+                (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+                (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
+            ]);
+            let mut backend = HeadlessBackend::new(caps, resources);
+            let surf = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: output,
+                    format: PixelFormat::Xrgb8888,
+                })
+                .map_err(|err| format!("{err}"))?;
+            let mut shell = Shell::new(StripApp { axis }, NoStripJobs);
+            shell
+                .run_round(&mut backend, Some(MonoTime::ZERO))
+                .map_err(|err| format!("{err}"))?;
+            let strip_tree = shell
+                .runtime()
+                .layout(surf)
+                .ok_or("missing strip layout tree")?;
+            let lead_idx = only_box(strip_tree, "lead-tile")?;
+            let lead_vis = visible_box_fx(strip_tree, lead_idx, (200, 100))?;
+            match axis {
+                Axis::X => assert_eq!(
+                    lead_vis[2] - lead_vis[0],
+                    24 * Fx::UNITS_PER_PIXEL,
+                    "visible_box_fx must subtract ancestor scroll.x from horizontal span: {lead_vis:?}"
+                ),
+                Axis::Y => assert_eq!(
+                    lead_vis[3] - lead_vis[1],
+                    24 * Fx::UNITS_PER_PIXEL,
+                    "visible_box_fx must subtract ancestor scroll.y from vertical span: {lead_vis:?}"
+                ),
+            }
+        }
+    }
+
     Ok(())
 }

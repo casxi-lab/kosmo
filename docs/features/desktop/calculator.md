@@ -96,13 +96,13 @@ cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo
 The first runs the unit tests and examples of `kosmo-calc` and its
 integration tests in `desktop/calc/tests/`:
 - headless script and accessibility tests (`resubmitted_line.rs`,
-  `call_relations.rs`, `grid_call_relations.rs`, `undo_call_relations.rs`), tests
-  in the window that need no display server (`display_settings.rs`, `history.rs`,
-  `long_results.rs`), and headless work-count golden and upper-bound formula
-  gates (`work_counts.rs`, requiring only `call-probes` without `test-hooks`,
-  covering eight plain-text scenarios in `tests/scripts/work-counts/` at
-  480x200 and 2400x1080 against sixteen `.count` goldens in `tests/golden/`
-  plus counterexamples);
+  `call_relations.rs`, `grid_call_relations.rs`, `undo_call_relations.rs`),
+  tests in the window that need no display server (`display_settings.rs`,
+  `history.rs`, `long_results.rs`), and headless work-count golden and
+  upper-bound formula gates (`work_counts.rs`, requiring only `call-probes`
+  without `test-hooks`, covering eight plain-text scenarios in
+  `tests/scripts/work-counts/` at 480x200 and 2400x1080 against sixteen
+  `.count` goldens in `tests/golden/` plus counterexamples);
 - cross-process end-to-end tests over `kosmo-server-headless`
   (`display_server_e2e.rs`), replaying `cancel.script`, `late.script`,
   `undo.script`, and `undo-isolation.script` against
