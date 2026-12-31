@@ -22,7 +22,7 @@ use crate::command::{
 };
 use crate::focus::{Dropped, EffectiveGen, Event, FocusTable, RegionGen, Stamp, SurfaceId};
 use crate::hit::LayoutError;
-use crate::layout::{Constraint, Kept, LayoutTree, ListPlace, relayout};
+use crate::layout::{Constraint, Kept, LayoutTree, ListPlace};
 use crate::meter::Reading;
 use crate::nav::{
     FocusError, FocusManager, FocusTransition, FocusTree, ModalFocusTrap, NavDirection, PageId,
@@ -1563,16 +1563,26 @@ impl<A: App> Runtime<A> {
             .ok_or(LayoutError::InputOutOfRange)
             .and_then(|size| {
                 let constraint = Constraint::tight(size);
-                relayout(
+                #[cfg(feature = "call-probes")]
+                let res = crate::layout::relayout_with_skip(
                     tree,
                     constraint,
                     tokens,
                     fonts,
                     fonts_id,
                     kept.as_ref(),
-                    #[cfg(feature = "call-probes")]
                     self.skip_leaf_reuse,
-                )
+                );
+                #[cfg(not(feature = "call-probes"))]
+                let res = crate::layout::relayout(
+                    tree,
+                    constraint,
+                    tokens,
+                    fonts,
+                    fonts_id,
+                    kept.as_ref(),
+                );
+                res
             });
         match laid {
             Ok((kept, work)) => {

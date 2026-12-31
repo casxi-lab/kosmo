@@ -1174,17 +1174,7 @@ pub fn layout<A: App>(
     tokens: &Tokens,
     fonts: &mut FontSet,
 ) -> Result<LayoutTree, LayoutError> {
-    relayout(
-        tree,
-        constraint,
-        tokens,
-        fonts,
-        0,
-        None,
-        #[cfg(feature = "call-probes")]
-        false,
-    )
-    .map(|(kept, _)| kept.tree)
+    relayout(tree, constraint, tokens, fonts, 0, None).map(|(kept, _)| kept.tree)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1624,6 +1614,47 @@ pub(crate) struct Work {
 /// boxes of `kept`, unless the font set is another one. The result is that
 /// of [`layout`] byte for byte.
 pub(crate) fn relayout<A: App>(
+    tree: &Tree<A>,
+    constraint: Constraint,
+    tokens: &Tokens,
+    fonts: &mut FontSet,
+    fonts_id: u64,
+    kept: Option<&Kept>,
+) -> Result<(Kept, Work), LayoutError> {
+    relayout_inner(
+        tree,
+        constraint,
+        tokens,
+        fonts,
+        fonts_id,
+        kept,
+        #[cfg(feature = "call-probes")]
+        false,
+    )
+}
+
+#[cfg(feature = "call-probes")]
+pub(crate) fn relayout_with_skip<A: App>(
+    tree: &Tree<A>,
+    constraint: Constraint,
+    tokens: &Tokens,
+    fonts: &mut FontSet,
+    fonts_id: u64,
+    kept: Option<&Kept>,
+    skip_leaf_reuse: bool,
+) -> Result<(Kept, Work), LayoutError> {
+    relayout_inner(
+        tree,
+        constraint,
+        tokens,
+        fonts,
+        fonts_id,
+        kept,
+        skip_leaf_reuse,
+    )
+}
+
+fn relayout_inner<A: App>(
     tree: &Tree<A>,
     constraint: Constraint,
     tokens: &Tokens,

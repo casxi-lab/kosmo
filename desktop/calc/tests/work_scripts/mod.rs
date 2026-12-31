@@ -164,7 +164,7 @@ pub enum Step {
         step: Box<Step>,
     },
     Settle,
-    StepRounds(usize),
+    Rounds(usize),
     FocusIn(TargetSurface),
     PlanValue {
         expr: String,
@@ -345,7 +345,7 @@ fn parse_step(line: &str) -> Result<Step, String> {
             if let Some(extra) = parts.next() {
                 return Err(format!("unexpected token after `step-rounds`: {extra:?}"));
             }
-            Ok(Step::StepRounds(count))
+            Ok(Step::Rounds(count))
         }
         "focus-in" => {
             let target = parse_target(parts.next().ok_or("`focus-in` missing target")?)?;
@@ -890,7 +890,7 @@ fn exec_step(
             Ok(())
         }
         Step::Settle => settle_step(session, measured, hooks),
-        Step::StepRounds(count) => {
+        Step::Rounds(count) => {
             for i in 1..=*count {
                 if !measured {
                     hooks.on_before_warmup_step_round(i, session);
@@ -1062,10 +1062,12 @@ pub fn scenario_layout_and_pixel_digest(
     scenario: Scenario,
     size: (u32, u32),
 ) -> Result<String, String> {
+    type RecordedFrame = (Vec<[u32; 4]>, [u8; 32]);
+
     struct Collector {
         fonts: FontSet,
         rasterizer: VelloRasterizer,
-        frames: BTreeMap<u32, Vec<(Vec<[u32; 4]>, [u8; 32])>>,
+        frames: BTreeMap<u32, Vec<RecordedFrame>>,
         layouts: Vec<(u32, String)>,
         error: Option<String>,
     }
