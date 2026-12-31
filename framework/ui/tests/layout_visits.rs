@@ -717,10 +717,16 @@ mod count {
         // Present large glyphs across successive frames until `fonts.prepare`
         // exceeds the 4 MiB cache budget and evicts masks from earlier frames.
         let mut evicted_seen = false;
-        for step in 0..80_i32 {
+        for step in 0..40_i32 {
+            platform
+                .batches
+                .push_back(vec![PlatformEvent::Released { surface: SURFACE }]);
+            shell
+                .run_round(&mut platform, None)
+                .map_err(|e| format!("{e}"))?;
             let glyph_size = Fx::from_units(MAX_SIZE.units() - step * 64);
-            let glyphs: Vec<Glyph> = (0_i32..8)
-                .zip(3_u32..=10)
+            let glyphs: Vec<Glyph> = (0_i32..20)
+                .zip(3_u32..23)
                 .map(|(i, id)| Glyph {
                     id: GlyphId::new(id),
                     origin: Point::new(Fx::from_units(i * 4 * 64), Fx::from_units(40 * 64)),
