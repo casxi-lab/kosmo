@@ -744,6 +744,25 @@ fn measure_scenario(
                         .ok_or("Scenario 5: missing post-action layout")?;
                     let post = visible_history_entries(tree);
                     let newly_visible: Vec<u64> = post.difference(pre).copied().collect();
+                    if newly_visible.is_empty() {
+                        let hist_idx = only_box(tree, "history")?;
+                        let hist_h = tree.boxes()[hist_idx].size.height().units();
+                        let last_bottom = tree
+                            .boxes()
+                            .iter()
+                            .filter(|b| b.kind.name() == "history-entry" && !b.skipped)
+                            .map(|b| b.position.y.units() + b.size.height().units())
+                            .max()
+                            .unwrap_or(0);
+                        return Err(format!(
+                            "scenario 5 (history-scroll) {}x{}: S_new = V_post - V_pre is empty (visible={}, history_h_px={:.1}, last_bottom_px={:.1})",
+                            self.size.0,
+                            self.size.1,
+                            post.len(),
+                            f64::from(hist_h) / 64.0,
+                            f64::from(last_bottom) / 64.0,
+                        ));
+                    }
                     let mut sum = 0usize;
                     for id in &newly_visible {
                         let entry = session
@@ -1364,11 +1383,11 @@ fn math_view_typeset_reports_multi_pass_and_overhang_counts() -> Checked {
         Ok(shell.runtime().leaf_parts())
     };
 
-    // Italic identifiers (`f`, `j`, `x`) have non-zero italic overhang, and a
-    // long sum forces `fit()`'s shrink-to-smaller pass plus `typeset()`'s
-    // overhang re-fit when constrained to a narrow surface.
+    // An unbreakable 20-digit number exceeds `width = 80` so `fit()` runs its
+    // shrink-to-smaller second pass, and italic `f` gives non-zero overhang so
+    // `typeset()` calls `fit()` again on the reduced width.
     let mut line = kosmo_sdk::kosmo_math_model::EditBuffer::new();
-    line.insert_text("f+j+x+f+j+x+f+j+x+f+j+x+f+j+x")
+    line.insert_text("f+12345678901234567890")
         .map_err(|err| format!("{err:?}"))?;
     let tree = PresentationTree::of_structure(&line.snapshot().content(), Start::Input)
         .ok_or("failed to build PresentationTree")?;
@@ -1382,8 +1401,8 @@ fn math_view_typeset_reports_multi_pass_and_overhang_counts() -> Checked {
 
     let narrow = run_at_width(tree, 80)?;
     assert!(
-        narrow > node_count,
-        "narrow multi-pass + overhang typeset must accumulate every fit() pass: narrow={narrow} <= nodes={node_count}"
+        narrow >= 3 * node_count,
+        "narrow shrink-to-smaller + overhang typeset must accumulate every fit() pass: narrow={narrow} < 3 * {node_count}"
     );
     Ok(())
 }

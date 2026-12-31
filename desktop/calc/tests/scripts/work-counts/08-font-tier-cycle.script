@@ -3,5 +3,7 @@ work-script 1
 type main 1/2
 settle
 submit-value 1/2
+type main 1+2
+settle
 measure
 cycle-font-tiers 20
