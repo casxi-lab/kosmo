@@ -1812,20 +1812,76 @@ fn a_blink_of_the_caret_in_the_palette_draws_no_more_than_the_caret() {
 /// byte-for-byte identical. Update entries only after an intentional layout or
 /// rendering change whose diff has been reviewed.
 const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[
-    (1, (480, 200), "PENDING"),
-    (2, (480, 200), "PENDING"),
-    (3, (480, 200), "PENDING"),
-    (4, (480, 200), "PENDING"),
-    (5, (480, 200), "PENDING"),
-    (6, (480, 200), "PENDING"),
-    (7, (480, 200), "PENDING"),
-    (8, (480, 200), "PENDING"),
-    (1, (2400, 1080), "PENDING"),
-    (2, (2400, 1080), "PENDING"),
-    (3, (2400, 1080), "PENDING"),
-    (4, (2400, 1080), "PENDING"),
-    (6, (2400, 1080), "PENDING"),
-    (7, (2400, 1080), "PENDING"),
+    (
+        1,
+        (480, 200),
+        "4c952d73563f97508a4a097e5373313848fe08c8f59a7b3cc3dcc7deec54bbd2",
+    ),
+    (
+        2,
+        (480, 200),
+        "1f2252f0368975dde4cae471bd65f75f90cbe248c1dc08d2a02ee8ff5b4ad5ab",
+    ),
+    (
+        3,
+        (480, 200),
+        "bac82c0808995699e6c85baefc04ae3c947104aab22eb5b497270282eb79a3b9",
+    ),
+    (
+        4,
+        (480, 200),
+        "3e08e9acef5f40067e339ccc44a709b10d9632bfe616a96987fe32e040ffe7ef",
+    ),
+    (
+        5,
+        (480, 200),
+        "782377d77945afc7744147b587450eee904121e0e94a6c117c22027ce28cce43",
+    ),
+    (
+        6,
+        (480, 200),
+        "1b901ae673120801efb611596e39c9851c69ccb5232dc079b753ea9ac11f9e7e",
+    ),
+    (
+        7,
+        (480, 200),
+        "cbeeb11c39c4979238996375469e898028fb89ea68f4f07fb884dd0adaec75d0",
+    ),
+    (
+        8,
+        (480, 200),
+        "ebf92e19fcd2eb1a5c5f95ddfe1b190146df44f038d6ec25a604391705d9ee1a",
+    ),
+    (
+        1,
+        (2400, 1080),
+        "e5c60f9b9cb4be3a66de85b4675c6c0a394db1c950543c59781eec2756976e82",
+    ),
+    (
+        2,
+        (2400, 1080),
+        "6f3af00efed76bccee30c59b9534e74f19353fadfdc0218db9c9f76ca662ff1a",
+    ),
+    (
+        3,
+        (2400, 1080),
+        "13d9baf01fa4ef032ba400763736ec336f319f46d25dde1679ad316cb773c60e",
+    ),
+    (
+        4,
+        (2400, 1080),
+        "3147f52eef0eb147adac803cbe90b0cd985880b3b90f0cc17c5aadb0fe03bc20",
+    ),
+    (
+        6,
+        (2400, 1080),
+        "3d67739c00bdbfd69a054e1f57da6ba4a61003cafb579681c382d5e75e2b8d0a",
+    ),
+    (
+        7,
+        (2400, 1080),
+        "afdede3303404a0f7b89c75260dccda8651391913b33884aa10f7c926fe2bbb2",
+    ),
 ];
 
 #[test]
