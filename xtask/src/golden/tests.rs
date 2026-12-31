@@ -1595,9 +1595,13 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
         )]
     );
 
-    // Existing drawn sets still forbid `#![cfg(feature = "call-probes")]` and
-    // raw `#![r#cfg(any())]`.
-    for header in ["#![cfg(feature = \"call-probes\")]", "#![r#cfg(any())]"] {
+    // Existing drawn sets still forbid `#![cfg(feature = "call-probes")]`,
+    // `#![cfg(all())]` and raw `#![r#cfg(any())]`.
+    for header in [
+        "#![cfg(feature = \"call-probes\")]",
+        "#![cfg(all())]",
+        "#![r#cfg(any())]",
+    ] {
         let drawn_cfg = valid_with(
             "pub mod support;\n",
             &format!("{header}\n\npub mod support;\n"),
