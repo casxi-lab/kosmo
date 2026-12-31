@@ -4,35 +4,59 @@
 //! Compiles with default features of `kosmo-calc` (neither `call-probes` nor
 //! `test-hooks`), reuses the shared plain-text scenario scripts and headless
 //! driver in `tests/work_scripts/mod.rs`, and prints machine-readable TSV rows
-//! reporting four metrics per `(scenario, size)`:
-//! - `cold_frame`: fresh `FontSet` + `VelloRasterizer` + `RenderTarget`, glyph
-//!   prepare + whole-surface rasterization of the captured frame(s);
-//! - `raster_full`: warm `VelloRasterizer` whole-surface rasterization of the
-//!   captured frame(s);
-//! - `raster_cutout`: warm `VelloRasterizer` cut-out partial redraw clipped to
-//!   the captured frame's actual `Damage` rectangles (identical to
-//!   `raster_full` on scenario 08 because every font-tier change redraws the
-//!   entire surface);
+//! reporting eight metrics per `(scenario, size)`:
+//! - `cold_frame`: `fonts.prepare` + whole-surface `rasterizer.render` +
+//!   `target.convert_into` on a fresh `FontSet`, `VelloRasterizer`,
+//!   `RenderTarget`, and destination pixel buffer constructed before the clock
+//!   starts ("cold" means empty glyph cache and rasterizer, not process cold
+//!   start; excludes layout and platform presentation);
+//! - `raster_full`: warm `VelloRasterizer::render` over the whole surface after
+//!   one full-surface seed render per captured frame and `raster_warmup`
+//!   warm-up renders (excludes `fonts.prepare`, `convert_into`, and present);
+//! - `raster_cutout`: warm `VelloRasterizer::render` clipped to the captured
+//!   frame's actual `Damage` rectangles after the same seed and warm-up renders
+//!   (identical to `raster_full` on scenario 08 because every font-tier change
+//!   redraws the entire surface; excludes `fonts.prepare`, `convert_into`, and
+//!   present);
+//! - `convert_full`: warm `RenderTarget::convert_into` over the whole surface
+//!   into the surface's target `PixelFormat` (`Xrgb8888` on `main`,
+//!   `Rgba8Premul` on `palette`) after `raster_warmup` warm-up conversions;
+//! - `convert_cutout`: warm `RenderTarget::convert_into` clipped to the
+//!   captured frame's `Damage` rectangles into the surface's target
+//!   `PixelFormat` after `raster_warmup` warm-up conversions;
+//! - `frame_full`: warm `VelloRasterizer::render` + `RenderTarget::convert_into`
+//!   measured together in one timed interval over the whole surface after one
+//!   seed render per captured frame and `raster_warmup` combined warm-ups
+//!   (excludes `fonts.prepare`, layout, and present);
+//! - `frame_cutout`: warm `VelloRasterizer::render` + `RenderTarget::convert_into`
+//!   measured together in one timed interval clipped to the captured frame's
+//!   `Damage` rectangles after the same seed and warm-ups;
 //! - `e2e_measured`: full headless execution (`Shell` + `HeadlessBackend` +
-//!   `CalcProgressAnimation` + `step_animated_round`) over the entire measured
-//!   segment to quiescence (scenarios 01..=07), or over each individual
-//!   font-tier switch across the script's `cycle-font-tiers` step (scenario 08,
-//!   ignoring `--e2e-samples`).
+//!   `CalcProgressAnimation` + `step_animated_round`) with no warm-up samples
+//!   over the entire measured segment to quiescence (scenarios 01..=07), or
+//!   over each individual font-tier switch across the script's
+//!   `cycle-font-tiers` step (scenario 08, ignoring `--e2e-samples`). Includes
+//!   `HeadlessBackend::present`'s whole-surface buffer clone, which does not
+//!   occur in the display-server backend outside `test-hooks`; compare
+//!   `e2e_measured` only within a single window size.
 //!
 //! Each metric reports sample count `n` and nearest-rank `p50`, `p95`, and
-//! `max` in milliseconds (microsecond resolution, integer arithmetic only).
-//! Debug builds refuse to run unless `--allow-debug` is passed explicitly.
+//! `max` in milliseconds at 1 ns resolution (6 decimal places, exact integer
+//! arithmetic with zero truncation). Debug builds refuse to run unless
+//! `--allow-debug` is passed, and builds with `call-probes` or `test-hooks`
+//! refuse to run unless `--allow-instrumented` is passed.
 
 #[path = "../tests/work_scripts/mod.rs"]
 mod work_scripts;
 
 use std::env;
+use std::ffi::OsStr;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use kosmo_sdk::kosmo_platform::{Clock as _, PixelSize, SurfaceId};
+use kosmo_sdk::kosmo_platform::{Clock as _, PixelSize, Presenter as _, SurfaceId};
 use kosmo_sdk::kosmo_render::{
     DisplayList, ImageStore, Rasterizer as _, RenderTarget, VelloRasterizer,
 };
@@ -60,6 +84,7 @@ struct Config {
     raster_samples: usize,
     e2e_samples: usize,
     allow_debug: bool,
+    allow_instrumented: bool,
 }
 
 impl Default for Config {
@@ -73,8 +98,17 @@ impl Default for Config {
             raster_samples: DEFAULT_RASTER_SAMPLES,
             e2e_samples: DEFAULT_E2E_SAMPLES,
             allow_debug: false,
+            allow_instrumented: false,
         }
     }
+}
+
+fn supported_sizes_list() -> String {
+    SIZES
+        .iter()
+        .map(|(w, h)| format!("{w}x{h}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn parse_size_arg(raw: &str) -> Result<(u32, u32), String> {
@@ -87,10 +121,14 @@ fn parse_size_arg(raw: &str) -> Result<(u32, u32), String> {
     let height: u32 = h
         .parse()
         .map_err(|_| format!("invalid --size height in {raw:?}"))?;
-    if width == 0 || height == 0 {
-        return Err(format!("invalid --size {raw:?}: dimensions must be > 0"));
+    let size = (width, height);
+    if !SIZES.contains(&size) {
+        return Err(format!(
+            "unsupported --size {raw:?}: expected one of {}",
+            supported_sizes_list()
+        ));
     }
-    Ok((width, height))
+    Ok(size)
 }
 
 fn parse_positive(flag: &str, raw: &str) -> Result<usize, String> {
@@ -103,22 +141,31 @@ fn parse_positive(flag: &str, raw: &str) -> Result<usize, String> {
     Ok(value)
 }
 
+fn require_utf8<'a>(flag: &str, raw: &'a OsStr) -> Result<&'a str, String> {
+    raw.to_str()
+        .ok_or_else(|| format!("non-UTF-8 value for {flag}"))
+}
+
 enum Action {
     Run(Config),
     Help,
 }
 
-const USAGE: &str = "usage: frame_times [--scripts-dir DIR] [--scenario 1..=8] [--size WxH] \
-                     [--cold-samples N] [--raster-samples N] [--e2e-samples N] [--allow-debug]\n\
+const USAGE: &str = "usage: frame_times [--scripts-dir DIR] [--scenario 1..=8] [--size 480x200|2400x1080] \
+                     [--cold-samples N] [--raster-samples N] [--e2e-samples N] \
+                     [--allow-debug] [--allow-instrumented]\n\
                      defaults: --cold-samples 30 --raster-samples 30 --e2e-samples 30 \
-                     (raster warmup: 3; scenario 08 e2e_measured ignores --e2e-samples and times \
-                     all switches of its cycle-font-tiers step)";
+                     (raster/convert warmup: 3; scenario 08 e2e_measured ignores --e2e-samples \
+                     and times all switches of its cycle-font-tiers step)";
 
 fn parse_args() -> Result<Action, String> {
     let mut cfg = Config::default();
-    let mut args = env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
+    let mut args = env::args_os().skip(1);
+    while let Some(raw_arg) = args.next() {
+        let arg = raw_arg
+            .to_str()
+            .ok_or_else(|| format!("non-UTF-8 argument\n{USAGE}"))?;
+        match arg {
             "--scripts-dir" => {
                 let value = args
                     .next()
@@ -126,41 +173,49 @@ fn parse_args() -> Result<Action, String> {
                 cfg.scripts_dir = PathBuf::from(value);
             }
             "--scenario" => {
-                let value = args
+                let raw = args
                     .next()
                     .ok_or_else(|| "--scenario requires 1..=8".to_string())?;
-                let num = parse_positive("--scenario", &value)?;
+                let value = require_utf8("--scenario", &raw)?;
+                let num = parse_positive("--scenario", value)?;
                 if scenario_by_number(num).is_none() {
                     return Err(format!("--scenario out of range 1..=8: {num}"));
                 }
                 cfg.scenario_filter = Some(num);
             }
             "--size" => {
-                let value = args
+                let raw = args
                     .next()
-                    .ok_or_else(|| "--size requires WxH".to_string())?;
-                cfg.size_filter = Some(parse_size_arg(&value)?);
+                    .ok_or_else(|| format!("--size requires one of {}", supported_sizes_list()))?;
+                let value = require_utf8("--size", &raw)?;
+                cfg.size_filter = Some(parse_size_arg(value)?);
             }
             "--cold-samples" => {
-                let value = args
+                let raw = args
                     .next()
                     .ok_or_else(|| "--cold-samples requires N".to_string())?;
-                cfg.cold_samples = parse_positive("--cold-samples", &value)?;
+                let value = require_utf8("--cold-samples", &raw)?;
+                cfg.cold_samples = parse_positive("--cold-samples", value)?;
             }
             "--raster-samples" => {
-                let value = args
+                let raw = args
                     .next()
                     .ok_or_else(|| "--raster-samples requires N".to_string())?;
-                cfg.raster_samples = parse_positive("--raster-samples", &value)?;
+                let value = require_utf8("--raster-samples", &raw)?;
+                cfg.raster_samples = parse_positive("--raster-samples", value)?;
             }
             "--e2e-samples" => {
-                let value = args
+                let raw = args
                     .next()
                     .ok_or_else(|| "--e2e-samples requires N".to_string())?;
-                cfg.e2e_samples = parse_positive("--e2e-samples", &value)?;
+                let value = require_utf8("--e2e-samples", &raw)?;
+                cfg.e2e_samples = parse_positive("--e2e-samples", value)?;
             }
             "--allow-debug" => {
                 cfg.allow_debug = true;
+            }
+            "--allow-instrumented" => {
+                cfg.allow_instrumented = true;
             }
             "--help" | "-h" => return Ok(Action::Help),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
@@ -171,8 +226,10 @@ fn parse_args() -> Result<Action, String> {
 
 #[derive(Clone)]
 struct CapturedFrame {
+    surface_id: SurfaceId,
     surface_role: &'static str,
     surface_size: PixelSize,
+    dst_desc: BufferDesc,
     list: DisplayList,
     damage_rects: Vec<[u32; 4]>,
 }
@@ -192,6 +249,25 @@ fn surface_role_name(session: &Session, surface: SurfaceId) -> &'static str {
     } else {
         "aux"
     }
+}
+
+fn format_name(format: PixelFormat) -> &'static str {
+    match format {
+        PixelFormat::Rgba8Premul => "Rgba8Premul",
+        PixelFormat::Xrgb8888 => "Xrgb8888",
+        PixelFormat::Rgb565 => "Rgb565",
+        PixelFormat::Argb8888Premul => "Argb8888Premul",
+    }
+}
+
+fn rgba_desc_for(size: PixelSize) -> Result<BufferDesc, String> {
+    let width = size.width();
+    let height = size.height();
+    let stride = width
+        .checked_mul(4)
+        .ok_or_else(|| format!("stride overflow for {width}x{height}"))?;
+    BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
+        .map_err(|err| format!("invalid Rgba8Premul desc {width}x{height}: {err:?}"))
 }
 
 impl CapturedFrame {
@@ -216,13 +292,7 @@ impl CapturedFrame {
     }
 
     fn rgba_desc(&self) -> Result<BufferDesc, String> {
-        let width = self.surface_size.width();
-        let height = self.surface_size.height();
-        let stride = width
-            .checked_mul(4)
-            .ok_or_else(|| format!("stride overflow for {width}x{height}"))?;
-        BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
-            .map_err(|err| format!("invalid Rgba8Premul desc {width}x{height}: {err:?}"))
+        rgba_desc_for(self.surface_size)
     }
 
     fn cutout_damage(&self, desc: BufferDesc) -> Damage {
@@ -237,7 +307,7 @@ impl CapturedFrame {
 /// Runs `script` once at `size` and captures presented frames in the measured
 /// section (first frame for scenarios 1..=7; first 4 frames covering all 4 font
 /// tiers for scenario 8), while also counting every presented frame in the
-/// measured section.
+/// measured section and reading the live surface `BufferDesc` from the backend.
 fn capture_measured_frames(
     scenario: Scenario,
     script: &WorkScript,
@@ -264,6 +334,13 @@ fn capture_measured_frames(
                     self.error = Some(format!("missing size for surface {surface:?}"));
                     return;
                 };
+                let placeholder_desc = match rgba_desc_for(surface_size) {
+                    Ok(desc) => desc,
+                    Err(err) => {
+                        self.error = Some(err);
+                        return;
+                    }
+                };
                 let surface_role = surface_role_name(session, *surface);
                 let damage_rects = damage
                     .rects()
@@ -271,8 +348,10 @@ fn capture_measured_frames(
                     .map(|r| [r.x(), r.y(), r.width(), r.height()])
                     .collect();
                 self.frames.push(CapturedFrame {
+                    surface_id: *surface,
                     surface_role,
                     surface_size,
+                    dst_desc: placeholder_desc,
                     list: list.clone(),
                     damage_rects,
                 });
@@ -294,12 +373,32 @@ fn capture_measured_frames(
         frames: Vec::new(),
         error: None,
     };
-    let _ = run_script(script, size, &mut hooks)?;
+    let mut session = run_script(script, size, &mut hooks)?;
     if hooks.frames.is_empty() {
         return Err(format!(
             "scenario {} ({}) {}x{} presented zero frames in measured section",
             scenario.number, scenario.slug, size.0, size.1
         ));
+    }
+    for frame in &mut hooks.frames {
+        let buf = session
+            .backend
+            .buffer(frame.surface_id)
+            .map_err(|err| format!("read target BufferDesc for {:?}: {err}", frame.surface_id))?;
+        let dst_desc = buf.desc;
+        if dst_desc.width() != frame.surface_size.width()
+            || dst_desc.height() != frame.surface_size.height()
+        {
+            return Err(format!(
+                "surface {:?} target BufferDesc {}x{} differed from configured {}x{}",
+                frame.surface_id,
+                dst_desc.width(),
+                dst_desc.height(),
+                frame.surface_size.width(),
+                frame.surface_size.height()
+            ));
+        }
+        frame.dst_desc = dst_desc;
     }
     if scenario.number == 8 {
         if hooks.frames.len() != 4 {
@@ -314,6 +413,7 @@ fn capture_measured_frames(
         for (idx, frame) in hooks.frames.iter().enumerate().skip(1) {
             if frame.surface_role != first.surface_role
                 || frame.surface_size != first.surface_size
+                || frame.dst_desc != first.dst_desc
                 || frame.damage_rects != first.damage_rects
             {
                 return Err(format!(
@@ -338,10 +438,13 @@ fn measure_cold_frames(frames: &[CapturedFrame], samples: usize) -> Result<Vec<u
     for i in 0..samples {
         let frame = &frames[i % frames.len()];
         let desc = frame.rgba_desc()?;
+        let dst_desc = frame.dst_desc;
+        let expected_pixels = frame.surface_pixels();
         let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES)
             .map_err(|err| format!("build FontSet: {err}"))?;
         let mut rasterizer = VelloRasterizer::new();
         let mut target = RenderTarget::new(desc).ok_or("allocate cold RenderTarget")?;
+        let mut dst_bytes = vec![0u8; dst_desc.byte_len()];
         let whole = target.whole();
 
         let start = Instant::now();
@@ -357,8 +460,17 @@ fn measure_cold_frames(frames: &[CapturedFrame], samples: usize) -> Result<Vec<u
                 &mut target,
             )
             .map_err(|err| format!("cold render: {err:?}"))?;
+        target
+            .convert_into(&whole, dst_desc, &mut dst_bytes)
+            .map_err(|err| format!("cold convert_into: {err:?}"))?;
         let elapsed = duration_ns(start);
-        black_box((work, target.bytes().first().copied()));
+        if work.pixels != expected_pixels {
+            return Err(format!(
+                "cold_frame rendered {} pixels, expected whole surface {expected_pixels}",
+                work.pixels
+            ));
+        }
+        black_box((work, dst_bytes.first().copied()));
         out.push(elapsed);
     }
     Ok(out)
@@ -377,8 +489,10 @@ fn measure_warm_raster(
     let mut target = RenderTarget::new(desc).ok_or("allocate warm RenderTarget")?;
     let whole = target.whole();
 
-    // Prepare every glyph run and populate the target once before timing.
+    // Prepare every glyph run and seed-render each captured frame whole once
+    // before timing.
     let mut damages = Vec::with_capacity(frames.len());
+    let mut expected_pixels = Vec::with_capacity(frames.len());
     for frame in frames {
         let frame_desc = frame.rgba_desc()?;
         if frame_desc != desc {
@@ -387,7 +501,7 @@ fn measure_warm_raster(
         fonts
             .prepare(&frame.list, &mut rasterizer)
             .map_err(|err| format!("warm prepare glyphs: {err}"))?;
-        let _ = rasterizer
+        let seed_work = rasterizer
             .render(
                 &frame.list,
                 &whole,
@@ -396,10 +510,22 @@ fn measure_warm_raster(
                 &mut target,
             )
             .map_err(|err| format!("warm seed render: {err:?}"))?;
+        if seed_work.pixels != frame.surface_pixels() {
+            return Err(format!(
+                "warm seed rendered {} pixels, expected {}",
+                seed_work.pixels,
+                frame.surface_pixels()
+            ));
+        }
         damages.push(if cutout {
             frame.cutout_damage(desc)
         } else {
             whole
+        });
+        expected_pixels.push(if cutout {
+            frame.damage_pixels()
+        } else {
+            frame.surface_pixels()
         });
     }
 
@@ -431,7 +557,187 @@ fn measure_warm_raster(
             )
             .map_err(|err| format!("warm render: {err:?}"))?;
         let elapsed = duration_ns(start);
+        if work.pixels != expected_pixels[idx] {
+            return Err(format!(
+                "warm {} rendered {} pixels, expected {}",
+                if cutout {
+                    "raster_cutout"
+                } else {
+                    "raster_full"
+                },
+                work.pixels,
+                expected_pixels[idx]
+            ));
+        }
         black_box((work, target.bytes().first().copied()));
+        out.push(elapsed);
+    }
+    Ok(out)
+}
+
+fn measure_warm_convert(
+    frames: &[CapturedFrame],
+    warmup: usize,
+    samples: usize,
+    cutout: bool,
+) -> Result<Vec<u64>, String> {
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES)
+        .map_err(|err| format!("build FontSet: {err}"))?;
+    let mut rasterizer = VelloRasterizer::new();
+    let desc = frames[0].rgba_desc()?;
+    let dst_desc = frames[0].dst_desc;
+    let mut dst_bytes = vec![0u8; dst_desc.byte_len()];
+
+    let mut sources = Vec::with_capacity(frames.len());
+    let mut damages = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let frame_desc = frame.rgba_desc()?;
+        if frame_desc != desc || frame.dst_desc != dst_desc {
+            return Err("captured frames had mismatched buffer descriptions".to_string());
+        }
+        let mut target = RenderTarget::new(desc).ok_or("allocate convert source RenderTarget")?;
+        let whole = target.whole();
+        fonts
+            .prepare(&frame.list, &mut rasterizer)
+            .map_err(|err| format!("convert prepare glyphs: {err}"))?;
+        let _ = rasterizer
+            .render(
+                &frame.list,
+                &whole,
+                fonts.glyphs(),
+                &ImageStore::EMPTY,
+                &mut target,
+            )
+            .map_err(|err| format!("convert seed render: {err:?}"))?;
+        damages.push(if cutout {
+            frame.cutout_damage(desc)
+        } else {
+            whole
+        });
+        sources.push(target);
+    }
+
+    for i in 0..warmup {
+        let idx = i % sources.len();
+        sources[idx]
+            .convert_into(&damages[idx], dst_desc, &mut dst_bytes)
+            .map_err(|err| format!("convert warmup: {err:?}"))?;
+        black_box(dst_bytes.first().copied());
+    }
+
+    let mut out = Vec::with_capacity(samples);
+    for i in 0..samples {
+        let idx = i % sources.len();
+        let start = Instant::now();
+        sources[idx]
+            .convert_into(&damages[idx], dst_desc, &mut dst_bytes)
+            .map_err(|err| format!("convert_into: {err:?}"))?;
+        let elapsed = duration_ns(start);
+        black_box(dst_bytes.first().copied());
+        out.push(elapsed);
+    }
+    Ok(out)
+}
+
+fn measure_warm_frame(
+    frames: &[CapturedFrame],
+    warmup: usize,
+    samples: usize,
+    cutout: bool,
+) -> Result<Vec<u64>, String> {
+    let mut fonts = FontSet::new(SANS_BYTES, MONO_BYTES, MATH_BYTES)
+        .map_err(|err| format!("build FontSet: {err}"))?;
+    let mut rasterizer = VelloRasterizer::new();
+    let desc = frames[0].rgba_desc()?;
+    let dst_desc = frames[0].dst_desc;
+    let mut target = RenderTarget::new(desc).ok_or("allocate warm frame RenderTarget")?;
+    let mut dst_bytes = vec![0u8; dst_desc.byte_len()];
+    let whole = target.whole();
+
+    let mut damages = Vec::with_capacity(frames.len());
+    let mut expected_pixels = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let frame_desc = frame.rgba_desc()?;
+        if frame_desc != desc || frame.dst_desc != dst_desc {
+            return Err("captured frames had mismatched buffer descriptions".to_string());
+        }
+        fonts
+            .prepare(&frame.list, &mut rasterizer)
+            .map_err(|err| format!("frame prepare glyphs: {err}"))?;
+        let seed_work = rasterizer
+            .render(
+                &frame.list,
+                &whole,
+                fonts.glyphs(),
+                &ImageStore::EMPTY,
+                &mut target,
+            )
+            .map_err(|err| format!("frame seed render: {err:?}"))?;
+        if seed_work.pixels != frame.surface_pixels() {
+            return Err(format!(
+                "frame seed rendered {} pixels, expected {}",
+                seed_work.pixels,
+                frame.surface_pixels()
+            ));
+        }
+        target
+            .convert_into(&whole, dst_desc, &mut dst_bytes)
+            .map_err(|err| format!("frame seed convert_into: {err:?}"))?;
+        damages.push(if cutout {
+            frame.cutout_damage(desc)
+        } else {
+            whole
+        });
+        expected_pixels.push(if cutout {
+            frame.damage_pixels()
+        } else {
+            frame.surface_pixels()
+        });
+    }
+
+    for i in 0..warmup {
+        let idx = i % frames.len();
+        let work = rasterizer
+            .render(
+                &frames[idx].list,
+                &damages[idx],
+                fonts.glyphs(),
+                &ImageStore::EMPTY,
+                &mut target,
+            )
+            .map_err(|err| format!("frame warmup render: {err:?}"))?;
+        target
+            .convert_into(&damages[idx], dst_desc, &mut dst_bytes)
+            .map_err(|err| format!("frame warmup convert_into: {err:?}"))?;
+        black_box((work, dst_bytes.first().copied()));
+    }
+
+    let mut out = Vec::with_capacity(samples);
+    for i in 0..samples {
+        let idx = i % frames.len();
+        let start = Instant::now();
+        let work = rasterizer
+            .render(
+                &frames[idx].list,
+                &damages[idx],
+                fonts.glyphs(),
+                &ImageStore::EMPTY,
+                &mut target,
+            )
+            .map_err(|err| format!("frame render: {err:?}"))?;
+        target
+            .convert_into(&damages[idx], dst_desc, &mut dst_bytes)
+            .map_err(|err| format!("frame convert_into: {err:?}"))?;
+        let elapsed = duration_ns(start);
+        if work.pixels != expected_pixels[idx] {
+            return Err(format!(
+                "warm {} rendered {} pixels, expected {}",
+                if cutout { "frame_cutout" } else { "frame_full" },
+                work.pixels,
+                expected_pixels[idx]
+            ));
+        }
+        black_box((work, dst_bytes.first().copied()));
         out.push(elapsed);
     }
     Ok(out)
@@ -571,29 +877,49 @@ fn summarize(mut samples: Vec<u64>) -> Result<Stats, String> {
 }
 
 fn fmt_ms(ns: u64) -> String {
-    let us = ns / 1_000;
-    format!("{}.{:03}", us / 1_000, us % 1_000)
+    format!("{}.{:06}", ns / 1_000_000, ns % 1_000_000)
+}
+
+fn active_features_label() -> &'static str {
+    match (cfg!(feature = "call-probes"), cfg!(feature = "test-hooks")) {
+        (true, true) => "call-probes,test-hooks",
+        (true, false) => "call-probes",
+        (false, true) => "test-hooks",
+        (false, false) => "default",
+    }
 }
 
 fn run(cfg: &Config) -> Result<(), String> {
-    if cfg!(debug_assertions) && !cfg.allow_debug {
+    let is_debug = cfg!(debug_assertions);
+    let is_instrumented = cfg!(feature = "call-probes") || cfg!(feature = "test-hooks");
+    if is_debug && !cfg.allow_debug {
         return Err(
             "refusing to report timings from a debug build; rebuild with --release \
              (or pass --allow-debug for an unrecorded smoke test)"
                 .to_string(),
         );
     }
-    let profile = if cfg!(debug_assertions) {
-        "debug (UNOPTIMIZED; NOT FOR RECORDING)"
-    } else {
-        "release"
-    };
+    if is_instrumented && !cfg.allow_instrumented {
+        return Err(format!(
+            "refusing to report timings from an instrumented build (features={}); \
+             rebuild with default features (or pass --allow-instrumented for an unrecorded test)",
+            active_features_label()
+        ));
+    }
+    let profile = if is_debug { "debug" } else { "release" };
+    let features = active_features_label();
     println!("# format_version={FORMAT_VERSION}");
     println!(
-        "# profile={profile} os={} arch={}",
+        "# profile={profile} features={features} os={} arch={}",
         env::consts::OS,
         env::consts::ARCH
     );
+    if is_debug {
+        println!("# warning: unoptimized debug build; not for recording");
+    }
+    if is_instrumented {
+        println!("# warning: instrumented build ({features}); not for recording");
+    }
     println!(
         "# config cold_samples={} raster_warmup={} raster_samples={} e2e_samples={} \
          (scenario 08 e2e_measured ignores --e2e-samples and times all switches of its \
@@ -601,20 +927,25 @@ fn run(cfg: &Config) -> Result<(), String> {
         cfg.cold_samples, cfg.raster_warmup, cfg.raster_samples, cfg.e2e_samples
     );
     println!(
-        "# metrics: nearest-rank p50/p95/max in ms (1 us resolution, integer arithmetic); \
-         cold_frame and raster_full rasterize the whole surface, while raster_cutout clips to \
-         damage_rects; raster metrics time the first presented frame of the measured segment \
-         (or the first 4 font-tier frames for scenario 08), while e2e_measured times the entire \
-         measured segment to quiescence (scenarios 01..07) or each individual font-tier switch \
-         (scenario 08)"
+        "# metrics: nearest-rank p50/p95/max in ms (1 ns resolution, exact integer formatting); \
+         cold_frame times fonts.prepare + whole-surface render + convert_into on a fresh FontSet, \
+         VelloRasterizer, RenderTarget and target buffer built before the clock starts (excludes \
+         layout and present); raster_full/raster_cutout time warm render only; \
+         convert_full/convert_cutout time warm RenderTarget::convert_into only; \
+         frame_full/frame_cutout time warm render + convert_into together in one interval (each \
+         warm metric runs seed + raster_warmup warm-ups and excludes prepare, layout and present); \
+         e2e_measured runs with no warm-up and includes HeadlessBackend::present whole-surface \
+         buffer clone (compare within one size)"
     );
     println!(
         "# note: in scenario 08 (font-tier-cycle), every font-tier change redraws the entire \
-         surface, so raster_cutout and raster_full measure the same full-surface area"
+         surface, so raster_cutout/convert_cutout/frame_cutout equal their *_full counterparts; \
+         all four font tiers are mixed in one percentile sample, and per-switch glyph-cache refill \
+         is included only in e2e_measured"
     );
     println!(
-        "case\tmetric\tn\tp50_ms\tp95_ms\tmax_ms\tsurface\tmeasured_frames\tframe_scope\t\
-         damage_rects\tdamage_pixels\tsurface_pixels"
+        "case\tmetric\tn\tp50_ms\tp95_ms\tmax_ms\tsurface\tformat\tmeasured_frames\t\
+         frame_scope\tdamage_rects\tdamage_pixels\tsurface_pixels"
     );
 
     for scenario in SCENARIOS {
@@ -634,6 +965,7 @@ fn run(cfg: &Config) -> Result<(), String> {
             let captured = capture_measured_frames(scenario, &script, size)?;
             let first = &captured.frames[0];
             let surf_label = first.surface_label();
+            let fmt_label = format_name(first.dst_desc.format());
             let measured_frames = captured.total_frames;
             let rects = first.damage_rects.len();
             let dmg_px = first.damage_pixels();
@@ -676,6 +1008,46 @@ fn run(cfg: &Config) -> Result<(), String> {
                     )?)?,
                 ),
                 (
+                    "convert_full",
+                    raster_scope,
+                    summarize(measure_warm_convert(
+                        &captured.frames,
+                        cfg.raster_warmup,
+                        cfg.raster_samples,
+                        false,
+                    )?)?,
+                ),
+                (
+                    "convert_cutout",
+                    raster_scope,
+                    summarize(measure_warm_convert(
+                        &captured.frames,
+                        cfg.raster_warmup,
+                        cfg.raster_samples,
+                        true,
+                    )?)?,
+                ),
+                (
+                    "frame_full",
+                    raster_scope,
+                    summarize(measure_warm_frame(
+                        &captured.frames,
+                        cfg.raster_warmup,
+                        cfg.raster_samples,
+                        false,
+                    )?)?,
+                ),
+                (
+                    "frame_cutout",
+                    raster_scope,
+                    summarize(measure_warm_frame(
+                        &captured.frames,
+                        cfg.raster_warmup,
+                        cfg.raster_samples,
+                        true,
+                    )?)?,
+                ),
+                (
                     "e2e_measured",
                     e2e_scope,
                     summarize(measure_e2e_measured(
@@ -689,8 +1061,8 @@ fn run(cfg: &Config) -> Result<(), String> {
 
             for (metric, scope, st) in metrics {
                 println!(
-                    "{case}\t{metric}\t{}\t{}\t{}\t{}\t{surf_label}\t{measured_frames}\t{scope}\t\
-                     {rects}\t{dmg_px}\t{surf_px}",
+                    "{case}\t{metric}\t{}\t{}\t{}\t{}\t{surf_label}\t{fmt_label}\t\
+                     {measured_frames}\t{scope}\t{rects}\t{dmg_px}\t{surf_px}",
                     st.n,
                     fmt_ms(st.p50_ns),
                     fmt_ms(st.p95_ns),

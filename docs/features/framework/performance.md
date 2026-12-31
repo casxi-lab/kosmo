@@ -12,7 +12,7 @@ mechanisms:
    collected from the standalone release example
    `desktop/calc/examples/frame_times.rs`, which runs the same eight plain-text
    scenarios with default features (no `call-probes` and no `test-hooks`).
-   GitHub-hosted runners vary in hardware and speed (see
+   Hosted runners differ in speed (see
    [the time budget](../../../CONTRIBUTING.md#the-time-budget)), so wall-clock
    timings are recorded on fixed hardware rather than gated in CI.
 
@@ -67,16 +67,18 @@ The eight scenarios in `desktop/calc/tests/scripts/work-counts/` cover:
 8. `08-font-tier-cycle.script`: 20 full 4-tier font-size cycles (80
    `CYCLE_FONT_TIER` dispatches) with all four store classes populated.
 
-Run the work-count gates, the unconditional `call-probes`-toggle digest check,
-and the full golden verifier from the repository root with:
+Run the work-count gates, both halves of the unconditional `call-probes`-toggle
+digest check (default features and with `call-probes`), and the full golden
+verifier from the repository root with:
 
 ```sh
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes --test work_counts
 cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --test palette
+cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes --test palette
 cargo xtask golden --verify
 ```
 
-Counter and layout-visit unit tests in the framework run with:
+Counter and layout-visit integration tests in the framework run with:
 
 ```sh
 cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-ui --features call-probes --test layout_visits
@@ -88,37 +90,67 @@ cargo test --locked --manifest-path framework/Cargo.toml -p kosmo-math-layout --
 `desktop/calc/examples/frame_times.rs` compiles with default features of
 `kosmo-calc` (neither `call-probes` nor `test-hooks`), loads the same eight
 scripts via `desktop/calc/tests/work_scripts/mod.rs`, and emits
-machine-readable TSV rows with four metrics per `(scenario, size)`:
+machine-readable TSV rows with eight metrics per `(scenario, size)`:
 
-| Metric | What is timed | `frame_scope` | Default `n` |
+### Metric step matrix
+
+The table below shows which pipeline steps fall inside the timed interval of
+each metric:
+
+| Metric | Layout & state | `fonts.prepare` | `rasterizer.render` | `RenderTarget::convert_into` | `present` |
+| --- | --- | --- | --- | --- | --- |
+| `cold_frame` | No | Yes (cold cache) | Yes (whole) | Yes (whole) | No |
+| `raster_full` | No | No (pre-seeded) | Yes (whole) | No | No |
+| `raster_cutout` | No | No (pre-seeded) | Yes (`damage_rects`) | No | No |
+| `convert_full` | No | No | No (pre-rendered) | Yes (whole) | No |
+| `convert_cutout` | No | No | No (pre-rendered) | Yes (`damage_rects`) | No |
+| `frame_full` | No | No (pre-seeded) | Yes (whole) | Yes (whole) | No |
+| `frame_cutout` | No | No (pre-seeded) | Yes (`damage_rects`) | Yes (`damage_rects`) | No |
+| `e2e_measured` | Yes | Yes (warm; scenario 08 clears cache per switch) | Yes (`damage_rects`) | Yes (`damage_rects`) | Yes (`HeadlessBackend::present`, includes whole-surface buffer clone) |
+
+### Metric scopes and sample counts
+
+| Metric | Setup & warm-up outside clock | `frame_scope` | Default `n` |
 | --- | --- | --- | --- |
-| `cold_frame` | Fresh `FontSet` + `VelloRasterizer` + `RenderTarget`; `fonts.prepare` + whole-surface `rasterizer.render` | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
-| `raster_full` | Warm `VelloRasterizer` whole-surface `render` (after 3 warm-up renders) | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
-| `raster_cutout` | Warm `VelloRasterizer` partial `render` clipped to the captured `Damage` rectangles | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
-| `e2e_measured` | Full headless execution (`Shell` + `HeadlessBackend` + `CalcProgressAnimation` + `step_animated_round`) | `full_segment` to quiescence (scenarios 01..07); `per_switch` across all switches of `cycle-font-tiers` (scenario 08) | `30` (scenarios 01..07); `80` for 20 cycles (scenario 08, ignores `--e2e-samples`) |
+| `cold_frame` | Fresh `FontSet`, `VelloRasterizer`, `RenderTarget`, and destination buffer built anew for each sample before clock starts | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
+| `raster_full` | One full-surface seed render per captured frame + 3 warm-up renders | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
+| `raster_cutout` | One full-surface seed render per captured frame + 3 warm-up renders | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
+| `convert_full` | Pre-rendered source `RenderTarget` per captured frame + 3 warm-up conversions (`Xrgb8888` on `main`, `Rgba8Premul` on `palette`) | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
+| `convert_cutout` | Pre-rendered source `RenderTarget` per captured frame + 3 warm-up conversions | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
+| `frame_full` | One full-surface seed render + conversion per captured frame + 3 combined warm-ups; directly measures combined `render + convert_into` percentiles without summing separate medians | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
+| `frame_cutout` | One full-surface seed render + conversion per captured frame + 3 combined warm-ups; directly measures combined partial `render + convert_into` percentiles | `first_frame` (scenarios 01..07); `first_4_tiers` (scenario 08) | `30` |
+| `e2e_measured` | Script warmup section unmeasured; no warm-up samples | `full_segment` to quiescence (scenarios 01..07); `per_switch` across all switches of `cycle-font-tiers` (scenario 08) | `30` (scenarios 01..07); `80` for 20 cycles (scenario 08, ignores `--e2e-samples`) |
 
 Notes on reading the table:
 
 - Percentiles (`p50_ms`, `p95_ms`, `max_ms`) use nearest-rank indexing over
-  sorted integer nanosecond samples formatted at 1 us resolution (`0.001` ms).
+  sorted integer nanosecond samples formatted at 1 ns resolution (6 decimal
+  places of a millisecond, exact integer arithmetic without truncation).
 - The `surface` column names both surface role and pixel dimensions
-  (`main@WxH` for scenarios 01..06 and 08; `palette@WxH` for scenario 07).
+  (`main@WxH` for scenarios 01..06 and 08; `palette@WxH` for scenario 07), and
+  the `format` column names the surface's live target `PixelFormat`
+  (`Xrgb8888` for `main`; `Rgba8Premul` for `palette`).
 - `measured_frames` reports how many frames the measured segment presented in
-  total; raster metrics time the captured first frame (`first_frame`, or the
-  first 4 font-tier frames for scenario 08), while `e2e_measured` covers the
-  entire measured segment to quiescence (or each individual switch in
-  scenario 08).
+  total; raster and conversion metrics time the captured first frame
+  (`first_frame`, or the first 4 font-tier frames for scenario 08), while
+  `e2e_measured` covers the entire measured segment to quiescence (or each
+  individual switch in scenario 08).
 - In scenario 08 (`font-tier-cycle`), every font-tier change redraws the
-  entire surface (`damage_pixels == surface_pixels`), so `raster_cutout` and
-  `raster_full` measure the same full-surface area by construction.
+  entire surface (`damage_pixels == surface_pixels`), so `raster_cutout`,
+  `convert_cutout`, and `frame_cutout` measure the same full-surface area as
+  their `*_full` counterparts by construction.
 - The output header records `format_version=1`, `profile=release|debug`,
-  `os`, `arch`, and active sample counts. Debug builds refuse to run unless
-  `--allow-debug` is passed explicitly for an unrecorded smoke test.
+  `features=default|...`, `os`, `arch`, and active sample counts. Debug builds
+  refuse to run unless `--allow-debug` is passed, and builds with `call-probes`
+  or `test-hooks` refuse to run unless `--allow-instrumented` is passed; any
+  warning is printed on its own `# warning:` line.
+- Passing an unsupported `--size` (outside `480x200` and `2400x1080`) or
+  out-of-range `--scenario` exits with status 2.
 
 ### Build and run commands
 
-Build the release binary once, then execute the binary directly so
-compilation never overlaps with timing:
+Build the release binary once with default features, then execute the binary
+directly so compilation never overlaps with timing:
 
 ```sh
 cargo build --release --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --example frame_times
@@ -132,14 +164,44 @@ Optional filters support targeted runs or external script directories:
 ./desktop/target/release/examples/frame_times --scripts-dir desktop/calc/tests/scripts/work-counts
 ```
 
+## Limits
+
+- **Headless buffer clone in `e2e_measured`**: `HeadlessBackend::present`
+  clones the entire surface pixel buffer on every presentation regardless of
+  damage area (384,000 bytes at `480x200`, 10,368,000 bytes at `2400x1080`).
+  The display-server backend does not perform this snapshot copy outside
+  `test-hooks`. Compare `e2e_measured` only within a single window size, and
+  do not interpret the difference between `480x200` and `2400x1080` as product
+  rendering overhead.
+- **`cold_frame` boundary**: "cold" means an empty glyph cache and a newly
+  constructed `VelloRasterizer`, `RenderTarget`, and destination pixel buffer,
+  not a process cold start. Construction of those objects happens before the
+  clock starts, and layout and platform presentation are outside the timed
+  interval.
+- **Separated and combined raster/conversion metrics**: `raster_full` and
+  `raster_cutout` isolate `VelloRasterizer::render`, `convert_full` and
+  `convert_cutout` isolate `RenderTarget::convert_into` (`Xrgb8888` on `main`,
+  `Rgba8Premul` row copy on `palette`), and `frame_full` and `frame_cutout`
+  time both steps together in one interval (so warm combined percentiles are
+  measured directly rather than estimated by summing medians). None of these
+  six includes `fonts.prepare`, layout, or platform presentation.
+- **Scenario 08 (`font-tier-cycle`) mixed tiers and glyph cache**: the 30
+  raster/conversion/frame samples cycle across all four font tiers (`8/8/7/7`),
+  so `p95_ms` and `max_ms` primarily reflect the heaviest tier rather than
+  single-frame jitter. In the application, each font-tier change clears the
+  glyph cache, so per-switch glyph re-fill is included in `e2e_measured` but
+  not in `raster_*`, `convert_*`, or `frame_*`.
+- **No wall-clock CI gate**: hosted runners differ in speed (see
+  [the time budget](../../../CONTRIBUTING.md#the-time-budget)), so CI gates
+  deterministic `.count` work counts and records no wall-clock pass/fail
+  threshold.
+
 ## Recorded fixed-host measurements
 
-GitHub-hosted runners use variable two-tier hardware, so wall-clock timings
-cannot be compared across CI runs. Fixed-host measurements follow this
-protocol:
+Fixed-host measurements follow this protocol:
 
-1. Compile the `--release` binary once beforehand and run only the compiled
-   binary during timing.
+1. Compile the `--release` binary once beforehand with default features and
+   run only the compiled binary during timing.
 2. Run on an idle AC-powered host (1-minute load average below 3, no
    competing build jobs) and verify zero `swapins` across each run via
    `vm_stat` (or host equivalent); discard and rerun any group with swap-ins.
@@ -147,5 +209,4 @@ protocol:
    any cell's `p50_ms` differs by more than 10% between the first two runs,
    run a third sweep and record all three runs without cherry-picking.
 
-*(Fixed-host measurement tables are populated after the measurement binary is
-reviewed.)*
+*(Fixed-host measurement tables are not yet populated in this draft.)*
