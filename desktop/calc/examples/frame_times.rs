@@ -257,7 +257,13 @@ fn format_name(format: PixelFormat) -> &'static str {
         PixelFormat::Xrgb8888 => "Xrgb8888",
         PixelFormat::Rgb565 => "Rgb565",
         PixelFormat::Argb8888Premul => "Argb8888Premul",
+        _ => "Unknown",
     }
+}
+
+fn byte_len_usize(desc: BufferDesc) -> Result<usize, String> {
+    usize::try_from(desc.byte_len())
+        .map_err(|_| format!("buffer byte_len {} exceeds usize", desc.byte_len()))
 }
 
 fn rgba_desc_for(size: PixelSize) -> Result<BufferDesc, String> {
@@ -444,7 +450,7 @@ fn measure_cold_frames(frames: &[CapturedFrame], samples: usize) -> Result<Vec<u
             .map_err(|err| format!("build FontSet: {err}"))?;
         let mut rasterizer = VelloRasterizer::new();
         let mut target = RenderTarget::new(desc).ok_or("allocate cold RenderTarget")?;
-        let mut dst_bytes = vec![0u8; dst_desc.byte_len()];
+        let mut dst_bytes = vec![0u8; byte_len_usize(dst_desc)?];
         let whole = target.whole();
 
         let start = Instant::now();
@@ -586,7 +592,7 @@ fn measure_warm_convert(
     let mut rasterizer = VelloRasterizer::new();
     let desc = frames[0].rgba_desc()?;
     let dst_desc = frames[0].dst_desc;
-    let mut dst_bytes = vec![0u8; dst_desc.byte_len()];
+    let mut dst_bytes = vec![0u8; byte_len_usize(dst_desc)?];
 
     let mut sources = Vec::with_capacity(frames.len());
     let mut damages = Vec::with_capacity(frames.len());
@@ -651,7 +657,7 @@ fn measure_warm_frame(
     let desc = frames[0].rgba_desc()?;
     let dst_desc = frames[0].dst_desc;
     let mut target = RenderTarget::new(desc).ok_or("allocate warm frame RenderTarget")?;
-    let mut dst_bytes = vec![0u8; dst_desc.byte_len()];
+    let mut dst_bytes = vec![0u8; byte_len_usize(dst_desc)?];
     let whole = target.whole();
 
     let mut damages = Vec::with_capacity(frames.len());
