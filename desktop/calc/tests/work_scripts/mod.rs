@@ -545,7 +545,6 @@ fn hid_usage(meaning: KeyMeaning) -> u16 {
             NamedKey::UP => 0x52,
             _ => 0x04,
         },
-        _ => 0x04,
     }
 }
 
@@ -1036,7 +1035,7 @@ pub fn render_frame_digest(
         .checked_mul(4)
         .ok_or_else(|| format!("stride overflow for {width}x{height}"))?;
     let desc = BufferDesc::new(width, height, stride, PixelFormat::Rgba8Premul)
-        .ok_or_else(|| format!("invalid buffer desc {width}x{height}"))?;
+        .map_err(|err| format!("invalid buffer desc {width}x{height}: {err:?}"))?;
     let mut target = RenderTarget::new(desc)
         .ok_or_else(|| format!("allocate render target {width}x{height}"))?;
     let whole = target.whole();

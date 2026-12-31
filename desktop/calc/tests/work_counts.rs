@@ -1242,7 +1242,8 @@ fn pixel_digest_matches_kosmo_testkit_encoding() -> Checked {
         (PixelFormat::Argb8888Premul, 8),
     ] {
         let len = usize::try_from(stride).map_err(|err| err.to_string())?;
-        let desc = BufferDesc::new(2, 1, stride, format).ok_or("invalid desc")?;
+        let desc = BufferDesc::new(2, 1, stride, format)
+            .map_err(|err| format!("invalid desc: {err:?}"))?;
         let ours = pixel_digest(desc, &sample[..len]).ok_or("missing format code")?;
         let testkit = PixelDigest::of(desc, &sample[..len])
             .ok_or("testkit missing format code")?

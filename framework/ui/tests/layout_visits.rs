@@ -355,7 +355,7 @@ mod count {
                 match self {
                     Part::Column => Node::Column(Column::new()),
                     Part::Measured(leaf) => Node::Measured {
-                        leaf: leaf.clone(),
+                        leaf,
                         size: FontSize::Body,
                     },
                     Part::Fixed(size) => Node::Fixed(*size),
@@ -443,12 +443,12 @@ mod count {
             PlatformEvent, Presenter, ResourceId, ResourceProvider, SurfacePort, SurfaceRequest,
             WaitEnd,
         };
-        use kosmo_render::{Color, ListBuilder, WorkCount};
+        use kosmo_render::{Color, Command as RenderCommand, ListBuilder, WorkCount};
         use kosmo_text::{MATH_BYTES, MATH_FILE, MONO_BYTES, MONO_FILE, SANS_BYTES, SANS_FILE};
         use kosmo_types::{BufferDesc, Damage, DamageRect, PixelFormat, Point, Rect};
         use kosmo_ui::{
-            Appearance, ColorToken, ContrastMode, Font, FontSize, FontTier, GlyphCounts,
-            RenderWork, Shell, Text,
+            Appearance, ContrastMode, Font, FontSize, FontTier, GlyphCounts, RenderWork, Shell,
+            Text,
         };
 
         struct MiniPlatform {
@@ -461,8 +461,8 @@ mod count {
         impl MiniPlatform {
             fn new(width: u32, height: u32) -> Checked<Self> {
                 let format = PixelFormat::Xrgb8888;
-                let desc =
-                    BufferDesc::new(width, height, width * 4, format).ok_or("bad buffer desc")?;
+                let desc = BufferDesc::new(width, height, width * 4, format)
+                    .map_err(|e| format!("bad buffer desc: {e:?}"))?;
                 Ok(Self {
                     batches: VecDeque::new(),
                     resources: BTreeMap::from([
@@ -583,15 +583,17 @@ mod count {
             }
 
             fn layout(&self, _: &()) -> Node<'_> {
-                Node::Text(Text::new(
-                    self.0,
-                    Font::Sans,
-                    FontSize::Body,
-                    ColorToken::Text,
-                ))
+                Node::Text(Text::new(self.0, Font::Sans, FontSize::Body))
             }
 
-            fn draw(&self, _: &mut DrawContext<'_, ()>) {}
+            fn draw(&self, cx: &mut DrawContext<'_, ()>) {
+                if let Some(text) = cx.text() {
+                    let color = cx.color(text.color);
+                    if let Ok(run) = text.paragraph.run(Point::default(), color) {
+                        cx.draw(run);
+                    }
+                }
+            }
         }
 
         impl App for TextApp {
@@ -650,16 +652,16 @@ mod count {
             .map_err(|e| format!("{e}"))?;
         let mut builder = ListBuilder::new();
         builder
-            .fill_rect(
-                Rect::new(
+            .push(RenderCommand::FillRect {
+                rect: Rect::new(
                     Point::new(Fx::ZERO, Fx::ZERO),
                     Size::new(Fx::from_units(100 * 64), Fx::from_units(60 * 64))
                         .ok_or("rect size")?,
                 ),
-                Color::rgba(0, 0, 0, 255),
-            )
+                color: Color::opaque(0, 0, 0),
+            })
             .map_err(|e| format!("{e:?}"))?;
-        let list = builder.finish();
+        let list = builder.finish().map_err(|e| format!("{e:?}"))?;
         let mut partial = Damage::new(platform.desc);
         partial.add(4, 6, 10, 12);
         let expected = WorkCount::of(&list, &partial);
