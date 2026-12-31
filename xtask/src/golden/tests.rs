@@ -3,6 +3,25 @@ use super::*;
 const DIR: &str = "framework/render/tests/golden";
 const MANIFEST: &str = "framework/render/tests/golden/MANIFEST";
 const TESTS: &str = "framework/render/tests/golden.rs";
+const NOT_A_DRAWN_GOLDEN: &str = "is not a golden: a golden directory holds MANIFEST and a regular file `<name>.px` or `<name>.tree` for each golden";
+const COUNT_EXTENSIONS: [&str; 1] = [".count"];
+const COUNT_REFERENCE: &str = "matches_count_golden";
+const COUNT_DIR: &str = "desktop/calc/tests/golden";
+const COUNT_MANIFEST: &str = "desktop/calc/tests/golden/MANIFEST";
+const COUNT_TESTS: &str = "desktop/calc/tests/work_counts.rs";
+const NOT_A_COUNT_GOLDEN: &str = "is not a golden: a golden directory holds MANIFEST and a regular file `<name>.count` for each golden";
+
+/// A synthetic work-count golden set for testing per-set extensions,
+/// reference function, test target, features and crate-level `cfg`.
+const COUNTS: Goldens = Goldens {
+    workspace: "desktop",
+    package: "kosmo-calc",
+    dir: "desktop/calc",
+    test: "work_counts",
+    features: &["call-probes"],
+    extensions: &COUNT_EXTENSIONS,
+    reference: COUNT_REFERENCE,
+};
 
 /// The bytes of the golden `name` in the fixtures.
 fn bytes_of(name: &str) -> Vec<u8> {
@@ -367,10 +386,10 @@ fn other_files_and_golden_directories_elsewhere_are_reported() {
         problems(&tree).0,
         [
             "framework/platform/tests/golden/button.px: is in a golden directory that `cargo xtask golden` does not write".to_string(),
-            format!("{DIR}/Fill.px: {NOT_A_GOLDEN}"),
-            format!("{DIR}/README.md: {NOT_A_GOLDEN}"),
-            format!("{DIR}/link.px: {NOT_A_GOLDEN}"),
-            format!("{DIR}/sub/fill-rect.px: {NOT_A_GOLDEN}"),
+            format!("{DIR}/Fill.px: {NOT_A_DRAWN_GOLDEN}"),
+            format!("{DIR}/README.md: {NOT_A_DRAWN_GOLDEN}"),
+            format!("{DIR}/link.px: {NOT_A_DRAWN_GOLDEN}"),
+            format!("{DIR}/sub/fill-rect.px: {NOT_A_DRAWN_GOLDEN}"),
             "tests/golden/MANIFEST: is in a golden directory that `cargo xtask golden` does not write".to_string(),
         ]
     );
@@ -443,7 +462,7 @@ fn the_git_attributes_keep_the_files_of_every_kind_of_golden_as_they_are() {
         let dir = set.golden_dir();
         paths.push(format!("{dir}/MANIFEST"));
         paths.extend(
-            EXTENSIONS
+            set.extensions
                 .iter()
                 .map(|extension| format!("{dir}/name{extension}")),
         );
@@ -455,6 +474,10 @@ fn the_git_attributes_keep_the_files_of_every_kind_of_golden_as_they_are() {
                 .map(str::to_string),
         );
     }
+    // Work-count goldens use `.count` files under `tests/golden/`, which must
+    // never be converted or merged as text either.
+    paths.push(format!("{COUNT_DIR}/MANIFEST"));
+    paths.push(format!("{COUNT_DIR}/name.count"));
     let mut git = std::process::Command::new("git");
     for variable in repo::REDIRECTS {
         git.env_remove(variable);
@@ -659,10 +682,15 @@ fn the_check_runs_the_goldens_step_on_this_repository() {
         .sum();
     let sizes: Vec<u64> = SETS
         .iter()
-        .flat_map(|set| fs::read_dir(repo::root().join(set.golden_dir())).unwrap())
-        .map(|entry| entry.unwrap())
-        .filter(|entry| golden_name(&entry.file_name().to_string_lossy()).is_some())
-        .map(|entry| entry.metadata().unwrap().len())
+        .flat_map(|set| {
+            fs::read_dir(repo::root().join(set.golden_dir()))
+                .unwrap()
+                .map(move |entry| (set.extensions, entry.unwrap()))
+        })
+        .filter(|(extensions, entry)| {
+            golden_name(&entry.file_name().to_string_lossy(), extensions).is_some()
+        })
+        .map(|(_, entry)| entry.metadata().unwrap().len())
         .collect();
     let bytes: u64 = sizes.iter().sum();
     let largest = sizes.iter().max().unwrap();
@@ -687,21 +715,34 @@ fn the_check_runs_the_goldens_step_on_this_repository() {
 
 #[test]
 fn the_command_runs_the_ignored_writers_of_each_crate() {
-    let crates: Vec<(&str, &str)> = SETS.iter().map(|set| (set.package, set.dir)).collect();
+    let crates: Vec<(&str, &str, &str)> = SETS
+        .iter()
+        .map(|set| (set.workspace, set.package, set.dir))
+        .collect();
     assert_eq!(
         crates,
         [
-            ("kosmo-render", "framework/render"),
-            ("kosmo-text", "framework/text"),
-            ("kosmo-ui", "framework/ui"),
-            ("kosmo-controls", "framework/controls"),
-            ("kosmo-math-controls", "framework/math-controls"),
-            ("kosmo-math-layout", "framework/math-layout"),
-            ("kosmo-compositor", "display/compositor"),
-            ("kosmo-server", "display/server"),
+            ("framework", "kosmo-render", "framework/render"),
+            ("framework", "kosmo-text", "framework/text"),
+            ("framework", "kosmo-ui", "framework/ui"),
+            ("framework", "kosmo-controls", "framework/controls"),
+            (
+                "framework",
+                "kosmo-math-controls",
+                "framework/math-controls"
+            ),
+            ("framework", "kosmo-math-layout", "framework/math-layout"),
+            ("display", "kosmo-compositor", "display/compositor"),
+            ("display", "kosmo-server", "display/server"),
         ]
     );
+    let unique_dirs: BTreeSet<&str> = SETS.iter().map(|set| set.dir).collect();
+    assert_eq!(unique_dirs.len(), SETS.len());
     for set in SETS {
+        assert_eq!(set.test, "golden");
+        assert!(set.features.is_empty());
+        assert_eq!(set.extensions, [".px", ".tree"]);
+        assert_eq!(set.reference, "matches_golden");
         let args = |test: &str| set.writer(test).args.join(" ");
         let workspace = set.workspace;
         let package = set.package;
@@ -744,7 +785,7 @@ fn the_manifest_lists_every_golden_of_the_directory_by_name() {
     fs::write(dir.join("MANIFEST"), "stale\n").unwrap();
     // A file of the Finder, which the manifest leaves out.
     fs::write(dir.join(".DS_Store"), b"\0\0\0\x01Bud1").unwrap();
-    let text = manifest_text(&digests_in(&dir).unwrap());
+    let text = manifest_text(&digests_in(&dir, &EXTENSIONS).unwrap());
     let expected = line_of("clip-group") + &line_of("fill-rect") + &line_of("glyphs");
     assert_eq!(text, expected);
     let mut problems = Problems::default();
@@ -757,11 +798,7 @@ fn the_manifest_lists_every_golden_of_the_directory_by_name() {
 #[test]
 fn the_command_writes_every_golden_again_and_fails_without_any() {
     let root = scratch("update");
-    let set = Goldens {
-        workspace: "w",
-        package: "p",
-        dir: "c",
-    };
+    let set = Goldens::drawn("w", "p", "c");
     let dir = root.join(set.golden_dir());
     fs::create_dir_all(&dir).unwrap();
     for name in ["fill-rect", "gone"] {
@@ -805,7 +842,7 @@ fn a_directory_with_another_file_gives_no_manifest() {
             Some(sub) => fs::create_dir(dir.join(sub)).unwrap(),
             None => fs::write(dir.join(other), b"").unwrap(),
         }
-        let error = digests_in(&dir).unwrap_err();
+        let error = digests_in(&dir, &EXTENSIONS).unwrap_err();
         let file = other.trim_end_matches('/');
         assert!(
             error.ends_with(&format!(
@@ -1056,11 +1093,11 @@ fn other_files_beside_layout_tree_goldens_are_reported() {
         problems(&tree).0,
         [
             "framework/platform/tests/golden/layout-row.tree: is in a golden directory that `cargo xtask golden` does not write".to_string(),
-            format!("{DIR}/.tree: {NOT_A_GOLDEN}"),
-            format!("{DIR}/Layout-Row.tree: {NOT_A_GOLDEN}"),
-            format!("{DIR}/layout-row.tree.orig: {NOT_A_GOLDEN}"),
-            format!("{DIR}/link.tree: {NOT_A_GOLDEN}"),
-            format!("{DIR}/sub/layout-row.tree: {NOT_A_GOLDEN}"),
+            format!("{DIR}/.tree: {NOT_A_DRAWN_GOLDEN}"),
+            format!("{DIR}/Layout-Row.tree: {NOT_A_DRAWN_GOLDEN}"),
+            format!("{DIR}/layout-row.tree.orig: {NOT_A_DRAWN_GOLDEN}"),
+            format!("{DIR}/link.tree: {NOT_A_DRAWN_GOLDEN}"),
+            format!("{DIR}/sub/layout-row.tree: {NOT_A_DRAWN_GOLDEN}"),
         ]
     );
 }
@@ -1073,12 +1110,12 @@ fn the_manifest_lists_layout_tree_goldens_beside_pixel_goldens() {
         let dir = scratch(&format!("manifest-trees-{name}"));
         fs::write(dir.join(format!("{name}.px")), bytes_of(name)).unwrap();
         fs::write(dir.join("layout-row.tree"), tree_bytes_of("layout-row")).unwrap();
-        let text = manifest_text(&digests_in(&dir).unwrap());
+        let text = manifest_text(&digests_in(&dir, &EXTENSIONS).unwrap());
         assert_eq!(text, line_of(name) + &tree_line_of("layout-row"));
         // A second file of one name gives no manifest, and the error names
         // the second by name, whatever the order of the directory.
         fs::write(dir.join(format!("{name}.tree")), tree_bytes_of(name)).unwrap();
-        let error = digests_in(&dir).unwrap_err();
+        let error = digests_in(&dir, &EXTENSIONS).unwrap_err();
         let second =
             format!("/{name}.tree is a second file of the golden {name}, beside {name}.px");
         assert!(error.ends_with(&second), "{error}");
@@ -1089,11 +1126,7 @@ fn the_manifest_lists_layout_tree_goldens_beside_pixel_goldens() {
 #[test]
 fn the_command_writes_layout_tree_goldens_again() {
     let root = scratch("update-trees");
-    let set = Goldens {
-        workspace: "w",
-        package: "p",
-        dir: "c",
-    };
+    let set = Goldens::drawn("w", "p", "c");
     let dir = root.join(set.golden_dir());
     fs::create_dir_all(&dir).unwrap();
     for name in ["layout-row", "layout-gone"] {
@@ -1117,11 +1150,7 @@ fn the_command_writes_layout_tree_goldens_again() {
 #[test]
 fn verify_passes_when_redrawn_goldens_match_manifest() {
     let root = scratch("verify-pass");
-    let set = Goldens {
-        workspace: "w",
-        package: "p",
-        dir: "c",
-    };
+    let set = Goldens::drawn("w", "p", "c");
     let golden_dir = root.join(set.golden_dir());
     fs::create_dir_all(&golden_dir).unwrap();
     let manifest_text = line_of("fill-rect") + &tree_line_of("layout-row");
@@ -1160,11 +1189,7 @@ fn verify_passes_when_redrawn_goldens_match_manifest() {
 #[test]
 fn verify_fails_when_redrawn_goldens_differ_from_manifest() {
     let root = scratch("verify-fail");
-    let set = Goldens {
-        workspace: "w",
-        package: "p",
-        dir: "c",
-    };
+    let set = Goldens::drawn("w", "p", "c");
     let golden_dir = root.join(set.golden_dir());
     fs::create_dir_all(&golden_dir).unwrap();
     let manifest_text = line_of("fill-rect") + &tree_line_of("layout-row");
@@ -1194,4 +1219,471 @@ fn verify_fails_when_redrawn_goldens_differ_from_manifest() {
         manifest_text
     );
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// The bytes of the work-count golden `name` in the synthetic count fixtures.
+fn count_bytes_of(name: &str) -> Vec<u8> {
+    format!("work-counts 1\nscene {name}\nrects 1\n").into_bytes()
+}
+
+/// The manifest line of the work-count golden `name`.
+fn count_line_of(name: &str) -> String {
+    format!("{}  {name}\n", digest(&count_bytes_of(name)))
+}
+
+/// A synthetic `desktop/calc/tests/work_counts.rs` file with `header` at
+/// top (for crate-level `#![cfg(...)]` tests) calling `reference` for each
+/// named count golden.
+fn count_tests_of(header: &str, reference: &str, referenced: &[&str]) -> String {
+    let mut tests = format!(
+        "{header}fn {reference}(name: &str) -> Result<(), String> {{\n    let _ = name;\n    Ok(())\n}}\n"
+    );
+    for name in referenced {
+        tests.push_str(&format!(
+            "\n#[test]\nfn checks() -> Result<(), String> {{\n    {reference}(\"{name}\")\n}}\n"
+        ));
+    }
+    tests.push_str(WRITERS);
+    tests
+}
+
+/// The synthetic work-count golden names used across the count-set tests.
+const COUNT_NAMES: [&str; 2] = ["input-key-480x200", "palette-blink-2400x1080"];
+
+/// A valid synthetic work-count golden tree gated on `call-probes`.
+fn valid_counts() -> Tree {
+    valid_counts_with("#![cfg(feature = \"call-probes\")]\n\n")
+}
+
+/// A synthetic work-count golden tree whose test file starts with `header`.
+fn valid_counts_with(header: &str) -> Tree {
+    let manifest = count_line_of(COUNT_NAMES[0]) + &count_line_of(COUNT_NAMES[1]);
+    let tests = count_tests_of(header, COUNT_REFERENCE, &COUNT_NAMES);
+    let mut tree = Tree::from_files(&[(COUNT_TESTS, &tests), (COUNT_MANIFEST, &manifest)]);
+    for name in COUNT_NAMES {
+        tree.insert(
+            &format!("{COUNT_DIR}/{name}.count"),
+            Entry::File(count_bytes_of(name)),
+        );
+    }
+    tree
+}
+
+fn count_problems(tree: &Tree) -> (Vec<String>, usize) {
+    let mut problems = Problems::default();
+    let counted = check(tree, &[COUNTS], &mut problems);
+    (problems.lines(), counted.listed)
+}
+
+#[test]
+fn work_count_goldens_pass_and_writer_passes_features_and_test_name() {
+    assert_eq!(count_problems(&valid_counts()), (Vec::new(), 2));
+    // Single-feature sets also accept `all(feature = "...")`.
+    let single_all = valid_counts_with("#![cfg(all(feature = \"call-probes\"))]\n\n");
+    assert_eq!(count_problems(&single_all), (Vec::new(), 2));
+
+    // Multi-feature sets accept an order-independent exact `all(...)` gate.
+    let multi = Goldens {
+        features: &["call-probes", "test-hooks"],
+        ..COUNTS
+    };
+    let multi_tree =
+        valid_counts_with("#![cfg(all(feature = \"test-hooks\", feature = \"call-probes\"))]\n\n");
+    let mut found = Problems::default();
+    assert_eq!(check(&multi_tree, &[multi], &mut found).listed, 2);
+    assert_eq!(found.lines(), Vec::<String>::new());
+
+    // Writer and redrawer carry `--features` and the per-set `--test`.
+    let start = "test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes --test work_counts";
+    assert_eq!(
+        COUNTS.writer(WRITE).args.join(" "),
+        format!("{start} -- --ignored --exact write_goldens")
+    );
+    assert_eq!(
+        COUNTS.writer(REDRAW).args.join(" "),
+        format!("{start} -- --ignored --exact redraw_goldens")
+    );
+    assert_eq!(
+        multi.writer(WRITE).args.join(" "),
+        "test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks --test work_counts -- --ignored --exact write_goldens"
+    );
+}
+
+#[test]
+fn count_set_writes_cleans_stale_files_and_verifies() {
+    let root = scratch("counts-update-verify");
+    let set = Goldens {
+        workspace: "w",
+        package: "p",
+        dir: "c",
+        ..COUNTS
+    };
+    let golden_dir = root.join(set.golden_dir());
+    let write = || {
+        fs::create_dir_all(&golden_dir).map_err(|error| error.to_string())?;
+        fs::write(
+            golden_dir.join("input-key-480x200.count"),
+            count_bytes_of("input-key-480x200"),
+        )
+        .map_err(|error| error.to_string())
+    };
+    assert_eq!(write_set(&root, &set, write), Ok(1));
+    assert_eq!(
+        fs::read_to_string(golden_dir.join("MANIFEST")).unwrap(),
+        count_line_of("input-key-480x200")
+    );
+
+    // Pre-existing stale `.count` files are removed before rewriting, while a
+    // stray `.px` file fails cleanup before deleting anything.
+    fs::write(golden_dir.join("gone.count"), count_bytes_of("gone")).unwrap();
+    fs::write(golden_dir.join("stray.px"), bytes_of("stray")).unwrap();
+    let error = write_set(&root, &set, write).unwrap_err();
+    assert!(
+        error.ends_with("/stray.px is not a golden `<name>.count`"),
+        "{error}"
+    );
+    assert!(golden_dir.join("gone.count").exists());
+    fs::remove_file(golden_dir.join("stray.px")).unwrap();
+    assert_eq!(write_set(&root, &set, write), Ok(1));
+    assert!(!golden_dir.join("gone.count").exists());
+
+    // `verify_with` checks redrawn `.count` files and passes the feature-gated
+    // redraw command.
+    let out = root.join(set.redrawn());
+    let mut seen_args = Vec::new();
+    let code = verify_with(&root, &[set], |_, cmd| {
+        seen_args = cmd.args.clone();
+        fs::create_dir_all(&out).map_err(|error| error.to_string())?;
+        fs::write(
+            out.join("input-key-480x200.count"),
+            count_bytes_of("input-key-480x200"),
+        )
+        .map_err(|error| error.to_string())
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(
+        seen_args.join(" "),
+        "test --locked --manifest-path w/Cargo.toml -p p --features call-probes --test work_counts -- --ignored --exact redraw_goldens"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_count_set_missing_its_own_test_file_is_reported() {
+    // Putting the writers in `tests/golden.rs` instead of `tests/work_counts.rs`
+    // does not satisfy a set whose `test` is `work_counts`.
+    let manifest = count_line_of("input-key-480x200");
+    let wrong_file = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &["input-key-480x200"],
+    );
+    let mut tree = Tree::from_files(&[
+        ("desktop/calc/tests/golden.rs", &wrong_file),
+        (COUNT_MANIFEST, &manifest),
+    ]);
+    tree.insert(
+        &format!("{COUNT_DIR}/input-key-480x200.count"),
+        Entry::File(count_bytes_of("input-key-480x200")),
+    );
+    assert_eq!(
+        count_problems(&tree).0,
+        [
+            format!(
+                "{COUNT_TESTS}: has no ignored test `redraw_goldens`, which `cargo xtask golden` runs"
+            ),
+            format!(
+                "{COUNT_TESTS}: has no ignored test `write_goldens`, which `cargo xtask golden` runs"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn count_and_drawn_extensions_are_isolated_per_set() {
+    // A count set rejects `.px`, `.tree`, and nameless `.count`.
+    let mut counts = valid_counts();
+    for bad in ["extra.px", "extra.tree", ".count"] {
+        counts.insert(&format!("{COUNT_DIR}/{bad}"), Entry::File(Vec::new()));
+    }
+    assert_eq!(
+        count_problems(&counts).0,
+        [
+            format!("{COUNT_DIR}/.count: {NOT_A_COUNT_GOLDEN}"),
+            format!("{COUNT_DIR}/extra.px: {NOT_A_COUNT_GOLDEN}"),
+            format!("{COUNT_DIR}/extra.tree: {NOT_A_COUNT_GOLDEN}"),
+        ]
+    );
+
+    // Existing drawn sets still reject `.count`.
+    let mut drawn = valid();
+    drawn.insert(
+        &format!("{DIR}/extra.count"),
+        Entry::File(count_bytes_of("extra")),
+    );
+    assert_eq!(
+        problems(&drawn).0,
+        [format!("{DIR}/extra.count: {NOT_A_DRAWN_GOLDEN}")]
+    );
+
+    // `digests_in` enforces each set's extension list on disk too.
+    let dir = scratch("ext-isolation");
+    fs::write(dir.join("scene.px"), bytes_of("scene")).unwrap();
+    let error = digests_in(&dir, &COUNT_EXTENSIONS).unwrap_err();
+    assert!(
+        error.ends_with("/scene.px is not a golden `<name>.count`"),
+        "{error}"
+    );
+    fs::remove_file(dir.join("scene.px")).unwrap();
+    fs::write(dir.join("scene.count"), count_bytes_of("scene")).unwrap();
+    let error = digests_in(&dir, &EXTENSIONS).unwrap_err();
+    assert!(
+        error.ends_with("/scene.count is not a golden `<name>.px` or `<name>.tree`"),
+        "{error}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
+    let count_msg = |name: &str| {
+        format!(
+            "{COUNT_TESTS}: compiles `{name}` only under a `cfg`; only a crate-level `#![cfg(...)]` for the set's features is allowed"
+        )
+    };
+    let bad_headers = [
+        "#![cfg(feature = \"other\")]\n\n",
+        "#![cfg(all(feature = \"other\"))]\n\n",
+        "#![cfg(target_feature = \"call-probes\")]\n\n",
+        "#![cfg(all())]\n\n",
+        "#![cfg(all(all(feature = \"call-probes\")))]\n\n",
+        "#![cfg(any(feature = \"call-probes\", unix))]\n\n",
+        "#![cfg(all(feature = \"call-probes\", unix))]\n\n",
+        "#![cfg(not(feature = \"call-probes\"))]\n\n",
+        "#![cfg(all(feature = \"call-probes\", feature = \"call-probes\"))]\n\n",
+        "#![cfg(feature = #[allow(dead_code)] \"call-probes\")]\n\n",
+        "#![cfg(feature = \"call-probes\"suf)]\n\n",
+        "#![cfg(feature = \"call-probes\")]\n#![cfg(feature = \"call-probes\")]\n\n",
+        "#![cfg(feature = \"call-probes\")]\n#![cfg(unix)]\n\n",
+        "#![cfg_attr(unix, cfg(feature = \"call-probes\"))]\n\n",
+        "#![r#cfg(any())]\n\n",
+        "#![cfg(feature = \"call-probes\")]\n#![r#cfg(any())]\n\n",
+        "#![r#cfg_attr(all(), cfg(any()))]\n\n",
+    ];
+    for header in bad_headers {
+        let tree = valid_counts_with(header);
+        assert_eq!(count_problems(&tree).0, [count_msg("crate")], "{header}");
+    }
+
+    // Multi-feature sets also reject missing, wrong-name, extra, duplicated,
+    // nested or `any(...)` predicates.
+    let multi = Goldens {
+        features: &["call-probes", "test-hooks"],
+        ..COUNTS
+    };
+    let bad_multi_headers = [
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        "#![cfg(all(feature = \"call-probes\", feature = \"other\"))]\n\n",
+        "#![cfg(any(feature = \"call-probes\", feature = \"test-hooks\"))]\n\n",
+        "#![cfg(all(feature = \"call-probes\", feature = \"test-hooks\", feature = \"extra\"))]\n\n",
+        "#![cfg(all(feature = \"call-probes\", feature = \"test-hooks\", feature = \"call-probes\"))]\n\n",
+        "#![cfg(all(all(feature = \"call-probes\"), feature = \"test-hooks\"))]\n\n",
+    ];
+    for header in bad_multi_headers {
+        let tree = valid_counts_with(header);
+        let mut found = Problems::default();
+        check(&tree, &[multi], &mut found);
+        assert_eq!(found.lines(), [count_msg("crate")], "{header}");
+    }
+
+    // A misconfigured set listing duplicate features rejects crate-level `cfg`.
+    let dup = Goldens {
+        features: &["call-probes", "call-probes"],
+        ..COUNTS
+    };
+    for header in [
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        "#![cfg(all(feature = \"call-probes\", feature = \"call-probes\"))]\n\n",
+    ] {
+        let tree = valid_counts_with(header);
+        let mut found = Problems::default();
+        check(&tree, &[dup], &mut found);
+        assert_eq!(found.lines(), [count_msg("crate")], "{header}");
+    }
+
+    // Omitting `#![cfg(...)]` altogether on a feature-gated set is also allowed
+    // (it runs unconditionally rather than skipping tests).
+    assert_eq!(count_problems(&valid_counts_with("")), (Vec::new(), 2));
+
+    // Function-level and module-level `cfg`, `cfg_attr`, raw `r#cfg`, and inner
+    // attributes inside a function or module remain forbidden on a count set.
+    for attr in [
+        "#[cfg(feature = \"call-probes\")]",
+        "#[cfg_attr(unix, ignore)]",
+        "#[r#cfg(feature = \"call-probes\")]",
+    ] {
+        let mut fn_cfg = valid_counts();
+        let tests = count_tests_of(
+            "#![cfg(feature = \"call-probes\")]\n\n",
+            COUNT_REFERENCE,
+            &COUNT_NAMES,
+        )
+        .replacen(
+            "#[test]\nfn checks()",
+            &format!("{attr}\n#[test]\nfn checks()"),
+            1,
+        );
+        fn_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+        assert_eq!(count_problems(&fn_cfg).0, [count_msg("checks")], "{attr}");
+
+        let mut mod_cfg = valid_counts();
+        let tests = format!(
+            "{}\n{attr}\nmod helpers {{}}\n",
+            count_tests_of(
+                "#![cfg(feature = \"call-probes\")]\n\n",
+                COUNT_REFERENCE,
+                &COUNT_NAMES,
+            )
+        );
+        mod_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+        assert_eq!(count_problems(&mod_cfg).0, [count_msg("helpers")], "{attr}");
+    }
+
+    let mut inner_mod_cfg = valid_counts();
+    let tests = format!(
+        "{}\nmod inner {{\n    #![cfg(feature = \"call-probes\")]\n}}\n",
+        count_tests_of(
+            "#![cfg(feature = \"call-probes\")]\n\n",
+            COUNT_REFERENCE,
+            &COUNT_NAMES,
+        )
+    );
+    inner_mod_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+    assert_eq!(count_problems(&inner_mod_cfg).0, [count_msg("inner")]);
+
+    let mut inner_fn_cfg = valid_counts();
+    let tests = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &COUNT_NAMES,
+    )
+    .replacen(
+        "fn checks() -> Result<(), String> {\n",
+        "fn checks() -> Result<(), String> {\n    #![cfg(feature = \"call-probes\")]\n",
+        1,
+    );
+    inner_fn_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+    assert_eq!(count_problems(&inner_fn_cfg).0, [count_msg("checks")]);
+
+    // Raw `#[r#ignore]` on a test cannot bypass the ignored-test check.
+    let mut raw_ignore = valid_counts();
+    let tests = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &COUNT_NAMES,
+    )
+    .replacen(
+        "#[test]\nfn checks()",
+        "#[test]\n#[r#ignore]\nfn checks()",
+        1,
+    );
+    raw_ignore.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+    assert_eq!(
+        count_problems(&raw_ignore).0,
+        [format!(
+            "{COUNT_TESTS}: ignores the test `checks`; only the writers of the goldens are ignored"
+        )]
+    );
+
+    // Existing drawn sets still forbid `#![cfg(feature = "call-probes")]`,
+    // `#![cfg(all())]` and raw `#![r#cfg(any())]`.
+    for header in [
+        "#![cfg(feature = \"call-probes\")]",
+        "#![cfg(all())]",
+        "#![r#cfg(any())]",
+    ] {
+        let drawn_cfg = valid_with(
+            "pub mod support;\n",
+            &format!("{header}\n\npub mod support;\n"),
+        );
+        assert_eq!(
+            problems(&drawn_cfg).0,
+            [format!(
+                "{TESTS}: compiles `crate` only under a `cfg`; the tests of the goldens run on every target"
+            )],
+            "{header}"
+        );
+    }
+}
+
+#[test]
+fn reference_functions_are_isolated_per_set() {
+    // A count set ignores calls to `matches_golden`.
+    let mut counts = valid_counts();
+    let wrong_ref = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        REFERENCE,
+        &COUNT_NAMES,
+    );
+    counts.insert(COUNT_TESTS, Entry::File(wrong_ref.into_bytes()));
+    assert_eq!(
+        count_problems(&counts).0,
+        [
+            format!("{COUNT_MANIFEST}:1: golden input-key-480x200 is not referenced by any test"),
+            format!(
+                "{COUNT_MANIFEST}:2: golden palette-blink-2400x1080 is not referenced by any test"
+            ),
+        ]
+    );
+
+    // Calling the count reference function outside a top-level `#[test]`, or
+    // inside an ignored writer (`write_goldens`), is reported.
+    let mut outside = valid_counts();
+    let non_test = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &COUNT_NAMES,
+    )
+    .replacen(
+        "#[test]\nfn checks()",
+        "#[allow(dead_code, reason = \"r\")]\nfn checks()",
+        1,
+    );
+    outside.insert(COUNT_TESTS, Entry::File(non_test.into_bytes()));
+    assert_eq!(
+        count_problems(&outside).0,
+        [format!(
+            "{COUNT_TESTS}:10: golden input-key-480x200 is compared outside the top-level tests"
+        )]
+    );
+
+    let mut in_writer = valid_counts();
+    let writer_ref = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &[COUNT_NAMES[1]],
+    )
+    .replace(
+        "support::write()",
+        "matches_count_golden(\"input-key-480x200\")",
+    );
+    in_writer.insert(COUNT_TESTS, Entry::File(writer_ref.into_bytes()));
+    assert_eq!(
+        count_problems(&in_writer).0,
+        [format!(
+            "{COUNT_TESTS}:16: golden input-key-480x200 is compared outside the top-level tests"
+        )]
+    );
+
+    // Existing drawn sets ignore calls to `matches_count_golden`.
+    let drawn = valid_with(
+        "matches_golden(\"fill-rect\")",
+        "matches_count_golden(\"fill-rect\")",
+    );
+    assert_eq!(
+        problems(&drawn).0,
+        [format!(
+            "{MANIFEST}:1: golden fill-rect is not referenced by any test"
+        )]
+    );
 }

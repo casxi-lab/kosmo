@@ -5,17 +5,25 @@
 //!
 //! The goldens of a crate are in its directory `tests/golden/`: one file
 //! for each golden, `<name>.px` for a pixel golden, holding a drawn buffer
-//! as its crate's tests encode it, or `<name>.tree` for a layout tree
-//! golden, holding a layout tree as its crate's tests write it, and
-//! `MANIFEST`, with one line `<digest>  <name>` for each golden: the
-//! SHA-256 of the file in 64 lowercase hexadecimal digits, two spaces and
-//! the name, sorted by name. Names are lowercase letters, digits and `-`,
-//! and one name has one file. A test of the crate refers to a golden by
-//! calling `matches_golden` with its name as a string literal. The crate's
-//! integration test `tests/golden.rs` holds the ignored tests
-//! `write_goldens` and `redraw_goldens`, which the command runs, no other
-//! ignored test, and no `cfg` or `cfg_attr` attribute on itself, its
-//! functions or its modules, so that its tests run on every target; it
+//! as its crate's tests encode it, `<name>.tree` for a layout tree golden,
+//! holding a layout tree or formula boxes as its crate's tests write them,
+//! or `<name>.count` for a work-count golden, holding deterministic work
+//! counts as text, and `MANIFEST`, with one line `<digest>  <name>` for
+//! each golden: the SHA-256 of the file in 64 lowercase hexadecimal digits,
+//! two spaces and the name, sorted by name. Each set in [`SETS`] names its
+//! own accepted extensions, reference function, integration test file and
+//! Cargo features, so relaxing a rule for a work-count set does not relax
+//! the pixel and layout tree sets. Names are lowercase letters, digits and
+//! `-`, and one name has one file. A test of the crate refers to a golden
+//! by calling the set's reference function (`matches_golden` for pixel and
+//! layout tree sets, or `matches_count_golden` for a work-count set) with
+//! its name as a string literal. The crate's integration test
+//! `tests/<test>.rs` (by default `tests/golden.rs`) holds the ignored tests
+//! `write_goldens` and `redraw_goldens`, which the command runs (passing
+//! `--features` when the set names features), no other ignored test, and no
+//! `cfg` or `cfg_attr` attribute on its top-level functions or modules, nor
+//! on itself unless the set names features, in which case only a single
+//! crate-level `#![cfg(...)]` matching those exact features is allowed; it
 //! compares goldens only inside its top-level tests, whose attributes the
 //! goldens step reads.
 //!
@@ -38,13 +46,16 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
+use syn::ext::IdentExt;
+use syn::punctuated::Punctuated;
 
 use crate::assets::{self, Assets};
 use crate::check::{self, Cmd, Facts};
 use crate::repo::{self, Entry, Tree};
 use crate::trusted_assets;
 
-/// A crate whose tests compare drawings or layout trees with goldens.
+/// A crate whose tests compare drawings, layout trees or work counts with
+/// goldens.
 #[derive(Debug, Clone, Copy)]
 pub struct Goldens {
     /// The directory of its workspace.
@@ -53,54 +64,54 @@ pub struct Goldens {
     pub package: &'static str,
     /// The directory of the crate.
     pub dir: &'static str,
+    /// The integration test target (`tests/<test>.rs`) that compares and
+    /// writes the goldens.
+    pub test: &'static str,
+    /// Cargo features passed to `write_goldens` and `redraw_goldens`, and
+    /// the exact feature set that a crate-level `#![cfg(...)]` on the test
+    /// file may require.
+    pub features: &'static [&'static str],
+    /// File extensions accepted in `tests/golden/` for this set.
+    pub extensions: &'static [&'static str],
+    /// The function through which a test refers to a golden of this set.
+    pub reference: &'static str,
 }
 
-/// The crates with goldens. A golden directory elsewhere fails the step.
+impl Goldens {
+    /// A set of pixel and layout tree goldens with the standard test file,
+    /// extensions, reference function and no feature gate.
+    const fn drawn(workspace: &'static str, package: &'static str, dir: &'static str) -> Goldens {
+        Goldens {
+            workspace,
+            package,
+            dir,
+            test: TEST,
+            features: &[],
+            extensions: &EXTENSIONS,
+            reference: REFERENCE,
+        }
+    }
+}
+
+/// The crates with goldens. Each crate has at most one set, and a golden
+/// directory elsewhere fails the step.
 pub const SETS: [Goldens; 8] = [
-    Goldens {
-        workspace: "framework",
-        package: "kosmo-render",
-        dir: "framework/render",
-    },
-    Goldens {
-        workspace: "framework",
-        package: "kosmo-text",
-        dir: "framework/text",
-    },
-    Goldens {
-        workspace: "framework",
-        package: "kosmo-ui",
-        dir: "framework/ui",
-    },
-    Goldens {
-        workspace: "framework",
-        package: "kosmo-controls",
-        dir: "framework/controls",
-    },
-    Goldens {
-        workspace: "framework",
-        package: "kosmo-math-controls",
-        dir: "framework/math-controls",
-    },
-    Goldens {
-        workspace: "framework",
-        package: "kosmo-math-layout",
-        dir: "framework/math-layout",
-    },
-    Goldens {
-        workspace: "display",
-        package: "kosmo-compositor",
-        dir: "display/compositor",
-    },
-    Goldens {
-        workspace: "display",
-        package: "kosmo-server",
-        dir: "display/server",
-    },
+    Goldens::drawn("framework", "kosmo-render", "framework/render"),
+    Goldens::drawn("framework", "kosmo-text", "framework/text"),
+    Goldens::drawn("framework", "kosmo-ui", "framework/ui"),
+    Goldens::drawn("framework", "kosmo-controls", "framework/controls"),
+    Goldens::drawn(
+        "framework",
+        "kosmo-math-controls",
+        "framework/math-controls",
+    ),
+    Goldens::drawn("framework", "kosmo-math-layout", "framework/math-layout"),
+    Goldens::drawn("display", "kosmo-compositor", "display/compositor"),
+    Goldens::drawn("display", "kosmo-server", "display/server"),
 ];
 
-/// The integration test of each crate with goldens that compares and
-/// writes them.
+/// The default integration test of a crate with pixel or layout tree
+/// goldens that compares and writes them.
 const TEST: &str = "golden";
 
 /// The ignored test that writes the goldens into the golden directory.
@@ -109,11 +120,12 @@ const WRITE: &str = "write_goldens";
 /// The ignored test that draws them again into [`Goldens::redrawn`].
 const REDRAW: &str = "redraw_goldens";
 
-/// The function through which a test refers to a golden.
+/// The function through which a test refers to a pixel or layout tree
+/// golden.
 const REFERENCE: &str = "matches_golden";
 
-/// The extensions of the files of goldens: `.px` for a pixel golden and
-/// `.tree` for a layout tree golden.
+/// The extensions of pixel and layout tree goldens: `.px` for a pixel
+/// golden and `.tree` for a layout tree golden.
 const EXTENSIONS: [&str; 2] = [".px", ".tree"];
 
 /// The most bytes that the file of one golden may have.
@@ -127,8 +139,24 @@ const MOST_BYTES_OF_ALL: usize = 5_590_271 + 3_000_000;
 /// holds the limit.
 const SOURCE: &str = "xtask/src/golden.rs";
 
-/// What a file that is not a golden is told, in a golden directory.
-const NOT_A_GOLDEN: &str = "is not a golden: a golden directory holds MANIFEST and a regular file `<name>.px` or `<name>.tree` for each golden";
+/// Formats `extensions` as `` `<name>.ext1` or `<name>.ext2` `` for error
+/// messages.
+fn extension_list(extensions: &[&str]) -> String {
+    extensions
+        .iter()
+        .map(|extension| format!("`<name>{extension}`"))
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// What a file that is not a golden is told, in a golden directory accepting
+/// `extensions`.
+fn not_a_golden(extensions: &[&str]) -> String {
+    format!(
+        "is not a golden: a golden directory holds MANIFEST and a regular file {} for each golden",
+        extension_list(extensions)
+    )
+}
 
 impl Goldens {
     /// The golden directory.
@@ -144,23 +172,29 @@ impl Goldens {
 
     /// The command that runs the ignored test `test` of the crate.
     fn writer(&self, test: &str) -> Cmd {
-        let args = [
-            "test",
-            "--locked",
-            "--manifest-path",
-            &format!("{}/Cargo.toml", self.workspace),
-            "-p",
-            self.package,
-            "--test",
-            TEST,
-            "--",
-            "--ignored",
-            "--exact",
-            test,
+        let mut args = vec![
+            "test".to_string(),
+            "--locked".to_string(),
+            "--manifest-path".to_string(),
+            format!("{}/Cargo.toml", self.workspace),
+            "-p".to_string(),
+            self.package.to_string(),
         ];
+        if !self.features.is_empty() {
+            args.push("--features".to_string());
+            args.push(self.features.join(","));
+        }
+        args.extend([
+            "--test".to_string(),
+            self.test.to_string(),
+            "--".to_string(),
+            "--ignored".to_string(),
+            "--exact".to_string(),
+            test.to_string(),
+        ]);
         Cmd {
             program: check::cargo(),
-            args: args.iter().map(|arg| arg.to_string()).collect(),
+            args,
             env: Vec::new(),
             timing: format!("{}_ms", self.package),
         }
@@ -183,10 +217,10 @@ fn is_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// The name of the golden whose file is `file`, `<name>.px` or
-/// `<name>.tree`; `None` for any other file.
-fn golden_name(file: &str) -> Option<&str> {
-    EXTENSIONS
+/// The name of the golden whose file is `file` with one of `extensions`;
+/// `None` for any other file.
+fn golden_name<'a>(file: &'a str, extensions: &[&str]) -> Option<&'a str> {
+    extensions
         .iter()
         .find_map(|extension| file.strip_suffix(extension))
         .filter(|name| is_name(name))
@@ -274,17 +308,17 @@ pub fn parse_manifest(
 }
 
 /// The goldens that the Rust files of the crate at `dir` refer to: the
-/// path, line and name of each call of [`REFERENCE`] with a string
-/// literal as its first argument. Files that are not Rust tokens are left
-/// to the layout step.
-fn references(tree: &Tree, dir: &str) -> Vec<(String, usize, String)> {
+/// path, line and name of each call of `reference` with a string literal as
+/// its first argument. Files that are not Rust tokens are left to the
+/// layout step.
+fn references(tree: &Tree, dir: &str, reference: &str) -> Vec<(String, usize, String)> {
     let mut found = Vec::new();
     for (path, text) in tree.texts() {
         if !(repo::is_within(path, dir) && path.ends_with(".rs")) {
             continue;
         }
         if let Ok(stream) = TokenStream::from_str(text) {
-            scan(stream, &mut |line, name| {
+            scan(stream, reference, &mut |line, name| {
                 found.push((path.to_string(), line, name));
             });
         }
@@ -292,22 +326,107 @@ fn references(tree: &Tree, dir: &str) -> Vec<(String, usize, String)> {
     found
 }
 
+/// The feature name of a `feature = "..."` predicate, or `None` for any
+/// other meta item.
+fn feature_name(meta: &syn::Meta) -> Option<String> {
+    let syn::Meta::NameValue(nv) = meta else {
+        return None;
+    };
+    if !nv.path.is_ident("feature") {
+        return None;
+    }
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(literal),
+        ..
+    }) = &nv.value
+    else {
+        return None;
+    };
+    literal.suffix().is_empty().then(|| literal.value())
+}
+
+/// Whether `attr`'s path is the single identifier `name`, ignoring any `r#`
+/// raw-identifier prefix so `r#cfg`, `r#cfg_attr`, `r#test` and `r#ignore`
+/// cannot bypass the checker.
+fn attr_is(attr: &syn::Attribute, name: &str) -> bool {
+    attr.path()
+        .get_ident()
+        .is_some_and(|ident| ident.unraw() == name)
+}
+
+/// Whether `attr` is a `cfg(...)` predicate requiring the exact set of
+/// Cargo features `expected` and nothing else (either `feature = "<f>"`
+/// when `expected` has one feature, or `all(feature = "...", ...)` with no
+/// duplicates and no other predicates).
+fn matches_exact_features(attr: &syn::Attribute, expected: &[&str]) -> bool {
+    let expected_set: BTreeSet<&str> = expected.iter().copied().collect();
+    if expected_set.is_empty() || expected_set.len() != expected.len() {
+        return false;
+    }
+    let Ok(meta) = attr.parse_args::<syn::Meta>() else {
+        return false;
+    };
+    if let Some(name) = feature_name(&meta) {
+        return expected == [name.as_str()];
+    }
+    let syn::Meta::List(list) = meta else {
+        return false;
+    };
+    if !list.path.is_ident("all") {
+        return false;
+    }
+    let Ok(items) = list.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+    else {
+        return false;
+    };
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for item in &items {
+        let Some(name) = feature_name(item) else {
+            return false;
+        };
+        if !seen.insert(name) {
+            return false;
+        }
+    }
+    seen.len() == expected_set.len() && expected_set.iter().all(|feature| seen.contains(*feature))
+}
+
 /// The names of the top-level functions of the Rust file `text` with both
 /// `#[test]` and `#[ignore]`, the names of its top-level functions and
-/// modules with a `cfg` or `cfg_attr` attribute, `crate` standing for the
-/// file itself, and the first and last lines of its top-level functions with
-/// `#[test]`; none when it does not parse.
-fn ignored_tests(text: &str) -> (BTreeSet<String>, BTreeSet<String>, Vec<(usize, usize)>) {
+/// modules with a disallowed `cfg` or `cfg_attr` attribute (`crate`
+/// standing for the file itself), and the first and last lines of its
+/// top-level functions with `#[test]`; none when it does not parse.
+///
+/// When `features` is empty, any `cfg` or `cfg_attr` on the crate, a
+/// top-level function or a top-level module is reported. When `features` is
+/// non-empty, a single crate-level `#![cfg(...)]` matching those exact
+/// features is allowed; any other crate-level `cfg`, any `cfg_attr`, and
+/// any `cfg` or `cfg_attr` on a top-level function or module is still
+/// reported.
+fn ignored_tests(
+    text: &str,
+    features: &[&str],
+) -> (BTreeSet<String>, BTreeSet<String>, Vec<(usize, usize)>) {
     let Ok(file) = syn::parse_file(text) else {
         return Default::default();
     };
     let has = |attrs: &[syn::Attribute], names: &[&str]| {
         attrs
             .iter()
-            .any(|attr| names.iter().any(|name| attr.path().is_ident(name)))
+            .any(|attr| names.iter().any(|name| attr_is(attr, name)))
     };
     let (mut ignored, mut conditional, mut tested) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    if has(&file.attrs, &["cfg", "cfg_attr"]) {
+    let crate_cfgs: Vec<&syn::Attribute> = file
+        .attrs
+        .iter()
+        .filter(|attr| attr_is(attr, "cfg"))
+        .collect();
+    let bad_crate_cfg = has(&file.attrs, &["cfg_attr"])
+        || crate_cfgs.len() > 1
+        || crate_cfgs
+            .first()
+            .is_some_and(|attr| !matches_exact_features(attr, features));
+    if bad_crate_cfg {
         conditional.insert("crate".to_string());
     }
     for item in &file.items {
@@ -322,8 +441,10 @@ fn ignored_tests(text: &str) -> (BTreeSet<String>, BTreeSet<String>, Vec<(usize,
         if let syn::Item::Fn(function) = item
             && has(attrs, &["test"])
         {
-            let first = function.sig.fn_token.span.start().line;
-            tested.push((first, function.block.brace_token.span.close().end().line));
+            if ![WRITE, REDRAW].contains(&name.as_str()) {
+                let first = function.sig.fn_token.span.start().line;
+                tested.push((first, function.block.brace_token.span.close().end().line));
+            }
             if has(attrs, &["ignore"]) {
                 ignored.insert(name);
             }
@@ -332,12 +453,12 @@ fn ignored_tests(text: &str) -> (BTreeSet<String>, BTreeSet<String>, Vec<(usize,
     (ignored, conditional, tested)
 }
 
-fn scan(stream: TokenStream, found: &mut dyn FnMut(usize, String)) {
+fn scan(stream: TokenStream, reference: &str, found: &mut dyn FnMut(usize, String)) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
     for (at, tree) in trees.iter().enumerate() {
         match tree {
-            TokenTree::Group(group) => scan(group.stream(), found),
-            TokenTree::Ident(ident) if ident == REFERENCE => {
+            TokenTree::Group(group) => scan(group.stream(), reference, found),
+            TokenTree::Ident(ident) if ident == reference => {
                 let Some(TokenTree::Group(args)) = trees.get(at + 1) else {
                     continue;
                 };
@@ -408,7 +529,7 @@ fn check_set(tree: &Tree, set: &Goldens, counted: &mut Counted, problems: &mut P
         else {
             continue;
         };
-        match (golden_name(file), entry) {
+        match (golden_name(file, set.extensions), entry) {
             _ if path == manifest => {}
             (Some(name), Entry::File(_)) if files.contains_key(name) => {
                 let message = format!("golden {name} has a second file; one name has one file");
@@ -417,7 +538,7 @@ fn check_set(tree: &Tree, set: &Goldens, counted: &mut Counted, problems: &mut P
             (Some(name), Entry::File(bytes)) => {
                 files.insert(name, (path, bytes.as_slice()));
             }
-            _ => problems.add(path, 0, NOT_A_GOLDEN.to_string()),
+            _ => problems.add(path, 0, not_a_golden(set.extensions)),
         }
     }
     for (path, bytes) in files.values() {
@@ -445,7 +566,7 @@ fn check_set(tree: &Tree, set: &Goldens, counted: &mut Counted, problems: &mut P
             BTreeMap::new()
         }
     };
-    let references = references(tree, set.dir);
+    let references = references(tree, set.dir, set.reference);
     let referenced: BTreeSet<&str> = references
         .iter()
         .map(|(_, _, name)| name.as_str())
@@ -478,8 +599,11 @@ fn check_set(tree: &Tree, set: &Goldens, counted: &mut Counted, problems: &mut P
             problems.add(path, *line, format!("golden {name} is not in MANIFEST"));
         }
     }
-    let tests = format!("{}/tests/{TEST}.rs", set.dir);
-    let (ignored, conditional, tested) = tree.text(&tests).map(ignored_tests).unwrap_or_default();
+    let tests = format!("{}/tests/{}.rs", set.dir, set.test);
+    let (ignored, conditional, tested) = tree
+        .text(&tests)
+        .map(|text| ignored_tests(text, set.features))
+        .unwrap_or_default();
     for (path, line, name) in &references {
         if *path == tests
             && !tested
@@ -491,9 +615,15 @@ fn check_set(tree: &Tree, set: &Goldens, counted: &mut Counted, problems: &mut P
         }
     }
     for name in &conditional {
-        let message = format!(
-            "compiles `{name}` only under a `cfg`; the tests of the goldens run on every target"
-        );
+        let message = if set.features.is_empty() {
+            format!(
+                "compiles `{name}` only under a `cfg`; the tests of the goldens run on every target"
+            )
+        } else {
+            format!(
+                "compiles `{name}` only under a `cfg`; only a crate-level `#![cfg(...)]` for the set's features is allowed"
+            )
+        };
         problems.add(&tests, 0, message);
     }
     for writer in [WRITE, REDRAW] {
@@ -565,11 +695,12 @@ pub fn report(
     }
 }
 
-/// The files of the goldens in the directory `dir` on disk, by name.
-/// Files whose names start with `.`, such as `.DS_Store`, are left out; any
-/// other file but `MANIFEST`, and a second file of one name, is an error,
-/// which names the first such file in the order of file names.
-fn files_in(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+/// The files of the goldens with one of `extensions` in the directory `dir`
+/// on disk, by name. Files whose names start with `.`, such as `.DS_Store`,
+/// are left out; any other file but `MANIFEST`, and a second file of one
+/// name, is an error, which names the first such file in the order of file
+/// names.
+fn files_in(dir: &Path, extensions: &[&str]) -> Result<BTreeMap<String, String>, String> {
     let shown = dir.display();
     let entries = fs::read_dir(dir).map_err(|error| format!("cannot read {shown}: {error}"))?;
     let mut found = Vec::new();
@@ -586,9 +717,10 @@ fn files_in(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     found.sort();
     let mut files = BTreeMap::new();
     for (file, is_file) in found {
-        let Some(name) = golden_name(&file).filter(|_| is_file) else {
+        let Some(name) = golden_name(&file, extensions).filter(|_| is_file) else {
             return Err(format!(
-                "{shown}/{file} is not a golden `<name>.px` or `<name>.tree`"
+                "{shown}/{file} is not a golden {}",
+                extension_list(extensions)
             ));
         };
         if let Some(first) = files.insert(name.to_string(), file.clone()) {
@@ -600,12 +732,12 @@ fn files_in(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(files)
 }
 
-/// The digests of the goldens in the directory `dir` on disk, by name,
-/// with the files that [`files_in`] finds.
-pub fn digests_in(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+/// The digests of the goldens with one of `extensions` in the directory
+/// `dir` on disk, by name, with the files that [`files_in`] finds.
+pub fn digests_in(dir: &Path, extensions: &[&str]) -> Result<BTreeMap<String, String>, String> {
     let shown = dir.display();
     let mut digests = BTreeMap::new();
-    for (name, file) in files_in(dir)? {
+    for (name, file) in files_in(dir, extensions)? {
         let bytes = fs::read(dir.join(&file))
             .map_err(|error| format!("cannot read {shown}/{file}: {error}"))?;
         digests.insert(name, digest(&bytes));
@@ -645,14 +777,14 @@ fn write_set(
     let dir = set.golden_dir();
     let path = root.join(&dir);
     if path.is_dir() {
-        for file in files_in(&path)?.values() {
+        for file in files_in(&path, set.extensions)?.values() {
             let file = format!("{dir}/{file}");
             fs::remove_file(root.join(&file))
                 .map_err(|error| format!("cannot remove {file}: {error}"))?;
         }
     }
     write()?;
-    let digests = digests_in(&path)?;
+    let digests = digests_in(&path, set.extensions)?;
     if digests.is_empty() {
         return Err(format!(
             "golden: the test {WRITE} of {} wrote no golden into {dir}",
@@ -687,7 +819,7 @@ where
             _ => {}
         }
         run_writer(root, &set.writer(REDRAW))?;
-        let drawn = digests_in(&out)?;
+        let drawn = digests_in(&out, set.extensions)?;
         let manifest = format!("{}/MANIFEST", set.golden_dir());
         let text = fs::read_to_string(root.join(&manifest))
             .map_err(|error| format!("cannot read {manifest}: {error}"))?;
