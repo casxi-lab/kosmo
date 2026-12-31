@@ -1410,11 +1410,12 @@ fn math_view_typeset_reports_multi_pass_and_overhang_counts() -> Checked {
 
 #[test]
 fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
-    let base = measure_scenario(scenario_by_number(1)?, (480, 200), None)?;
+    let pick = |n| scenario_by_number(n).ok_or_else(|| format!("missing scenario {n}"));
+    let base = measure_scenario(pick(1)?, (480, 200), None)?;
     let size = (480, 200);
 
     // Scenario 1: pixels <= area, > 0, no auxiliary-window frames.
-    let s1 = scenario_by_number(1)?;
+    let s1 = pick(1)?;
     let mut m1 = base.clone();
     m1.formula_union_area = Some(400);
     m1.main_work = RenderWork {
@@ -1440,7 +1441,7 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     assert!(check_formula(s1, size, &m1_aux).is_err());
 
     // Scenarios 2-4: 0 < math_laid_out <= N_slot + D_anc.
-    let s2 = scenario_by_number(2)?;
+    let s2 = pick(2)?;
     let mut m2 = base.clone();
     m2.slot_bound = Some((1, 2, 9));
     m2.record.deltas.math_laid_out = 2;
@@ -1453,7 +1454,7 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     assert!(check_formula(s2, size, &m2).is_err());
 
     // Scenario 5: non-empty S_new and math_laid_out <= sum nodes(e).
-    let s5 = scenario_by_number(5)?;
+    let s5 = pick(5)?;
     let mut m5 = base.clone();
     m5.history_scroll_bound = Some((1, 9));
     m5.record.deltas.math_laid_out = 8;
@@ -1467,7 +1468,7 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     assert!(check_formula(s5, size, &m5).is_err());
 
     // Scenario 6: 0 < math_laid_out <= result_nodes + history_nodes.
-    let s6 = scenario_by_number(6)?;
+    let s6 = pick(6)?;
     let mut m6 = base.clone();
     m6.result_frame_bound = Some((3, 5));
     m6.record.deltas.math_laid_out = 7;
@@ -1480,7 +1481,7 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     assert!(check_formula(s6, size, &m6).is_err());
 
     // Scenario 7: 0 main work, 0 math/text layout work, 0 < palette pixels <= caret_area.
-    let s7 = scenario_by_number(7)?;
+    let s7 = pick(7)?;
     let mut m7 = base.clone();
     m7.main_frames = 0;
     m7.main_work = RenderWork::default();
@@ -1520,7 +1521,7 @@ fn check_formula_rejects_violations_at_every_scenario_boundary() -> Checked {
     assert!(check_formula(s7, size, &m7_broken).is_err());
 
     // Scenario 8: all four stores non-empty at R_1 and identical at R_20.
-    let s8 = scenario_by_number(8)?;
+    let s8 = pick(8)?;
     let mut m8_empty = base.clone();
     m8_empty.font_cycle_readings = Some((base.record.stores, base.record.stores));
     assert!(check_formula(s8, size, &m8_empty).is_err());
