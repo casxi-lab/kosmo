@@ -106,7 +106,7 @@ each metric:
 | `convert_cutout` | No | No | No (pre-rendered) | Yes (`damage_rects`) | No |
 | `frame_full` | No | No (pre-seeded) | Yes (whole) | Yes (whole) | No |
 | `frame_cutout` | No | No (pre-seeded) | Yes (`damage_rects`) | Yes (`damage_rects`) | No |
-| `e2e_measured` | Yes | Yes (warm; scenario 08 clears cache per switch) | Yes (`damage_rects`) | Yes (`damage_rects`) | Yes (`HeadlessBackend::present`, includes whole-surface buffer clone) |
+| `e2e_measured` | Yes | Yes (mostly cached; new glyphs are filled, and scenario 08 clears cache per switch) | Yes (`damage_rects`) | Yes (`damage_rects`) | Yes (`HeadlessBackend::present`, includes whole-surface buffer clone) |
 
 ### Metric scopes and sample counts
 
@@ -124,8 +124,9 @@ each metric:
 Notes on reading the table:
 
 - Percentiles (`p50_ms`, `p95_ms`, `max_ms`) use nearest-rank indexing over
-  sorted integer nanosecond samples formatted at 1 ns resolution (6 decimal
-  places of a millisecond, exact integer arithmetic without truncation).
+  sorted integer nanosecond samples formatted to 1 ns (6 decimal places of a
+  millisecond, exact integer arithmetic without truncation; actual clock
+  granularity depends on the host, about 42 ns on Apple Silicon).
 - The `surface` column names both surface role and pixel dimensions
   (`main@WxH` for scenarios 01..06 and 08; `palette@WxH` for scenario 07), and
   the `format` column names the surface's live target `PixelFormat`
@@ -167,17 +168,31 @@ Optional filters support targeted runs or external script directories:
 ## Limits
 
 - **Headless buffer clone in `e2e_measured`**: `HeadlessBackend::present`
-  clones the entire surface pixel buffer on every presentation regardless of
-  damage area (384,000 bytes at `480x200`, 10,368,000 bytes at `2400x1080`).
-  The display-server backend does not perform this snapshot copy outside
-  `test-hooks`. Compare `e2e_measured` only within a single window size, and
-  do not interpret the difference between `480x200` and `2400x1080` as product
-  rendering overhead.
-- **`cold_frame` boundary**: "cold" means an empty glyph cache and a newly
-  constructed `VelloRasterizer`, `RenderTarget`, and destination pixel buffer,
-  not a process cold start. Construction of those objects happens before the
-  clock starts, and layout and platform presentation are outside the timed
-  interval.
+  clones the entire presented surface buffer on every presentation regardless
+  of damage area (384,000 bytes at `480x200` and 10,368,000 bytes at
+  `2400x1080` on `main`; 264,960 bytes at `360x184` and 374,400 bytes at
+  `360x260` on `palette`, always equal to the presented surface's byte
+  length). The display-server backend does not perform this snapshot copy
+  outside `test-hooks`. Compare `e2e_measured` only within a single window
+  size, and do not interpret the difference between `480x200` and `2400x1080`
+  as product rendering overhead.
+- **`cold_frame` boundary and first-use memory costs**: "cold" means an empty
+  glyph cache and a newly constructed `VelloRasterizer`, `RenderTarget`, and
+  destination pixel buffer, not a process cold start. Construction of those
+  objects happens before the clock starts, and layout and platform presentation
+  are outside the timed interval. However, `cold_frame` also includes first-use
+  memory costs: `VelloRasterizer` allocates and zeroes its internal drawing
+  buffer (4 bytes per surface pixel) during the first `render`, and the newly
+  allocated `RenderTarget` and destination pixel buffers are first written
+  inside the timed interval. These costs grow with surface area, so
+  `cold_frame` minus `frame_full` is not the cost of filling the glyph cache
+  alone.
+- **Clock granularity**: 1 ns is the formatted precision, not the hardware
+  clock step. Host monotonic clocks may tick more coarsely (about 42 ns on
+  Apple Silicon), and each sample includes the cost of reading the clock. On
+  sub-microsecond cells such as small `convert_cutout` rows (about 100-200 ns),
+  a single clock tick can exceed 10% between sweeps without indicating host
+  noise.
 - **Separated and combined raster/conversion metrics**: `raster_full` and
   `raster_cutout` isolate `VelloRasterizer::render`, `convert_full` and
   `convert_cutout` isolate `RenderTarget::convert_into` (`Xrgb8888` on `main`,
@@ -186,11 +201,12 @@ Optional filters support targeted runs or external script directories:
   measured directly rather than estimated by summing medians). None of these
   six includes `fonts.prepare`, layout, or platform presentation.
 - **Scenario 08 (`font-tier-cycle`) mixed tiers and glyph cache**: the 30
-  raster/conversion/frame samples cycle across all four font tiers (`8/8/7/7`),
-  so `p95_ms` and `max_ms` primarily reflect the heaviest tier rather than
-  single-frame jitter. In the application, each font-tier change clears the
-  glyph cache, so per-switch glyph re-fill is included in `e2e_measured` but
-  not in `raster_*`, `convert_*`, or `frame_*`.
+  `cold_frame`, `raster_*`, `convert_*`, and `frame_*` samples cycle across all
+  four font tiers (`8/8/7/7`), so `p95_ms` and `max_ms` primarily reflect the
+  heaviest tier rather than single-frame jitter. In the application, each
+  font-tier change clears the glyph cache, so per-switch glyph re-fill is
+  included in `e2e_measured` (and from an empty cache in `cold_frame`), not in
+  `raster_*`, `convert_*`, or `frame_*`.
 - **No wall-clock CI gate**: hosted runners differ in speed (see
   [the time budget](../../../CONTRIBUTING.md#the-time-budget)), so CI gates
   deterministic `.count` work counts and records no wall-clock pass/fail
@@ -207,6 +223,8 @@ Fixed-host measurements follow this protocol:
    `vm_stat` (or host equivalent); discard and rerun any group with swap-ins.
 3. Run two full sweeps back-to-back to establish a host noise baseline; if
    any cell's `p50_ms` differs by more than 10% between the first two runs,
-   run a third sweep and record all three runs without cherry-picking.
+   run a third sweep and record all three runs without cherry-picking (on
+   sub-0.5 us cells, a single clock tick can trigger the third sweep without
+   indicating host noise).
 
 *(Fixed-host measurement tables are not yet populated in this draft.)*

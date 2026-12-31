@@ -9,7 +9,11 @@
 //!   `target.convert_into` on a fresh `FontSet`, `VelloRasterizer`,
 //!   `RenderTarget`, and destination pixel buffer constructed before the clock
 //!   starts ("cold" means empty glyph cache and rasterizer, not process cold
-//!   start; excludes layout and platform presentation);
+//!   start; also includes first-use memory costs: the rasterizer allocates its
+//!   drawing buffer during the first `render`, and the new target and
+//!   destination buffers are first written inside the timed interval, so
+//!   `cold_frame` minus `frame_full` grows with the surface and is not glyph
+//!   preparation alone; excludes layout and platform presentation);
 //! - `raster_full`: warm `VelloRasterizer::render` over the whole surface after
 //!   one full-surface seed render per captured frame and `raster_warmup`
 //!   warm-up renders (excludes `fonts.prepare`, `convert_into`, and present);
@@ -41,8 +45,9 @@
 //!   `e2e_measured` only within a single window size.
 //!
 //! Each metric reports sample count `n` and nearest-rank `p50`, `p95`, and
-//! `max` in milliseconds at 1 ns resolution (6 decimal places, exact integer
-//! arithmetic with zero truncation). Debug builds refuse to run unless
+//! `max` in milliseconds formatted to 1 ns (6 decimal places, exact integer
+//! arithmetic with zero truncation; actual clock granularity depends on the
+//! host, about 42 ns on Apple Silicon). Debug builds refuse to run unless
 //! `--allow-debug` is passed, and builds with `call-probes` or `test-hooks`
 //! refuse to run unless `--allow-instrumented` is passed.
 
@@ -933,9 +938,11 @@ fn run(cfg: &Config) -> Result<(), String> {
         cfg.cold_samples, cfg.raster_warmup, cfg.raster_samples, cfg.e2e_samples
     );
     println!(
-        "# metrics: nearest-rank p50/p95/max in ms (1 ns resolution, exact integer formatting); \
+        "# metrics: nearest-rank p50/p95/max in ms (formatted to 1 ns, exact integer math; \
+         actual clock step depends on host, ~42 ns on Apple Silicon); \
          cold_frame times fonts.prepare + whole-surface render + convert_into on a fresh FontSet, \
-         VelloRasterizer, RenderTarget and target buffer built before the clock starts (excludes \
+         VelloRasterizer, RenderTarget and target buffer built before the clock starts (also \
+         includes first-use drawing-buffer allocation and first-write memory costs, excludes \
          layout and present); raster_full/raster_cutout time warm render only; \
          convert_full/convert_cutout time warm RenderTarget::convert_into only; \
          frame_full/frame_cutout time warm render + convert_into together in one interval (each \
@@ -947,7 +954,8 @@ fn run(cfg: &Config) -> Result<(), String> {
         "# note: in scenario 08 (font-tier-cycle), every font-tier change redraws the entire \
          surface, so raster_cutout/convert_cutout/frame_cutout equal their *_full counterparts; \
          all four font tiers are mixed in one percentile sample, and per-switch glyph-cache refill \
-         is included only in e2e_measured"
+         is included in e2e_measured (and from an empty cache in cold_frame), not in raster_*, \
+         convert_*, or frame_*"
     );
     println!(
         "case\tmetric\tn\tp50_ms\tp95_ms\tmax_ms\tsurface\tformat\tmeasured_frames\t\
