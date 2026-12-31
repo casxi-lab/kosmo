@@ -46,6 +46,7 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 
 use crate::assets::{self, Assets};
@@ -92,7 +93,8 @@ impl Goldens {
     }
 }
 
-/// The crates with goldens. A golden directory elsewhere fails the step.
+/// The crates with goldens. Each crate has at most one set, and a golden
+/// directory elsewhere fails the step.
 pub const SETS: [Goldens; 8] = [
     Goldens::drawn("framework", "kosmo-render", "framework/render"),
     Goldens::drawn("framework", "kosmo-text", "framework/text"),
@@ -334,13 +336,22 @@ fn feature_name(meta: &syn::Meta) -> Option<String> {
         return None;
     }
     let syn::Expr::Lit(syn::ExprLit {
-        attrs,
         lit: syn::Lit::Str(literal),
+        ..
     }) = &nv.value
     else {
         return None;
     };
-    (attrs.is_empty() && literal.suffix().is_empty()).then(|| literal.value())
+    literal.suffix().is_empty().then(|| literal.value())
+}
+
+/// Whether `attr`'s path is the single identifier `name`, ignoring any `r#`
+/// raw-identifier prefix so `r#cfg`, `r#cfg_attr`, `r#test` and `r#ignore`
+/// cannot bypass the checker.
+fn attr_is(attr: &syn::Attribute, name: &str) -> bool {
+    attr.path()
+        .get_ident()
+        .is_some_and(|ident| ident.unraw() == name)
 }
 
 /// Whether `attr` is a `cfg(...)` predicate requiring the exact set of
@@ -402,27 +413,21 @@ fn ignored_tests(
     let has = |attrs: &[syn::Attribute], names: &[&str]| {
         attrs
             .iter()
-            .any(|attr| names.iter().any(|name| attr.path().is_ident(name)))
+            .any(|attr| names.iter().any(|name| attr_is(attr, name)))
     };
     let (mut ignored, mut conditional, mut tested) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    if features.is_empty() {
-        if has(&file.attrs, &["cfg", "cfg_attr"]) {
-            conditional.insert("crate".to_string());
-        }
-    } else {
-        let crate_cfgs: Vec<&syn::Attribute> = file
-            .attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident("cfg"))
-            .collect();
-        let bad_crate_cfg = has(&file.attrs, &["cfg_attr"])
-            || crate_cfgs.len() > 1
-            || crate_cfgs
-                .first()
-                .is_some_and(|attr| !matches_exact_features(attr, features));
-        if bad_crate_cfg {
-            conditional.insert("crate".to_string());
-        }
+    let crate_cfgs: Vec<&syn::Attribute> = file
+        .attrs
+        .iter()
+        .filter(|attr| attr_is(attr, "cfg"))
+        .collect();
+    let bad_crate_cfg = has(&file.attrs, &["cfg_attr"])
+        || crate_cfgs.len() > 1
+        || crate_cfgs
+            .first()
+            .is_some_and(|attr| !matches_exact_features(attr, features));
+    if bad_crate_cfg {
+        conditional.insert("crate".to_string());
     }
     for item in &file.items {
         let (name, attrs) = match item {
@@ -436,8 +441,10 @@ fn ignored_tests(
         if let syn::Item::Fn(function) = item
             && has(attrs, &["test"])
         {
-            let first = function.sig.fn_token.span.start().line;
-            tested.push((first, function.block.brace_token.span.close().end().line));
+            if ![WRITE, REDRAW].contains(&name.as_str()) {
+                let first = function.sig.fn_token.span.start().line;
+                tested.push((first, function.block.brace_token.span.close().end().line));
+            }
             if has(attrs, &["ignore"]) {
                 ignored.insert(name);
             }

@@ -41,9 +41,9 @@ order and stops at the first one that fails:
 
 1. `layout`: the source layout, as [the layout step](#the-layout-step)
    describes;
-2. `goldens`: the pixel, layout tree and work-count goldens against their manifests, as
-   [the goldens step](#the-goldens-step-and-cargo-xtask-golden) describes,
-   and the fonts of `kosmo-text` against their asset manifest, as
+2. `goldens`: the pixel, layout tree and work-count goldens against their
+   manifests, as [the goldens step](#the-goldens-step-and-cargo-xtask-golden)
+   describes, and the fonts of `kosmo-text` against their asset manifest, as
    [the font assets](#the-font-assets) describes;
 3. `fetch` and `deps`: the packages of each workspace, downloaded once and
    then checked offline, as
@@ -846,18 +846,19 @@ The first crate of a workspace also adds the workspace's root manifest,
 A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui`,
 `kosmo-controls`, `kosmo-math-controls`, `kosmo-math-layout`,
 `kosmo-compositor`, and `kosmo-server`, as `SETS` in `xtask/src/golden.rs`
-lists them, keeps them in its directory `tests/golden/`: one file for each golden,
-`<name>.px` for a pixel golden, which holds a drawn buffer as the
+lists them (no crate has work-count goldens so far), keeps them in its
+directory `tests/golden/`: one file for each golden, `<name>.px` for a pixel
+golden, which holds a drawn buffer as the
 [digests rule](docs/architecture.md#determinism-rules) encodes it,
 `<name>.tree` for a layout tree golden, which holds a layout tree or the boxes
 of a formula as text, or `<name>.count` for a work-count golden, which holds
 deterministic work counts as text, and `MANIFEST`, with one line
 `<digest>  <name>` for each golden: the SHA-256 of the file in 64 lowercase
-hexadecimal digits, two spaces and the name, sorted by name. Each entry in
-`SETS` names its own integration test file, Cargo feature list, accepted file
-extensions, and reference function, so rules for work-count goldens apply only
-to sets registered for them while pixel and layout tree sets keep their
-stricter rules unchanged. The goldens of `kosmo-render`
+hexadecimal digits, two spaces and the name, sorted by name. Each crate has at
+most one set in `SETS`, naming its own integration test file, Cargo feature
+list, accepted file extensions, and reference function, so rules for work-count
+goldens apply only to sets registered for them while pixel and layout tree sets
+keep their stricter rules. The goldens of `kosmo-render`
 hold a scene of each kind of command. Those of `kosmo-text` hold the strings
 whose glyphs its tests pin, each laid out by the font set and drawn by
 vello_cpu from the coverage masks of the glyph cache, in opaque black on
@@ -962,11 +963,11 @@ by line number:
   in the set's integration test file outside its top-level tests;
 - a crate with goldens whose registered integration test file lacks the ignored
   tests `write_goldens` and `redraw_goldens`, ignores another top-level test,
-  or has a disallowed `cfg` or `cfg_attr` attribute: pixel and layout tree sets
-  forbid any `cfg` or `cfg_attr` on the file, its top-level functions or its
-  modules, while a set declaring features allows only a single crate-level
-  `#![cfg(...)]` matching those exact features (still forbidding `cfg_attr` and
-  any function-level or module-level `cfg`);
+  or has a disallowed `cfg` or `cfg_attr` attribute on itself or on a top-level
+  function or module, since only its top-level tests compare goldens: a set
+  without features allows none, so that its tests run on every target, and a
+  set with features allows only one crate-level `#![cfg(...)]`, either
+  `feature = "..."` or `all(...)` of exactly those features;
 - a directory `tests/golden` of a crate that `cargo xtask golden` does not
   write;
 - a golden, or all goldens together, with more bytes than [the time
@@ -977,17 +978,18 @@ Rust files, so calls in comments and string literals do not count, nor do calls
 whose first argument is not a string literal, nor calls to another set's
 reference function. A golden directory without `MANIFEST` lists no goldens. The
 step does not check that a test returns or checks the result of each call, nor
+that no `cfg` or `cfg_attr` hides statements inside a top-level test body, nor
 that the crate's manifest runs the registered test file, which
 `autotests = false` without a `[[test]]` table for it would turn off; review
 covers these. In CI, the goldens step compares every file with `MANIFEST` and
-the test step every drawing, layout tree or count file with its file, byte for
-byte, so the digests of what CI produces are those of `MANIFEST`. A change to a
-golden is a change of its file that `cargo xtask golden` writes, which review
-reads beside the change of code that caused it; for a layout tree or work-count
-golden the difference is readable line by line. `.gitattributes` keeps every
-checkout from converting the files of the goldens (`.px` as `binary`, `.tree`
-and `.count` as `-text -merge`) and Git from merging them as text, which a test
-of xtask checks with `git check-attr`.
+the test step every drawing, layout tree and set of work counts with its file,
+byte for byte, so the digests of what CI produces are those of `MANIFEST`. A
+change to a golden is a change of its file that `cargo xtask golden` writes,
+which review reads beside the change of code that caused it; for a layout tree
+or work-count golden the difference is readable line by line. `.gitattributes`
+keeps every checkout from converting the files of the goldens (`.px` as
+`binary`, `.tree` and `.count` as `-text -merge`) and Git from merging them as
+text, which a test of xtask checks with `git check-attr`.
 
 ### The font assets
 
@@ -1696,9 +1698,10 @@ separate authorized action.
 
 ### Golden images and determinism
 
-Rendering is tested against pixel goldens and layout against layout tree
-goldens, and code on the deterministic path keeps to these rules, each
-following the paragraph of the architecture that it links:
+Rendering is tested against pixel goldens, layout against layout tree goldens,
+and deterministic work counts against work-count goldens, and code on the
+deterministic path keeps to these rules, each following the paragraph of the
+architecture that it links:
 
 1. Deterministic code calls transcendental functions only through
    `det_math` in `kosmo-render`, which calls `libm` 0.2.16, uses otherwise
@@ -1766,8 +1769,8 @@ following the paragraph of the architecture that it links:
     category with `cargo xtask golden` and, for the toolchain, generates the
     lists of the determinism lints again
     ([pinning](docs/architecture.md#determinism-rules)).
-12. Pixel and layout tree goldens have zero tolerance, and the check on
-    GitHub-hosted runners is authoritative: the digests that
+12. Pixel, layout tree and work-count goldens have zero tolerance, and the
+    check on GitHub-hosted runners is authoritative: the digests that
     `cargo xtask golden --verify` prints on a local host, run with a fresh
     `CARGO_HOME` and reported with whether the volume of the checkout is
     case-sensitive, are compared with those of CI one by one, which are

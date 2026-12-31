@@ -475,7 +475,7 @@ fn the_git_attributes_keep_the_files_of_every_kind_of_golden_as_they_are() {
         );
     }
     // Work-count goldens use `.count` files under `tests/golden/`, which must
-    // also keep LF/unmerged bytes unchanged across checkouts.
+    // never be converted or merged as text either.
     paths.push(format!("{COUNT_DIR}/MANIFEST"));
     paths.push(format!("{COUNT_DIR}/name.count"));
     let mut git = std::process::Command::new("git");
@@ -715,25 +715,34 @@ fn the_check_runs_the_goldens_step_on_this_repository() {
 
 #[test]
 fn the_command_runs_the_ignored_writers_of_each_crate() {
-    let crates: Vec<(&str, &str)> = SETS.iter().map(|set| (set.package, set.dir)).collect();
+    let crates: Vec<(&str, &str, &str)> = SETS
+        .iter()
+        .map(|set| (set.workspace, set.package, set.dir))
+        .collect();
     assert_eq!(
         crates,
         [
-            ("kosmo-render", "framework/render"),
-            ("kosmo-text", "framework/text"),
-            ("kosmo-ui", "framework/ui"),
-            ("kosmo-controls", "framework/controls"),
-            ("kosmo-math-controls", "framework/math-controls"),
-            ("kosmo-math-layout", "framework/math-layout"),
-            ("kosmo-compositor", "display/compositor"),
-            ("kosmo-server", "display/server"),
+            ("framework", "kosmo-render", "framework/render"),
+            ("framework", "kosmo-text", "framework/text"),
+            ("framework", "kosmo-ui", "framework/ui"),
+            ("framework", "kosmo-controls", "framework/controls"),
+            (
+                "framework",
+                "kosmo-math-controls",
+                "framework/math-controls"
+            ),
+            ("framework", "kosmo-math-layout", "framework/math-layout"),
+            ("display", "kosmo-compositor", "display/compositor"),
+            ("display", "kosmo-server", "display/server"),
         ]
     );
+    let unique_dirs: BTreeSet<&str> = SETS.iter().map(|set| set.dir).collect();
+    assert_eq!(unique_dirs.len(), SETS.len());
     for set in SETS {
-        assert_eq!(set.test, TEST);
+        assert_eq!(set.test, "golden");
         assert!(set.features.is_empty());
-        assert_eq!(set.extensions, EXTENSIONS);
-        assert_eq!(set.reference, REFERENCE);
+        assert_eq!(set.extensions, [".px", ".tree"]);
+        assert_eq!(set.reference, "matches_golden");
         let args = |test: &str| set.writer(test).args.join(" ");
         let workspace = set.workspace;
         let package = set.package;
@@ -1238,16 +1247,20 @@ fn count_tests_of(header: &str, reference: &str, referenced: &[&str]) -> String 
     tests
 }
 
+/// The synthetic work-count golden names used across the count-set tests.
+const COUNT_NAMES: [&str; 2] = ["input-key-480x200", "palette-blink-2400x1080"];
+
 /// A valid synthetic work-count golden tree gated on `call-probes`.
 fn valid_counts() -> Tree {
-    let manifest = count_line_of("input-key-480x200") + &count_line_of("palette-blink-2400x1080");
-    let tests = count_tests_of(
-        "#![cfg(feature = \"call-probes\")]\n\n",
-        COUNT_REFERENCE,
-        &["input-key-480x200", "palette-blink-2400x1080"],
-    );
+    valid_counts_with("#![cfg(feature = \"call-probes\")]\n\n")
+}
+
+/// A synthetic work-count golden tree whose test file starts with `header`.
+fn valid_counts_with(header: &str) -> Tree {
+    let manifest = count_line_of(COUNT_NAMES[0]) + &count_line_of(COUNT_NAMES[1]);
+    let tests = count_tests_of(header, COUNT_REFERENCE, &COUNT_NAMES);
     let mut tree = Tree::from_files(&[(COUNT_TESTS, &tests), (COUNT_MANIFEST, &manifest)]);
-    for name in ["input-key-480x200", "palette-blink-2400x1080"] {
+    for name in COUNT_NAMES {
         tree.insert(
             &format!("{COUNT_DIR}/{name}.count"),
             Entry::File(count_bytes_of(name)),
@@ -1265,18 +1278,17 @@ fn count_problems(tree: &Tree) -> (Vec<String>, usize) {
 #[test]
 fn work_count_goldens_pass_and_writer_passes_features_and_test_name() {
     assert_eq!(count_problems(&valid_counts()), (Vec::new(), 2));
+    // Single-feature sets also accept `all(feature = "...")`.
+    let single_all = valid_counts_with("#![cfg(all(feature = \"call-probes\"))]\n\n");
+    assert_eq!(count_problems(&single_all), (Vec::new(), 2));
+
     // Multi-feature sets accept an order-independent exact `all(...)` gate.
     let multi = Goldens {
         features: &["call-probes", "test-hooks"],
         ..COUNTS
     };
-    let mut multi_tree = valid_counts();
-    let tests = count_tests_of(
-        "#![cfg(all(feature = \"test-hooks\", feature = \"call-probes\"))]\n\n",
-        COUNT_REFERENCE,
-        &["input-key-480x200", "palette-blink-2400x1080"],
-    );
-    multi_tree.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+    let multi_tree =
+        valid_counts_with("#![cfg(all(feature = \"test-hooks\", feature = \"call-probes\"))]\n\n");
     let mut found = Problems::default();
     assert_eq!(check(&multi_tree, &[multi], &mut found).listed, 2);
     assert_eq!(found.lines(), Vec::<String>::new());
@@ -1295,9 +1307,10 @@ fn work_count_goldens_pass_and_writer_passes_features_and_test_name() {
         multi.writer(WRITE).args.join(" "),
         "test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks --test work_counts -- --ignored --exact write_goldens"
     );
+}
 
-    // `write_set` and `verify_with` work on `.count` files and pass the
-    // feature-gated redraw command.
+#[test]
+fn count_set_writes_cleans_stale_files_and_verifies() {
     let root = scratch("counts-update-verify");
     let set = Goldens {
         workspace: "w",
@@ -1319,6 +1332,23 @@ fn work_count_goldens_pass_and_writer_passes_features_and_test_name() {
         fs::read_to_string(golden_dir.join("MANIFEST")).unwrap(),
         count_line_of("input-key-480x200")
     );
+
+    // Pre-existing stale `.count` files are removed before rewriting, while a
+    // stray `.px` file fails cleanup before deleting anything.
+    fs::write(golden_dir.join("gone.count"), count_bytes_of("gone")).unwrap();
+    fs::write(golden_dir.join("stray.px"), bytes_of("stray")).unwrap();
+    let error = write_set(&root, &set, write).unwrap_err();
+    assert!(
+        error.ends_with("/stray.px is not a golden `<name>.count`"),
+        "{error}"
+    );
+    assert!(golden_dir.join("gone.count").exists());
+    fs::remove_file(golden_dir.join("stray.px")).unwrap();
+    assert_eq!(write_set(&root, &set, write), Ok(1));
+    assert!(!golden_dir.join("gone.count").exists());
+
+    // `verify_with` checks redrawn `.count` files and passes the feature-gated
+    // redraw command.
     let out = root.join(set.redrawn());
     let mut seen_args = Vec::new();
     let code = verify_with(&root, &[set], |_, cmd| {
@@ -1423,6 +1453,8 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
     };
     let bad_headers = [
         "#![cfg(feature = \"other\")]\n\n",
+        "#![cfg(all(feature = \"other\"))]\n\n",
+        "#![cfg(target_feature = \"call-probes\")]\n\n",
         "#![cfg(all())]\n\n",
         "#![cfg(all(all(feature = \"call-probes\")))]\n\n",
         "#![cfg(any(feature = \"call-probes\", unix))]\n\n",
@@ -1434,66 +1466,67 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
         "#![cfg(feature = \"call-probes\")]\n#![cfg(feature = \"call-probes\")]\n\n",
         "#![cfg(feature = \"call-probes\")]\n#![cfg(unix)]\n\n",
         "#![cfg_attr(unix, cfg(feature = \"call-probes\"))]\n\n",
+        "#![r#cfg(any())]\n\n",
+        "#![cfg(feature = \"call-probes\")]\n#![r#cfg(any())]\n\n",
+        "#![r#cfg_attr(all(), cfg(any()))]\n\n",
     ];
     for header in bad_headers {
-        let mut tree = valid_counts();
-        let tests = count_tests_of(
-            header,
-            COUNT_REFERENCE,
-            &["input-key-480x200", "palette-blink-2400x1080"],
-        );
-        tree.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+        let tree = valid_counts_with(header);
         assert_eq!(count_problems(&tree).0, [count_msg("crate")], "{header}");
     }
 
-    // Multi-feature sets also reject missing, extra, duplicated, nested or
-    // `any(...)` predicates.
+    // Multi-feature sets also reject missing, wrong-name, extra, duplicated,
+    // nested or `any(...)` predicates.
     let multi = Goldens {
         features: &["call-probes", "test-hooks"],
         ..COUNTS
     };
     let bad_multi_headers = [
         "#![cfg(feature = \"call-probes\")]\n\n",
+        "#![cfg(all(feature = \"call-probes\", feature = \"other\"))]\n\n",
         "#![cfg(any(feature = \"call-probes\", feature = \"test-hooks\"))]\n\n",
         "#![cfg(all(feature = \"call-probes\", feature = \"test-hooks\", feature = \"extra\"))]\n\n",
         "#![cfg(all(feature = \"call-probes\", feature = \"test-hooks\", feature = \"call-probes\"))]\n\n",
         "#![cfg(all(all(feature = \"call-probes\"), feature = \"test-hooks\"))]\n\n",
     ];
     for header in bad_multi_headers {
-        let mut tree = valid_counts();
-        let tests = count_tests_of(
-            header,
-            COUNT_REFERENCE,
-            &["input-key-480x200", "palette-blink-2400x1080"],
-        );
-        tree.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+        let tree = valid_counts_with(header);
         let mut found = Problems::default();
         check(&tree, &[multi], &mut found);
         assert_eq!(found.lines(), [count_msg("crate")], "{header}");
     }
 
+    // A misconfigured set listing duplicate features rejects crate-level `cfg`.
+    let dup = Goldens {
+        features: &["call-probes", "call-probes"],
+        ..COUNTS
+    };
+    for header in [
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        "#![cfg(all(feature = \"call-probes\", feature = \"call-probes\"))]\n\n",
+    ] {
+        let tree = valid_counts_with(header);
+        let mut found = Problems::default();
+        check(&tree, &[dup], &mut found);
+        assert_eq!(found.lines(), [count_msg("crate")], "{header}");
+    }
+
     // Omitting `#![cfg(...)]` altogether on a feature-gated set is also allowed
     // (it runs unconditionally rather than skipping tests).
-    let mut no_cfg = valid_counts();
-    let tests = count_tests_of(
-        "",
-        COUNT_REFERENCE,
-        &["input-key-480x200", "palette-blink-2400x1080"],
-    );
-    no_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
-    assert_eq!(count_problems(&no_cfg), (Vec::new(), 2));
+    assert_eq!(count_problems(&valid_counts_with("")), (Vec::new(), 2));
 
-    // Function-level and module-level `cfg` and `cfg_attr` remain forbidden
-    // even on a feature-gated count set.
+    // Function-level and module-level `cfg`, `cfg_attr`, raw `r#cfg`, and inner
+    // attributes inside a function or module remain forbidden on a count set.
     for attr in [
         "#[cfg(feature = \"call-probes\")]",
         "#[cfg_attr(unix, ignore)]",
+        "#[r#cfg(feature = \"call-probes\")]",
     ] {
         let mut fn_cfg = valid_counts();
         let tests = count_tests_of(
             "#![cfg(feature = \"call-probes\")]\n\n",
             COUNT_REFERENCE,
-            &["input-key-480x200", "palette-blink-2400x1080"],
+            &COUNT_NAMES,
         )
         .replacen(
             "#[test]\nfn checks()",
@@ -1509,24 +1542,74 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
             count_tests_of(
                 "#![cfg(feature = \"call-probes\")]\n\n",
                 COUNT_REFERENCE,
-                &["input-key-480x200", "palette-blink-2400x1080"],
+                &COUNT_NAMES,
             )
         );
         mod_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
         assert_eq!(count_problems(&mod_cfg).0, [count_msg("helpers")], "{attr}");
     }
 
-    // Existing drawn sets still forbid `#![cfg(feature = "call-probes")]`.
-    let drawn_cfg = valid_with(
-        "pub mod support;\n",
-        "#![cfg(feature = \"call-probes\")]\n\npub mod support;\n",
+    let mut inner_mod_cfg = valid_counts();
+    let tests = format!(
+        "{}\nmod inner {{\n    #![cfg(feature = \"call-probes\")]\n}}\n",
+        count_tests_of(
+            "#![cfg(feature = \"call-probes\")]\n\n",
+            COUNT_REFERENCE,
+            &COUNT_NAMES,
+        )
     );
+    inner_mod_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+    assert_eq!(count_problems(&inner_mod_cfg).0, [count_msg("inner")]);
+
+    let mut inner_fn_cfg = valid_counts();
+    let tests = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &COUNT_NAMES,
+    )
+    .replacen(
+        "fn checks() -> Result<(), String> {\n",
+        "fn checks() -> Result<(), String> {\n    #![cfg(feature = \"call-probes\")]\n",
+        1,
+    );
+    inner_fn_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+    assert_eq!(count_problems(&inner_fn_cfg).0, [count_msg("checks")]);
+
+    // Raw `#[r#ignore]` on a test cannot bypass the ignored-test check.
+    let mut raw_ignore = valid_counts();
+    let tests = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &COUNT_NAMES,
+    )
+    .replacen(
+        "#[test]\nfn checks()",
+        "#[test]\n#[r#ignore]\nfn checks()",
+        1,
+    );
+    raw_ignore.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
     assert_eq!(
-        problems(&drawn_cfg).0,
+        count_problems(&raw_ignore).0,
         [format!(
-            "{TESTS}: compiles `crate` only under a `cfg`; the tests of the goldens run on every target"
+            "{COUNT_TESTS}: ignores the test `checks`; only the writers of the goldens are ignored"
         )]
     );
+
+    // Existing drawn sets still forbid `#![cfg(feature = "call-probes")]` and
+    // raw `#![r#cfg(any())]`.
+    for header in ["#![cfg(feature = \"call-probes\")]", "#![r#cfg(any())]"] {
+        let drawn_cfg = valid_with(
+            "pub mod support;\n",
+            &format!("{header}\n\npub mod support;\n"),
+        );
+        assert_eq!(
+            problems(&drawn_cfg).0,
+            [format!(
+                "{TESTS}: compiles `crate` only under a `cfg`; the tests of the goldens run on every target"
+            )],
+            "{header}"
+        );
+    }
 }
 
 #[test]
@@ -1536,7 +1619,7 @@ fn reference_functions_are_isolated_per_set() {
     let wrong_ref = count_tests_of(
         "#![cfg(feature = \"call-probes\")]\n\n",
         REFERENCE,
-        &["input-key-480x200", "palette-blink-2400x1080"],
+        &COUNT_NAMES,
     );
     counts.insert(COUNT_TESTS, Entry::File(wrong_ref.into_bytes()));
     assert_eq!(
@@ -1549,13 +1632,13 @@ fn reference_functions_are_isolated_per_set() {
         ]
     );
 
-    // Calling the count reference function outside a top-level `#[test]` is
-    // still reported.
+    // Calling the count reference function outside a top-level `#[test]`, or
+    // inside an ignored writer (`write_goldens`), is reported.
     let mut outside = valid_counts();
     let non_test = count_tests_of(
         "#![cfg(feature = \"call-probes\")]\n\n",
         COUNT_REFERENCE,
-        &["input-key-480x200", "palette-blink-2400x1080"],
+        &COUNT_NAMES,
     )
     .replacen(
         "#[test]\nfn checks()",
@@ -1567,6 +1650,24 @@ fn reference_functions_are_isolated_per_set() {
         count_problems(&outside).0,
         [format!(
             "{COUNT_TESTS}:10: golden input-key-480x200 is compared outside the top-level tests"
+        )]
+    );
+
+    let mut in_writer = valid_counts();
+    let writer_ref = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &[COUNT_NAMES[1]],
+    )
+    .replace(
+        "support::write()",
+        "matches_count_golden(\"input-key-480x200\")",
+    );
+    in_writer.insert(COUNT_TESTS, Entry::File(writer_ref.into_bytes()));
+    assert_eq!(
+        count_problems(&in_writer).0,
+        [format!(
+            "{COUNT_TESTS}:16: golden input-key-480x200 is compared outside the top-level tests"
         )]
     );
 
