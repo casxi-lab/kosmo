@@ -487,12 +487,15 @@ in are packages of `desktop/` too: kalyx and the packages that kalyx
 depends on, through `kosmo-math-kalyx`, the raster library, the text stack
 and AccessKit with the packages that they depend on, through
 `kosmo-render`, `kosmo-text` and `kosmo-platform`, and, for the tests of
-the calculator `kosmo-calc`, whose feature `call-probes` turns on that of
-the facade, sha2 with the packages that it depends on, through
-`kosmo-testkit`. The allowlist of `desktop/` lists them with the same
-entries as the allowlist of `framework/`, and the program `kosmo` compiles
-them all but those of `kosmo-testkit` and those that only a weak
-dependency feature names, glifo and the serde packages, as
+the calculator `kosmo-calc` (both through `kosmo-testkit` when the
+`call-probes` feature turns on that of the facade, and through the
+dev-dependency `sha2` of `kosmo-calc` for unconditional digest tests),
+sha2 with the packages that it depends on. The allowlist of `desktop/`
+lists them with the same entries as the allowlist of `framework/` (except
+that `crates` also lists `kosmo-calc` for `sha2` and the packages that it
+depends on), and the program `kosmo` compiles them all but those that only
+tests (`kosmo-testkit`, `sha2` and their dependencies) or a weak
+dependency feature name, glifo and the serde packages, as
 [limits of the fetch and deps steps](../../../CONTRIBUTING.md#limits-of-the-fetch-and-deps-steps)
 describes, although the terminal needs only kalyx and the packages that
 kalyx depends on. The

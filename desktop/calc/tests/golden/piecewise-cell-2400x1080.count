@@ -1,0 +1,19 @@
+# Work-count golden for piecewise-cell-2400x1080.
+# Note: store_layouts_bytes applies to call-probes builds (MathBoxes includes MathWork).
+rects=1
+commands=14
+pixels=6816
+glyphs_filled=4
+glyphs_evicted=0
+layout_visits=8
+math_laid_out=5
+text_shaped=0
+text_broken=0
+store_glyphs_entries=92
+store_glyphs_bytes=6704
+store_layouts_entries=8
+store_layouts_bytes=30899
+store_history_entries=0
+store_history_bytes=0
+store_undo_entries=8
+store_undo_bytes=3920

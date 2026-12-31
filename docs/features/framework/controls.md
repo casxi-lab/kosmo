@@ -848,7 +848,7 @@ catalogs, `Catalog::builtin` and `Catalog::functions`, and asks in each view. Wi
 
 The goldens of `kosmo-controls` hold the layout tree, `layout-<scene>`, and the
 drawing, `<scene>`, of its scenes: 40 goldens in
-`framework/controls/tests/golden/MANIFEST`, of 212 goldens across the
+`framework/controls/tests/golden/MANIFEST`, of 228 goldens across the
 repository. A scene has the name of its control's kind, and a control with two
 scenes adds what tells them apart. `MenuRow` is drawn in the scenes of the
 menus, and `PaletteList` and `PaletteOption` in those of the command palette;

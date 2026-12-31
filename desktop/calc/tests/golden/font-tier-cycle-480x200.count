@@ -1,0 +1,19 @@
+# Work-count golden for font-tier-cycle-480x200.
+# Note: store_layouts_bytes applies to call-probes builds (MathBoxes includes MathWork).
+rects=80
+commands=2260
+pixels=7680000
+glyphs_filled=4340
+glyphs_evicted=0
+layout_visits=960
+math_laid_out=1520
+text_shaped=180
+text_broken=180
+store_glyphs_entries=62
+store_glyphs_bytes=3979
+store_layouts_entries=10
+store_layouts_bytes=31800
+store_history_entries=1
+store_history_bytes=192
+store_undo_entries=1
+store_undo_bytes=400

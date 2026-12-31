@@ -115,12 +115,13 @@
 //!
 //! The crate has two features, off by default, which only the command line
 //! turns on: `call-probes` turns on the feature of the same name of the
-//! facade, with the call probes of the framework and its test support, and
-//! `test-hooks` that of the facade, with the test hooks of the headless
-//! backend. The crate's integration tests, which run event scripts on the
-//! headless backend and query its accessibility tree, its test of call
-//! relations among them, need both, and compile empty without them; this
-//! command runs every test of the crate:
+//! facade, with the call probes, work counters, and test support of the
+//! framework, and `test-hooks` that of the facade, with the test hooks of the
+//! headless backend. The work-count golden tests in `tests/work_counts.rs`
+//! need only `call-probes`; the other integration tests that run event
+//! scripts on the headless backend and query its accessibility tree, its test
+//! of call relations among them, need both, and compile empty without them;
+//! this command runs every test of the crate:
 //!
 //! ```sh
 //! cargo test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes,test-hooks

@@ -10,11 +10,13 @@ publish = false
 [features]
 # The call probes of the entries of the framework core, from a round to undo
 # and redo, which the section on call probes of CONTRIBUTING.md lists, for
-# tests of call relations, the count of layout visits,
-# `Runtime::layout_visits`, and the counts of shaping and line breaking,
-# `Shell::layout_counts`, for which it also turns on the `call-probes` of
-# `kosmo-text`. Off by default; only the command line turns it on, as
-# `--features kosmo-ui/call-probes`.
+# tests of call relations, the counts of layout visits (`Runtime::layout_visits`),
+# measured leaf parts (`MeasureContext::count_parts` and `Runtime::leaf_parts`,
+# plus `Runtime::set_skip_leaf_reuse`), presentation work (`Shell::render_work`
+# and `Shell::surface_render_work`), glyph cache fills and evictions
+# (`Shell::glyph_counts`), and shaping and line breaking (`Shell::layout_counts`,
+# for which it also turns on the `call-probes` of `kosmo-text`). Off by default;
+# only the command line turns it on, as `--features kosmo-ui/call-probes`.
 call-probes = ["dep:kosmo-testkit", "kosmo-text/call-probes"]
 
 [dependencies]

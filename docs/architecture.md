@@ -2463,7 +2463,8 @@ steps](../CONTRIBUTING.md#the-fetch-and-deps-steps) and their limits.
   `libc` or system font discovery package as a direct dependency; such a
   package reaches a core library only through test support in test builds,
   the builds with the feature `call-probes` among them, as `libc` does
-  through `sha2` of `kosmo-testkit`. `HashMap` and `HashSet`
+  through `sha2` of `kosmo-testkit` (and, in `desktop/`, through the
+  dev-dependency `sha2` of `kosmo-calc` in test builds). `HashMap` and `HashSet`
   with the default hasher are not listed; determinism belongs to the
   [rendering and determinism rules](#rendering-text-and-determinism). The
   list forbids; what code on the device may take from `std` is a list of its
@@ -3990,14 +3991,15 @@ Besides the rules above:
   `kosmo-testkit` computes the digests of presented buffers in this encoding
   with the `sha2` package, so the digest of a frame equals the digest that a
   golden's manifest lists for the same frame. Layout tree goldens are
-  compared by the SHA-256 of their text as `LayoutTree::text` writes it.
+  compared by the SHA-256 of their text as `LayoutTree::text` writes it, and
+  work-count goldens by the SHA-256 of their deterministic text counts.
 - **Pinning.** The toolchain and the chosen libraries are pinned exactly. Each
   upgrade is a pull request of its own, which updates the goldens by category,
   and the list of forbidden methods is generated again with a toolchain upgrade.
-- **Authority.** Pixel and layout tree goldens have zero tolerance, and the
-  check on GitHub-hosted runners is authoritative. The digests of a local run
-  are compared with those of CI one by one, and a difference between hosts is
-  a failure.
+- **Authority.** Pixel, layout tree and work-count goldens have zero tolerance,
+  and the check on GitHub-hosted runners is authoritative. The digests of a
+  local run are compared with those of CI one by one, and a difference between
+  hosts is a failure.
 
 ### External dependencies
 
@@ -4031,6 +4033,7 @@ confirms it as a cross-check.
 | `num-bigint` | `=0.4.8` | On: `std` | None besides | `arbitrary`, `quickcheck`, `rand`, `serde` | `kosmo-math-model` |
 | `libm` | `=0.2.16` | Off | None; `arch` and `default` after resolution, because other packages use `libm` with its default features | None | `kosmo-render` |
 | `sha2` | `=0.11.1` | Off | None | `alloc`, `oid`, `zeroize` | `kosmo-testkit` |
+| `sha2` | `=0.11.1` | Off | None | `alloc`, `oid`, `zeroize` | `kosmo-calc` (dev) |
 
 `num-bigint` is a package that kalyx depends on too, in the same version. With
 it `kosmo-math-model` writes [numbers in another

@@ -845,10 +845,10 @@ The first crate of a workspace also adds the workspace's root manifest,
 
 A crate with goldens, so far `kosmo-render`, `kosmo-text`, `kosmo-ui`,
 `kosmo-controls`, `kosmo-math-controls`, `kosmo-math-layout`,
-`kosmo-compositor`, and `kosmo-server`, as `SETS` in `xtask/src/golden.rs`
-lists them (no crate has work-count goldens so far), keeps them in its
-directory `tests/golden/`: one file for each golden, `<name>.px` for a pixel
-golden, which holds a drawn buffer as the
+`kosmo-compositor`, `kosmo-server`, and `kosmo-calc` (work-count goldens), as
+`SETS` in `xtask/src/golden.rs` lists them, keeps them in its directory
+`tests/golden/`: one file for each golden, `<name>.px` for a pixel golden,
+which holds a drawn buffer as the
 [digests rule](docs/architecture.md#determinism-rules) encodes it,
 `<name>.tree` for a layout tree golden, which holds a layout tree or the boxes
 of a formula as text, or `<name>.count` for a work-count golden, which holds
@@ -900,26 +900,36 @@ surface of 64 by 48 pixels, and of eight outputs, named
 its name, rotated and scaled. Those of `kosmo-server` hold nine `320x96`
 `Rgba8Premul` pixel goldens: six of the trusted presentation and of test
 captures (`tp-*`) and three of translucent popups, dialogs and overlays
-(`server-alpha-*`). A layout tree is UTF-8 text as `LayoutTree::text` writes
-it: the line `layout-tree 1`, the format and its version, and then one line for
-each box in preorder, with its index, its parent's index, the kind and key of
-its control, the smallest and largest size of its constraint, its position, its
-size, its baseline, its scroll offset, the axes along which it overflows and
-whether it draws, every number an integer, a count, a key or a value in 1/64
-pixel. The boxes of a formula are UTF-8 text as `MathBoxes::text` writes it:
-the line `math-boxes 1`, the format and its version, the size and the baseline
-of the formula, one line for each node in reading order, with its index, its
-parent's index, its kind, its origin, its script level and style, its position,
-its width and the reach of its ink, and then one line for each thing that is
-drawn and for each part of an assembled sign, every length in 1/64 pixel.
-Names are lowercase letters, digits and `-`, and one name has one file. A
-test refers to a golden by calling the set's reference function
-(`matches_golden` for pixel and layout tree sets, or `matches_count_golden`
-for a work-count set) with the name as a string literal; the call draws the
-golden's scene and encodes it in memory, lays out the golden's case or scene
-and writes its layout tree as text, or collects the scenario's work counts as
-text, and compares the result with the file byte for byte. Other reads of a
-golden's file are no references. These commands write and verify the goldens:
+(`server-alpha-*`). Those of `kosmo-calc` hold sixteen work-count goldens
+(`<scenario>-<width>x<height>.count`) covering eight calculator scenarios at
+480x200 and 2400x1080, compared by `tests/work_counts.rs` under `call-probes`
+(without `test-hooks`). A layout tree is UTF-8 text as `LayoutTree::text`
+writes it: the line `layout-tree 1`, the format and its version, and then one
+line for each box in preorder, with its index, its parent's index, the kind and
+key of its control, the smallest and largest size of its constraint, its
+position, its size, its baseline, its scroll offset, the axes along which it
+overflows and whether it draws, every number an integer, a count, a key or a
+value in 1/64 pixel. The boxes of a formula are UTF-8 text as `MathBoxes::text`
+writes it: the line `math-boxes 1`, the format and its version, the size and
+the baseline of the formula, one line for each node in reading order, with its
+index, its parent's index, its kind, its origin, its script level and style,
+its position, its width and the reach of its ink, and then one line for each
+thing that is drawn and for each part of an assembled sign, every length in
+1/64 pixel. A work-count golden is UTF-8 text: two `#` comment lines (naming
+the golden and noting that `store_layouts_bytes` applies to `call-probes`
+builds) followed by seventeen `key=value` lines of unsigned integers, nine
+incremental work deltas (`rects`, `commands`, `pixels`, `glyphs_filled`,
+`glyphs_evicted`, `layout_visits`, `math_laid_out`, `text_shaped`,
+`text_broken`) and eight end-of-measure store readings (entries and bytes of
+`glyphs`, `layouts`, `history`, and `undo`). Names are lowercase letters,
+digits and `-`, and one name has one file. A test refers to a golden by calling
+the set's reference function (`matches_golden` for pixel and layout tree sets,
+or `matches_count_golden` for a work-count set) with the name as a string
+literal; the call draws the golden's scene and encodes it in memory, lays out
+the golden's case or scene and writes its layout tree as text, or collects the
+scenario's work counts as text, and compares the result with the file byte for
+byte. Other reads of a golden's file are no references. These commands write
+and verify the goldens:
 
 ```sh
 cargo xtask golden
@@ -960,7 +970,8 @@ by line number:
   digits, two spaces and a name, a name listed twice and lines out of order;
 - a call of the set's reference function (`matches_golden` or
   `matches_count_golden`) with a name that `MANIFEST` does not list, and a call
-  in the set's integration test file outside its top-level tests;
+  in the set's integration test file outside its top-level tests or inside
+  `write_goldens` or `redraw_goldens`;
 - a crate with goldens whose registered integration test file lacks the ignored
   tests `write_goldens` and `redraw_goldens`, ignores another top-level test,
   or has a disallowed `cfg` or `cfg_attr` attribute on itself or on a top-level
@@ -978,18 +989,20 @@ Rust files, so calls in comments and string literals do not count, nor do calls
 whose first argument is not a string literal, nor calls to another set's
 reference function. A golden directory without `MANIFEST` lists no goldens. The
 step does not check that a test returns or checks the result of each call, nor
-that no `cfg` or `cfg_attr` hides statements inside a top-level test body, nor
-that the crate's manifest runs the registered test file, which
-`autotests = false` without a `[[test]]` table for it would turn off; review
-covers these. In CI, the goldens step compares every file with `MANIFEST` and
-the test step every drawing, layout tree and set of work counts with its file,
-byte for byte, so the digests of what CI produces are those of `MANIFEST`. A
-change to a golden is a change of its file that `cargo xtask golden` writes,
-which review reads beside the change of code that caused it; for a layout tree
-or work-count golden the difference is readable line by line. `.gitattributes`
-keeps every checkout from converting the files of the goldens (`.px` as
-`binary`, `.tree` and `.count` as `-text -merge`) and Git from merging them as
-text, which a test of xtask checks with `git check-attr`.
+that no `cfg` or `cfg_attr` hides statements inside a top-level test body or
+top-level items other than functions and modules (such as a `use` binding the
+reference function), nor that the crate's manifest runs the registered test
+file, which `autotests = false` without a `[[test]]` table for it would turn
+off; review covers these. In CI, the goldens step compares every file with
+`MANIFEST` and the test step every drawing, layout tree and set of work counts
+with its file, byte for byte, so the digests of what CI produces are those of
+`MANIFEST`. A change to a golden is a change of its file that
+`cargo xtask golden` writes, which review reads beside the change of code that
+caused it; for a layout tree or work-count golden the difference is readable
+line by line. `.gitattributes` keeps every checkout from converting the files
+of the goldens (`.px` as `binary`, `.tree` and `.count` as `-text -merge`) and
+Git from merging them as text, which a test of xtask checks with
+`git check-attr`.
 
 ### The font assets
 
@@ -1793,15 +1806,17 @@ build turns them on. kosmo uses no coverage tools, neither
   `call-probes`, off by default, which turns on an optional dependency on
   `kosmo-testkit` and nothing else, as `call-probes = ["dep:kosmo-testkit"]`
   does in `kosmo-render`, `kosmo-text`, `kosmo-client`, `kosmo-math-model`,
-  `kosmo-math-kalyx`, `kosmo-math-controls`, `kosmo-scratchpad`, and
-  `kosmo-jobs`. In `kosmo-text` it also compiles the counts of shaping and
-  line breaking of a font set, `FontSet::layout_counts`, which are numbers of
-  one font set and no probes. Three turn on the `call-probes` of another
-  crate as well: the one of `kosmo-ui` that of `kosmo-text`, whose counts the
-  shell gives, and, because a test checks entries of both, the one of
-  `kosmo-controls` those of `kosmo-ui`, for the blinking caret in
-  `tests/text_input.rs`, and the one of `kosmo-backend-display` those of
-  `kosmo-client`, for a clipboard transfer in `tests/d3_headless_server.rs`.
+  `kosmo-math-kalyx`, `kosmo-scratchpad`, and `kosmo-jobs`. In `kosmo-text` it
+  also compiles the counts of shaping and line breaking of a font set,
+  `FontSet::layout_counts`, which are numbers of one font set and no probes.
+  Four turn on the `call-probes` of other crates as well: `kosmo-ui` turns on
+  `kosmo-text/call-probes`, whose counts the shell gives; `kosmo-math-controls`
+  turns on `kosmo-math-layout/call-probes` and `kosmo-ui/call-probes` to report
+  laid-out math node counts into `MeasureContext::count_parts`; and, because a
+  test checks entries of both, `kosmo-controls` turns on `kosmo-ui/call-probes`
+  for the blinking caret in `tests/text_input.rs`, and `kosmo-backend-display`
+  turns on `kosmo-client/call-probes` for a clipboard transfer in
+  `tests/d3_headless_server.rs`.
   Only the command line turns it on, as
   `--features kosmo-ui/call-probes`: no dependency declaration of any
   manifest turns on the `call-probes` of a crate, dev-dependencies
@@ -1809,8 +1824,9 @@ build turns them on. kosmo uses no coverage tools, neither
   dev-dependencies into ordinary test builds. Seven crates in `framework/`
   and `desktop/` have a feature `call-probes` of another kind. The one of
   `kosmo-testkit` turns on nothing and compiles the probes of the crate's
-  own entries. The one of `kosmo-math-layout`, a crate without probes, turns
-  on nothing either and compiles the counts of a layout, `MathBoxes::work`.
+  own entries. The one of `kosmo-math-layout`, a crate without probes, turns on
+  nothing either and compiles the counts of a layout, `MathBoxes::work` and
+  `Fitted::laid_out` (summing all passes of `fit`).
   The one of `kosmo-backend-headless`, a crate without probes, turns on the
   `call-probes` of its dev-dependencies `kosmo-testkit` and `kosmo-ui` for
   its test of call relations. The one of the facade
@@ -1869,14 +1885,25 @@ build turns them on. kosmo uses no coverage tools, neither
   `kosmo` do with
   `#![cfg(all(feature = "test-hooks", feature = "call-probes"))]`; review
   checks this, the check does not.
-- The count of layout visits: the feature of `kosmo-ui` also compiles the
-  count `Runtime::layout_visits` of the controls that the [layout
-  passes](docs/features/framework/runtime.md#the-count-of-layout-visits) of a
-  runtime visit. It is a number of that runtime and no name in the record of
-  the process, so it is not in the table of probes below, and its tests in
-  `tests/layout_visits.rs` of `kosmo-ui` stand together in one file. That file
-  also compares all goldens of `kosmo-ui`, with the feature and without it, so
-  the count changes no layout and no pixel.
+- Work counters: the feature of `kosmo-ui` also compiles
+  `Runtime::layout_visits` (controls visited by [layout
+  passes](docs/features/framework/runtime.md#the-count-of-layout-visits)),
+  `MeasureContext::count_parts` and `Runtime::leaf_parts` (sub-parts reported
+  by measured leaves, with `Runtime::set_skip_leaf_reuse` for reuse
+  counterexample tests), `Shell::render_work` and `Shell::surface_render_work`
+  (monotonic cumulative presented `rects`, `commands`, and `pixels`), and
+  `Shell::glyph_counts` (cumulative `filled` and `evicted` counts from
+  `FontSet::prepare`; clearing the whole glyph cache on a font-size change via
+  `discard_caches` calling `FontSet::clear_glyphs` does not go through
+  `prepare` and is not counted as `evicted`). These are per-instance counts
+  and not process-wide probe names, so they are omitted from the probe table
+  below; their framework tests live in `tests/layout_visits.rs` of `kosmo-ui`
+  and `tests/math_relayout.rs` of `kosmo-math-layout`, and calculator work
+  gates live in `tests/work_counts.rs` of `kosmo-calc`. `tests/layout_visits.rs`
+  also compares all goldens of `kosmo-ui`, and `tests/palette.rs` of
+  `kosmo-calc` compares layout and pixel digests of the work-count scenarios,
+  both with `call-probes` on and off, so the counters change no layout and no
+  pixel.
 - Where probes go, by layer of the [source
   layout](docs/architecture.md#source-layout):
   - in `framework/`, a crate of layer F0 other than `kosmo-testkit`

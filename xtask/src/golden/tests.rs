@@ -531,6 +531,7 @@ fn a_crate_with_goldens_without_its_test_file_is_reported() {
     assert_eq!(
         problems.lines(),
         [
+            missing("desktop/calc/tests/work_counts.rs"),
             missing("display/compositor/tests/golden.rs"),
             missing("display/server/tests/golden.rs"),
             missing("framework/controls/tests/golden.rs"),
@@ -734,11 +735,12 @@ fn the_command_runs_the_ignored_writers_of_each_crate() {
             ("framework", "kosmo-math-layout", "framework/math-layout"),
             ("display", "kosmo-compositor", "display/compositor"),
             ("display", "kosmo-server", "display/server"),
+            ("desktop", "kosmo-calc", "desktop/calc"),
         ]
     );
     let unique_dirs: BTreeSet<&str> = SETS.iter().map(|set| set.dir).collect();
     assert_eq!(unique_dirs.len(), SETS.len());
-    for set in SETS {
+    for set in &SETS[..8] {
         assert_eq!(set.test, "golden");
         assert!(set.features.is_empty());
         assert_eq!(set.extensions, [".px", ".tree"]);
@@ -763,6 +765,22 @@ fn the_command_runs_the_ignored_writers_of_each_crate() {
             format!("{workspace}/target/golden/{package}")
         );
     }
+    let calc = SETS[8];
+    assert_eq!(calc.test, "work_counts");
+    assert_eq!(calc.features, ["call-probes"]);
+    assert_eq!(calc.extensions, [".count"]);
+    assert_eq!(calc.reference, "matches_count_golden");
+    let start = "test --locked --manifest-path desktop/Cargo.toml -p kosmo-calc --features call-probes --test work_counts";
+    assert_eq!(
+        calc.writer(WRITE).args.join(" "),
+        format!("{start} -- --ignored --exact write_goldens")
+    );
+    assert_eq!(
+        calc.writer(REDRAW).args.join(" "),
+        format!("{start} -- --ignored --exact redraw_goldens")
+    );
+    assert_eq!(calc.golden_dir(), "desktop/calc/tests/golden");
+    assert_eq!(calc.redrawn(), "desktop/target/golden/kosmo-calc");
     assert_eq!(SETS[0].golden_dir(), DIR);
 }
 
@@ -1444,18 +1462,38 @@ fn count_and_drawn_extensions_are_isolated_per_set() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+fn count_cfg_message(name: &str) -> String {
+    format!(
+        "{COUNT_TESTS}: compiles `{name}` only under a `cfg`; only a crate-level `#![cfg(...)]` for the set's features is allowed"
+    )
+}
+
+fn valid_counts_replacing(old: &str, new: &str) -> Tree {
+    let mut tree = valid_counts();
+    let base = count_tests_of(
+        "#![cfg(feature = \"call-probes\")]\n\n",
+        COUNT_REFERENCE,
+        &COUNT_NAMES,
+    );
+    assert!(
+        base.contains(old),
+        "expected {old:?} in synthetic count tests"
+    );
+    tree.insert(
+        COUNT_TESTS,
+        Entry::File(base.replacen(old, new, 1).into_bytes()),
+    );
+    tree
+}
+
 #[test]
 fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
-    let count_msg = |name: &str| {
-        format!(
-            "{COUNT_TESTS}: compiles `{name}` only under a `cfg`; only a crate-level `#![cfg(...)]` for the set's features is allowed"
-        )
-    };
     let bad_headers = [
         "#![cfg(feature = \"other\")]\n\n",
         "#![cfg(all(feature = \"other\"))]\n\n",
         "#![cfg(target_feature = \"call-probes\")]\n\n",
         "#![cfg(all())]\n\n",
+        "#![cfg(all(false, feature = \"call-probes\"))]\n\n",
         "#![cfg(all(all(feature = \"call-probes\")))]\n\n",
         "#![cfg(any(feature = \"call-probes\", unix))]\n\n",
         "#![cfg(all(feature = \"call-probes\", unix))]\n\n",
@@ -1472,7 +1510,11 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
     ];
     for header in bad_headers {
         let tree = valid_counts_with(header);
-        assert_eq!(count_problems(&tree).0, [count_msg("crate")], "{header}");
+        assert_eq!(
+            count_problems(&tree).0,
+            [count_cfg_message("crate")],
+            "{header}"
+        );
     }
 
     // Multi-feature sets also reject missing, wrong-name, extra, duplicated,
@@ -1493,48 +1535,47 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
         let tree = valid_counts_with(header);
         let mut found = Problems::default();
         check(&tree, &[multi], &mut found);
-        assert_eq!(found.lines(), [count_msg("crate")], "{header}");
+        assert_eq!(found.lines(), [count_cfg_message("crate")], "{header}");
     }
 
-    // A misconfigured set listing duplicate features rejects crate-level `cfg`.
+    // A misconfigured set listing duplicate features rejects crate-level `cfg`,
+    // including `all(feature = "call-probes")` which exercises the deduplication guard.
     let dup = Goldens {
         features: &["call-probes", "call-probes"],
         ..COUNTS
     };
     for header in [
         "#![cfg(feature = \"call-probes\")]\n\n",
+        "#![cfg(all(feature = \"call-probes\"))]\n\n",
         "#![cfg(all(feature = \"call-probes\", feature = \"call-probes\"))]\n\n",
     ] {
         let tree = valid_counts_with(header);
         let mut found = Problems::default();
         check(&tree, &[dup], &mut found);
-        assert_eq!(found.lines(), [count_msg("crate")], "{header}");
+        assert_eq!(found.lines(), [count_cfg_message("crate")], "{header}");
     }
 
     // Omitting `#![cfg(...)]` altogether on a feature-gated set is also allowed
     // (it runs unconditionally rather than skipping tests).
     assert_eq!(count_problems(&valid_counts_with("")), (Vec::new(), 2));
+}
 
-    // Function-level and module-level `cfg`, `cfg_attr`, raw `r#cfg`, and inner
-    // attributes inside a function or module remain forbidden on a count set.
+#[test]
+fn function_and_module_cfg_attributes_are_forbidden_on_a_count_set() {
     for attr in [
         "#[cfg(feature = \"call-probes\")]",
         "#[cfg_attr(unix, ignore)]",
         "#[r#cfg(feature = \"call-probes\")]",
     ] {
-        let mut fn_cfg = valid_counts();
-        let tests = count_tests_of(
-            "#![cfg(feature = \"call-probes\")]\n\n",
-            COUNT_REFERENCE,
-            &COUNT_NAMES,
-        )
-        .replacen(
+        let fn_cfg = valid_counts_replacing(
             "#[test]\nfn checks()",
             &format!("{attr}\n#[test]\nfn checks()"),
-            1,
         );
-        fn_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
-        assert_eq!(count_problems(&fn_cfg).0, [count_msg("checks")], "{attr}");
+        assert_eq!(
+            count_problems(&fn_cfg).0,
+            [count_cfg_message("checks")],
+            "{attr}"
+        );
 
         let mut mod_cfg = valid_counts();
         let tests = format!(
@@ -1546,7 +1587,11 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
             )
         );
         mod_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
-        assert_eq!(count_problems(&mod_cfg).0, [count_msg("helpers")], "{attr}");
+        assert_eq!(
+            count_problems(&mod_cfg).0,
+            [count_cfg_message("helpers")],
+            "{attr}"
+        );
     }
 
     let mut inner_mod_cfg = valid_counts();
@@ -1559,44 +1604,35 @@ fn only_the_exact_crate_level_feature_cfg_is_allowed_on_a_count_set() {
         )
     );
     inner_mod_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
-    assert_eq!(count_problems(&inner_mod_cfg).0, [count_msg("inner")]);
+    assert_eq!(
+        count_problems(&inner_mod_cfg).0,
+        [count_cfg_message("inner")]
+    );
 
-    let mut inner_fn_cfg = valid_counts();
-    let tests = count_tests_of(
-        "#![cfg(feature = \"call-probes\")]\n\n",
-        COUNT_REFERENCE,
-        &COUNT_NAMES,
-    )
-    .replacen(
+    let inner_fn_cfg = valid_counts_replacing(
         "fn checks() -> Result<(), String> {\n",
         "fn checks() -> Result<(), String> {\n    #![cfg(feature = \"call-probes\")]\n",
-        1,
     );
-    inner_fn_cfg.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
-    assert_eq!(count_problems(&inner_fn_cfg).0, [count_msg("checks")]);
+    assert_eq!(
+        count_problems(&inner_fn_cfg).0,
+        [count_cfg_message("checks")]
+    );
+}
 
-    // Raw `#[r#ignore]` on a test cannot bypass the ignored-test check.
-    let mut raw_ignore = valid_counts();
-    let tests = count_tests_of(
-        "#![cfg(feature = \"call-probes\")]\n\n",
-        COUNT_REFERENCE,
-        &COUNT_NAMES,
-    )
-    .replacen(
-        "#[test]\nfn checks()",
-        "#[test]\n#[r#ignore]\nfn checks()",
-        1,
-    );
-    raw_ignore.insert(COUNT_TESTS, Entry::File(tests.into_bytes()));
+#[test]
+fn raw_ignore_attribute_cannot_bypass_ignored_test_check() {
+    let raw_ignore =
+        valid_counts_replacing("#[test]\nfn checks()", "#[test]\n#[r#ignore]\nfn checks()");
     assert_eq!(
         count_problems(&raw_ignore).0,
         [format!(
             "{COUNT_TESTS}: ignores the test `checks`; only the writers of the goldens are ignored"
         )]
     );
+}
 
-    // Existing drawn sets still forbid `#![cfg(feature = "call-probes")]`,
-    // `#![cfg(all())]` and raw `#![r#cfg(any())]`.
+#[test]
+fn drawn_sets_still_forbid_all_crate_level_cfg_attributes() {
     for header in [
         "#![cfg(feature = \"call-probes\")]",
         "#![cfg(all())]",
@@ -1637,19 +1673,11 @@ fn reference_functions_are_isolated_per_set() {
     );
 
     // Calling the count reference function outside a top-level `#[test]`, or
-    // inside an ignored writer (`write_goldens`), is reported.
-    let mut outside = valid_counts();
-    let non_test = count_tests_of(
-        "#![cfg(feature = \"call-probes\")]\n\n",
-        COUNT_REFERENCE,
-        &COUNT_NAMES,
-    )
-    .replacen(
+    // inside either ignored writer (`write_goldens` or `redraw_goldens`), is reported.
+    let outside = valid_counts_replacing(
         "#[test]\nfn checks()",
         "#[allow(dead_code, reason = \"r\")]\nfn checks()",
-        1,
     );
-    outside.insert(COUNT_TESTS, Entry::File(non_test.into_bytes()));
     assert_eq!(
         count_problems(&outside).0,
         [format!(
@@ -1657,23 +1685,23 @@ fn reference_functions_are_isolated_per_set() {
         )]
     );
 
-    let mut in_writer = valid_counts();
-    let writer_ref = count_tests_of(
-        "#![cfg(feature = \"call-probes\")]\n\n",
-        COUNT_REFERENCE,
-        &[COUNT_NAMES[1]],
-    )
-    .replace(
-        "support::write()",
-        "matches_count_golden(\"input-key-480x200\")",
-    );
-    in_writer.insert(COUNT_TESTS, Entry::File(writer_ref.into_bytes()));
-    assert_eq!(
-        count_problems(&in_writer).0,
-        [format!(
-            "{COUNT_TESTS}:16: golden input-key-480x200 is compared outside the top-level tests"
-        )]
-    );
+    for (body, line) in [("support::write()", 16), ("support::redraw()", 22)] {
+        let mut in_writer = valid_counts();
+        let writer_ref = count_tests_of(
+            "#![cfg(feature = \"call-probes\")]\n\n",
+            COUNT_REFERENCE,
+            &[COUNT_NAMES[1]],
+        )
+        .replace(body, "matches_count_golden(\"input-key-480x200\")");
+        in_writer.insert(COUNT_TESTS, Entry::File(writer_ref.into_bytes()));
+        assert_eq!(
+            count_problems(&in_writer).0,
+            [format!(
+                "{COUNT_TESTS}:{line}: golden input-key-480x200 is compared outside the top-level tests"
+            )],
+            "{body}"
+        );
+    }
 
     // Existing drawn sets ignore calls to `matches_count_golden`.
     let drawn = valid_with(

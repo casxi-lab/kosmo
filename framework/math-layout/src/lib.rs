@@ -27,6 +27,9 @@
 //!
 //! After a change of the formula, [`layout`] takes the boxes from before the
 //! change as well and lays out only what it does not find there in its place.
+//! With the feature `call-probes`, off by default and turned on only from the
+//! command line, `MathBoxes::work` and `Fitted::laid_out` report how many nodes
+//! were laid out; ordinary builds compile no count.
 //!
 //! ```
 //! use kosmo_math_layout::{

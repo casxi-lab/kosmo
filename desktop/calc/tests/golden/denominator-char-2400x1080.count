@@ -1,0 +1,19 @@
+# Work-count golden for denominator-char-2400x1080.
+# Note: store_layouts_bytes applies to call-probes builds (MathBoxes includes MathWork).
+rects=1
+commands=11
+pixels=2250
+glyphs_filled=2
+glyphs_evicted=0
+layout_visits=7
+math_laid_out=3
+text_shaped=0
+text_broken=0
+store_glyphs_entries=39
+store_glyphs_bytes=2635
+store_layouts_entries=7
+store_layouts_bytes=17897
+store_history_entries=0
+store_history_bytes=0
+store_undo_entries=5
+store_undo_bytes=1872

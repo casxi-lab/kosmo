@@ -2,14 +2,17 @@
 //! `command_states`, menus, and palette under Host and Device profiles,
 //! inclusion and exclusion predicates, opener target capture and focus return,
 //! disabled-entry refusal, the reasons of disabled commands and the languages of
-//! all these texts, appearance command transitions, and the pixels that a typed
-//! key and a blink of the caret draw again.
+//! all these texts, appearance command transitions, the pixels that a typed
+//! key and a blink of the caret draw again, and unconditional layout and pixel
+//! digest parity across the work-count scenarios with and without `call-probes`.
 
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     reason = "integration test helpers construct known valid calculator states"
 )]
+
+mod work_scripts;
 
 use kosmo_calc::{
     BINDINGS, CLEAR_HISTORY, CLEAR_LINE, CalcProgressAnimation, Calculator, DELETE_ENTRY,
@@ -1796,5 +1799,120 @@ fn a_blink_of_the_caret_in_the_palette_draws_no_more_than_the_caret() {
         for line in layouts {
             assert!(line.ends_with(" laid 0 texts 0"), "{line}");
         }
+    }
+}
+
+/// Expected combined layout-tree and presented-frame RGBA pixel SHA-256 digests
+/// across the 14 work-count runs (all 8 scenarios at 480x200 plus scenarios
+/// 1-4, 6, and 7 at 2400x1080).
+///
+/// This test runs unconditionally in both default (`desktop`) and `call-probes`
+/// (`desktop_call-probes`) passes, proving by transitivity that enabling
+/// `call-probes` leaves layouts, damage rectangles, and rendered pixels
+/// byte-for-byte identical. Update entries only after an intentional layout or
+/// rendering change whose diff has been reviewed.
+const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[
+    (
+        1,
+        (480, 200),
+        "4c952d73563f97508a4a097e5373313848fe08c8f59a7b3cc3dcc7deec54bbd2",
+    ),
+    (
+        2,
+        (480, 200),
+        "1f2252f0368975dde4cae471bd65f75f90cbe248c1dc08d2a02ee8ff5b4ad5ab",
+    ),
+    (
+        3,
+        (480, 200),
+        "bac82c0808995699e6c85baefc04ae3c947104aab22eb5b497270282eb79a3b9",
+    ),
+    (
+        4,
+        (480, 200),
+        "b92c1d56f24251a73011a8ded9eade14e9da1128d673caf7f964b5a4191e4d34",
+    ),
+    (
+        5,
+        (480, 200),
+        "782377d77945afc7744147b587450eee904121e0e94a6c117c22027ce28cce43",
+    ),
+    (
+        6,
+        (480, 200),
+        "1b901ae673120801efb611596e39c9851c69ccb5232dc079b753ea9ac11f9e7e",
+    ),
+    (
+        7,
+        (480, 200),
+        "cbeeb11c39c4979238996375469e898028fb89ea68f4f07fb884dd0adaec75d0",
+    ),
+    (
+        8,
+        (480, 200),
+        "3e079a5c60621f27d1bce84373413e42ac3b9c37b154c449be03690b8f1f1d08",
+    ),
+    (
+        1,
+        (2400, 1080),
+        "e5c60f9b9cb4be3a66de85b4675c6c0a394db1c950543c59781eec2756976e82",
+    ),
+    (
+        2,
+        (2400, 1080),
+        "6f3af00efed76bccee30c59b9534e74f19353fadfdc0218db9c9f76ca662ff1a",
+    ),
+    (
+        3,
+        (2400, 1080),
+        "13d9baf01fa4ef032ba400763736ec336f319f46d25dde1679ad316cb773c60e",
+    ),
+    (
+        4,
+        (2400, 1080),
+        "3aeff068edeaac11ae402c488ec2c780258fd4cb17564d16fe5a56ae5a014f32",
+    ),
+    (
+        6,
+        (2400, 1080),
+        "3d67739c00bdbfd69a054e1f57da6ba4a61003cafb579681c382d5e75e2b8d0a",
+    ),
+    (
+        7,
+        (2400, 1080),
+        "afdede3303404a0f7b89c75260dccda8651391913b33884aa10f7c926fe2bbb2",
+    ),
+];
+
+#[test]
+fn work_scenarios_layout_and_pixels_match_across_call_probes_toggle() {
+    let mut actuals = Vec::with_capacity(WORK_SCENARIO_DIGESTS.len());
+    let mut mismatched = false;
+    for &(number, size, expected) in WORK_SCENARIO_DIGESTS {
+        let scenario = work_scripts::scenario_by_number(number).expect("valid scenario number");
+        let actual = work_scripts::scenario_layout_and_pixel_digest(scenario, size)
+            .unwrap_or_else(|err| panic!("scenario {number} {}x{} failed: {err}", size.0, size.1));
+        if actual != expected {
+            mismatched = true;
+        }
+        actuals.push((number, size, expected, actual));
+    }
+    if mismatched {
+        let mut table = String::from(
+            "work scenario layout+pixel digests differed; paste updated table only after reviewing diff:\n\
+             const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[\n",
+        );
+        for (number, (w, h), expected, actual) in &actuals {
+            let mark = if actual == expected {
+                ""
+            } else {
+                " // CHANGED"
+            };
+            table.push_str(&format!(
+                "    ({number}, ({w}, {h}), \"{actual}\"),{mark}\n"
+            ));
+        }
+        table.push_str("];\n");
+        panic!("{table}");
     }
 }

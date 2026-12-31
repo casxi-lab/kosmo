@@ -658,3 +658,31 @@ fn the_deepest_formulas_need_little_stack_again() {
         assert!(small.spawn(work).unwrap().join().is_ok());
     }
 }
+
+/// When `fit` steps down to smaller sizes, `Fitted::laid_out` counts the nodes
+/// laid out in the discarded first pass as well as the second pass, while
+/// `PartialEq` ignores `laid_out` just like `MathBoxes`.
+#[cfg(feature = "call-probes")]
+#[test]
+fn fit_laid_out_includes_discarded_first_pass_and_eq_ignores_it() {
+    let long = PresentationTree::new(write(&Expr::Token("12345678901234567890")).root);
+    let mut font = Font::default();
+    let sizes = MathSizes::scaled(Fx::from_units(SIZE), &font);
+    let first_only = layout(&long, sizes, &mut font, None).unwrap();
+    let second_only = layout(&long, sizes.smaller(), &mut font, None).unwrap();
+    // Choose a width strictly narrower than the unbreakable token at normal size.
+    let narrow = Fx::from_units((first_only.size().width().units() / 2).max(1));
+    let fitted = fit(&[&long], sizes, narrow, &mut font, &[]).unwrap();
+    assert!(fitted.is_smaller);
+    let expected = (first_only.work().laid_out + second_only.work().laid_out) as u64;
+    assert_eq!(fitted.laid_out(), expected);
+    assert!(fitted.laid_out() > second_only.work().laid_out as u64);
+
+    // Passing `first_only` as previous reuses the entire first pass (0 nodes
+    // laid out in pass 1) and lays out only pass 2, yielding identical boxes
+    // with a smaller `laid_out` count; `Fitted::eq` must still consider them equal.
+    let reused = fit(&[&long], sizes, narrow, &mut font, &[&first_only]).unwrap();
+    assert_eq!(reused, fitted);
+    assert_eq!(reused.laid_out(), second_only.work().laid_out as u64);
+    assert!(reused.laid_out() < fitted.laid_out());
+}

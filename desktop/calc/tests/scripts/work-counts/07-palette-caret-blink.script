@@ -1,0 +1,9 @@
+work-script 1
+# Scenario 7: one caret blink in the open command palette query input.
+key main char:p mods=ctrl
+settle
+focus-in palette
+settle
+measure
+advance-ns 500000000
+settle

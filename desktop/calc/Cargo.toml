@@ -9,12 +9,12 @@ publish = false
 
 [features]
 # The call probes of the framework and its test support, for the
-# integration tests in `tests/`, which run event scripts and query the
-# accessibility tree, the test of call relations in
-# `tests/call_relations.rs` among them: the feature `call-probes` of the
-# facade, which turns on the probes of the framework crates that have
-# them and re-exports `kosmo-testkit`. Off by default; only the command
-# line turns it on, as `--features kosmo-calc/call-probes`.
+# integration tests in `tests/` (including `tests/work_counts.rs`, which
+# collects work-count goldens without `test-hooks`, and the event-script
+# tests such as `tests/call_relations.rs`): the feature `call-probes` of
+# the facade, which turns on the probes and counters of the framework crates
+# and re-exports `kosmo-testkit`. Off by default; only the command line
+# turns it on, as `--features kosmo-calc/call-probes`.
 call-probes = ["kosmo-sdk/call-probes"]
 # The test hooks of the headless backend, through the feature `test-hooks`
 # of the facade, for the tests that run scripts. Off by default; only the
@@ -23,6 +23,9 @@ test-hooks = ["kosmo-sdk/test-hooks"]
 
 [dependencies]
 kosmo-sdk.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
 
 [lints]
 workspace = true

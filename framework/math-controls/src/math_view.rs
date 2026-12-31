@@ -103,11 +103,14 @@ pub(crate) fn typeset(
         fit(trees, sizes, width, &mut metrics, previous).ok()
     };
     let room = cx.wrap_width();
+    let fitted = set(room, previous, cx)?;
+    #[cfg(feature = "call-probes")]
+    cx.count_parts(fitted.laid_out());
     let Fitted {
         formulas,
         is_smaller,
         ..
-    } = set(room, previous, cx)?;
+    } = fitted;
     let is_whole = |boxes: &MathBoxes| {
         boxes.breaks() == 0 && width_of(boxes, Overhang::of(boxes, cx)) <= room.units()
     };
@@ -123,7 +126,10 @@ pub(crate) fn typeset(
     }
     let room = Fx::from_units((room.units() - most).max(0));
     let before: Vec<&MathBoxes> = formulas.iter().collect();
-    Some(set(room, &before, cx)?.formulas)
+    let fitted = set(room, &before, cx)?;
+    #[cfg(feature = "call-probes")]
+    cx.count_parts(fitted.laid_out());
+    Some(fitted.formulas)
 }
 
 /// The layout of the one formula `tree` at the font size token `size` in one
@@ -140,7 +146,10 @@ pub(crate) fn typeset_line(
     // Recorded here because the engine has no call probes.
     #[cfg(feature = "call-probes")]
     kosmo_testkit::probe!("kosmo-math-layout::layout");
-    layout(tree, sizes, &mut metrics, previous).ok()
+    let boxes = layout(tree, sizes, &mut metrics, previous).ok()?;
+    #[cfg(feature = "call-probes")]
+    cx.count_parts(boxes.work().laid_out as u64);
+    Some(boxes)
 }
 
 /// The font sizes of a formula at the font size token `size`.
