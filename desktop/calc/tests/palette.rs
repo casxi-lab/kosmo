@@ -1850,7 +1850,7 @@ const WORK_SCENARIO_DIGESTS: &[(usize, (u32, u32), &str)] = &[
     (
         8,
         (480, 200),
-        "ebf92e19fcd2eb1a5c5f95ddfe1b190146df44f038d6ec25a604391705d9ee1a",
+        "3e079a5c60621f27d1bce84373413e42ac3b9c37b154c449be03690b8f1f1d08",
     ),
     (
         1,

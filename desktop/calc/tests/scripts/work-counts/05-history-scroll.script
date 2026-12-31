@@ -3,7 +3,7 @@ work-script 1
 type main 1/2
 settle
 repeat 32 submit-value 1/2
-for-size 2400x1080 repeat 2 dispatch scroll-down
+for-size 2400x1080 repeat 3 dispatch scroll-down
 for-size 2400x1080 settle
 key main char:m mods=ctrl
 settle
