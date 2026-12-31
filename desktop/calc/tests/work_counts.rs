@@ -1826,66 +1826,29 @@ fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked 
         "visible_box_fx must respect ancestor padding and right clip: vis={vis:?} parent_vis={parent_vis:?}"
     );
 
-    // Exercise vertical scroll-offset sensitivity in `visible_box_fx`: after
-    // Scenario 5 scrolls `history` down by 16 px at 480x200, the top entry's
-    // clipped height must drop by exactly `scroll_y`.
-    let mut s5_hooks = EmptyHooks;
-    let s5_session = run_scenario(pick(5)?, (480, 200), &mut s5_hooks)?;
-    let s5_tree = s5_session
-        .shell
-        .runtime()
-        .layout(s5_session.main)
-        .ok_or("missing main layout tree for scenario 5 scroll-offset check")?;
-    let hist_idx = only_box(s5_tree, "history")?;
-    let scroll_y = s5_tree.boxes()[hist_idx].scroll.y.units();
-    assert_eq!(
-        scroll_y,
-        16 * Fx::UNITS_PER_PIXEL,
-        "scenario 5 480x200 must scroll history down by 16 px"
-    );
-    let top_entry_idx = s5_tree
-        .boxes()
-        .iter()
-        .enumerate()
-        .find(|(_, laid)| {
-            laid.kind.name() == "history-entry"
-                && !laid.skipped
-                && laid.parent == Some(hist_idx)
-                && laid.position.y.units() == 0
-        })
-        .map(|(idx, _)| idx)
-        .ok_or("missing top history-entry at y=0 after 16 px scroll")?;
-    let raw_entry_h = s5_tree.boxes()[top_entry_idx].size.height().units();
-    assert!(
-        raw_entry_h > scroll_y,
-        "top history-entry height {raw_entry_h} must exceed scroll_y {scroll_y}"
-    );
-    let entry_vis = visible_box_fx(s5_tree, top_entry_idx, (480, 200))?;
-    assert_eq!(
-        entry_vis[3] - entry_vis[1],
-        raw_entry_h - scroll_y,
-        "visible_box_fx must subtract ancestor scroll.y from vertical span"
-    );
-
-    // Exercise horizontal scroll-offset sensitivity in `visible_box_fx`: a
-    // 40 px tile at x=0 inside a Row inside a horizontal Scroll offset by
-    // 16 px must clip to exactly 24 px wide.
+    // Exercise both horizontal and vertical scroll-offset sensitivity in
+    // `visible_box_fx`: a 40 px tile at origin inside a Row/Column inside a
+    // Scroll container offset by 16 px must clip along the scroll axis to
+    // exactly 24 px.
     {
         use kosmo_sdk::kosmo_backend_headless::HeadlessBackend;
         use kosmo_sdk::kosmo_platform::ResourceId;
         use kosmo_sdk::kosmo_text::{MATH_FILE, MONO_FILE, SANS_FILE};
         use kosmo_sdk::kosmo_types::Size;
-        use kosmo_sdk::kosmo_ui::{Control, DrawContext, Kind, Node, Row};
+        use kosmo_sdk::kosmo_ui::{Column, Control, DrawContext, Kind, Node, Row};
         use std::collections::BTreeMap;
 
         #[derive(Clone, Copy)]
         enum StripPart {
             Scroll(Scroll),
             Row,
-            Tile(&'static str, i32),
+            Column,
+            Tile(&'static str, i32, i32),
         }
 
-        struct StripApp;
+        struct StripApp {
+            axis: Axis,
+        }
 
         impl Control<StripApp> for StripPart {
             type State = ControlState;
@@ -1894,7 +1857,8 @@ fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked 
                 match self {
                     StripPart::Scroll(_) => Kind::new("scroll"),
                     StripPart::Row => Kind::new("row"),
-                    StripPart::Tile(name, _) => Kind::new(name),
+                    StripPart::Column => Kind::new("column"),
+                    StripPart::Tile(name, _, _) => Kind::new(name),
                 }
             }
 
@@ -1902,10 +1866,11 @@ fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked 
                 match *self {
                     StripPart::Scroll(s) => Node::Scroll(s),
                     StripPart::Row => Node::Row(Row::new()),
-                    StripPart::Tile(_, w) => Node::Fixed(
+                    StripPart::Column => Node::Column(Column::new()),
+                    StripPart::Tile(_, w, h) => Node::Fixed(
                         Size::new(
                             Fx::from_units(w * Fx::UNITS_PER_PIXEL),
-                            Fx::from_units(20 * Fx::UNITS_PER_PIXEL),
+                            Fx::from_units(h * Fx::UNITS_PER_PIXEL),
                         )
                         .unwrap_or_default(),
                     ),
@@ -1948,52 +1913,69 @@ fn live_bounds_match_expected_and_visible_box_clips_ancestor_chain() -> Checked 
             fn update(&mut self, _: Message<Self>, _: &mut Out<Self>) {}
 
             fn view(&self) -> View<StripPart> {
+                let offset = Fx::from_units(16 * Fx::UNITS_PER_PIXEL);
+                let container = match self.axis {
+                    Axis::X => View::new(Key::new(1), StripPart::Row)
+                        .child(View::new(Key::new(2), StripPart::Tile("lead-tile", 40, 20)))
+                        .child(View::new(
+                            Key::new(3),
+                            StripPart::Tile("trail-tile", 300, 20),
+                        )),
+                    Axis::Y => View::new(Key::new(1), StripPart::Column)
+                        .child(View::new(Key::new(2), StripPart::Tile("lead-tile", 20, 40)))
+                        .child(View::new(
+                            Key::new(3),
+                            StripPart::Tile("trail-tile", 20, 300),
+                        )),
+                };
                 View::new(
                     Key::new(0),
-                    StripPart::Scroll(Scroll::new(
-                        Axis::X,
-                        Fx::from_units(16 * Fx::UNITS_PER_PIXEL),
-                    )),
+                    StripPart::Scroll(Scroll::new(self.axis, offset)),
                 )
-                .child(
-                    View::new(Key::new(1), StripPart::Row)
-                        .child(View::new(Key::new(2), StripPart::Tile("left-tile", 40)))
-                        .child(View::new(Key::new(3), StripPart::Tile("right-tile", 300))),
-                )
+                .child(container)
                 .region()
             }
         }
 
-        let output = PixelSize::new(200, 100).ok_or("invalid strip size")?;
-        let caps = PlatformCaps::new(vec![PixelFormat::Xrgb8888], output);
-        let resources = BTreeMap::from([
-            (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
-            (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
-            (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
-        ]);
-        let mut backend = HeadlessBackend::new(caps, resources);
-        let surf = backend
-            .create_surface(SurfaceRequest {
-                role: SurfaceRole::Main,
-                size: output,
-                format: PixelFormat::Xrgb8888,
-            })
-            .map_err(|err| format!("{err}"))?;
-        let mut shell = Shell::new(StripApp, NoStripJobs);
-        shell
-            .run_round(&mut backend, Some(MonoTime::ZERO))
-            .map_err(|err| format!("{err}"))?;
-        let strip_tree = shell
-            .runtime()
-            .layout(surf)
-            .ok_or("missing strip layout tree")?;
-        let left_idx = only_box(strip_tree, "left-tile")?;
-        let left_vis = visible_box_fx(strip_tree, left_idx, (200, 100))?;
-        assert_eq!(
-            left_vis[2] - left_vis[0],
-            24 * Fx::UNITS_PER_PIXEL,
-            "visible_box_fx must subtract ancestor scroll.x from horizontal span: {left_vis:?}"
-        );
+        for axis in [Axis::X, Axis::Y] {
+            let output = PixelSize::new(200, 100).ok_or("invalid strip size")?;
+            let caps = PlatformCaps::new(vec![PixelFormat::Xrgb8888], output);
+            let resources = BTreeMap::from([
+                (ResourceId::new(SANS_FILE), SANS_BYTES.to_vec()),
+                (ResourceId::new(MONO_FILE), MONO_BYTES.to_vec()),
+                (ResourceId::new(MATH_FILE), MATH_BYTES.to_vec()),
+            ]);
+            let mut backend = HeadlessBackend::new(caps, resources);
+            let surf = backend
+                .create_surface(SurfaceRequest {
+                    role: SurfaceRole::Main,
+                    size: output,
+                    format: PixelFormat::Xrgb8888,
+                })
+                .map_err(|err| format!("{err}"))?;
+            let mut shell = Shell::new(StripApp { axis }, NoStripJobs);
+            shell
+                .run_round(&mut backend, Some(MonoTime::ZERO))
+                .map_err(|err| format!("{err}"))?;
+            let strip_tree = shell
+                .runtime()
+                .layout(surf)
+                .ok_or("missing strip layout tree")?;
+            let lead_idx = only_box(strip_tree, "lead-tile")?;
+            let lead_vis = visible_box_fx(strip_tree, lead_idx, (200, 100))?;
+            match axis {
+                Axis::X => assert_eq!(
+                    lead_vis[2] - lead_vis[0],
+                    24 * Fx::UNITS_PER_PIXEL,
+                    "visible_box_fx must subtract ancestor scroll.x from horizontal span: {lead_vis:?}"
+                ),
+                Axis::Y => assert_eq!(
+                    lead_vis[3] - lead_vis[1],
+                    24 * Fx::UNITS_PER_PIXEL,
+                    "visible_box_fx must subtract ancestor scroll.y from vertical span: {lead_vis:?}"
+                ),
+            }
+        }
     }
 
     Ok(())
